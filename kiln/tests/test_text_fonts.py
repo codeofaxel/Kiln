@@ -10,6 +10,7 @@ from kiln.text_fonts import (
     DEFAULT_TEXT_FONT,
     TEXT_FONTS,
     UnknownTextFontError,
+    lent_font,
     list_text_fonts,
     resolve_text_font,
 )
@@ -154,3 +155,51 @@ class TestCarvingAWord:
             "error": "text pattern 'text_deboss' requires content='text:YOUR TEXT'",
             "code": "INVALID_CONTENT",
         }
+
+
+class TestALentFont:
+    def test_it_is_answered_inside_the_block_only(self):
+        with lent_font("own:abc", "Shop Face", label="Shop") as lent:
+            found = resolve_text_font(" OWN:ABC ")
+            assert found is lent
+            assert (found.id, found.spec, found.label) == ("own:abc", "Shop Face", "Shop")
+        with pytest.raises(UnknownTextFontError):
+            resolve_text_font("own:abc")
+
+    def test_it_is_never_listed_and_the_list_still_answers(self):
+        with lent_font("own:abc", "Shop Face"):
+            assert "own:abc" not in [row["id"] for row in list_text_fonts()]
+            assert resolve_text_font("mono").id == "mono"
+            assert resolve_text_font("").id == DEFAULT_TEXT_FONT
+
+    @pytest.mark.parametrize("asked", ["", "  ", "mono", "SANS"])
+    def test_a_font_on_the_list_or_no_id_cannot_be_lent(self, asked):
+        with pytest.raises(ValueError):
+            with lent_font(asked, "Shop Face"):
+                pass
+
+    def test_two_loans_nest_and_unwind_in_order(self):
+        with lent_font("own:a", "Face A"):
+            with lent_font("own:b", "Face B"):
+                assert resolve_text_font("own:a").spec == "Face A"
+                assert resolve_text_font("own:b").spec == "Face B"
+            assert resolve_text_font("own:a").spec == "Face A"
+            with pytest.raises(UnknownTextFontError):
+                resolve_text_font("own:b")
+
+    def test_a_loan_stays_in_its_own_thread(self):
+        import threading
+
+        seen = []
+        with lent_font("own:abc", "Shop Face"):
+            def other():
+                try:
+                    resolve_text_font("own:abc")
+                    seen.append("found")
+                except UnknownTextFontError:
+                    seen.append("unknown")
+
+            worker = threading.Thread(target=other)
+            worker.start()
+            worker.join()
+        assert seen == ["unknown"]

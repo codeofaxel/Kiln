@@ -12,10 +12,17 @@ The engine draws its default face in place of a font it cannot find, and
 says nothing, so a font that is not really there would carve the wrong
 letters and report success.  Each font therefore records how much it draws,
 and :func:`fonts_not_drawn` measures every one against that record.
+
+A host may lend one more font to the calls made inside a block
+(:func:`lent_font`): a font of a person's own, whose file the host has put
+on the engine's font path for that block.
 """
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 __all__ = [
@@ -25,6 +32,7 @@ __all__ = [
     "UnknownTextFontError",
     "drawn_ink",
     "fonts_not_drawn",
+    "lent_font",
     "list_text_fonts",
     "resolve_text_font",
 ]
@@ -117,6 +125,11 @@ TEXT_FONTS: tuple[TextFont, ...] = (
 
 _BY_ID = {font.id: font for font in TEXT_FONTS}
 
+#: The fonts lent to the calls in the current block, by id (:func:`lent_font`).
+_lent: contextvars.ContextVar[dict[str, TextFont] | None] = contextvars.ContextVar(
+    "kiln_lent_text_fonts", default=None
+)
+
 
 class UnknownTextFontError(ValueError):
     """A caller named a font that is not on the list."""
@@ -137,10 +150,34 @@ def resolve_text_font(font: str | None = None) -> TextFont:
     wanted = (font or "").strip().lower()
     if not wanted:
         return _BY_ID[DEFAULT_TEXT_FONT]
-    found = _BY_ID.get(wanted)
+    found = _BY_ID.get(wanted) or (_lent.get() or {}).get(wanted)
     if found is None:
         raise UnknownTextFontError(font or "")
     return found
+
+
+@contextlib.contextmanager
+def lent_font(font_id: str, spec: str, label: str = "Your font") -> Iterator[TextFont]:
+    """For the block, :func:`resolve_text_font` also answers *font_id* with a
+    font the engine draws as *spec*; yields that font.
+
+    The caller has put the font's file where the text engine finds it for
+    every launch in the block.  A lent font is never on :data:`TEXT_FONTS`,
+    :func:`list_text_fonts` never names it, and it has no recorded ink, so
+    :func:`fonts_not_drawn` does not measure it.  The loan ends with the
+    block, in this thread or task only.
+
+    :raises ValueError: *font_id* is empty or names a font on the list.
+    """
+    key = (font_id or "").strip().lower()
+    if not key or key in _BY_ID:
+        raise ValueError(f"a lent font needs an id of its own, not {font_id!r}")
+    font = TextFont(id=key, label=label, note="", spec=spec, ink_mm2=0.0, ink_width_mm=0.0)
+    token = _lent.set({**(_lent.get() or {}), key: font})
+    try:
+        yield font
+    finally:
+        _lent.reset(token)
 
 
 def list_text_fonts() -> list[dict[str, str]]:
