@@ -20035,8 +20035,8 @@ def merge_stl(
 def compose_multicolor_3mf(
     parts: list[dict],
     output_path: str = "",
-    plate_width: float = 256.0,
-    plate_depth: float = 256.0,
+    plate_width: float | None = None,
+    plate_depth: float | None = None,
     printer_id: str = "",
     material: str = "",
 ) -> dict:
@@ -20088,9 +20088,11 @@ def compose_multicolor_3mf(
 
         output_path: Where to write the .3mf.  Defaults to a temp file whose
             path is returned in the result.
-        plate_width: Print plate X dimension in mm (default 256 for legacy
-            callers without a printer id).
-        plate_depth: Print plate Y dimension in mm (default 256).
+        plate_width: Print plate X dimension in mm.  Used when no printer is
+            on record for this person, or when smaller than that printer's
+            bed; with neither, a 256 mm plate is used and ``bed_used`` says
+            nobody chose it.
+        plate_depth: Print plate Y dimension in mm (as the width).
         material: Optional material the parts will be printed in (e.g.
             ``"PETG"``).  A spool on record in a clearly different
             material is then not named as one to load.
@@ -20146,13 +20148,29 @@ def compose_multicolor_3mf(
             )
         )
 
+    from kiln.assumed_bed import REPLY_KEY, plate_for_door
+    from kiln.printers.bed_fit import UnknownPrinterError
+
+    try:
+        bed, plate_width, plate_depth, plate_printer = plate_for_door(
+            printer_id or None, plate_width, plate_depth,
+            instead="omit printer_id and pass explicit plate dimensions",
+        )
+    except UnknownPrinterError:
+        # A printer Kiln has no bed for: the plate is laid out as if none
+        # were named, and ``bed_used`` says which plate that was.
+        bed, plate_width, plate_depth, plate_printer = plate_for_door(
+            None, plate_width, plate_depth, instead="",
+        )
     result = _compose(
         color_parts,
         output_path=output_path or None,
         plate_width=plate_width,
         plate_depth=plate_depth,
-        printer_id=printer_id or None,
+        printer_id=plate_printer,
     )
+    if isinstance(result, dict):
+        result[REPLY_KEY] = bed.to_dict()
     if result.get("success"):
         # The part colours were chosen here; say now whether they are on
         # the printer.  A part's ``material`` is a display label ("PLA

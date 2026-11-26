@@ -94,9 +94,13 @@ class _PrintabilityToolsPlugin:
                     supports are needed.  Leave unset for the material's own
                     limit (45 when none is known) — the value every other
                     tool that reports this score uses, so the numbers agree.
-                build_volume_x: Optional build volume X dimension in mm.
-                build_volume_y: Optional build volume Y dimension in mm.
-                build_volume_z: Optional build volume Z dimension in mm.
+                build_volume_x: Bed X size in mm, used only when no printer
+                    is on record for this person; with one on record the
+                    part is checked against that printer's bed and this
+                    size is only mentioned.  ``bed_used`` says which bed
+                    the check used.
+                build_volume_y: Bed Y size in mm (see ``build_volume_x``).
+                build_volume_z: Bed Z size in mm (see ``build_volume_x``).
                 material: Material ID for warping / thermal-stress / adhesion
                     analysis (default ``"pla"``).
                 printer_id: Optional registered printer whose real geometry
@@ -110,9 +114,14 @@ class _PrintabilityToolsPlugin:
             from kiln.printability import analyze_printability as _analyze
 
             try:
-                build_volume = None
+                typed_bed = None
                 if build_volume_x is not None and build_volume_y is not None and build_volume_z is not None:
-                    build_volume = (build_volume_x, build_volume_y, build_volume_z)
+                    typed_bed = (build_volume_x, build_volume_y, build_volume_z)
+                # The bed the part is held to is the one kiln.assumed_bed picks.
+                from kiln.assumed_bed import REPLY_KEY, assumed_bed, volume3
+
+                bed = assumed_bed(printer_id or None, stated=typed_bed)
+                build_volume = volume3(bed)
 
                 # No printer named: the only printer Kiln knows of stands
                 # in for the nozzle, and the report says so.
@@ -150,15 +159,26 @@ class _PrintabilityToolsPlugin:
                 plate_note = below_plate_note(
                     getattr(getattr(report, "placement", None), "below_plate_mm", None)
                 )
+                dims = getattr(report, "dimensions_mm", None) or {}
+                span = (
+                    (dims.get("width_mm"), dims.get("depth_mm"), dims.get("height_mm"))
+                    if all(isinstance(dims.get(k), (int, float)) for k in ("width_mm", "depth_mm", "height_mm"))
+                    else None
+                )
+                bed_lead = bed.lead(span)
+                bed_note = " ".join(s for s in (bed.sentence(), bed.stated_line(span)) if s)
                 resp: dict[str, Any] = {
                     "success": True,
                     "verdict": verdict_key,
                     "report": report.to_dict(),
                     "message": (
-                        verdict_text
+                        (f"{bed_lead}  " if bed_lead else "")
+                        + verdict_text
                         + (f"  {plate_note}" if plate_note else "")
                         + (f"  {nozzle_note}" if nozzle_note else "")
+                        + (f"  {bed_note}" if bed_note else "")
                     ),
+                    REPLY_KEY: bed.to_dict(span),
                 }
 
                 # The widest of the fastener-advice seams: this one

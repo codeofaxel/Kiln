@@ -15,6 +15,7 @@ import logging
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln.assumed_bed import REPLY_KEY, plate_for_door, printer_fields
 from kiln.tool_annotations import creates, destructive, read_only
 
 _logger = logging.getLogger(__name__)
@@ -662,8 +663,8 @@ class _DesignReasoningToolsPlugin:
         @mcp.tool(annotations=read_only("Arrange parts on a plate"))
         def arrange_parts_on_plate(
             file_paths: str,
-            plate_width_mm: float = 256.0,
-            plate_depth_mm: float = 256.0,
+            plate_width_mm: float | None = None,
+            plate_depth_mm: float | None = None,
             spacing_mm: float = 5.0,
             copies: str = "",
             printer_id: str = "",
@@ -677,8 +678,11 @@ class _DesignReasoningToolsPlugin:
             Supports printing multiple copies of parts via the copies parameter.
 
             :param file_paths: JSON array of file paths, e.g. ``["/tmp/a.stl", "/tmp/b.stl"]``.
-            :param plate_width_mm: Build plate width in mm (default 256).
-            :param plate_depth_mm: Build plate depth in mm (default 256).
+            :param plate_width_mm: Build plate width in mm.  Used when no
+                printer is on record for this person, or when smaller than
+                that printer's bed.  With neither, a 256 mm plate is used
+                and ``bed_used`` says nobody chose it.
+            :param plate_depth_mm: Build plate depth in mm (as the width).
             :param spacing_mm: Minimum gap between parts in mm (default 5).
             :param copies: Optional JSON dict of filename->count, e.g. ``{"part.stl": 3}``.
             :param printer_id: Optional supported printer model id, or the
@@ -697,11 +701,10 @@ class _DesignReasoningToolsPlugin:
 
                 parsed_paths = _json.loads(file_paths)
                 parsed_copies = _json.loads(copies) if copies else None
-                resolved_model_id = None
-                resolved_volume = _resolve_tool_build_volume(printer_id)
-                if resolved_volume:
-                    resolved_model_id, build_volume = resolved_volume
-                    plate_width_mm, plate_depth_mm = build_volume[0], build_volume[1]
+                bed, plate_width_mm, plate_depth_mm, _plate_printer = plate_for_door(
+                    printer_id or None, plate_width_mm, plate_depth_mm,
+                    instead="omit printer_id and pass explicit bed/plate dimensions",
+                )
 
                 result = arrange_on_plate(
                     parsed_paths,
@@ -711,10 +714,9 @@ class _DesignReasoningToolsPlugin:
                     copies=parsed_copies,
                 )
                 response = {"success": True, **result.to_dict()}
-                if resolved_model_id:
-                    response["bed_size_source"] = "printer_intelligence"
-                    response["bed_size_model_id"] = resolved_model_id
-                    response["bed_dims_mm"] = [plate_width_mm, plate_depth_mm]
+                if (fields := printer_fields(bed)) and bed.within is None:
+                    response.update(fields, bed_dims_mm=[plate_width_mm, plate_depth_mm])
+                response[REPLY_KEY] = bed.to_dict()
                 return response
             except ValueError as exc:
                 return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
@@ -728,8 +730,8 @@ class _DesignReasoningToolsPlugin:
         @mcp.tool(annotations=read_only("Auto-arrange parts on a plate"))
         def auto_arrange_parts_on_plate(
             part_specs: list[dict],
-            plate_width: float = 256.0,
-            plate_depth: float = 256.0,
+            plate_width: float | None = None,
+            plate_depth: float | None = None,
             gap_mm: float = 5.0,
             printer_id: str = "",
         ) -> dict:
@@ -771,12 +773,11 @@ class _DesignReasoningToolsPlugin:
                     * ``material`` (str, optional) -- filament label (also triggers
                       compatibility checks when passed to compose_multicolor_3mf)
 
-                plate_width: Print plate X dimension in mm (default 256);
-                    replaced by the printer's own plate when ``printer_id``
-                    is given.
-                plate_depth: Print plate Y dimension in mm (default 256);
-                    replaced by the printer's own plate when ``printer_id``
-                    is given.
+                plate_width: Print plate X dimension in mm.  Used when no
+                    printer is on record for this person, or when smaller
+                    than that printer's bed; with neither, a 256 mm plate
+                    is used and ``bed_used`` says nobody chose it.
+                plate_depth: Print plate Y dimension in mm (as the width).
                 gap_mm: Minimum spacing between groups in mm.
                 printer_id: Optional printer: a supported model id, or the
                     name of a printer set up in Kiln.  When provided, its
@@ -797,11 +798,10 @@ class _DesignReasoningToolsPlugin:
                 return {"success": False, "error": f"Kiln's multi-colour file builder didn't load: {_plain_words.said(exc)}.", **_plain_words.detail_field(exc)}
 
             try:
-                resolved_model_id = None
-                resolved_volume = _resolve_tool_build_volume(printer_id)
-                if resolved_volume:
-                    resolved_model_id, build_volume = resolved_volume
-                    plate_width, plate_depth = build_volume[0], build_volume[1]
+                bed, plate_width, plate_depth, plate_printer = plate_for_door(
+                    printer_id or None, plate_width, plate_depth,
+                    instead="omit printer_id and pass explicit bed/plate dimensions",
+                )
                 arranged = _arrange(
                     part_specs,
                     plate_width=plate_width,
@@ -838,7 +838,7 @@ class _DesignReasoningToolsPlugin:
             from kiln.multicolor_3mf import placed_bbox, plate_bed
             from kiln.printers.bed_fit import plate_fit
 
-            bed_w, bed_d, bed_h, bed_words = plate_bed(plate_width, plate_depth, resolved_model_id)
+            bed_w, bed_d, bed_h, bed_words = plate_bed(plate_width, plate_depth, plate_printer)
             fit = plate_fit(placed_bbox(arranged), (bed_w, bed_d, bed_h), bed=bed_words)
             if fit["fits"] is False:
                 message = (
@@ -857,12 +857,11 @@ class _DesignReasoningToolsPlugin:
                 "group_count": group_count,
                 "fits_bed": fit["fits"],
                 "bed_fit": fit,
-                "message": message,
+                "message": f"{message} {bed.sentence()}",
+                REPLY_KEY: bed.to_dict(),
             }
-            if resolved_model_id:
-                response["bed_size_source"] = "printer_intelligence"
-                response["bed_size_model_id"] = resolved_model_id
-                response["bed_dims_mm"] = [plate_width, plate_depth]
+            if (fields := printer_fields(bed)) and bed.within is None:
+                response.update(fields, bed_dims_mm=[plate_width, plate_depth])
             return response
 
         # ------------------------------------------------------------------
@@ -1262,10 +1261,12 @@ class _DesignReasoningToolsPlugin:
             ``validate_and_prepare`` runs the full pre-print pipeline.
 
             ``bed_check`` says which bed the part was held to: ``printer_id``'s,
-            else the three bed dimensions, else this install's printer.  With
-            none of those ``bed_check.checked`` is false and no bed size is
-            assumed: relay ``bed_check.note``, and never say the part fits a
-            bed that was not checked.
+            else the person's own printer, else the three bed dimensions,
+            which count only when no printer is on record.  With none of
+            those ``bed_check.checked`` is false and no bed size is assumed:
+            relay ``bed_check.note``, and never say the part fits a bed that
+            was not checked.  ``bed_used.note`` says which bed was used and
+            where it came from; relay it.
 
             With ``auto_fix=True``, automatically repairs degenerate triangles,
             closes holes, and removes floating regions.
@@ -1274,7 +1275,10 @@ class _DesignReasoningToolsPlugin:
             :param auto_fix: Attempt automatic repairs (default False).
             :param output_path: Where to write the fixed file.
             :param bed_x_mm: Build plate X dimension in mm.  Give all three
-                bed dimensions, or none (0).
+                bed dimensions, or none (0).  Used only when no printer is
+                on record for this person; with one on record the part is
+                checked against that printer's bed and this size is only
+                mentioned.
             :param bed_y_mm: Build plate Y dimension in mm.
             :param bed_z_mm: Build plate Z dimension in mm.
             :param printer_id: Optional supported printer model id, or the
@@ -1298,12 +1302,19 @@ class _DesignReasoningToolsPlugin:
                     )
                 printer_bed_mm = stated if all(stated) else None
 
+                # A named printer Kiln has no bed for is refused by name
+                # here; the bed itself is chosen in can_print_now.
+                from kiln.assumed_bed import NAMED_MODEL, PRINTER, assumed_bed
+
+                bed = assumed_bed(printer_id or None, stated=printer_bed_mm)
+                if printer_id and bed.source not in (PRINTER, NAMED_MODEL) and bed.no_bed_for is None:
+                    _resolve_tool_build_volume(printer_id)
                 resolved_model_id = None
-                resolved_volume = _resolve_tool_build_volume(printer_id)
-                if resolved_volume:
-                    resolved_model_id, build_volume = resolved_volume
-                    bed_x_mm, bed_y_mm, bed_z_mm = build_volume
-                    printer_bed_mm = build_volume
+                if printer_id and bed.source in (PRINTER, NAMED_MODEL):
+                    from kiln.printers.bed_fit import resolve_build_volume
+
+                    resolved = resolve_build_volume(printer_id)
+                    resolved_model_id = resolved[0] if resolved else None
 
                 from kiln.material_limits import assuming
 
@@ -1315,16 +1326,14 @@ class _DesignReasoningToolsPlugin:
                             auto_fix=auto_fix,
                             output_path=output_path or None,
                             printer_bed_mm=printer_bed_mm,
-                            printer_id=resolved_model_id,
+                            printer_id=printer_id or None,
                             material=plastic,
                         ),
                     }
-                if resolved_model_id and isinstance(response.get("bed_check"), dict):
-                    response["bed_check"]["source"] = "printer"
-                if resolved_model_id:
+                if resolved_model_id and bed.volume is not None:
                     response["bed_size_source"] = "printer_intelligence"
                     response["bed_size_model_id"] = resolved_model_id
-                    response["bed_dims_mm"] = [bed_x_mm, bed_y_mm, bed_z_mm]
+                    response["bed_dims_mm"] = list(bed.volume)
                 try:
                     from kiln_pro.plugins.git_render_tools import (
                         attach_inspect_bundle,

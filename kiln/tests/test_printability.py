@@ -2340,7 +2340,9 @@ class TestPlacementBedFallsBackToThisInstall:
             180.0, 180.0, 180.0,
         )
 
-    def test_an_explicit_build_volume_beats_both(self, monkeypatch):
+    def test_a_bed_the_door_already_chose_is_the_bed(self, monkeypatch):
+        """A volume handed to the engine is a bed a door already chose
+        (kiln.assumed_bed); the engine does not choose again."""
         from kiln import printability as pb
 
         monkeypatch.setattr(

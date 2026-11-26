@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-11-25T22:06:12.775701+00:00",
+  "generated": "2026-11-26T23:11:11.860064+00:00",
   "tool_count": 418,
   "categories": {
     "product_generators": {
@@ -20315,22 +20315,43 @@
             "description": "One mesh file per part (the import_model_parts output)."
           },
           "bed_x_mm": {
-            "default": 256.0,
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "title": "Bed X Mm",
-            "type": "number",
-            "description": "Bed width (default 256)."
+            "description": "Bed width in mm, all three or none.  Used only when no printer is on record for this person; with one on record the parts are held to that printer's bed.  With neither, a 256 mm cube is used and ``bed_used`` says nobody chose it."
           },
           "bed_y_mm": {
-            "default": 256.0,
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "title": "Bed Y Mm",
-            "type": "number",
-            "description": "Bed depth (default 256)."
+            "description": "Bed depth in mm (as the width)."
           },
           "bed_z_mm": {
-            "default": 256.0,
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "title": "Bed Z Mm",
-            "type": "number",
-            "description": "Bed height (default 256)."
+            "description": "Bed height in mm (as the width)."
           },
           "nozzle_mm": {
             "anyOf": [
@@ -22502,22 +22523,43 @@
             "description": "Optional printer model id for per-printer tuning."
           },
           "bed_x_mm": {
-            "default": 256.0,
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "title": "Bed X Mm",
-            "type": "number",
-            "description": "Bed width (default 256)."
+            "description": "Bed width in mm, all three or none.  Used only when no printer is on record for this person; with one on record the part is held to that printer's bed and this size is only mentioned.  With neither, a 256 mm cube is used and ``bed_used`` says nobody chose it."
           },
           "bed_y_mm": {
-            "default": 256.0,
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "title": "Bed Y Mm",
-            "type": "number",
-            "description": "Bed depth (default 256)."
+            "description": "Bed depth in mm (as the width)."
           },
           "bed_z_mm": {
-            "default": 256.0,
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "title": "Bed Z Mm",
-            "type": "number",
-            "description": "Bed height (default 256)."
+            "description": "Bed height in mm (as the width)."
           },
           "design_id": {
             "default": "",
@@ -22835,7 +22877,7 @@
             "default": 0.0,
             "title": "Bed X Mm",
             "type": "number",
-            "description": "Plate width (0 = smallest fleet bed when ``printers`` is given, else 256)."
+            "description": "Plate width (0 = smallest fleet bed when ``printers`` is given, else the printer on record for this person, else 256).  Without ``printers``, a size given beside a printer on record is kept within that printer's bed; ``bed_used`` says which bed the plates were packed for."
           },
           "bed_y_mm": {
             "default": 0.0,

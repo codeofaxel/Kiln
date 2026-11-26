@@ -4374,24 +4374,21 @@ BED_NOT_CHECKED_NOTE = (
 )
 
 
-def _install_printer_bed() -> tuple[float, float, float] | None:
-    """The bed of this install's printer (:func:`kiln.stage_plate.resolve_stage_plate`), or ``None`` when Kiln has none."""
-    try:
-        from kiln.stage_plate import resolve_stage_plate
-
-        plate = resolve_stage_plate()
-        if plate.get("source") != "printer":
-            return None
-        return (float(plate["x_mm"]), float(plate["y_mm"]), float(plate["z_mm"]))
-    except Exception:  # noqa: BLE001 - a bed that cannot be read is no bed
-        return None
-
-
 def _bed_check_block(bed_mm: tuple[float, float, float] | None, source: str | None) -> dict[str, Any]:
     """``bed_check`` for :func:`can_print_now`: the bed the part was held to and whose it is."""
     if bed_mm is None:
         return {"checked": False, "bed_mm": None, "source": None, "note": BED_NOT_CHECKED_NOTE}
     return {"checked": True, "bed_mm": [float(v) for v in bed_mm], "source": source}
+
+
+def _span(dimensions: dict[str, Any] | None) -> tuple[float, float, float] | None:
+    """A part's width, depth and height from *dimensions*, or ``None``."""
+    try:
+        return (
+            float(dimensions["width_mm"]), float(dimensions["depth_mm"]), float(dimensions["height_mm"]),
+        ) if dimensions else None
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def can_print_now(
@@ -4429,13 +4426,16 @@ def can_print_now(
     - ``unprintable`` / ``unknown_printer_bed``: there is no part to judge,
       or ``printer_id`` names no printer Kiln has a bed for.
 
-    The bed the part is held to is, in order: ``printer_bed_mm``; the bed of
-    ``printer_id``; the bed of this install's printer.  With none of the
-    three the fit is not checked: no size is assumed, no ``too_large`` issue
+    The bed the part is held to is chosen by :func:`kiln.assumed_bed.assumed_bed`:
+    the bed of ``printer_id`` (one of the person's printers, else a model
+    named); else the person's own printer; else ``printer_bed_mm``, which is
+    the bed only when no printer is on record.  With none of them the fit is
+    not checked: no size is assumed, no ``too_large`` issue
     is raised, and ``bed_check`` says so.  Every answer that judged a part
     carries ``bed_check``: ``checked``, ``bed_mm``, ``source`` (``"stated"``,
     ``"printer"``, ``"install_printer"`` or ``None``) and, when unchecked,
-    ``note``.
+    ``note``; and ``bed_used`` says which bed was used and where it came
+    from, with a sentence.
 
     When ``auto_fix=True``, attempts to fix issues in-place:
     - Removes degenerate triangles
@@ -4457,29 +4457,36 @@ def can_print_now(
     Returns:
         Dict with pass/fail verdict, issues found, and actions taken.
     """
-    bed_source: str | None = "stated" if printer_bed_mm is not None else None
-    if printer_bed_mm is None and printer_id:
-        from kiln.printers.bed_fit import get_build_volume
+    from kiln.assumed_bed import NAMED_MODEL, PRINTER, REPLY_KEY, STATED, assumed_bed, volume3
 
+    # A printer on record for this person is the bed; a size the caller
+    # typed is the bed only when there is none (kiln.assumed_bed).
+    bed = assumed_bed(printer_id, stated=printer_bed_mm)
+    if printer_id and bed.source not in (PRINTER, NAMED_MODEL) and bed.no_bed_for is None:
+        return {
+            "can_print": False,
+            "verdict": "unknown_printer_bed",
+            "issues": [{
+                "type": "unknown_printer_bed",
+                "detail": (
+                    f"Kiln has no bed for {printer_id!r}: it is not a printer of yours and not a "
+                    "printer model Kiln knows. Name a supported printer model, or leave the "
+                    "printer out and give the bed size."
+                ),
+            }],
+            "actions_taken": [],
+            REPLY_KEY: bed.to_dict(),
+        }
+    printer_bed_mm = volume3(bed)
+    bed_source: str | None
+    if bed.source == STATED:
+        bed_source = "stated"
+    elif bed.source == NAMED_MODEL or (bed.source == PRINTER and printer_id):
         bed_source = "printer"
-        printer_bed_mm = get_build_volume(printer_id)
-        if printer_bed_mm is None:
-            return {
-                "can_print": False,
-                "verdict": "unknown_printer_bed",
-                "issues": [{
-                    "type": "unknown_printer_bed",
-                    "detail": (
-                        f"Unknown printer_id {printer_id!r}; pass "
-                        "printer_bed_mm explicitly or use a supported "
-                        "printer model id."
-                    ),
-                }],
-                "actions_taken": [],
-            }
-    if printer_bed_mm is None:
-        printer_bed_mm = _install_printer_bed()
-        bed_source = "install_printer" if printer_bed_mm is not None else None
+    elif bed.source == PRINTER:
+        bed_source = "install_printer"
+    else:
+        bed_source = None
 
     issues: list[dict[str, str]] = []
     actions_taken: list[str] = []
@@ -4659,7 +4666,10 @@ def can_print_now(
         "triangle_count": analysis.triangle_count,
         "dimensions_mm": analysis.dimensions_mm,
         "bed_check": _bed_check_block(printer_bed_mm, bed_source),
+        REPLY_KEY: bed.to_dict(_span(analysis.dimensions_mm)),
     }
+    if bed.lead(_span(analysis.dimensions_mm)):
+        result["bed_check"]["your_printer"] = bed.lead(_span(analysis.dimensions_mm))
 
     if auto_fix and working_path != file_path:
         result["fixed_file"] = working_path

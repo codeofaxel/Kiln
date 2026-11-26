@@ -17,21 +17,19 @@ from dataclasses import asdict as _asdict
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln.assumed_bed import REPLY_KEY, AssumedBed, bed_for_door, printer_fields, volume3
 from kiln.tool_annotations import creates, destructive, read_only
 
 _logger = logging.getLogger(__name__)
 
 
-def _resolve_tool_build_volume(
-    printer_id: str | None,
-) -> tuple[str, tuple[float, float, float]] | None:
-    if not printer_id:
-        return None
-    from kiln.printers.bed_fit import require_build_volume
-
-    # A model id, or a printer by the name its owner gave it.
-    return require_build_volume(
-        printer_id, instead="omit the printer id and pass explicit build_volume_x/y/z",
+def _door_bed(printer_id: str | None, x: float | None, y: float | None, z: float | None) -> AssumedBed:
+    """The bed a generation door holds a part to (kiln.assumed_bed): x, y
+    and z are the size the caller typed."""
+    typed = (x, y, z) if x is not None and y is not None and z is not None else None
+    return bed_for_door(
+        printer_id or None, stated=typed,
+        instead="omit the printer id and pass explicit build_volume_x/y/z",
     )
 
 
@@ -124,12 +122,15 @@ class _GenerationToolsPlugin:
                 printer_model: Optional printer model ID (e.g. ``"bambu_a1"``).
                 style: Optional style hint for providers that support it.
                 output_dir: Optional directory for generated files.
-                build_volume_x: Build volume X in mm.  Used only when X, Y and
-                    Z are all given; otherwise ``printer_model`` supplies the bed.
-                build_volume_y: Build volume Y in mm.  Used only when X, Y and
-                    Z are all given; otherwise ``printer_model`` supplies the bed.
-                build_volume_z: Build volume Z in mm.  Used only when X, Y and
-                    Z are all given; otherwise ``printer_model`` supplies the bed.
+                build_volume_x: Build volume X in mm, all three or none.
+                    Used only when no printer is on record and ``printer_model``
+                    names none Kiln knows; ``bed_used`` says which bed was used.
+                build_volume_y: Build volume Y in mm, all three or none.
+                    Used only when no printer is on record and ``printer_model``
+                    names none Kiln knows; ``bed_used`` says which bed was used.
+                build_volume_z: Build volume Z in mm, all three or none.
+                    Used only when no printer is on record and ``printer_model``
+                    names none Kiln knows; ``bed_used`` says which bed was used.
                 nozzle_diameter: Printer nozzle diameter in mm.
                 layer_height: Printer layer height in mm.
                 max_overhang_angle: Supportless overhang threshold in degrees.
@@ -144,22 +145,8 @@ class _GenerationToolsPlugin:
             if err := _srv._check_auth("generate"):
                 return err
             try:
-                build_volume = None
-                resolved_model_id = None
-                if (
-                    build_volume_x is not None
-                    and build_volume_y is not None
-                    and build_volume_z is not None
-                ):
-                    build_volume = (
-                        build_volume_x,
-                        build_volume_y,
-                        build_volume_z,
-                    )
-                elif printer_model:
-                    resolved = _resolve_tool_build_volume(printer_model)
-                    if resolved:
-                        resolved_model_id, build_volume = resolved
+                bed = _door_bed(printer_model, build_volume_x, build_volume_y, build_volume_z)
+                build_volume = volume3(bed)
 
                 session = _generate_original(
                     requirements,
@@ -198,10 +185,8 @@ class _GenerationToolsPlugin:
                     )
                     check = best.get("mesh_validation") or {}
                     announce(result, best_path, size=extent(check.get("bounding_box")))
-                if resolved_model_id:
-                    result["bed_size_source"] = "printer_intelligence"
-                    result["bed_size_model_id"] = resolved_model_id
-                    result["bed_dims_mm"] = list(build_volume)
+                result.update(printer_fields(bed))
+                result[REPLY_KEY] = bed.to_dict()
                 from kiln.front_door import join_goal
 
                 join_goal(goal_id, result, result.get("best_result_path"))
@@ -392,12 +377,15 @@ class _GenerationToolsPlugin:
                     check for the nozzle Kiln has for ``printer_id``.
                 layer_height: Print layer height in mm (default: the layer Kiln
                     slices the nozzle at, 0.2 mm on a 0.4 mm nozzle).
-                build_volume_x: Build volume X in mm.  Used only when X, Y and
-                    Z are all given; otherwise ``printer_id`` supplies the bed.
-                build_volume_y: Build volume Y in mm.  Used only when X, Y and
-                    Z are all given; otherwise ``printer_id`` supplies the bed.
-                build_volume_z: Build volume Z in mm.  Used only when X, Y and
-                    Z are all given; otherwise ``printer_id`` supplies the bed.
+                build_volume_x: Build volume X in mm, all three or none.
+                    Used only when no printer is on record and ``printer_id``
+                    names none Kiln knows; ``bed_used`` says which bed was used.
+                build_volume_y: Build volume Y in mm, all three or none.
+                    Used only when no printer is on record and ``printer_id``
+                    names none Kiln knows; ``bed_used`` says which bed was used.
+                build_volume_z: Build volume Z in mm, all three or none.
+                    Used only when no printer is on record and ``printer_id``
+                    names none Kiln knows; ``bed_used`` says which bed was used.
                 printer_id: Optional supported printer model id.  When
                     provided, printer intelligence supplies the build volume.
                 auto_repair: Auto-repair non-manifold meshes (default True).
@@ -446,22 +434,8 @@ class _GenerationToolsPlugin:
             try:
                 from kiln.mesh_validation_pipeline import run_validation_pipeline
 
-                build_volume = None
-                resolved_model_id = None
-                if (
-                    build_volume_x is not None
-                    and build_volume_y is not None
-                    and build_volume_z is not None
-                ):
-                    build_volume = (
-                        build_volume_x,
-                        build_volume_y,
-                        build_volume_z,
-                    )
-                elif printer_id:
-                    resolved = _resolve_tool_build_volume(printer_id)
-                    if resolved:
-                        resolved_model_id, build_volume = resolved
+                bed = _door_bed(printer_id, build_volume_x, build_volume_y, build_volume_z)
+                build_volume = volume3(bed)
 
                 result = run_validation_pipeline(
                     file_path,
@@ -496,15 +470,8 @@ class _GenerationToolsPlugin:
                         if step_conversion is not None
                         else {}
                     ),
-                    **(
-                        {
-                            "bed_size_source": "printer_intelligence",
-                            "bed_size_model_id": resolved_model_id,
-                            "bed_dims_mm": list(build_volume),
-                        }
-                        if resolved_model_id and build_volume
-                        else {}
-                    ),
+                    **printer_fields(bed),
+                    REPLY_KEY: bed.to_dict(),
                 }
             except Exception as exc:
                 from kiln.printers.bed_fit import UnknownPrinterError

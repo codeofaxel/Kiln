@@ -18,6 +18,7 @@ import os
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln.assumed_bed import REPLY_KEY, bed_for_door, default_plate, printer_fields, volume3
 from kiln.tool_annotations import creates, destructive, read_only
 
 _logger = logging.getLogger(__name__)
@@ -1154,9 +1155,9 @@ class _MeshToolsPlugin:
         @mcp.tool(annotations=destructive("Scale a model to fit"))
         def scale_mesh_to_fit(
             file_path: str,
-            max_x_mm: float = 256.0,
-            max_y_mm: float = 256.0,
-            max_z_mm: float = 256.0,
+            max_x_mm: float | None = None,
+            max_y_mm: float | None = None,
+            max_z_mm: float | None = None,
             printer_id: str = "",
             output_path: str = "",
         ) -> dict:
@@ -1166,12 +1167,17 @@ class _MeshToolsPlugin:
             shrinks it to the largest size that fits.
 
             :param file_path: Path to mesh file (.stl).
-            :param max_x_mm: Maximum X dimension of build volume.
-            :param max_y_mm: Maximum Y dimension of build volume.
-            :param max_z_mm: Maximum Z dimension of build volume.
+            :param max_x_mm: Largest X size to fit, in mm.  Give all three,
+                or none.  With a printer on record for this person the part
+                is kept within that printer's bed whatever is given here; a
+                smaller size is kept.  With no printer and nothing given, a
+                256 mm cube is used and the reply says nobody chose it.
+            :param max_y_mm: Largest Y size to fit, in mm.
+            :param max_z_mm: Largest Z size to fit, in mm.
             :param printer_id: Optional printer: a supported model id, or the
                 name of a printer set up in Kiln.  When provided, its recorded
-                build volume replaces the explicit dimensions.
+                build volume replaces the explicit dimensions.  ``bed_used``
+                says which bed was used and where it came from.
             :param output_path: Output path. Defaults to overwriting input.
             :returns: Dict with original/new dimensions and scale factor;
                 ``step_path`` is the resized CAD when the part's CAD file
@@ -1187,11 +1193,16 @@ class _MeshToolsPlugin:
                 from kiln.generation.validation import scale_to_fit
                 held = hold(file_path)
                 watched = watch(file_path)
-                resolved_model_id = None
-                resolved_volume = _resolve_tool_build_volume(printer_id)
-                if resolved_volume:
-                    resolved_model_id, build_volume = resolved_volume
-                    max_x_mm, max_y_mm, max_z_mm = build_volume
+                typed = (
+                    (max_x_mm, max_y_mm, max_z_mm)
+                    if max_x_mm is not None and max_y_mm is not None and max_z_mm is not None
+                    else None
+                )
+                bed = bed_for_door(
+                    printer_id or None, stated=typed, default=default_plate(height=True), typed_may_shrink=True,
+                    instead="omit printer_id and pass explicit bed/plate dimensions",
+                )
+                max_x_mm, max_y_mm, max_z_mm = volume3(bed) or default_plate(height=True)
 
                 response = {
                     "success": True,
@@ -1207,10 +1218,8 @@ class _MeshToolsPlugin:
                 made = response.get("path") or output_path or file_path
                 if not response.get("already_fits") or not _same_file(made, file_path):
                     response.update(watched.follow(made, resized=not response.get("already_fits")))
-                if resolved_model_id:
-                    response["bed_size_source"] = "printer_intelligence"
-                    response["bed_size_model_id"] = resolved_model_id
-                    response["bed_dims_mm"] = [max_x_mm, max_y_mm, max_z_mm]
+                response.update(printer_fields(bed))
+                response[REPLY_KEY] = bed.to_dict()
                 try:
                     from kiln_pro.plugins.git_render_tools import (
                         attach_inspect_bundle,

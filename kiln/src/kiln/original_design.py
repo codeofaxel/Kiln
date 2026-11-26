@@ -219,12 +219,12 @@ def _build_volume_dict(
     build_volume: tuple[float, float, float] | None,
     printer_model: str | None,
 ) -> dict[str, float] | None:
-    if build_volume is not None:
-        return {
-            "x": float(build_volume[0]),
-            "y": float(build_volume[1]),
-            "z": float(build_volume[2]),
-        }
+    from kiln.assumed_bed import assumed_bed, volume3
+
+    # The bed is the one kiln.assumed_bed picks.
+    chosen = volume3(assumed_bed(printer_model, stated=build_volume))
+    if chosen is not None:
+        return {"x": float(chosen[0]), "y": float(chosen[1]), "z": float(chosen[2])}
 
     if not printer_model:
         return None

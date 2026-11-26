@@ -258,15 +258,18 @@ class _DesignToolsPlugin:
                 requirements: Functional requirements the design must satisfy.
                 material: Optional material constraint (e.g. "petg").
                 printer_model: Optional printer model ID (e.g. "bambu_a1").
-                build_volume_x: Build volume X in mm.  Pass all three of X, Y
-                    and Z to override the printer's build volume; any one
-                    left out means all three are ignored.
-                build_volume_y: Build volume Y in mm.  Pass all three of X, Y
-                    and Z to override the printer's build volume; any one
-                    left out means all three are ignored.
-                build_volume_z: Build volume Z in mm.  Pass all three of X, Y
-                    and Z to override the printer's build volume; any one
-                    left out means all three are ignored.
+                build_volume_x: Build volume X in mm, all three or none.
+                    Used only when no printer is on record and
+                    ``printer_model`` names none Kiln knows; a size given
+                    beside a printer on record is only mentioned.
+                build_volume_y: Build volume Y in mm, all three or none.
+                    Used only when no printer is on record and
+                    ``printer_model`` names none Kiln knows; a size given
+                    beside a printer on record is only mentioned.
+                build_volume_z: Build volume Z in mm, all three or none.
+                    Used only when no printer is on record and
+                    ``printer_model`` names none Kiln knows; a size given
+                    beside a printer on record is only mentioned.
                 nozzle_diameter: Nozzle diameter in mm.  Leave unset for the
                     nozzle Kiln has for ``printer_model``, else the stock
                     size; the report says which it used.
@@ -302,6 +305,9 @@ class _DesignToolsPlugin:
                 )
                 result = audit.to_dict()
                 result["success"] = True
+                from kiln.assumed_bed import REPLY_KEY, assumed_bed
+
+                result[REPLY_KEY] = assumed_bed(printer_model or None, stated=build_volume).to_dict()
                 # The printability verdict leads, and a design that is not
                 # ready says why: the one thing that stops it, or, when no
                 # one thing does, everything that counts against it.

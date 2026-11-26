@@ -8190,8 +8190,11 @@ def _resolve_placement_volume(
 ) -> tuple[float, float, float] | None:
     """Resolve the bed to measure against, or ``None`` to skip the check.
 
-    An explicit *build_volume* always wins.  Failing that the printer
-    catalogue is consulted, which answers ``None`` for a machine it does
+    An explicit *build_volume* always wins: it is a bed the calling door
+    already chose through :func:`kiln.assumed_bed.assumed_bed`, so a size a
+    caller typed has already given way to the printer on record.  A door
+    that hands a caller's typed size here without that step skips the rule.
+    Failing that the printer catalogue is consulted, which answers ``None`` for a machine it does
     not know.  A bed that cannot be resolved skips the fit check rather
     than raising — the same "unknown, don't block" contract
     :func:`kiln.printers.bed_fit.get_build_volume` documents.
