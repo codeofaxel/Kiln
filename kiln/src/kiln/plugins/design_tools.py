@@ -1830,6 +1830,12 @@ class _DesignToolsPlugin:
                 from kiln.fusion_check import attach_fusion_report
 
                 response = attach_fusion_report(response, stl_path, refuse_floating=True)
+                # A source in several colours prints in one; a source drawing
+                # a logo is told the path that keeps its colours.
+                from kiln.colour_route import steer_compile
+
+                if response.get("success") is not False:
+                    steer_compile(response, code)
                 # The colour the part is SHOWN in: the caller's word first,
                 # else the one colour the source itself names.  Recorded on
                 # the result in either case, so a stage with no renderer of

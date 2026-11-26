@@ -26439,6 +26439,12 @@ def _finish_decoration_result(result_dict: dict, *, content: str, before: str | 
     except Exception:
         pass
 
+    if result_dict.get("decoration_faces") and result_dict.get("output_stl"):
+        # The carved faces are recorded: the next call colours them.
+        from kiln.colour_route import NEXT_STEP_KEY, PAINT_NEXT_STEP
+
+        result_dict.setdefault(NEXT_STEP_KEY, PAINT_NEXT_STEP)
+
     try:
         from kiln.decoration.managed_assets import describe_managed_asset
 
@@ -26759,6 +26765,7 @@ def decorate_surface(
     }
     done: list[str] = []
     pro_adds: dict[str, Any] | None = None
+    bed_next_step: str | None = None
     as_given = model_path
     if cad_note:
         done.append(cad_note)
@@ -27390,7 +27397,12 @@ def decorate_surface(
         # --- Step 3.5: Print intelligence warnings ---
         if face_info.get("face_name") == "bottom" and not recess:
             center_z = face_info.get("center", (0, 0, 0))[2]
-            if center_z < 0.5:
+            if center_z < 0.5 and mode == "emboss":
+                from kiln import colour_route as _colour_route
+
+                warnings.append(_colour_route.RAISED_ON_BED)
+                bed_next_step = _colour_route.RAISED_ON_BED_NEXT_STEP
+            elif center_z < 0.5:
                 warnings.append(
                     "Bottom face touches the print bed — details will be "
                     "flattened by bed adhesion. Consider face='top' instead."
@@ -27740,6 +27752,8 @@ def decorate_surface(
             result_dict["upgrade_url"] = pro_adds.get("upgrade_url")
         if sketch_wall:
             result_dict["sketch_face"] = sketch_wall
+        if bed_next_step:
+            result_dict["next_step"] = bed_next_step
         return _finish_decoration_result(result_dict, content=content, before=as_given)
 
     except FileNotFoundError as exc:
