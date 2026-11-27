@@ -27395,6 +27395,10 @@ def decorate_surface(
             )
 
         # --- Step 3.5: Print intelligence warnings ---
+        # A raised mark on the face that prints against the bed is offered
+        # cut in or moved to the top.  A mark cut into that face prints as
+        # an opening in the first layers, with nothing standing proud of
+        # the base, and is said nothing here.
         if face_info.get("face_name") == "bottom" and not recess:
             center_z = face_info.get("center", (0, 0, 0))[2]
             if center_z < 0.5 and mode == "emboss":
@@ -27402,11 +27406,6 @@ def decorate_surface(
 
                 warnings.append(_colour_route.RAISED_ON_BED)
                 bed_next_step = _colour_route.RAISED_ON_BED_NEXT_STEP
-            elif center_z < 0.5:
-                warnings.append(
-                    "Bottom face touches the print bed — details will be "
-                    "flattened by bed adhesion. Consider face='top' instead."
-                )
 
         # --- Step 4: Resolve depth ---
         from kiln.emboss_generator import get_default_depth
@@ -27754,6 +27753,8 @@ def decorate_surface(
             result_dict["sketch_face"] = sketch_wall
         if bed_next_step:
             result_dict["next_step"] = bed_next_step
+            # The reply's first line carries the raised mark on the bed face.
+            result_dict["message"] = f"{_colour_route.RAISED_ON_BED} {result_dict['message']}"
         return _finish_decoration_result(result_dict, content=content, before=as_given)
 
     except FileNotFoundError as exc:

@@ -137,13 +137,17 @@ def test_a_raised_mark_on_the_bed_face_is_offered_cut_in(block: str, unmetered) 
     assert "flattened" not in said
     assert "mode='deboss'" in reply["next_step"]
     assert "glue" not in _text(reply)
+    assert reply["message"].startswith(colour_route.RAISED_ON_BED), reply["message"]
 
 
 @needs_openscad
-def test_a_cut_in_mark_on_the_bed_face_keeps_its_warning(block: str, unmetered) -> None:
+def test_the_offered_cut_in_mark_on_the_bed_face_is_not_warned_against(block: str, unmetered) -> None:
     reply = _tool("decorate_surface")(model_path=block, content="text:KILN", face="bottom", mode="deboss")
     assert reply["success"] is True, reply
-    assert colour_route.RAISED_ON_BED not in " ".join(reply.get("warnings") or [])
+    said = " ".join(reply.get("warnings") or [])
+    assert colour_route.RAISED_ON_BED not in said
+    assert "flattened" not in said and "face='top'" not in said, said
+    assert not reply["message"].startswith(colour_route.RAISED_ON_BED), reply["message"]
 
 
 @needs_openscad
