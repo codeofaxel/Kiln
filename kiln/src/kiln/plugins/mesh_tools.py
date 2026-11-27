@@ -1238,8 +1238,8 @@ class _MeshToolsPlugin:
         @mcp.tool(annotations=destructive("Center a model on the bed"))
         def center_model_on_bed(
             file_path: str,
-            bed_x_mm: float = 256.0,
-            bed_y_mm: float = 256.0,
+            bed_x_mm: float | None = None,
+            bed_y_mm: float | None = None,
             printer_id: str = "",
             output_path: str = "",
         ) -> dict:
@@ -1249,11 +1249,16 @@ class _MeshToolsPlugin:
             lowest point touching the build plate.
 
             :param file_path: Path to the STL file.
-            :param bed_x_mm: Build plate X dimension (default 256).
-            :param bed_y_mm: Build plate Y dimension (default 256).
+            :param bed_x_mm: Build plate X dimension, in mm.  Give both, or
+                neither.  With a printer on record for this person the part
+                is centred on that printer's bed whatever is given here; a
+                smaller size is kept.  With no printer and nothing given, a
+                256 mm plate is used and the reply says nobody chose it.
+            :param bed_y_mm: Build plate Y dimension, in mm.
             :param printer_id: Optional printer: a supported model id, or the
                 name of a printer set up in Kiln.  When provided, its recorded
-                bed size replaces the explicit dimensions.
+                bed size replaces the explicit dimensions.  ``bed_used`` says
+                which bed was used and where it came from.
             :param output_path: Output path (defaults to overwriting input).
             :returns: Dict with translation applied.
             """
@@ -1264,12 +1269,13 @@ class _MeshToolsPlugin:
             try:
                 from kiln.cad_follow import watch
                 from kiln.generation.validation import center_on_bed
+                from kiln.assumed_bed import plate_for_door
+
                 watched = watch(file_path)
-                resolved_model_id = None
-                resolved_volume = _resolve_tool_build_volume(printer_id)
-                if resolved_volume:
-                    resolved_model_id, build_volume = resolved_volume
-                    bed_x_mm, bed_y_mm = build_volume[0], build_volume[1]
+                bed, bed_x_mm, bed_y_mm, _plate_printer = plate_for_door(
+                    printer_id or None, bed_x_mm, bed_y_mm,
+                    instead="omit printer_id and pass explicit bed dimensions",
+                )
 
                 response = {
                     "success": True,
@@ -1281,10 +1287,12 @@ class _MeshToolsPlugin:
                     ),
                 }
                 response.update(watched.follow(response.get("path") or output_path or file_path))
-                if resolved_model_id:
-                    response["bed_size_source"] = "printer_intelligence"
-                    response["bed_size_model_id"] = resolved_model_id
-                    response["bed_dims_mm"] = [bed_x_mm, bed_y_mm]
+                fields = printer_fields(bed)
+                if fields:
+                    # A plate: its two lengths, the bed that was centred on.
+                    fields["bed_dims_mm"] = [bed_x_mm, bed_y_mm]
+                response.update(fields)
+                response[REPLY_KEY] = bed.to_dict()
                 try:
                     from kiln_pro.plugins.git_render_tools import (
                         attach_inspect_bundle,

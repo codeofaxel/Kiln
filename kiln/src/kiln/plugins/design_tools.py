@@ -20,6 +20,26 @@ from kiln.tool_annotations import creates, read_only
 _logger = logging.getLogger(__name__)
 
 
+def _say_bed(response: dict[str, Any], stl_path: str) -> None:
+    """Say on a compile's reply which bed the part was held to, if any
+    (``bed_used``), and lead with it when the part does not fit that bed.
+    Never raises."""
+    try:
+        from kiln.assumed_bed import REPLY_KEY, assumed_bed
+        from kiln.printers.bed_fit import compute_mesh_bbox
+
+        box = compute_mesh_bbox(stl_path)
+        span = tuple(box[f"{a}_max"] - box[f"{a}_min"] for a in "xyz") if box else None
+        bed = assumed_bed()
+        response[REPLY_KEY] = bed.to_dict(span)
+        misfit = bed.misfit(span)
+        if misfit:
+            response.setdefault("warnings", []).append(misfit)
+            response["message"] = f"{misfit} {response.get('message') or ''}".strip()
+    except Exception:  # noqa: BLE001 -- the compile is returned whatever this does
+        _logger.debug("compile: bed not said", exc_info=True)
+
+
 def _public_template_summary(template: dict[str, Any]) -> dict[str, Any]:
     """Project a design PATTERN to its discovery fields.
 
@@ -1702,6 +1722,10 @@ class _DesignToolsPlugin:
             it once per session across every tool that can raise it.  Read
             its ``agent_instruction`` before repeating any of it.
 
+            ``bed_used`` says which printer's bed the part was held to, or
+            that it was held to none; a part bigger than that bed is said
+            first in ``message``.
+
             Args:
                 goal_id: The saved goal's id from ``design_session``, so this make
                     is recorded against the goal and checked against it. Empty when
@@ -1830,6 +1854,8 @@ class _DesignToolsPlugin:
                 from kiln.fusion_check import attach_fusion_report
 
                 response = attach_fusion_report(response, stl_path, refuse_floating=True)
+                if response.get("success") is not False:
+                    _say_bed(response, stl_path)
                 # A source in several colours prints in one; a source drawing
                 # a logo is told the path that keeps its colours.
                 from kiln.colour_route import steer_compile

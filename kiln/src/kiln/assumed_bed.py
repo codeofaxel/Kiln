@@ -189,6 +189,19 @@ class AssumedBed:
             f"and its bed is {_mm(own.volume)}."
         )
 
+    def misfit(self, span: Sequence[float] | None) -> str:
+        """One sentence when a part of *span* does not fit this bed; ``""``
+        when it fits, or when either size is unknown."""
+        if self.holds(span) is not False:
+            return ""
+        if self.source == PRINTER:
+            whose = f"the bed of your printer {self.printer}"
+        elif self.source == NAMED_MODEL:
+            whose = f"the bed of the {_display(self.printer)}"
+        else:
+            whose = "that bed"
+        return f"This part does not fit {whose}: the part is {_mm(span)} and the bed is {_mm(self.volume)}."
+
     def stated_line(self, span: Sequence[float] | None = None) -> str:
         """One sentence about the size the caller typed, when it was not the
         bed used.  ``""`` when nothing was typed or the typed size was used."""

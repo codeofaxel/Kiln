@@ -283,3 +283,67 @@ def test_on_kilns_servers_with_no_printer_sent_a_typed_size_is_said_as_typed(tmp
         bed = assumed_bed(None, stated=(TYPED, TYPED, TYPED))
     invalidate_cache()
     assert bed.source == "stated"
+
+
+# Centring on the bed.
+
+
+def _center(part: str, **bed: float) -> dict:
+    return _call("center_model_on_bed", {"file_path": part, "output_path": part + ".centred.stl", **bed})
+
+
+def test_centring_uses_the_printer_on_record_not_a_typed_bed(printer_on_record, small_part):
+    reply = _center(small_part, bed_x_mm=TYPED, bed_y_mm=TYPED)
+
+    assert reply["success"] is True, reply
+    assert reply["new_center_mm"] == {"x": 128.0, "y": 128.0}, reply
+    used = reply["bed_used"]
+    assert used["source"] == "printer" and used["printer"] == ON_RECORD_NAME, used
+
+
+def test_centring_with_no_printer_takes_the_typed_bed_said_as_typed(no_printer, small_part):
+    reply = _center(small_part, bed_x_mm=300.0, bed_y_mm=200.0)
+
+    assert reply["new_center_mm"] == {"x": 150.0, "y": 100.0}, reply
+    assert reply["bed_used"]["source"] == "stated", reply["bed_used"]
+
+
+def test_centring_with_nothing_given_says_nobody_chose_the_plate(no_printer, small_part):
+    reply = _center(small_part)
+
+    assert reply["new_center_mm"] == {"x": 128.0, "y": 128.0}, reply
+    assert reply["bed_used"]["source"] == "default" and "nobody chose" in reply["bed_used"]["note"]
+
+
+# Compiling a design.
+
+needs_openscad = pytest.mark.skipif(
+    __import__("shutil").which("openscad") is None, reason="OpenSCAD not installed"
+)
+
+
+@needs_openscad
+def test_a_compile_says_the_bed_it_was_held_to_and_leads_with_a_misfit(printer_on_record):
+    reply = _call("compile_scad", {"scad_code": "cube([336, 40, 12]);"})
+
+    assert reply["success"] is True, reply
+    used = reply["bed_used"]
+    assert used["source"] == "printer" and used["printer"] == ON_RECORD_NAME, used
+    assert reply["message"].startswith("This part does not fit the bed of your printer bench"), reply["message"]
+    assert "256 x 256 x 256 mm" in reply["message"]
+
+
+@needs_openscad
+def test_a_compile_that_fits_names_the_bed_and_says_no_misfit(printer_on_record):
+    reply = _call("compile_scad", {"scad_code": "cube([40, 40, 12]);"})
+
+    assert reply["bed_used"]["source"] == "printer", reply["bed_used"]
+    assert "does not fit" not in reply["message"], reply["message"]
+
+
+@needs_openscad
+def test_a_compile_with_no_printer_says_the_bed_was_not_checked(no_printer):
+    reply = _call("compile_scad", {"scad_code": "cube([336, 40, 12]);"})
+
+    assert reply["bed_used"]["checked"] is False and reply["bed_used"]["source"] == "none", reply["bed_used"]
+    assert "does not fit" not in reply["message"], reply["message"]
