@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generated": "2026-11-26T23:11:11.860064+00:00",
-  "tool_count": 418,
+  "generated": "2026-11-27T02:44:16.603968+00:00",
+  "tool_count": 419,
   "categories": {
     "product_generators": {
       "label": "Product Generators",
@@ -17488,6 +17488,92 @@
       },
       "annotations": {
         "title": "Record a magnet outcome",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "record"
+      }
+    },
+    {
+      "name": "record_thing_fit",
+      "description": "Report whether a printed part fit the real thing it was made for. Free at every plan.",
+      "tier": "free",
+      "access": "free",
+      "category": "engineering_intelligence",
+      "parameters": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string",
+            "description": "``fit``, ``too_tight``, ``too_loose`` or ``did_not_try``. Plain words such as \"tight\", \"loose\" or \"perfect\" are read as these."
+          },
+          "version_id": {
+            "default": "",
+            "title": "Version Id",
+            "type": "string",
+            "description": "The version that was printed."
+          },
+          "design_id": {
+            "default": "",
+            "title": "Design Id",
+            "type": "string",
+            "description": "The design it belongs to."
+          },
+          "thing": {
+            "default": "",
+            "title": "Thing",
+            "type": "string",
+            "description": "Which thing, by its make and model, when the version was made for more than one or there is no version to give."
+          },
+          "off_by_mm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Off By Mm",
+            "description": "How far off it was, in millimetres, when the person says (a phone that needed 1 mm more room is 1)."
+          },
+          "off_by_knowledge": {
+            "default": "",
+            "title": "Off By Knowledge",
+            "type": "string",
+            "description": "How they know it: measured, estimated or guessed. Measured when left out."
+          },
+          "material": {
+            "default": "",
+            "title": "Material",
+            "type": "string",
+            "description": "The plastic it was printed in."
+          },
+          "printer_model": {
+            "default": "",
+            "title": "Printer Model",
+            "type": "string",
+            "description": "The printer it was printed on."
+          },
+          "notes": {
+            "default": "",
+            "title": "Notes",
+            "type": "string",
+            "description": "Anything else they said, in their words."
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "record_thing_fitArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Report whether a part fit the thing it was made for",
         "readOnlyHint": false,
         "destructiveHint": false,
         "openWorldHint": false
