@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-11-27T02:44:16.603968+00:00",
+  "generated": "2026-11-27T18:39:24.534989+00:00",
   "tool_count": 419,
   "categories": {
     "product_generators": {
@@ -4088,6 +4088,37 @@
             "default": null,
             "title": "In Use",
             "description": "What the object will do or live through once made, as a list of Kiln's words for a use: ``\"holds weight\"``, ``\"holds liquid\"``, ``\"touches food\"``, ``\"against skin\"``, ``\"outside in the sun\"``, ``\"near heat\"``.  Name only what applies.  Kept on the goal for every later make; works with every verb (``join`` needs the ``goal_id``).  Any other word is refused with the list."
+          },
+          "made_for_things": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Made For Things",
+            "description": "What the part holds, fits or clamps to, as the person named it: a list of ``{thing, count, dressed, size_mm, size_from}``.  ``thing`` is its make and model (\"iPhone 16 Pro Max\", \"DualSense\"); ``dressed`` one of \"bare\", \"thin case\", \"thick case\", \"not said\"; ``size_mm`` (``width``, ``height``, ``thickness``) only with ``size_from`` \"the person measured\" or \"the maker's published specifications\".  Kiln matches the name whole, says back what it took it as, and builds and checks to that size.  Works with every verb; restate it to correct it."
+          },
+          "printed_on": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Printed On",
+            "description": "The printer the part prints on: ``{printer: <make and model>}``, or ``{bed_mm: [x, y, z], bed_from}`` when Kiln does not know the model.  Leave it out when nobody said; Kiln asks only when the part's size makes it matter."
           }
         },
         "required": [
