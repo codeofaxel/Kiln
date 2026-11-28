@@ -32,6 +32,7 @@ SHORT_FILES = (
     "printers/gcode_complete.py",
     "printers/home_around_part.py",
     "printers/job_identity.py",
+    "printers/kit_bed.py",
     "printers/marlin_report.py",
     "printers/moonraker.py",
     "printers/moonraker_history.py",

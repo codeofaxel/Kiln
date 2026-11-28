@@ -49,7 +49,7 @@ files:
 
   printer_intelligence.json:
     classification: roster
-    fields: [display_name, aliases, motion, rated_build_volume_mm]
+    fields: [display_name, aliases, motion, rated_build_volume_mm, kit_beds_mm]
     full_rows: [default]
     why: >-
       The printer roster plus each printer's motion block, which stays public
@@ -64,10 +64,15 @@ files:
       bed here and tests/test_printer_catalogue.py pins the two equal); the
       default row is the generic floor.  Each motion fact's provenance is its
       class alone (what the head-move check reads); the note and reference
-      behind it are kiln-pro's motion provenance overlay.
+      behind it are kiln-pro's motion provenance overlay.  A printer built in
+      one of several sizes (three rows) also lists them, each as its maker's
+      own stock configuration states it: the same signed-out checks must
+      not hold it to one size it may not be, and the person is asked which
+      of exactly these they built.  Maker-published, the same for everyone.
     offline_doors:
       motion: kiln.motion_facts:load_motion_facts
       rated_build_volume_mm: kiln.printers.bed_fit:_rated_build_volume
+      kit_beds_mm: kiln.printers.bed_fit:kit_beds
     provenance:
       motion._sources: [class]
 

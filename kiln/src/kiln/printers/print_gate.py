@@ -795,6 +795,20 @@ def _bed_the_printer_states(adapter: Any, printer_id: str | None) -> tuple[str, 
         return None
 
 
+def _learn_kit_size(adapter: Any, printer_id: str | None) -> None:
+    """A printer built in several sizes whose size Kiln does not know yet
+    reads it off its own configuration before its part is judged."""
+    try:
+        from kiln.printers import kit_bed
+        from kiln.printers.bed_fit import catalogue_printer_id, kit_beds
+
+        row = catalogue_printer_id(printer_id) if printer_id else None
+        if row and kit_beds(row) and kit_bed.bed_of(kit_bed.config_name_of(adapter) or row, row) is None:
+            kit_bed.learn_from_printer(adapter, row)
+    except Exception:  # noqa: BLE001 -- unread, the part is judged against the smallest size
+        _logger.debug("print_gate: the printer's size was not read", exc_info=True)
+
+
 def _unknown_bed_verdict(
     adapter: Any, job_path: str, file_name: str, printer_id: str | None, override: bool,
     plate_number: int | None = None,
@@ -1823,6 +1837,7 @@ def run_adapter_gate(
                 "ok": False, "blocked": True, "code": quiet["code"], "reason": quiet["reason"],
                 "condition": quiet["condition"], "homed_evidence": quiet["homed_evidence"], "quiet_start": quiet,
             }
+    _learn_kit_size(adapter, printer_id)
     try:
         verdict = evaluate_pre_print_gate(
             inspected,

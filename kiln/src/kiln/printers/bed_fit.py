@@ -30,11 +30,10 @@ _printer_intelligence_cache: dict[str, Any] | None = None
 
 _BUILD_VOLUME_OVERRIDES: dict[str, tuple[float, float, float]] = {
     "bambu_x1": (256.0, 256.0, 256.0),
-    "voron_2_4_350": (350.0, 350.0, 350.0),
-    "voron_350": (350.0, 350.0, 350.0),
-    "voron_2_4_300": (300.0, 300.0, 300.0),
-    "voron_2_4_250": (250.0, 250.0, 250.0),
 }
+
+#: A size written at the end of a printer's name ("voron_2_4_350").
+_SIZE_SPELLED = re.compile(r"^(?P<base>.+?)[_\s-]*(?P<size>\d{3})(?:mm)?$")
 
 
 def _load_printer_intelligence() -> dict[str, Any]:
@@ -123,7 +122,10 @@ def _lookup_build_volume_exact(
         return _BUILD_VOLUME_OVERRIDES[candidate]
     roster = _load_printer_intelligence()
     if candidate not in roster:
-        return None
+        sized = _kit_size_spelled(candidate)
+        return sized[1] if sized is not None else None
+    if kit_beds(candidate):
+        return _kit_size(candidate, candidate)
     from kiln.printer_intelligence import build_volume_for
 
     resolved = build_volume_for(candidate)
@@ -142,6 +144,69 @@ def _rated_build_volume(row: Any) -> tuple[float, float, float] | None:
     except (TypeError, ValueError):
         return None
     return (x, y, z) if min(x, y, z) > 0 else None
+
+
+def kit_beds(printer_id: str | None) -> tuple[tuple[float, float, float], ...]:
+    """Every size the maker builds the catalogue row *printer_id* in, when it
+    builds more than one (``kit_beds_mm``); ``()`` for a printer of one size.
+    Which one a printer is comes from its own configuration or its owner
+    (:mod:`kiln.printers.kit_bed`); until then it is held to the smallest."""
+    row = _load_printer_intelligence().get(printer_id or "")
+    sizes = row.get("kit_beds_mm") if isinstance(row, dict) else None
+    found = tuple(bed for bed in (_rated_build_volume({"rated_build_volume_mm": s}) for s in sizes or ()) if bed)
+    return found if len(found) > 1 else ()
+
+
+def _kit_size_spelled(candidate: str) -> tuple[str, tuple[float, float, float]] | None:
+    """``(kit row, bed)`` when *candidate* is a kit printer's name with one of
+    its maker's sizes written at the end ("voron_2_4_350"), else ``None``."""
+    match = _SIZE_SPELLED.match(candidate)
+    if match is None:
+        return None
+    row = catalogue_printer_id(match.group("base"), typos=False)
+    size = float(match.group("size"))
+    return next(((row, bed) for bed in kit_beds(row) if bed[0] == size), None) if row else None
+
+
+def _kit_size(row: str, asked: str | None) -> tuple[float, float, float]:
+    """The size the printer *asked* names is, for the kit *row*: its own,
+    else the smallest the maker builds."""
+    from kiln.printers.kit_bed import bed_of
+
+    kept = bed_of(asked or row, row)
+    return kept[0] if kept is not None else min(kit_beds(row))
+
+
+def kit_bed_named(printer_id: str | None, bed: Any) -> tuple[float, float, float] | None:
+    """*bed* when it is one of the sizes the maker builds *printer_id*'s
+    catalogue row in (each side within a millimetre), else ``None``."""
+    row = catalogue_printer_id(printer_id, typos=False) if printer_id else None
+    try:
+        wanted = tuple(float(side) for side in bed)
+    except (TypeError, ValueError):
+        return None
+    return next((size for size in kit_beds(row) if len(wanted) == 3
+                 and all(abs(a - b) <= 1.0 for a, b in zip(size, wanted, strict=True))), None)
+
+
+def kit_size_question(row: str, *, printer_name: str | None = None) -> str:
+    """The one question for a printer built in several sizes whose size Kiln
+    does not know: which of the maker's sizes it is, and how to record it."""
+    sizes = kit_beds(row)
+    name = get_printer_display_name(row) or row
+    listed = ", ".join(f"{bed[0]:g} mm ({_bed_words(bed)})" for bed in sizes)
+    named = f'printer_name="{printer_name}", ' if printer_name else ""
+    return (
+        f"The {name} is built in {_joined([f'{bed[0]:g}' for bed in sizes])} mm sizes, and Kiln does not know "
+        f"which one this is, so it checked against the smallest. Kiln reads the size from the printer's own "
+        f"configuration when it is set up or starts a print; to settle it now, ask the person which size they "
+        f"built: {listed}. Record their answer with set_printer_model({named}printer_model=\"{row}\", "
+        'bed_mm=[x, y, z], bed_source="the size its owner built", bed_confirmed=True). Never pick a size for them.'
+    )
+
+
+def _bed_words(bed: tuple[float, float, float]) -> str:
+    return "[" + ", ".join(f"{side:g}" for side in bed) + "]"
 
 
 def build_volume_exact(printer_id: str | None) -> tuple[float, float, float] | None:
@@ -165,6 +230,8 @@ def catalogue_printer_id(printer_id: str | None, *, typos: bool = True) -> str |
             return candidate
         if candidate in _BUILD_VOLUME_OVERRIDES:
             return candidate
+        if candidate not in roster and (sized := _kit_size_spelled(candidate)) is not None:
+            return sized[0]
     return None
 
 
@@ -213,12 +280,17 @@ def resolve_build_volume(
     """Return ``(canonical_printer_id, build_volume_mm)`` if known."""
     for candidate in _printer_id_candidates(printer_id):
         looked_up = _lookup_build_volume_exact(candidate)
+        if looked_up is not None and kit_beds(candidate):
+            looked_up = _kit_size(candidate, printer_id)
         if looked_up is not None:
-            return candidate, looked_up
+            sized = _kit_size_spelled(candidate) if candidate not in _load_printer_intelligence() else None
+            return (sized[0] if sized else candidate), looked_up
     model = _model_of_named_printer(printer_id)
     if model and _normalise_printer_id(model) != _normalise_printer_id(printer_id):
         for candidate in _printer_id_candidates(model):
             looked_up = _lookup_build_volume_exact(candidate)
+            if looked_up is not None and kit_beds(candidate):
+                looked_up = _kit_size(candidate, printer_id)
             if looked_up is not None:
                 return candidate, looked_up
     return None
@@ -273,6 +345,9 @@ def _owner_stated(printer_id: str | None) -> tuple[str, tuple[float, float, floa
 
 # : The bed came from Kiln's catalogue
 BED_FROM_CATALOGUE = "catalogue"
+#: A printer built in several sizes whose size Kiln does not know yet: held
+#: to the smallest its maker builds.
+BED_FROM_KIT_SMALLEST = "kit_smallest"
 
 
 @dataclass(frozen=True)
@@ -291,6 +366,9 @@ class PrinterBed:
 
         if self.source == BED_FROM_CATALOGUE:
             return "the bed in Kiln's catalogue"
+        if self.source == BED_FROM_KIT_SMALLEST:
+            name = get_printer_display_name(self.printer_id) or self.printer_id
+            return f"the smallest size the {name} is built in, since Kiln does not know which size this one is"
         if self.source == sp.BED_FROM_PRINTER:
             return "the bed this printer's own configuration states"
         if self.source == sp.BED_FROM_MAKER_SPEC:
@@ -301,16 +379,32 @@ class PrinterBed:
         return "the bed its owner stated"
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "bed_mm": list(self.volume), "printer_id": self.printer_id, "source": self.source,
             "from": self.where or None, "said": self.said,
         }
+        if self.source == BED_FROM_KIT_SMALLEST:
+            out["question"] = kit_size_question(self.printer_id)
+        return out
 
 
 def printer_bed(printer_id: str | None) -> PrinterBed | None:
     """The bed every fit check holds a part to, or ``None`` when Kiln has none."""
     if not printer_id:
         return None
+    for spelling in dict.fromkeys(s for s in (printer_id, _model_of_named_printer(printer_id)) if s):
+        row = catalogue_printer_id(spelling)
+        if row is not None and kit_beds(row):
+            # Built in several sizes: the size this one is, and where that was said.
+            sized = _kit_size_spelled(_normalise_printer_id(spelling))
+            if sized is not None:
+                return PrinterBed(sized[1], row, BED_FROM_CATALOGUE)
+            from kiln.printers.kit_bed import bed_of
+
+            kept = bed_of(str(printer_id), row)
+            if kept is not None:
+                return PrinterBed(kept[0], row, kept[1], kept[2])
+            return PrinterBed(min(kit_beds(row)), row, BED_FROM_KIT_SMALLEST)
     catalogued = get_build_volume(printer_id)
     if catalogued is not None:
         return PrinterBed(catalogued, str(printer_id), BED_FROM_CATALOGUE)

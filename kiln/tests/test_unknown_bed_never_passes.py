@@ -170,7 +170,7 @@ class TestASlicerPresetNamesItsPrinter:
         from kiln.catalog_keys import printer_key_candidates
 
         assert "voron_2" not in printer_key_candidates("voron_2_4_350")[:1]
-        assert bed_fit.get_build_volume("voron_2_4_350") == (350.0, 350.0, 350.0)
+        assert bed_fit.get_build_volume("voron_2_4_350") == (350.0, 350.0, 310.0)
 
 
 # ---------------------------------------------------------------------------

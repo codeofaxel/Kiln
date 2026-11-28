@@ -20,13 +20,16 @@ shared code (:func:`kiln.machine_repairs.shared_code`) that lets the account
 tell two computers are looking at one machine without either serial leaving;
 and, for a printer run from a controller that reports an id, a controller
 code (:func:`kiln.machine_repairs.controller_code`) that lets the account
-tell two printers on two controllers apart.
+tell two printers on two controllers apart; and, for a printer built in one
+of several sizes, the size it is recorded as here (three numbers and whether
+its own configuration or its owner said it).
 
 What comes down: the account's marks for this computer's printers, resolved
 through the account's links, absorbed into this computer's record under the
 ids they already carry (so a mark is never taken twice, and this computer's
 own marks come back as themselves), with any copy the account no longer
-names for that printer taken back (a link the person undid); and the
+names for that printer taken back (a link the person undid); the size the
+account holds for each, kept here unless the printer itself said one; and the
 questions the account cannot
 answer alone -- a printer marked from another computer that may be one of
 this computer's unlinked printers of the same model.  Those are answered
@@ -164,6 +167,47 @@ def _model_of(adapter: Any) -> str | None:
     return text[:80] or None
 
 
+def _saved_entry(name: str) -> dict[str, Any]:
+    from kiln.printer_model_resolver import _load_yaml_config
+
+    entry = ((_load_yaml_config() or {}).get("printers") or {}).get(name)
+    return entry if isinstance(entry, dict) else {}
+
+
+def _kit_size_of(name: str) -> dict[str, Any]:
+    """The size a printer built in several sizes is recorded as here, as the
+    announcement carries it: three numbers and the kind of source."""
+    from kiln.served_steps import _kit_size_fact
+
+    fact: dict[str, Any] = {}
+    _kit_size_fact(_saved_entry(name), fact)
+    return fact
+
+
+def _take_kit_sizes(machines: dict[str, Any], by_code: dict[str, dict[str, Any]]) -> int:
+    """Keep the account's size for each printer here that has none read off
+    the printer itself (an answer given on the web, or read by another
+    computer).  How many were taken."""
+    from kiln.printers.kit_bed import remember
+    from kiln.safety_profiles import BED_FROM_PRINTER, BED_SOURCE_KINDS
+
+    taken = 0
+    for code, held in (machines or {}).items():
+        announced = by_code.get(code)
+        kept = (held or {}).get("kit_bed") if isinstance(held, dict) else None
+        if not announced or not isinstance(kept, dict) or kept.get("source") not in BED_SOURCE_KINDS:
+            continue
+        here = _kit_size_of(announced["name"])
+        if here.get("kit_bed_source") == BED_FROM_PRINTER or here.get("kit_bed_mm") == kept.get("bed_mm"):
+            continue
+        try:
+            remember(announced["name"], kept.get("bed_mm"), kind=kept["source"], where="your Kiln account")
+            taken += 1
+        except ValueError:
+            continue
+    return taken
+
+
 def announcements(registry: Any = None) -> list[dict[str, Any]]:
     """One announcement per printer set up here that Kiln can tell apart:
     ``{"fingerprint", "name", "machine_code", "model", "shared_code",
@@ -198,6 +242,7 @@ def announcements(registry: Any = None) -> list[dict[str, Any]]:
         controller = controller_code(adapter)
         if controller:
             entry["controller_code"] = controller
+        entry.update(_kit_size_of(str(name)))
         out.append(entry)
     # One shared code on two of this computer's printers names neither.
     carried: dict[str, int] = {}
@@ -329,7 +374,8 @@ def sync(*, db: Any = None, registry: Any = None, limit: int = MAX_ROWS,
         sent_ids[sync_id] = row["id"]
     body = {
         "marks": marks,
-        "machines": [{k: v for k, v in p.items() if k in ("machine_code", "model", "shared_code", "controller_code")} for p in printers],
+        "machines": [{k: v for k, v in p.items() if k in ("machine_code", "model", "shared_code", "controller_code",
+                                                         "kit_bed_mm", "kit_bed_source")} for p in printers],
     }
     answer = _request(TOOL, "POST", SYNC_PATH, scrub(body), timeout=timeout or _WAIT_S)
     if answer.get("success") is False or answer.get("status") == "error":
@@ -340,6 +386,11 @@ def sync(*, db: Any = None, registry: Any = None, limit: int = MAX_ROWS,
     for row_id in sent_ids.values():
         db.mark_repair_pushed(row_id)
     absorbed, withdrawn = _absorb(db, answer.get("machines") or {}, by_code)
+    try:
+        sizes = _take_kit_sizes(answer.get("machines") or {}, by_code)
+    except Exception:  # noqa: BLE001 -- a size not taken is asked about again
+        logger.debug("printer repair courier: sizes not taken", exc_info=True)
+        sizes = 0
     questions = _keep_questions(answer.get("questions"), by_code)
     return {
         "synced": True,
@@ -347,6 +398,7 @@ def sync(*, db: Any = None, registry: Any = None, limit: int = MAX_ROWS,
         "kept": len(answer.get("kept") or []),
         "absorbed": absorbed,
         "withdrawn": withdrawn,
+        "sizes_taken": sizes,
         "questions": questions,
         "at": time.time(),
     }

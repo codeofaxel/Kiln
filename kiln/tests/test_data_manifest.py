@@ -104,7 +104,7 @@ class TestPublicProfileFields:
         }
         assert rows, "the printer roster has no rows to check"
         for key, row in rows.items():
-            assert set(row) == data_manifest.PUBLIC_PROFILE_FIELDS, key
+            assert set(row) - data_manifest.PUBLIC_OPTIONAL_PROFILE_FIELDS == data_manifest.PUBLIC_PROFILE_FIELDS, key
         default = catalogue["default"]
         # The generic row carries the spec sheet whole, and every roster
         # field but the rated bed: its envelope is the floor's own
