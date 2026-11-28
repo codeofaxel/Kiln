@@ -185,6 +185,31 @@ class TestProjectFiles:
         path = _write_3mf(tmp_path / "p.3mf", _model_xml(application, _tetra(1, {}), '  <item objectid="1"/>\n'))
         assert cp.is_project_3mf(path) is project
 
+    def test_the_tag_is_read_in_single_quotes_and_with_other_attributes(self, tmp_path):
+        model = _model_xml("Kiln", _tetra(1, {}), '  <item objectid="1"/>\n').replace(
+            '<metadata name="Application">Kiln</metadata>',
+            "<metadata type='text' name='Application'>OrcaSlicer-2.3.2</metadata>",
+        )
+        assert cp.is_project_3mf(_write_3mf(tmp_path / "q.3mf", model)) is True
+
+    def test_creality_print_s_own_project_refusal_is_said_plainly(self, tmp_path, monkeypatch):
+        program = tmp_path / "CrealityPrint"
+        program.write_text(
+            "#!/bin/sh\n"
+            "case \"$*\" in *--help*) echo 'Creality-7.3.2.6412:'; exit 0;; esac\n"
+            "echo '[error] --load_settings and --load_filaments cannot be used when slicing a 3MF project'\n"
+            "exit 254\n"
+        )
+        program.chmod(program.stat().st_mode | stat.S_IEXEC)
+        # A Kiln-made plate the project check reads as not a project.
+        plate = _two_colour_plate(tmp_path, (80, 110), (140, 110))
+        from kiln.slicer_profiles import resolve_slicer_profile
+
+        with pytest.raises(sl.SlicerError) as caught:
+            sl.slice_file(plate, output_dir=str(tmp_path / "out"), profile=resolve_slicer_profile("k1"),
+                          slicer_path=str(program), material="PLA")
+        assert str(caught.value) == cp.PROJECT_REFUSED_SAID
+
     def test_creality_s_own_sidecar_makes_a_project(self, tmp_path):
         sidecar = '<config><metadata key="Application" value="Creality_Print"/></config>'
         path = _write_3mf(

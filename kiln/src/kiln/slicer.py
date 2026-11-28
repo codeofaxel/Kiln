@@ -60,6 +60,8 @@ from kiln.slicer_creality import (
     plate_placed,
     version_banner,
 )
+from kiln.slicer_creality import PROJECT_REFUSAL as CREALITY_PROJECT_REFUSAL
+from kiln.slicer_creality import PROJECT_REFUSED_SAID as CREALITY_PROJECT_REFUSED_SAID
 from kiln.slicer_creality import command_for as creality_command
 from kiln.slicer_creality import settle_accelerations as settle_creality_accelerations
 from kiln.slicer_orca import (
@@ -2065,6 +2067,8 @@ def _slice_with_orca(
                     f"rearrange it) — move the part in from the bed edge, or "
                     f"re-place it, and slice again."
                 )
+            if creality and CREALITY_PROJECT_REFUSAL in stderr_snippet:
+                raise SlicerError(CREALITY_PROJECT_REFUSED_SAID)
             refusal = _orca_refusal(os.path.basename(slicer.path), result.returncode, stderr_snippet)
             if refusal is not None:
                 raise refusal
@@ -2727,12 +2731,7 @@ def _slice_file(
     if ext == ".3mf" and is_creality_print(slicer) and is_project_3mf(input_abs):
         other = _find_bambu_dialect_slicer(besides_creality_print=True)
         if other is None:
-            raise SlicerError(
-                "This 3MF is a project file saved by another slicer, with that slicer's settings "
-                "inside. Creality Print slices a project only with those settings, not with Kiln's "
-                "settings for your printer, so nothing was sliced. Install OrcaSlicer or Bambu Studio "
-                "and Kiln will slice it with that, or export the parts as STL files and slice those."
-            )
+            raise SlicerError(CREALITY_PROJECT_REFUSED_SAID)
         slicer = other
         project_switched = True
 

@@ -50,7 +50,20 @@ _HELP_BANNER = re.compile(r"^Creality-(?P<version>\d+(?:\.\d+)+)", re.M)
 #: prefixes it reads, and the Creality sidecar it also accepts.
 _PROJECT_APPLICATIONS = ("BambuStudio-", "OrcaSlicer-", "Creality_Print V")
 _CREALITY_SIDECAR = "metadata/creality.config"
-_APPLICATION_TAG = re.compile(rb'<metadata\s+name="Application"\s*>([^<]*)</metadata>')
+_APPLICATION_TAG = re.compile(rb"""<metadata\b[^>]*\bname\s*=\s*["']Application["'][^>]*>([^<]*)</metadata>""")
+
+#: What Creality Print says when it refuses Kiln's settings for a file it
+#: reads as a project, whatever :func:`is_project_3mf` concluded.
+PROJECT_REFUSAL = "cannot be used when slicing a 3MF project"
+
+#: The sentence a person is told when a project file cannot be sliced with
+#: Kiln's settings on this computer.
+PROJECT_REFUSED_SAID = (
+    "This 3MF is a project file saved by another slicer, with that slicer's settings inside. "
+    "Creality Print slices a project only with those settings, not with Kiln's settings for your "
+    "printer, so nothing was sliced. Install OrcaSlicer or Bambu Studio and Kiln will slice it with "
+    "that, or export the parts as STL files and slice those."
+)
 
 #: How far the printed parts may sit from where the plate placed them before
 #: the plate counts as moved, in mm.  Extrusion centrelines run half a line
