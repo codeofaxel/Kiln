@@ -296,3 +296,54 @@ class TestTheAccountCarriesIt:
             assert bed_fit.get_build_volume("Voron 2.4") == VORON_SIZES[350]
         assert reads == [1], "read once, and only when a printer built in several sizes came up"
         assert bed_fit.get_build_volume("voron_2") == VORON_SIZES[250], "nothing held outside the call"
+
+
+class TestAnotherPrintersSizeNeverStandsIn:
+    """Two printers of one model, one with a size and one without: the one
+    without is held to the smallest, never to its neighbour's size."""
+
+    def test_by_model_one_printer_without_a_size_means_the_smallest(self, config):
+        kit_bed.remember("shed", VORON_SIZES[350], kind=sp.BED_FROM_PRINTER, where="printer.cfg")
+        assert bed_fit.get_build_volume("voron_2") == VORON_SIZES[250]
+        assert bed_fit.printer_bed("loft").source == bed_fit.BED_FROM_KIT_SMALLEST
+        assert bed_fit.printer_bed("shed").volume == VORON_SIZES[350]
+
+    def test_the_print_gate_judges_the_printer_it_starts_on(self, config, monkeypatch):
+        import kiln.server as server
+        from tests.test_moonraker_hands_its_file_back import _printer
+
+        kit_bed.remember("shed", VORON_SIZES[350], kind=sp.BED_FROM_PRINTER, where="printer.cfg")
+        adapter, fake = _printer()
+        adapter.set_safety_profile("voron_2")
+        fake.hold("jobs/part.gcode", TestThePrinterSaysWhichSize._wide())
+
+        def _unreadable() -> Any:
+            raise OSError("no config")
+
+        adapter.get_printer_config = _unreadable
+        monkeypatch.setattr(server, "_get_registry", lambda: mock.Mock(list_all=lambda: {"loft": adapter}))
+        assert TestThePrinterSaysWhichSize._start(adapter).success is False and fake.started == []
+
+    def test_the_accounts_record_lists_a_printer_with_no_size(self, monkeypatch):
+        monkeypatch.setattr("kiln.runtime_env.is_hosted_multitenant", lambda: True)
+        held = {"voron_2": [{"bed_mm": list(VORON_SIZES[350]), "source": "printer"}, {"bed_mm": None, "source": None}]}
+        with kit_bed.serving_account(lambda: held):
+            assert bed_fit.get_build_volume("voron_2") == VORON_SIZES[250]
+
+    def test_a_size_the_maker_does_not_build_is_no_size_unless_the_printer_said_it(self, config):
+        from kiln.cli.config import set_printer_kit_bed
+
+        set_printer_kit_bed("shed", [320, 320, 300], source=sp.BED_FROM_OWNER)
+        set_printer_kit_bed("loft", [345, 345, 300], source=sp.BED_FROM_PRINTER)
+        assert bed_fit.printer_bed("shed").source == bed_fit.BED_FROM_KIT_SMALLEST
+        assert bed_fit.printer_bed("loft").volume == (345.0, 345.0, 300.0)
+
+    def test_the_account_is_never_taken_as_the_printers_own_word(self, config):
+        from kiln.machine_repair_courier import _take_kit_sizes
+
+        code = "id:" + "a" * 24
+        assert _take_kit_sizes({code: {"kit_bed": {"bed_mm": [320, 320, 300], "source": "printer"}}},
+                               {code: {"name": "shed"}}) == 0
+        assert _take_kit_sizes({code: {"kit_bed": {"bed_mm": list(VORON_SIZES[300]), "source": "printer"}}},
+                               {code: {"name": "shed"}}) == 1
+        assert _saved(config)["shed"]["kit_bed_source"] == sp.BED_FROM_OWNER

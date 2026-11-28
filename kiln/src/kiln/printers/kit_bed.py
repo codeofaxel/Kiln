@@ -15,7 +15,21 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["bed_of", "config_name_of", "learn_from_printer", "remember", "serving_account"]
+__all__ = ["bed_of", "config_name_of", "judging", "learn_from_printer", "remember", "serving_account"]
+
+#: The saved printer a check is being made for, when the check names only its model.
+_judged: contextvars.ContextVar[str | None] = contextvars.ContextVar("kiln_kit_bed_judged", default=None)
+
+
+@contextlib.contextmanager
+def judging(name: str | None) -> Iterator[None]:
+    """Hold the saved printer *name* for the block, so a check that names
+    only the model is judged by this printer's own size."""
+    token = _judged.set(name or None)
+    try:
+        yield
+    finally:
+        _judged.reset(token)
 
 #: On Kiln's servers, for a call that carries no printers of the caller's:
 #: what reads their account's recorded sizes, ``{model: [{"bed_mm", "source"}]}``.
@@ -72,15 +86,24 @@ def _from(entry: Any, row: str) -> tuple[tuple[float, float, float], str, str] |
     bed = _bed(entry.get("kit_bed_mm"))
     if bed is None:
         return None
-    from kiln.safety_profiles import BED_FROM_OWNER, BED_SOURCE_KINDS
+    from kiln.printers.bed_fit import kit_bed_named
+    from kiln.safety_profiles import BED_FROM_OWNER, BED_FROM_PRINTER, BED_SOURCE_KINDS
 
     kind = str(entry.get("kit_bed_source") or "")
-    return bed, (kind if kind in BED_SOURCE_KINDS else BED_FROM_OWNER), str(entry.get("kit_bed_where") or "")
+    kind = kind if kind in BED_SOURCE_KINDS else BED_FROM_OWNER
+    if kind != BED_FROM_PRINTER:
+        bed = kit_bed_named(row, bed)
+        if bed is None:
+            return None
+    return bed, kind, str(entry.get("kit_bed_where") or "")
 
 
-def _one(found: list[tuple[tuple[float, float, float], str, str]]) -> tuple[tuple[float, float, float], str, str] | None:
-    """The size every printer found agrees on, or ``None``."""
-    return found[0] if found and len({size for size, _, _ in found}) == 1 else None
+def _one(found: list[tuple[tuple[float, float, float], str, str] | None]) -> tuple[tuple[float, float, float], str, str] | None:
+    """The size every printer of the model agrees on, or ``None`` when one of
+    them has none, or two differ: another printer's size never stands in."""
+    if not found or any(size is None for size in found):
+        return None
+    return found[0] if len({size[0] for size in found if size}) == 1 else None
 
 
 def bed_of(asked: str | None, row: str) -> tuple[tuple[float, float, float], str, str] | None:
@@ -91,20 +114,21 @@ def bed_of(asked: str | None, row: str) -> tuple[tuple[float, float, float], str
     try:
         from kiln import callers_printers
 
+        asked = _judged.get() or asked
         if callers_printers.known():
             named = callers_printers.printer(asked)
             if named is not None and _row_of(named.get("model")) == row:
                 return _from(named, row)
-            return _one([s for p in callers_printers.printers() if (s := _from(p, row))])
+            return _one([_from(p, row) for p in callers_printers.printers() if _row_of(p.get("model")) == row])
         from kiln.runtime_env import is_hosted_multitenant
 
         if is_hosted_multitenant():
             read = _account.get()
             held = read() if read is not None else {}
-            return _one([s for model, sizes in held.items() for size in sizes or []
-                         if isinstance(size, dict) and (s := _from(
-                             {"model": model, "kit_bed_mm": size.get("bed_mm"), "kit_bed_source": size.get("source")},
-                             row))])
+            return _one([_from({"model": model, "kit_bed_mm": size.get("bed_mm"), "kit_bed_source": size.get("source")},
+                               row)
+                         for model, sizes in held.items() if _row_of(model) == row
+                         for size in sizes or [] if isinstance(size, dict)])
         from kiln.printer_model_resolver import _load_yaml_config
 
         saved = (_load_yaml_config() or {}).get("printers") or {}
@@ -112,7 +136,8 @@ def bed_of(asked: str | None, row: str) -> tuple[tuple[float, float, float], str
             return None
         if asked and isinstance(saved.get(asked), dict):
             return _from(saved[asked], row)
-        return _one([s for entry in saved.values() if (s := _from(entry, row))])
+        return _one([_from(entry, row) for entry in saved.values()
+                     if isinstance(entry, dict) and _row_of(entry.get("printer_model")) == row])
     except Exception:  # noqa: BLE001 -- a size that cannot be read is one Kiln does not know
         logger.debug("kit bed: size unreadable", exc_info=True)
         return None

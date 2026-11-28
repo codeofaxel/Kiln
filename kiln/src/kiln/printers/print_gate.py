@@ -1838,14 +1838,17 @@ def run_adapter_gate(
                 "condition": quiet["condition"], "homed_evidence": quiet["homed_evidence"], "quiet_start": quiet,
             }
     _learn_kit_size(adapter, printer_id)
+    from kiln.printers.kit_bed import config_name_of, judging
+
     try:
-        verdict = evaluate_pre_print_gate(
-            inspected,
-            printer_id,
-            material_id=material_id,
-            allow_oversize=override,
-            plate_number=plate_number,
-        )
+        with judging(config_name_of(adapter)):
+            verdict = evaluate_pre_print_gate(
+                inspected,
+                printer_id,
+                material_id=material_id,
+                allow_oversize=override,
+                plate_number=plate_number,
+            )
         if inspected and verdict.get("blocked") and verdict.get("code") == "NO_HOMING_SEQUENCE":
             verdict = _same_bed_or_original(adapter, inspected, verdict, printer_id, material_id, plate_number)
         if inspected and not verdict.get("blocked"):
