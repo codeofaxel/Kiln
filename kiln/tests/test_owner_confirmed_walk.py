@@ -157,6 +157,19 @@ class TestTheOwnersWord:
         assert "350 x 350 x 350 mm" in str(refused) and "K2 Plus" in str(refused)
         assert servers.asks == [], "nothing is asked of Kiln's servers for a printer that disagrees"
 
+    def test_a_bed_several_models_share_names_every_one_by_the_same_maker(self, printer, servers):
+        _confirm(printer)
+        printer.bed = (300.0, 300.0, 300.0)
+        said = str(_refused("PRINTER_MODEL_UNPROVEN", printer, servers))
+        assert "the bed of a Creality K1 Max or Creality K2 Pro" in said
+        assert "Voron" not in said and "RatRig" not in said
+
+    def test_each_k2_sibling_is_named_by_its_own_bed(self):
+        assert owner_model._others_with_bed((300.0, 300.0, 300.0), "k2_plus") == "Creality K1 Max or Creality K2 Pro"
+        assert owner_model._others_with_bed((260.0, 260.0, 260.0), "k2_pro") == "Creality K2"
+        assert owner_model._others_with_bed((350.0, 350.0, 350.0), "k2_pro") == "Creality K2 Plus"
+        assert owner_model._others_with_bed((123.0, 456.0, 789.0), "k2") is None
+
     def test_no_bed_reading_is_refused(self, printer, servers):
         _confirm(printer)
         printer.bed = None

@@ -107,16 +107,24 @@ def _row_of(adapter: Any) -> str | None:
 
 
 def _others_with_bed(bed: tuple[float, float, float], row: str) -> str | None:
-    """The display name of another catalogue model with this bed, for the refusal sentence."""
+    """The other models by the same maker whose catalogue bed is *bed*, for the
+    refusal sentence: every one of them, joined with "or", or ``None`` when
+    there is none.  A single model is never picked from several that share it."""
     try:
         from kiln.printers.bed_fit import _load_printer_intelligence
 
-        for other, entry in (_load_printer_intelligence() or {}).items():
-            if other != row and isinstance(entry, dict) and _same_bed(entry.get("rated_build_volume_mm") or (), bed):
-                return str(entry.get("display_name") or other)
+        maker = _display(row).partition(" ")[0]
+        names = sorted(
+            str(entry.get("display_name") or other)
+            for other, entry in (_load_printer_intelligence() or {}).items()
+            if other != row and isinstance(entry, dict)
+            and _same_bed(entry.get("rated_build_volume_mm") or (), bed)
+            and str(entry.get("display_name") or "").partition(" ")[0] == maker
+        )
     except Exception:  # noqa: BLE001 -- a name is help
         logger.debug("owner model: no other model named", exc_info=True)
-    return None
+        return None
+    return " or ".join(names) if names else None
 
 
 # ---------------------------------------------------------------------------
@@ -268,7 +276,7 @@ def state_of(adapter: Any) -> OwnerModel:
                 "connected, then try again."))
         if wanted is None or not _same_bed(bed, wanted):
             other = _others_with_bed(bed, row)
-            which = f", which is a {other}" if other else ""
+            which = f", the bed of a {other}" if other else ""
             return OwnerModel("", row, bed, refusal=(
                 f"This printer's own settings say its bed is {_bed_text(bed)}{which}, and a {_display(row)} has "
                 f"a {_bed_text(wanted) if wanted else 'different'} bed. Moves meant for one model can go wrong on "
