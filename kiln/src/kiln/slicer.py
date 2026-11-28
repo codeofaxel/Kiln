@@ -52,6 +52,16 @@ from kiln.slicer_filament import LOADED_OBSERVED, SOURCE_PROFILE, SliceFilament,
 from kiln.slicer_layer import SliceLayer, ensure_profile_layer, for_the_slicer
 from kiln.slicer_layer import witnessed as layer_witnessed
 from kiln.slicer_material import MaterialRefused
+from kiln.slicer_creality import (
+    build_object_count,
+    is_creality_print,
+    is_project_3mf,
+    named_creality_print,
+    plate_placed,
+    version_banner,
+)
+from kiln.slicer_creality import command_for as creality_command
+from kiln.slicer_creality import settle_accelerations as settle_creality_accelerations
 from kiln.slicer_orca import (
     PRIME_TOWER_WIDTH_MM,
     PRIME_VOLUME_MM3,
@@ -97,6 +107,8 @@ _SLICER_NAMES: list[str] = [
     "bambu-studio",
     "BambuStudio",
     "bambustudio",
+    "CrealityPrint",
+    "crealityprint",
 ]
 
 # Common install locations on macOS (app bundles).
@@ -107,6 +119,7 @@ _MACOS_PATHS: list[str] = (
         "/Applications/Original Prusa Drivers/PrusaSlicer.app/Contents/MacOS/PrusaSlicer",
         "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer",
         "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio",
+        "/Applications/Creality Print.app/Contents/MacOS/CrealityPrint",
     ]
     if sys.platform == "darwin"
     else []
@@ -119,7 +132,7 @@ _MACOS_PATHS: list[str] = (
 # refusing Orca.  Both are drivable now, so it says so — and this stays the
 # only copy of the sentence.
 _INSTALL_SLICER = (
-    "Kiln slices with PrusaSlicer, OrcaSlicer or BambuStudio:\n"
+    "Kiln slices with PrusaSlicer, OrcaSlicer, BambuStudio or Creality Print:\n"
     "  Windows: install OrcaSlicer or PrusaSlicer from orcaslicer.com / prusaslicer.org\n"
     "  macOS: brew install --cask prusaslicer  (or orcaslicer)\n"
     "  Linux/WSL: apt install prusa-slicer  (or download from prusaslicer.org)\n"
@@ -363,6 +376,11 @@ class SliceResult:
     #: file draws none: the width asked for and the sentence that says so
     #: (:func:`_brim_left_out`).  ``None`` for every other slice.
     brim: dict[str, Any] | None = None
+    #: Set when Creality Print placed the plate itself and moved or turned it:
+    #: how far, whether turned, whether the parts were kept together, and the
+    #: sentence that says so (:func:`kiln.slicer_creality.plate_placed`).
+    #: ``None`` for every other slice.
+    plate_placed: dict[str, Any] | None = None
 
     def to_dict(self) -> dict:
         d = {
@@ -399,6 +417,8 @@ class SliceResult:
             d["speed_by_height"] = self.speed_by_height
         if self.brim is not None:
             d["brim"] = self.brim
+        if self.plate_placed is not None:
+            d["plate_placed"] = self.plate_placed
         if self.stderr:
             d["stderr"] = self.stderr[:500]
         return d
@@ -472,12 +492,15 @@ def slicer_cli_family(info: SlicerInfo) -> str:
     because Orca is a Slic3r derivative and a build whose banner mentions
     Slic3r must not read as PrusaSlicer.
 
+    Creality Print is built on OrcaSlicer and speaks its dialect, with the
+    differences :mod:`kiln.slicer_creality` holds.
+
     Anything unrecognised is treated as PrusaSlicer — the behaviour before
     this function existed, so a binary Kiln cannot place keeps its old path
     instead of gaining a new refusal.
     """
     banner = (info.version or "").lower()
-    if "orca" in banner or "bambu" in banner:
+    if "orca" in banner or "bambu" in banner or is_creality_print(info):
         return _CLI_BAMBU
     if "prusaslicer" in banner or "slic3r" in banner:
         return _CLI_PRUSA
@@ -487,14 +510,15 @@ def slicer_cli_family(info: SlicerInfo) -> str:
     return _CLI_PRUSA
 
 
-def _find_bambu_dialect_slicer() -> SlicerInfo | None:
+def _find_bambu_dialect_slicer(*, besides_creality_print: bool = False) -> SlicerInfo | None:
     """The installed Orca/BambuStudio binary, if any — else ``None``.
 
     The multicolor auto-switch's probe: same candidate lists as
     :func:`find_slicer`, but keeping only a binary that speaks the Bambu
     dialect (judged by :func:`slicer_cli_family`, banner first).  Returns
     ``None`` quietly — the caller falls back to the slicer it already
-    resolved.
+    resolved.  *besides_creality_print* passes over Creality Print, for a
+    file it cannot slice with Kiln's settings (:func:`kiln.slicer_creality.is_project_3mf`).
     """
     candidates: list[str] = []
     for name in _SLICER_NAMES:
@@ -509,6 +533,8 @@ def _find_bambu_dialect_slicer() -> SlicerInfo | None:
         candidates.append(env_path)
 
     for path in candidates:
+        if besides_creality_print and named_creality_print(path):
+            continue
         info = SlicerInfo(
             path=path, name=Path(path).stem.lower(), version=_get_version(path),
         )
@@ -578,11 +604,14 @@ def _get_version(slicer_path: str) -> str | None:
 
     An app bundle's version is read from its ``Info.plist``
     (:func:`_app_bundle_version`), never by starting the app; only a bare
-    binary is asked with ``--version``.
+    binary is asked with ``--version``, or Creality Print, which has no such
+    option, for its command-line help (:func:`kiln.slicer_creality.version_banner`).
     """
     bundled = _app_bundle_version(slicer_path)
     if bundled:
         return bundled
+    if named_creality_print(slicer_path):
+        return version_banner(slicer_path)
     try:
         result = run_program.run(
             [slicer_path, "--version"],
@@ -1931,7 +1960,26 @@ def _slice_with_orca(
 
         if extra_args:
             cmd.extend(extra_args)
-        cmd.append(input_abs)
+        sliced_input = input_abs
+        plate_expected: dict[str, float] | None = None
+        kept_together = True
+        creality = is_creality_print(slicer)
+        if creality:
+            # Creality Print arranges every plate it is handed, so a plate of
+            # several objects goes to it joined into one, and where it lands
+            # is read back after the slice.
+            cmd = creality_command(cmd)
+            if input_abs.lower().endswith(".3mf"):
+                from kiln.multicolor_3mf import one_object_copy
+                from kiln.printers.bed_fit import compute_3mf_geometry_bbox
+
+                plate_expected = compute_3mf_geometry_bbox(input_abs)
+                joined = os.path.join(work_dir, "kiln_joined_plate.3mf")
+                if one_object_copy(input_abs, joined):
+                    sliced_input = joined
+                else:
+                    kept_together = (build_object_count(input_abs) or 0) <= 1
+        cmd.append(sliced_input)
 
         logger.info("Slicing (Orca dialect): %s", " ".join(cmd))
 
@@ -2055,6 +2103,8 @@ def _slice_with_orca(
 
         if str(settings.get("machine_limits_usage", "")).strip() != "emit_to_gcode":
             _drop_unasked_machine_limits(str(produced[0]))
+        if creality:
+            settle_creality_accelerations(str(produced[0]))
         shutil.move(str(produced[0]), out_file)
         made_package: str | None = None
         written = Path(work_dir, _SLICER_PACKAGE_NAME)
@@ -2072,6 +2122,9 @@ def _slice_with_orca(
             f"signal {_signal_of(result.returncode)}; the output was verified complete "
             f"and kept)"
         )
+    placed = plate_placed(plate_expected, out_file, kept_together=kept_together) if creality else None
+    if placed is not None:
+        message += f". {placed['said']}"
     # The colour the part was asked to be shown -- and printed -- in follows
     # the file it was sliced into, so the print door that reads the G-code
     # still knows it (kiln.declared_color).
@@ -2089,6 +2142,7 @@ def _slice_with_orca(
         stdout=(result.stdout or "").strip(),
         stderr=(result.stderr or "").strip(),
         filament_map=used_map,
+        plate_placed=placed,
     )
 
 
@@ -2665,6 +2719,23 @@ def _slice_file(
             _carry_layer(input_abs, printed_only[0])
             input_abs = printed_only[0]
 
+    # Creality Print slices a project file only with the settings saved in it
+    # (kiln.slicer_creality.is_project_3mf), never with Kiln's settings for
+    # this printer.  Such a file is sliced with OrcaSlicer or Bambu Studio
+    # when one is installed, and refused when neither is.
+    project_switched = False
+    if ext == ".3mf" and is_creality_print(slicer) and is_project_3mf(input_abs):
+        other = _find_bambu_dialect_slicer(besides_creality_print=True)
+        if other is None:
+            raise SlicerError(
+                "This 3MF is a project file saved by another slicer, with that slicer's settings "
+                "inside. Creality Print slices a project only with those settings, not with Kiln's "
+                "settings for your printer, so nothing was sliced. Install OrcaSlicer or Bambu Studio "
+                "and Kiln will slice it with that, or export the parts as STL files and slice those."
+            )
+        slicer = other
+        project_switched = True
+
     # "No profile" cannot mean "no preset" on the Orca dialect the way it
     # does for PrusaSlicer (see _slice_with_orca); Kiln's own generic
     # profile is the answer, resolved here so the identity below is written
@@ -2854,6 +2925,7 @@ def _slice_file(
             slicer, input_abs, sliced_input, out_path, ext=ext, input_path=input_path,
             profile=profile, slicer_profile=with_profile, extra_args=extra_args, timeout=timeout,
             multicolor=multicolor, multicolor_switched=multicolor_switched, drawn=drawn,
+            project_switched=project_switched,
             filament=filament, nozzle=nozzle, supports=supports, layer=layer,
             nozzles=nozzles, filament_map=asked_map, several=several, maker=maker, prepare=prepare,
             plate=plate,
@@ -3359,6 +3431,7 @@ def _slice_decided(
     maker: Any = None,
     prepare: Any = None,
     plate: Any = None,
+    project_switched: bool = False,
 ) -> SliceResult:
     """Run the slicer on *sliced_input* with everything :func:`_slice_file`
     decided; *input_abs* is the part as the caller named it.  *plate* is the
@@ -3408,6 +3481,11 @@ def _slice_decided(
             result.message += (
                 f" (multicolor 3MF: auto-selected "
                 f"{os.path.basename(slicer.path)} to keep the colors)"
+            )
+        if project_switched:
+            result.message += (
+                f" (a project file: sliced with {os.path.basename(slicer.path)}, because "
+                f"Creality Print slices a project only with the settings saved in it)"
             )
         return _say_sliced_with(result, chosen)
 
