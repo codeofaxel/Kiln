@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generated": "2026-11-28T19:02:04.498926+00:00",
-  "tool_count": 411,
+  "generated": "2026-11-28T20:49:37.053771+00:00",
+  "tool_count": 418,
   "categories": {
     "product_generators": {
       "label": "Product Generators",
@@ -924,7 +924,8 @@
       "offline": {
         "schema_version": 1,
         "kind": "read"
-      }
+      },
+      "served": false
     },
     {
       "name": "generate_assembly_manual",
@@ -2699,6 +2700,50 @@
       "served": false
     },
     {
+      "name": "cloud_retire_remote_branch",
+      "description": "Mark a remote branch retired (preserves records for audit).\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
+      "category": "cloud_sync",
+      "parameters": {
+        "properties": {
+          "design_id": {
+            "title": "Design Id",
+            "type": "string",
+            "description": "The design the branch belongs to."
+          },
+          "branch_id": {
+            "title": "Branch Id",
+            "type": "string",
+            "description": "The remote branch to retire, as ``cloud_list_remote_branches`` returns it."
+          },
+          "remote": {
+            "default": "default",
+            "title": "Remote",
+            "type": "string",
+            "description": "Remote alias, as registered with ``cloud_remote_add`` (default: ``\"default\"``)."
+          }
+        },
+        "required": [
+          "design_id",
+          "branch_id"
+        ],
+        "title": "cloud_retire_remote_branchArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Retire a remote branch",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "sync"
+      },
+      "served": false
+    },
+    {
       "name": "auto_add_rubber_feet",
       "description": "Add rubber foot positions to model bottom (Pro). Opens Kiln's interactive inline 3D stage on the result (orbit/zoom panel in MCP Apps hosts; hosted sessions add a browser stage link).",
       "tier": "pro",
@@ -3679,6 +3724,68 @@
       },
       "inputs": {
         "mesh": "mesh_path"
+      }
+    },
+    {
+      "name": "change_part_color",
+      "description": "Change a part's color in a design recipe and re-slice. Opens Kiln's interactive inline 3D stage on the result (orbit/zoom panel in MCP Apps hosts; hosted sessions add a browser stage link).",
+      "tier": "free",
+      "access": "free",
+      "category": "design_modification",
+      "parameters": {
+        "properties": {
+          "recipe_path": {
+            "title": "Recipe Path",
+            "type": "string",
+            "description": "Path to the recipe directory."
+          },
+          "part_name": {
+            "title": "Part Name",
+            "type": "string",
+            "description": "Name of the part to modify."
+          },
+          "new_color": {
+            "title": "New Color",
+            "type": "string",
+            "description": "New color name (e.g. \"black\", \"red\")."
+          },
+          "new_filament_slot": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "New Filament Slot",
+            "description": "AMS/MMU slot index. The part keeps its current slot when omitted."
+          }
+        },
+        "required": [
+          "recipe_path",
+          "part_name",
+          "new_color"
+        ],
+        "title": "change_part_colorArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Change a part's color",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "made"
+      },
+      "served": false,
+      "inputs": {
+        "files": {
+          "recipe_path": "one"
+        }
       }
     },
     {
@@ -5456,10 +5563,7 @@
         "schema_version": 1,
         "kind": "verdict"
       },
-      "history": {
-        "schema_version": 1,
-        "mode": "served"
-      },
+      "served": false,
       "inputs": {
         "files": {
           "mesh_path_a": "one",
@@ -5771,6 +5875,50 @@
       }
     },
     {
+      "name": "create_design",
+      "description": "Create an empty design slot \u2014 ``gh repo create`` for 3D.",
+      "tier": "free",
+      "access": "free",
+      "category": "design_versioning",
+      "parameters": {
+        "properties": {
+          "design_id": {
+            "title": "Design Id",
+            "type": "string",
+            "description": "Slug identifier.  Must be kebab-case, 1-64 chars, ``[a-z0-9-]`` only, starting with an alphanumeric character.  Used as both the filesystem directory name and the workshop URL slug, so it must be unique per user."
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string",
+            "description": "Optional human-readable display name.  Falls back to the slug when empty.  Shown in the workshop header and the dashboard list."
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string",
+            "description": "Optional one-line description (\u2264 280 chars).  Surfaces in ``list_designs`` / ``get_design`` and the workshop sidebar."
+          }
+        },
+        "required": [
+          "design_id"
+        ],
+        "title": "create_designArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Create a design",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "record"
+      },
+      "served": false
+    },
+    {
       "name": "create_design_branch",
       "description": "Create a branch forked from a specific version.  Subsequent saves on this design flow to the new branch.\n\nFree door, tiered answer \u2014 Free: Branch \u00b7 merge \u00b7 cherry-pick \u00b7 undo, on the designs you keep \u00b7 Pro: Branch \u00b7 merge \u00b7 cherry-pick \u00b7 undo, on every design \u00b7 Business: \u2713 \u00b7 Enterprise: \u2713.",
       "tier": "free",
@@ -6009,7 +6157,7 @@
     },
     {
       "name": "cross_feature_ab_report",
-      "description": "Say which version of a saved feature prints better, from your own prints.\n\nNeeds Kiln Pro.",
+      "description": "Rank feature-branch variants by per-outcome performance.\n\nNeeds Kiln Pro.",
       "tier": "pro",
       "access": "pro",
       "category": "design_versioning",
@@ -6018,13 +6166,13 @@
           "feature_id": {
             "title": "Feature Id",
             "type": "string",
-            "description": "Id of the feature whose versions are compared."
+            "description": "Id of the feature whose branches are compared."
           },
           "min_outcomes_per_branch": {
             "default": 3,
             "title": "Min Outcomes Per Branch",
             "type": "integer",
-            "description": "The fewest counted prints a version (or a branch's newest version) needs to be ranked. Defaults to ``3``."
+            "description": "The fewest recorded outcomes a branch needs to be ranked; a branch with fewer is listed as excluded, with its sample size.  Defaults to ``3``."
           }
         },
         "required": [
@@ -6043,13 +6191,7 @@
         "schema_version": 1,
         "kind": "read"
       },
-      "history": {
-        "schema_version": 1,
-        "mode": "served",
-        "kinds": [
-          "features"
-        ]
-      }
+      "served": false
     },
     {
       "name": "cross_preset_ab_report",
@@ -6418,7 +6560,7 @@
     },
     {
       "name": "dismiss_regression_alert",
-      "description": "Hide one \"started printing worse\" alert, or show it again.\n\nNeeds Kiln Pro.",
+      "description": "Mark a regression alert as dismissed so it stops surfacing.\n\nNeeds Kiln Pro.",
       "tier": "pro",
       "access": "pro",
       "category": "design_versioning",
@@ -6427,7 +6569,7 @@
           "version_id": {
             "title": "Version Id",
             "type": "string",
-            "description": "The version the alert is about (the one that dropped)."
+            "description": "The current (regressed) version ID."
           },
           "previous_version_id": {
             "anyOf": [
@@ -6440,13 +6582,7 @@
             ],
             "default": null,
             "title": "Previous Version Id",
-            "description": "Optional \u2014 the version it was compared with.  Leave out to mean the alert that version is in."
-          },
-          "undo": {
-            "default": false,
-            "title": "Undo",
-            "type": "boolean",
-            "description": "When True, show the hidden alert again instead."
+            "description": "Optional \u2014 dismiss only the alert that compared against this specific baseline.  When omitted, every alert for ``version_id`` is dismissed."
           }
         },
         "required": [
@@ -6464,7 +6600,8 @@
       "offline": {
         "schema_version": 1,
         "kind": "record"
-      }
+      },
+      "served": false
     },
     {
       "name": "edit_mesh_comment",
@@ -6996,7 +7133,7 @@
     },
     {
       "name": "get_regression_alerts",
-      "description": "List the designs that started printing worse.\n\nNeeds Kiln Pro.",
+      "description": "List persisted regression alerts emitted by record_print_outcome.\n\nNeeds Kiln Pro.",
       "tier": "pro",
       "access": "pro",
       "category": "design_versioning",
@@ -7013,25 +7150,19 @@
             ],
             "default": null,
             "title": "Design Id",
-            "description": "Optional \u2014 only this design."
+            "description": "Optional \u2014 filter to a single design."
           },
           "include_dismissed": {
             "default": false,
             "title": "Include Dismissed",
             "type": "boolean",
-            "description": "The older name for ``include_hidden``."
+            "description": "When True, returns alerts the user has already acknowledged.  Default False."
           },
           "limit": {
             "default": 20,
             "title": "Limit",
             "type": "integer",
             "description": "Max alerts to return (newest first)."
-          },
-          "include_hidden": {
-            "default": false,
-            "title": "Include Hidden",
-            "type": "boolean",
-            "description": "When True, hidden alerts are listed too, each marked ``hidden: true``."
           }
         },
         "title": "get_regression_alertsArguments",
@@ -7046,7 +7177,8 @@
       "offline": {
         "schema_version": 1,
         "kind": "read"
-      }
+      },
+      "served": false
     },
     {
       "name": "import_external_feature",
@@ -9088,13 +9220,7 @@
         "schema_version": 1,
         "kind": "made"
       },
-      "history": {
-        "schema_version": 1,
-        "mode": "served",
-        "kinds": [
-          "features"
-        ]
-      }
+      "served": false
     },
     {
       "name": "rebase_preset_branch",
@@ -9145,13 +9271,7 @@
         "schema_version": 1,
         "kind": "made"
       },
-      "history": {
-        "schema_version": 1,
-        "mode": "served",
-        "kinds": [
-          "presets"
-        ]
-      }
+      "served": false
     },
     {
       "name": "recategorize_artifact",
@@ -9369,12 +9489,6 @@
             "title": "New Name",
             "type": "string",
             "description": "New display name.  Whitespace-only names are rejected (``PRESET_VALIDATION``)."
-          },
-          "where": {
-            "default": "",
-            "title": "Where",
-            "type": "string",
-            "description": "``\"account\"`` renames the copy in the person's Kiln account when the call comes from a computer that keeps its own copy; renaming that computer's copy comes with the next Kiln update, and such a call without it changes nothing. Omit it everywhere else.  A signed release keeps the name it was signed under."
           }
         },
         "required": [
@@ -9394,13 +9508,7 @@
         "schema_version": 1,
         "kind": "record"
       },
-      "history": {
-        "schema_version": 1,
-        "mode": "served",
-        "kinds": [
-          "presets"
-        ]
-      }
+      "served": false
     },
     {
       "name": "rename_decoration_preset_branch",
@@ -9548,12 +9656,6 @@
             "title": "New Name",
             "type": "string",
             "description": "New display name.  Whitespace-only names are rejected as ``FEATURE_VALIDATION``."
-          },
-          "where": {
-            "default": "",
-            "title": "Where",
-            "type": "string",
-            "description": "``\"account\"`` renames the copy in the person's Kiln account when the call comes from a computer that keeps its own copy; renaming that computer's copy comes with the next Kiln update, and such a call without it changes nothing. Omit it everywhere else.  A signed release keeps the name it was signed under."
           }
         },
         "required": [
@@ -9573,13 +9675,7 @@
         "schema_version": 1,
         "kind": "record"
       },
-      "history": {
-        "schema_version": 1,
-        "mode": "served",
-        "kinds": [
-          "features"
-        ]
-      }
+      "served": false
     },
     {
       "name": "rename_feature_branch",
@@ -10253,7 +10349,7 @@
     },
     {
       "name": "rollback_feature",
-      "description": "Add a new version on a branch whose content matches an earlier version. Opens Kiln's interactive inline 3D stage on the result (orbit/zoom panel in MCP Apps hosts; hosted sessions add a browser stage link).\n\nNeeds Kiln Pro.",
+      "description": "Append a new version whose content matches an earlier version. Opens Kiln's interactive inline 3D stage on the result (orbit/zoom panel in MCP Apps hosts; hosted sessions add a browser stage link).\n\nNeeds Kiln Pro.",
       "tier": "pro",
       "access": "pro",
       "category": "design_versioning",
@@ -10274,19 +10370,6 @@
             "title": "Notes",
             "type": "string",
             "description": "Optional operator note; defaults to ``\"Rollback to v<N>\"``."
-          },
-          "branch_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Branch Id",
-            "description": "The branch the new version goes on; omit it for the feature's ``main`` branch."
           }
         },
         "required": [
@@ -10306,13 +10389,7 @@
         "schema_version": 1,
         "kind": "made"
       },
-      "history": {
-        "schema_version": 1,
-        "mode": "served",
-        "kinds": [
-          "features"
-        ]
-      }
+      "served": false
     },
     {
       "name": "save_feature",
@@ -23478,6 +23555,114 @@
       }
     },
     {
+      "name": "record_completed_print",
+      "description": "Record a completed print into the learning system.",
+      "tier": "free",
+      "access": "free",
+      "category": "print_intelligence",
+      "parameters": {
+        "properties": {
+          "printer_id": {
+            "title": "Printer Id",
+            "type": "string",
+            "description": "The printer identifier (e.g. serial number or name)."
+          },
+          "material": {
+            "title": "Material",
+            "type": "string",
+            "description": "Filament material (e.g. \"PLA\", \"PETG\", \"ABS\")."
+          },
+          "success": {
+            "default": true,
+            "title": "Success",
+            "type": "boolean",
+            "description": "Whether the print succeeded."
+          },
+          "failure_type": {
+            "default": "",
+            "title": "Failure Type",
+            "type": "string",
+            "description": "Type of failure if not successful (e.g. \"adhesion\", \"clog\")."
+          },
+          "settings": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            ],
+            "default": "{}",
+            "title": "Settings",
+            "description": "Print settings as a JSON object or JSON string, e.g. ``{\"temp_tool\": 210}``."
+          },
+          "temps": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            ],
+            "default": "{}",
+            "title": "Temps",
+            "description": "Temperature readings as a JSON object or JSON string, e.g. ``{\"temp_tool\": 210}``."
+          },
+          "speed": {
+            "default": 0,
+            "title": "Speed",
+            "type": "number",
+            "description": "Print speed in mm/s (0 means not provided)."
+          },
+          "duration_s": {
+            "default": 0,
+            "title": "Duration S",
+            "type": "number",
+            "description": "Print duration in seconds (0 means not provided)."
+          },
+          "geometry_type": {
+            "default": "",
+            "title": "Geometry Type",
+            "type": "string",
+            "description": "Geometry category (e.g. \"organic\", \"mechanical\")."
+          },
+          "file_hash": {
+            "default": "",
+            "title": "File Hash",
+            "type": "string",
+            "description": "Hash of the printed file for deduplication."
+          },
+          "grams_used": {
+            "default": 0,
+            "title": "Grams Used",
+            "type": "number",
+            "description": "Filament weight extruded for this print (g).  When positive, increments the nozzle's ``grams_through`` counter \u2014 on failures too \u2014 so wear tracking learns from every print without a separate manual call."
+          }
+        },
+        "required": [
+          "printer_id",
+          "material"
+        ],
+        "title": "record_completed_printArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Record a completed print",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "record"
+      },
+      "served": false
+    },
+    {
       "name": "record_cutter_replacement",
       "description": "Record a filament-cutter blade swap -- the whole operation, one call.",
       "tier": "free",
@@ -27741,6 +27926,72 @@
       }
     },
     {
+      "name": "assign_artifact_to_org",
+      "description": "Mark a local artifact as owned by *org_id*.\n\nNeeds the organisation to be on Kiln Business.",
+      "tier": "business",
+      "access": "business",
+      "category": "teams",
+      "parameters": {
+        "properties": {
+          "artifact_type": {
+            "title": "Artifact Type",
+            "type": "string",
+            "description": "The kind of artifact: ``\"design\"``, ``\"preset\"``, ``\"feature\"``, ``\"brief\"`` or ``\"intent_sidecar\"``."
+          },
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string",
+            "description": "The id of the artifact assigned."
+          },
+          "org_id": {
+            "title": "Org Id",
+            "type": "string",
+            "description": "The org that will own the artifact on this computer."
+          },
+          "assigned_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Assigned By",
+            "description": "Who is making the assignment, recorded on it.  On Kiln's hosted server it is read from the signed-in session."
+          }
+        },
+        "required": [
+          "artifact_type",
+          "artifact_id",
+          "org_id"
+        ],
+        "title": "assign_artifact_to_orgArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Assign an artifact to an org",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "upgrade_nudge": {
+        "schema_version": 1,
+        "copy_version": "team_workspace_v1",
+        "variant": "team_workspace",
+        "feature": "Shared team workspace",
+        "headline": "Run this work in a workspace your team shares.",
+        "outcome_preview": "Kiln Business would set up the shared workspace \u2014 teams, member roles, and access grants \u2014 so the whole shop works from one library.",
+        "free_included": "Your personal designs and history stay fully yours."
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "record"
+      },
+      "served": false
+    },
+    {
       "name": "backfill_artifact_into_org",
       "description": "Move an existing tenant-owned artifact into *org_id*, updating BOTH the cloud rows and the local ownership marker.\n\nNeeds Kiln Business.",
       "tier": "business",
@@ -27777,15 +28028,6 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "openWorldHint": false
-      },
-      "upgrade_nudge": {
-        "schema_version": 1,
-        "copy_version": "team_workspace_v1",
-        "variant": "team_workspace",
-        "feature": "Shared team workspace",
-        "headline": "Run this work in a workspace your team shares.",
-        "outcome_preview": "Kiln Business would set up the shared workspace \u2014 teams, member roles, and access grants \u2014 so the whole shop works from one library.",
-        "free_included": "Your personal designs and history stay fully yours."
       },
       "offline": {
         "schema_version": 1,
@@ -29148,6 +29390,103 @@
       }
     },
     {
+      "name": "setup_team",
+      "description": "One-shot team onboarding: create an org, invite members, and optionally migrate existing artifacts into it.\n\nNeeds Kiln Business.",
+      "tier": "business",
+      "access": "business",
+      "category": "teams",
+      "parameters": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string",
+            "description": "The new org's display name."
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string",
+            "description": "The new org's short unique name.  When an org with this slug already exists, that org is used."
+          },
+          "owner_tenant": {
+            "title": "Owner Tenant",
+            "type": "string",
+            "description": "The account that owns the org.  On Kiln's hosted server it is always the signed-in caller."
+          },
+          "member_tenants": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Member Tenants",
+            "description": "Accounts added to the org as ``member``.  The owner is skipped if listed.  Omit it to add nobody."
+          },
+          "tier": {
+            "default": "pro",
+            "title": "Tier",
+            "type": "string",
+            "description": "The org's plan: ``\"pro\"`` (the default), ``\"business\"`` or ``\"enterprise\"``.  Any other value is refused."
+          },
+          "migrate_artifact_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Migrate Artifact Ids",
+            "description": "Ids of existing artifacts to move into the org, all of ``migrate_artifact_type``.  Moved only for a signed-in session or a license; omit it to move nothing."
+          },
+          "migrate_artifact_type": {
+            "default": "design",
+            "title": "Migrate Artifact Type",
+            "type": "string",
+            "description": "The kind of every id in ``migrate_artifact_ids``: ``\"design\"`` (the default), ``\"preset\"`` or ``\"feature\"``."
+          }
+        },
+        "required": [
+          "name",
+          "slug",
+          "owner_tenant"
+        ],
+        "title": "setup_teamArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Set up a team",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "upgrade_nudge": {
+        "schema_version": 1,
+        "copy_version": "team_workspace_v1",
+        "variant": "team_workspace",
+        "feature": "Shared team workspace",
+        "headline": "Run this work in a workspace your team shares.",
+        "outcome_preview": "Kiln Business would set up the shared workspace \u2014 teams, member roles, and access grants \u2014 so the whole shop works from one library.",
+        "free_included": "Your personal designs and history stay fully yours."
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "record"
+      },
+      "served": false
+    },
+    {
       "name": "transfer_artifact_between_orgs",
       "description": "Move an artifact from one org's ownership to another.\n\nNeeds Kiln Business.",
       "tier": "business",
@@ -29207,7 +29546,7 @@
     },
     {
       "name": "unassign_artifact",
-      "description": "Take a design back out of the team that holds it.  It becomes its author's own again: the account that made it, never the caller's.\n\nNeeds the organisation to be on Kiln Business.",
+      "description": "Remove the local org-ownership marker for an artifact.\n\nNeeds the organisation to be on Kiln Business.",
       "tier": "business",
       "access": "business",
       "category": "teams",
@@ -29216,25 +29555,12 @@
           "artifact_type": {
             "title": "Artifact Type",
             "type": "string",
-            "description": "The kind of artifact.  On Kiln's hosted server ``\"design\"``; on a computer also ``\"preset\"``, ``\"feature\"``, ``\"brief\"`` or ``\"intent_sidecar\"``."
+            "description": "The kind of artifact: ``\"design\"``, ``\"preset\"``, ``\"feature\"``, ``\"brief\"`` or ``\"intent_sidecar\"``."
           },
           "artifact_id": {
             "title": "Artifact Id",
             "type": "string",
-            "description": "The id of the artifact taken out of its team."
-          },
-          "ask_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Ask Id",
-            "description": "The id an earlier ``APPROVAL_REQUIRED`` answer returned. Pass it on the repeat call to learn whether the person approved; omit it on the first call."
+            "description": "The id of the artifact whose org marker is removed."
           }
         },
         "required": [
@@ -29245,7 +29571,7 @@
         "type": "object"
       },
       "annotations": {
-        "title": "Take a design out of its team",
+        "title": "Unassign an artifact",
         "readOnlyHint": false,
         "destructiveHint": true,
         "openWorldHint": false
@@ -29253,7 +29579,8 @@
       "offline": {
         "schema_version": 1,
         "kind": "record"
-      }
+      },
+      "served": false
     },
     {
       "name": "generate_technical_drawing",
@@ -30010,7 +30337,7 @@
             ],
             "default": null,
             "title": "Color Palette",
-            "description": "Optional list of hex colors (overrides all). **Keeping a custom look:** when this is the user's own colors (not a curated preset) and they seem happy with the result, offer to save it with ``save_custom_palette`` -- which keeps it in the person's Kiln account, the same way the web app's explicit \"save to library\" works.  Ask, don't save automatically; a quick experiment doesn't need to be kept.  The result carries a ``save_this_palette`` hint with ready-to-use call args when this applies."
+            "description": "Optional list of hex colors (overrides all). **Keeping a custom look:** when this is the user's own colors (not a curated preset) and they seem happy with the result, offer to save it with ``save_custom_palette`` -- that's what makes it available to ``push_palettes_to_cloud`` later, the same way the web app's explicit \"save to library\" works.  Ask, don't save automatically; a quick experiment doesn't need to be kept.  The result carries a ``save_this_palette`` hint with ready-to-use call args when this applies."
           },
           "color_overrides": {
             "anyOf": [
@@ -30484,6 +30811,29 @@
           "output_path": "file"
         }
       }
+    },
+    {
+      "name": "push_palettes_to_cloud",
+      "description": "Push locally saved custom palettes to your cloud account.",
+      "tier": "free",
+      "access": "free",
+      "category": "textures",
+      "parameters": {
+        "properties": {},
+        "title": "push_palettes_to_cloudArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Push palettes to the cloud",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "sync"
+      },
+      "served": false
     },
     {
       "name": "save_custom_palette",
