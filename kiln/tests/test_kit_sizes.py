@@ -347,3 +347,33 @@ class TestAnotherPrintersSizeNeverStandsIn:
         assert _take_kit_sizes({code: {"kit_bed": {"bed_mm": list(VORON_SIZES[300]), "source": "printer"}}},
                                {code: {"name": "shed"}}) == 1
         assert _saved(config)["shed"]["kit_bed_source"] == sp.BED_FROM_OWNER
+
+
+class TestThePrintersOwnLimitsWin:
+    """A size its owner chose is the maker's stock limits; a printer set up to
+    reach further says so in its own configuration, and Kiln reads it."""
+
+    @staticmethod
+    def _tall() -> bytes:
+        from tests.test_moonraker_hands_its_file_back import _sliced
+
+        return _sliced("G28\nM190 S60\nM109 S215\nG21\nG90\nM83\n;LAYER_CHANGE\n;Z:0.2\nG1 Z.2 F3000\n"
+                       "G1 X100 Y100\nG1 X120 Y100 E1\n;LAYER_CHANGE\n;Z:270\nG1 Z270\nG1 X130 Y100 E1\n")
+
+    def test_a_printer_set_up_to_reach_further_prints_what_its_stock_size_would_refuse(self, config, monkeypatch):
+        from kiln.printer_setup import set_printer_model
+
+        out = set_printer_model("Voron 2.4", printer_name="shed", bed_mm=[300, 300, 260],
+                                bed_source="the size its owner built", bed_confirmed=True, config_path=config)
+        assert out["success"] and bed_fit.printer_bed("shed").volume == VORON_SIZES[300]
+        adapter, fake = TestThePrinterSaysWhichSize._voron(monkeypatch, _klipper_config(300, 300, 290), self._tall())
+        assert TestThePrinterSaysWhichSize._start(adapter).success is True and fake.started == ["jobs/part.gcode"]
+        shed = _saved(config)["shed"]
+        assert shed["kit_bed_mm"] == [300.0, 300.0, 290.0] and shed["kit_bed_source"] == sp.BED_FROM_PRINTER
+
+    def test_the_stock_size_says_how_to_reach_further(self, config):
+        kit_bed.remember("shed", VORON_SIZES[300], kind=sp.BED_FROM_OWNER)
+        said = bed_fit.printer_bed("shed").said
+        assert "as its maker ships it" in said and "reads its own settings" in said
+        kit_bed.remember("shed", (300.0, 300.0, 290.0), kind=sp.BED_FROM_PRINTER, where="printer.cfg")
+        assert bed_fit.printer_bed("shed").said == "the bed this printer's own configuration states"

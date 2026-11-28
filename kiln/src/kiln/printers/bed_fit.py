@@ -364,6 +364,10 @@ class PrinterBed:
         """Whose bed it is, as a clause: "the bed this printer's own configuration states"."""
         from kiln import safety_profiles as sp
 
+        if self.source in (BED_FROM_CATALOGUE, sp.BED_FROM_OWNER, sp.BED_FROM_MAKER_SPEC) and kit_beds(self.printer_id):
+            name = get_printer_display_name(self.printer_id) or self.printer_id
+            return (f"the {self.volume[0]:g} mm {name}'s limits as its maker ships it; if this printer was set up "
+                    "to reach further, Kiln reads its own settings when it is set up or starts a print")
         if self.source == BED_FROM_CATALOGUE:
             return "the bed in Kiln's catalogue"
         if self.source == BED_FROM_KIT_SMALLEST:

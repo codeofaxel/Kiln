@@ -796,14 +796,20 @@ def _bed_the_printer_states(adapter: Any, printer_id: str | None) -> tuple[str, 
 
 
 def _learn_kit_size(adapter: Any, printer_id: str | None) -> None:
-    """A printer built in several sizes whose size Kiln does not know yet
-    reads it off its own configuration before its part is judged."""
+    """A printer built in several sizes reads its own limits off its own
+    configuration before its part is judged, unless it already said them:
+    a size its owner chose is the maker's stock one, and the printer may
+    have been set up to reach further."""
     try:
         from kiln.printers import kit_bed
         from kiln.printers.bed_fit import catalogue_printer_id, kit_beds
+        from kiln.safety_profiles import BED_FROM_PRINTER
 
         row = catalogue_printer_id(printer_id) if printer_id else None
-        if row and kit_beds(row) and kit_bed.bed_of(kit_bed.config_name_of(adapter) or row, row) is None:
+        if not row or not kit_beds(row):
+            return
+        held = kit_bed.bed_of(kit_bed.config_name_of(adapter) or row, row)
+        if held is None or held[1] != BED_FROM_PRINTER:
             kit_bed.learn_from_printer(adapter, row)
     except Exception:  # noqa: BLE001 -- unread, the part is judged against the smallest size
         _logger.debug("print_gate: the printer's size was not read", exc_info=True)
