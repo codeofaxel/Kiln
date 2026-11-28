@@ -51,6 +51,15 @@ RETIRED: dict[str, str] = {
     "update_printer_firmware": "update_machine_firmware(machine=...)",
     "rollback_firmware": "roll_back_machine_firmware",
     "rollback_printer_firmware": "roll_back_machine_firmware(machine=...)",
+    # Kiln Pro tools an earlier release listed and Kiln no longer carries; an
+    # old setup may still call them.
+    "create_design": "design_session",
+    "change_part_color": "paint_mesh_regions",
+    "record_completed_print": "record_print_outcome",
+    "cloud_retire_remote_branch": "retire_design_branch",
+    "push_palettes_to_cloud": "save_custom_palette",
+    "setup_team": "create_org",
+    "assign_artifact_to_org": "backfill_artifact_into_org",
 }
 
 _SSO_NOTE = (
@@ -83,6 +92,20 @@ RETIRED_NOTES: dict[str, str] = {
     "log_project_cost": _PROJECT_COSTS_NOTE,
     "project_cost_summary": _PROJECT_COSTS_NOTE,
     "client_cost_report": _PROJECT_COSTS_NOTE,
+    "create_design": (
+        "A design starts with its first version: make it with design_session, or "
+        "bring a file in with import_external_mesh."
+    ),
+    "record_completed_print": "It keeps the result in your Kiln account.",
+    "push_palettes_to_cloud": (
+        "Palettes are kept in your Kiln account when you save them; "
+        "list_custom_palettes lists them."
+    ),
+    "setup_team": (
+        "Then invite each person by email with add_org_member, and put a design "
+        "into the team with backfill_artifact_into_org."
+    ),
+    "assign_artifact_to_org": "To take a design back out of the team, use unassign_artifact.",
 }
 
 #: Old name still registered -> (the call that replaces it, the release that
