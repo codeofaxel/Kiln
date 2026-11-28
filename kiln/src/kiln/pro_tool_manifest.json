@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-11-28T21:38:54.249580+00:00",
+  "generated": "2026-11-28T21:52:49.250270+00:00",
   "tool_count": 411,
   "categories": {
     "product_generators": {
@@ -14229,6 +14229,12 @@
             "title": "Show Math",
             "type": "boolean",
             "description": "Surface source-free engineering detail (public test standard, provenance class, confidence, corroboration). Off by default; plain answer for every tier."
+          },
+          "goal_id": {
+            "default": "",
+            "title": "Goal Id",
+            "type": "string",
+            "description": "The goal this part belongs to, when it has one (the id ``design_session`` gave).  Optional."
           }
         },
         "required": [
@@ -16479,6 +16485,12 @@
             "title": "Printer Id",
             "type": "string",
             "description": "Optional printer to route against -- each candidate carries that machine's own compatibility verdict."
+          },
+          "goal_id": {
+            "default": "",
+            "title": "Goal Id",
+            "type": "string",
+            "description": "The goal this part belongs to, when it has one (the id ``design_session`` gave).  Optional."
           }
         },
         "title": "recommend_static_dissipative_materialArguments",
@@ -16665,7 +16677,7 @@
     },
     {
       "name": "record_chemical_outcome",
-      "description": "Record how a printed part actually held up to a chemical -- so Kiln learns.\n\nNeeds Kiln Business.",
+      "description": "Record how a printed part actually held up to a chemical.\n\nNeeds Kiln Business.",
       "tier": "business",
       "access": "business",
       "category": "engineering_intelligence",
@@ -16715,6 +16727,12 @@
             "title": "Printer Id",
             "type": "string",
             "description": "Printer that made it. Defaults to \"default\"."
+          },
+          "what_happened": {
+            "default": "",
+            "title": "What Happened",
+            "type": "string",
+            "description": "For a degraded or failed part, what it did: \"leaked\" | \"cracked\" | \"softened\" | \"swelled\" | \"dissolved\" | \"went_brittle\" | \"broke\" | \"changed_colour\" | \"lost_its_finish\" | \"stained\".  Leave empty when unsure."
           }
         },
         "required": [
