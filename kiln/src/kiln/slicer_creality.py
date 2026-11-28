@@ -245,8 +245,8 @@ def plate_placed(
         what = f"moved it about {moved:.0f} mm"
     if kept_together:
         said = (
-            f"{SAID} placed the plate on the bed itself: it {what}. The parts are still where you "
-            f"put them relative to each other. Look at the preview before you print."
+            f"{SAID} placed the plate on the bed itself: it {what}. The parts print the same, and "
+            f"stay where you put them relative to each other."
         )
     else:
         said = (
@@ -254,6 +254,33 @@ def plate_placed(
             f"them. Look at the preview before you print."
         )
     return {"moved_mm": round(moved, 1), "turned": turned, "kept_together": kept_together, "said": said}
+
+
+#: The slicer named when none that keeps a plate's placement is installed.
+_EXACT_LAYOUT_DOWNLOAD = "OrcaSlicer, a free slicer from orcaslicer.com,"
+
+
+def offer_exact_layout(placed: dict[str, Any], slicer_name: str | None, slicer_path: str | None) -> dict[str, Any]:
+    """*placed* (from :func:`plate_placed`) with the way to keep the plate
+    exactly where it was placed: slicing with *slicer_name*, an installed
+    Orca-family slicer at *slicer_path* that keeps a plate's placement, or,
+    with none installed, OrcaSlicer as a free download.  Adds
+    ``exact_with`` (``{"slicer", "path", "installed"}``) and says it in
+    ``said``."""
+    installed = bool(slicer_name and slicer_path)
+    if installed:
+        offer = f"If where they sit on the bed matters, slice with {slicer_name}, which is installed and keeps the placement exactly."
+    else:
+        offer = f"If where they sit on the bed matters, {_EXACT_LAYOUT_DOWNLOAD} keeps the placement exactly."
+    return {
+        **placed,
+        "exact_with": {
+            "slicer": slicer_name if installed else "OrcaSlicer",
+            "path": slicer_path if installed else None,
+            "installed": installed,
+        },
+        "said": f"{placed['said']} {offer}",
+    }
 
 
 _BUILD_ITEM = re.compile(rb"<item\b")
@@ -302,7 +329,8 @@ def settle_accelerations(gcode_path: str) -> dict[str, int]:
     value is written once before the first printed line, in the form the
     file's G-code flavour takes.  Returns ``{"zero_taken", "first_layer_written"}``.
     """
-    text = open(gcode_path, encoding="utf-8", errors="surrogateescape", newline="").read()
+    with open(gcode_path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
+        text = fh.read()
     lines = text.splitlines(keepends=True)
     kept: list[str] = []
     zero_taken = 0

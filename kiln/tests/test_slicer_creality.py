@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import stat
 import zipfile
 from pathlib import Path
@@ -89,6 +88,14 @@ def _write_3mf(path: Path, model: str, extra: dict[str, str] | None = None) -> s
         for name, text in (extra or {}).items():
             zf.writestr(name, text)
     return str(path)
+
+
+_UNREADABLE_PARTS = {
+    "Metadata/Slic3r_PE_model.config": (
+        '<config><object id="1" instances_count="1">'
+        '<volume firstid="0" lastid="1"/><volume firstid="2" lastid="3"/></object></config>'
+    )
+}
 
 
 def _placed_parts(path: str) -> list[tuple[tuple[float, float, float], tuple[float, float, float]]]:
@@ -219,12 +226,14 @@ class TestProjectFiles:
         )
         assert cp.is_project_3mf(path) is True
 
-    def test_a_project_is_refused_when_no_other_orca_family_slicer_is_installed(self, tmp_path, monkeypatch):
+    def test_an_unreadable_project_is_refused_when_no_other_orca_family_slicer_is_installed(self, tmp_path, monkeypatch):
         program = tmp_path / "CrealityPrint"
         program.write_text("#!/bin/sh\necho 'Creality-7.3.2.6412:'\n")
         program.chmod(program.stat().st_mode | stat.S_IEXEC)
         project = _write_3mf(
-            tmp_path / "proj.3mf", _model_xml("OrcaSlicer-2.3.2", _tetra(1, {}), '  <item objectid="1" transform="1 0 0 0 1 0 0 0 1 100 100 0"/>\n')
+            tmp_path / "proj.3mf",
+            _model_xml("OrcaSlicer-2.3.2", _tetra(1, {}), '  <item objectid="1" transform="1 0 0 0 1 0 0 0 1 100 100 0"/>\n'),
+            _UNREADABLE_PARTS,
         )
         monkeypatch.setattr(sl, "_find_bambu_dialect_slicer", lambda **_kw: None)
         from kiln.slicer_profiles import resolve_slicer_profile
@@ -235,7 +244,7 @@ class TestProjectFiles:
         assert "OrcaSlicer or Bambu Studio" in str(caught.value)
 
 
-    def test_a_project_is_sliced_with_another_orca_family_slicer_when_one_is_installed(self, tmp_path, monkeypatch):
+    def test_an_unreadable_project_is_sliced_with_another_orca_family_slicer_when_one_is_installed(self, tmp_path, monkeypatch):
         def program(name: str) -> str:
             path = tmp_path / name
             path.write_text("#!/bin/sh\necho 'Creality-7.3.2.6412:'\n")
@@ -244,7 +253,9 @@ class TestProjectFiles:
 
         creality, orca = program("CrealityPrint"), program("OrcaSlicer")
         project = _write_3mf(
-            tmp_path / "proj.3mf", _model_xml("OrcaSlicer-2.3.2", _tetra(1, {}), '  <item objectid="1" transform="1 0 0 0 1 0 0 0 1 100 100 0"/>\n')
+            tmp_path / "proj.3mf",
+            _model_xml("OrcaSlicer-2.3.2", _tetra(1, {}), '  <item objectid="1" transform="1 0 0 0 1 0 0 0 1 100 100 0"/>\n'),
+            _UNREADABLE_PARTS,
         )
         monkeypatch.setattr(
             sl, "_find_bambu_dialect_slicer",
@@ -303,6 +314,30 @@ class TestOneObjectCopy:
             model = zf.read("3D/3dmodel.model").decode()
         assert sorted(re.findall(r'paint_color="([^"]+)"', model)) == ["0C", "4", "8"]
 
+    def test_a_project_is_rewritten_as_kiln_s_own_plate_carrying_only_its_pictures(self, tmp_path):
+        project = _write_3mf(
+            tmp_path / "proj.3mf",
+            _model_xml("OrcaSlicer-2.3.2", _tetra(1, {1: "4"}), '  <item objectid="1" transform="1 0 0 0 1 0 0 0 1 90 100 0"/>\n'),
+            {
+                "Metadata/project_settings.config": '{"printer_model": "Someone else\'s printer"}',
+                "Metadata/plate_1.gcode": "G28\n",
+                "Metadata/plate_1.png": "picture",
+            },
+        )
+        out = tmp_path / "kiln.3mf"
+        assert one_object_copy(project, str(out), as_kiln_plate=True) is True
+        assert cp.is_project_3mf(str(out)) is False
+        with zipfile.ZipFile(out) as zf:
+            names = set(zf.namelist())
+            model = zf.read("3D/3dmodel.model").decode()
+        assert "Metadata/plate_1.png" in names
+        assert "Metadata/project_settings.config" not in names and "Metadata/plate_1.gcode" not in names
+        assert '<metadata name="Application">Kiln</metadata>' in model
+        assert 'paint_color="4"' in model
+        (lo_a, hi_a), = _placed_parts(project)
+        (lo_b, hi_b), = _placed_parts(str(out))
+        assert lo_b == pytest.approx(lo_a, abs=1e-4) and hi_b == pytest.approx(hi_a, abs=1e-4)
+
     def test_a_plate_of_one_object_is_left_alone(self, tmp_path):
         plate = _write_3mf(tmp_path / "one.3mf", _model_xml("Kiln", _tetra(1, {}), '  <item objectid="1"/>\n'))
         out = tmp_path / "joined.3mf"
@@ -330,13 +365,25 @@ class TestPlatePlaced:
         assert placed["moved_mm"] == pytest.approx(30.0, abs=0.5)
         assert placed["turned"] is False
         assert "moved it about 30 mm" in placed["said"]
-        assert "still where you put them relative to each other" in placed["said"]
+        assert "stay where you put them relative to each other" in placed["said"]
 
     def test_a_turned_plate_is_said(self, tmp_path):
         g = _gcode(tmp_path / "c.gcode", [("Outer wall", 100.2, 70.2), ("Outer wall", 119.8, 149.8)])
         placed = cp.plate_placed(_PLATE, g, kept_together=True)
         assert placed is not None and placed["turned"] is True
         assert "turned it" in placed["said"]
+
+    def test_the_installed_slicer_that_keeps_the_placement_is_offered(self, tmp_path):
+        g = _gcode(tmp_path / "e.gcode", [("Outer wall", 100.2, 70.2), ("Outer wall", 119.8, 149.8)])
+        placed = cp.offer_exact_layout(cp.plate_placed(_PLATE, g, kept_together=True), "OrcaSlicer", "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer")
+        assert placed["exact_with"] == {"slicer": "OrcaSlicer", "path": "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer", "installed": True}
+        assert "slice with OrcaSlicer, which is installed and keeps the placement exactly" in placed["said"]
+
+    def test_with_none_installed_a_free_download_is_named(self, tmp_path):
+        g = _gcode(tmp_path / "f.gcode", [("Outer wall", 100.2, 70.2), ("Outer wall", 119.8, 149.8)])
+        placed = cp.offer_exact_layout(cp.plate_placed(_PLATE, g, kept_together=True), None, None)
+        assert placed["exact_with"]["installed"] is False and placed["exact_with"]["path"] is None
+        assert "orcaslicer.com" in placed["said"]
 
     def test_parts_not_kept_together_are_said_to_be_maybe_apart(self, tmp_path):
         g = _gcode(tmp_path / "d.gcode", [("Outer wall", 30, 100), ("Outer wall", 110, 120)])
@@ -366,7 +413,7 @@ class TestSettleAccelerations:
         path = self._file(tmp_path, ";LAYER_CHANGE\nG1 Z.2\n;TYPE:Skirt\nG1 X1 Y1 E1\n", flavor=flavor)
         assert cp.settle_accelerations(str(path))["first_layer_written"] == 10000
         lines = path.read_text().splitlines()
-        assert lines.index(next(l for l in lines if l.startswith(command))) == lines.index(";TYPE:Skirt") - 1
+        assert lines.index(next(line for line in lines if line.startswith(command))) == lines.index(";TYPE:Skirt") - 1
 
     def test_a_file_that_sets_its_accelerations_is_left_alone(self, tmp_path):
         body = ";TYPE:Skirt\nM204 S5000\nG1 X1 Y1 E1\n"
@@ -451,14 +498,32 @@ class TestWithTheRealProgram:
         assert spacing_after == pytest.approx(spacing_before, abs=0.5)
         # Whether the plate really moved or turned is read off the walls, so
         # the test holds whatever Creality Print decides to do with it.
-        x_lo = min(b[0] for b in walls.values()); x_hi = max(b[1] for b in walls.values())
-        y_lo = min(b[2] for b in walls.values()); y_hi = max(b[3] for b in walls.values())
-        p_lo = [min(lo[i] for lo, _ in before) for i in (0, 1)]; p_hi = [max(hi[i] for _, hi in before) for i in (0, 1)]
+        x_lo = min(b[0] for b in walls.values())
+        x_hi = max(b[1] for b in walls.values())
+        y_lo = min(b[2] for b in walls.values())
+        y_hi = max(b[3] for b in walls.values())
+        p_lo = [min(lo[i] for lo, _ in before) for i in (0, 1)]
+        p_hi = [max(hi[i] for _, hi in before) for i in (0, 1)]
         shifted = abs((x_lo + x_hi) - (p_lo[0] + p_hi[0])) / 2 > 2 or abs((y_lo + y_hi) - (p_lo[1] + p_hi[1])) / 2 > 2
         reshaped = abs((x_hi - x_lo) - (p_hi[0] - p_lo[0])) > 2 or abs((y_hi - y_lo) - (p_hi[1] - p_lo[1])) > 2
         if shifted or reshaped:
             assert result.plate_placed is not None
             assert result.plate_placed["kept_together"] is True
             assert result.plate_placed["said"] in result.message
+            assert "keeps the placement exactly" in result.plate_placed["said"]
+            assert "exact_with" in result.plate_placed
         else:
             assert result.plate_placed is None
+
+    def test_a_project_file_slices_with_kiln_s_settings(self, tmp_path):
+        project = _write_3mf(
+            tmp_path / "proj.3mf",
+            _model_xml("OrcaSlicer-2.3.2", _tetra(1, {}), '  <item objectid="1" transform="1 0 0 0 1 0 0 0 1 100 100 0"/>\n'),
+            {"Metadata/project_settings.config": '{"nozzle_temperature_initial_layer": ["190"]}'},
+        )
+        result = self._slice(tmp_path, project, "proj")
+        assert cp.named_creality_print(result.slicer or "")
+        text = Path(result.output_path).read_text(errors="replace")
+        assert "generated by Creality_Print" in text
+        # The K1 profile's first-layer nozzle temperature, not the one the file saved.
+        assert re.search(r"^M109 S225\b", text, re.M)

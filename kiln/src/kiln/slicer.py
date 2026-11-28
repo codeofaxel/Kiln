@@ -46,24 +46,26 @@ from typing import Any
 from kiln import plain_words as _plain_words
 from kiln import run_program
 from kiln.gcode import LAYER_CHANGE_LINE, LAYER_Z_LINE
+from kiln.multicolor_3mf import plate_parts_readable
 from kiln.openscad_runner import present_signals
 from kiln.output_paths import kiln_output_dir
-from kiln.slicer_filament import LOADED_OBSERVED, SOURCE_PROFILE, SliceFilament, ensure_profile_filament
-from kiln.slicer_layer import SliceLayer, ensure_profile_layer, for_the_slicer
-from kiln.slicer_layer import witnessed as layer_witnessed
-from kiln.slicer_material import MaterialRefused
+from kiln.slicer_creality import PROJECT_REFUSAL as CREALITY_PROJECT_REFUSAL
+from kiln.slicer_creality import PROJECT_REFUSED_SAID as CREALITY_PROJECT_REFUSED_SAID
 from kiln.slicer_creality import (
     build_object_count,
     is_creality_print,
     is_project_3mf,
     named_creality_print,
+    offer_exact_layout,
     plate_placed,
     version_banner,
 )
-from kiln.slicer_creality import PROJECT_REFUSAL as CREALITY_PROJECT_REFUSAL
-from kiln.slicer_creality import PROJECT_REFUSED_SAID as CREALITY_PROJECT_REFUSED_SAID
 from kiln.slicer_creality import command_for as creality_command
 from kiln.slicer_creality import settle_accelerations as settle_creality_accelerations
+from kiln.slicer_filament import LOADED_OBSERVED, SOURCE_PROFILE, SliceFilament, ensure_profile_filament
+from kiln.slicer_layer import SliceLayer, ensure_profile_layer, for_the_slicer
+from kiln.slicer_layer import witnessed as layer_witnessed
+from kiln.slicer_material import MaterialRefused
 from kiln.slicer_orca import (
     PRIME_TOWER_WIDTH_MM,
     PRIME_VOLUME_MM3,
@@ -1977,8 +1979,13 @@ def _slice_with_orca(
 
                 plate_expected = compute_3mf_geometry_bbox(input_abs)
                 joined = os.path.join(work_dir, "kiln_joined_plate.3mf")
-                if one_object_copy(input_abs, joined):
+                # A project goes over as Kiln's own plate, so Kiln's settings
+                # for this printer are the ones it slices with.
+                project = is_project_3mf(input_abs)
+                if one_object_copy(input_abs, joined, as_kiln_plate=project):
                     sliced_input = joined
+                elif project:
+                    raise SlicerError(CREALITY_PROJECT_REFUSED_SAID)
                 else:
                     kept_together = (build_object_count(input_abs) or 0) <= 1
         cmd.append(sliced_input)
@@ -2128,6 +2135,10 @@ def _slice_with_orca(
         )
     placed = plate_placed(plate_expected, out_file, kept_together=kept_together) if creality else None
     if placed is not None:
+        from kiln.maker_slicer import said_name
+
+        exact = _find_bambu_dialect_slicer(besides_creality_print=True)
+        placed = offer_exact_layout(placed, said_name(exact) if exact else None, exact.path if exact else None)
         message += f". {placed['said']}"
     # The colour the part was asked to be shown -- and printed -- in follows
     # the file it was sliced into, so the print door that reads the G-code
@@ -2725,10 +2736,17 @@ def _slice_file(
 
     # Creality Print slices a project file only with the settings saved in it
     # (kiln.slicer_creality.is_project_3mf), never with Kiln's settings for
-    # this printer.  Such a file is sliced with OrcaSlicer or Bambu Studio
-    # when one is installed, and refused when neither is.
+    # this printer.  A project whose parts Kiln can read is handed to it as
+    # Kiln's own plate (_slice_with_orca); one it cannot is sliced with
+    # OrcaSlicer or Bambu Studio when one is installed, and refused when
+    # neither is.
     project_switched = False
-    if ext == ".3mf" and is_creality_print(slicer) and is_project_3mf(input_abs):
+    if (
+        ext == ".3mf"
+        and is_creality_print(slicer)
+        and is_project_3mf(input_abs)
+        and not plate_parts_readable(input_abs)
+    ):
         other = _find_bambu_dialect_slicer(besides_creality_print=True)
         if other is None:
             raise SlicerError(CREALITY_PROJECT_REFUSED_SAID)

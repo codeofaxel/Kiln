@@ -1620,19 +1620,23 @@ def _write_prusa_multipart_copy(input_path: str, out_path: str) -> bool:
     return True
 
 
-def one_object_copy(input_path: str, out_path: str) -> bool:
+def one_object_copy(input_path: str, out_path: str, *, as_kiln_plate: bool = False) -> bool:
     """Write *out_path*: *input_path* with every build object joined into ONE
     object of parts, each part keeping its place on the bed, its filament and
-    its painting.
+    its painting, in a file Kiln wrote and says so.
 
     For a slicer that arranges the objects of a plate it is handed: joined,
     the parts can only move together, so where they sit relative to each
-    other is kept.  ``False``, with nothing written, when the plate has fewer
-    than two build objects or cannot be read part by part
+    other is kept.  *as_kiln_plate* writes the copy for a plate of a single
+    build object too and carries over only the source's pictures, never the
+    slicer settings, sliced prints or plate records another slicer saved in
+    it: the file is handed over as Kiln's own plate.  ``False``, with nothing
+    written, when the plate has fewer than two build objects (and not
+    *as_kiln_plate*) or cannot be read part by part
     (:func:`_plate_build_objects`); the caller slices the original then.
     """
     try:
-        return _write_one_object_copy(input_path, out_path)
+        return _write_one_object_copy(input_path, out_path, as_kiln_plate=as_kiln_plate)
     except Exception:  # noqa: BLE001 — the caller slices the original instead
         logger.debug("one-object copy skipped", exc_info=True)
         with contextlib.suppress(OSError):
@@ -1641,14 +1645,28 @@ def one_object_copy(input_path: str, out_path: str) -> bool:
         return False
 
 
-def _write_one_object_copy(input_path: str, out_path: str) -> bool:
+def plate_parts_readable(input_path: str) -> bool:
+    """Whether the 3MF at *input_path* can be read part by part
+    (:func:`_plate_build_objects`), so :func:`one_object_copy` can rewrite it."""
+    from kiln import threemf_parser as tp
+
+    try:
+        with UntrustedZipFile(input_path) as zf:
+            items = _plate_build_objects(zf, tp)
+    except Exception:  # noqa: BLE001 -- unreadable is not readable
+        logger.debug("plate parts not read from %s", input_path, exc_info=True)
+        return False
+    return bool(items) and any(volumes for _, volumes in items)
+
+
+def _write_one_object_copy(input_path: str, out_path: str, *, as_kiln_plate: bool = False) -> bool:
     import io
 
     from kiln import threemf_parser as tp
 
     with UntrustedZipFile(input_path) as zf:
         items = _plate_build_objects(zf, tp)
-        if items is None or len(items) < 2:
+        if items is None or len(items) < (1 if as_kiln_plate else 2):
             return False
         volumes = [volume for _, part_volumes in items for volume in part_volumes]
         if not volumes:
@@ -1720,6 +1738,8 @@ def _write_one_object_copy(input_path: str, out_path: str) -> bool:
             for member in zf.namelist():
                 low = member.lower()
                 if low in dropped or low.endswith((".model", ".model.rels")) or member.endswith("/"):
+                    continue
+                if as_kiln_plate and not low.endswith((".png", ".jpg", ".jpeg")):
                     continue
                 out.writestr(member, zf.read(member))
     return True
