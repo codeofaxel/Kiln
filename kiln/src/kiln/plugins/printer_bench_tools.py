@@ -679,6 +679,8 @@ def printer_bench(
             session = _walk_session(target_name, adapter, unit, moving)
             if session is None:
                 return _walk_not_on_offer(target_name, adapter, moving)
+            if session.get("owner_unconfirmed"):
+                return _walk_owner_unconfirmed(target_name, adapter, moving)
         if session is None and wanted == LIMITS:
             session = _limits_session(target_name, adapter, unit, plate_state.declared_model_of(adapter))
             if session is None:
@@ -1599,12 +1601,34 @@ def _walk_session(name: str, adapter: Any, unit: str, move: str) -> dict[str, An
     offered = walk_offer(adapter, move)
     if offered.get("offered") is not True:
         return None
+    if offered.get("owner_to_confirm"):
+        return {"lesson": WALK, "owner_unconfirmed": True}
     return {
         "lesson": WALK, "move": move, "printer_name": name, "unit": unit,
         "printer_id": plate_state.declared_model_of(adapter) or "", "model_name": _walk_model(adapter, name),
         "steps_total": int(offered.get("steps_total") or 0), "step": "walk_intro", "next_n": 1,
         "observed": {}, "learned": [], "started_at": bench._now(),
     }
+
+
+def _walk_owner_unconfirmed(name: str, adapter: Any, move: str) -> dict[str, Any]:
+    """The printer does not say which model it is and its owner has not said
+    so in Kiln's own question: nothing starts, said as a plain answer."""
+    from kiln.printers import owner_model
+
+    answer = owner_model.answer_noted()
+    if answer in (owner_model.ANSWER_NO, owner_model.ANSWER_UNSURE):
+        message = ("Thank you for saying so. Kiln will not walk this printer's moves, so nothing was sent. "
+                   "Printing is not affected; use the printer's own controls for this move.")
+        step = "declined"
+    else:
+        message = (f"Your {_walk_model(adapter, name)} does not tell Kiln which model it is, so before a walk Kiln "
+                   "asks you itself, in a question your assistant cannot answer, and it could not show that "
+                   "question here. Start the walk again from an app that can show Kiln's own questions to you "
+                   "(such as Claude Desktop), and answer it there. Nothing was sent.")
+        step = "not_confirmed"
+    return {"success": True, "step": step, "lesson": WALK, "move": move, "printer_name": name,
+            "ask": "", "images": [], "learned": [], "message": message}
 
 
 def _walk_not_on_offer(name: str, adapter: Any, move: str) -> dict[str, Any]:

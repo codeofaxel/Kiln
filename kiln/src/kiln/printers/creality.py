@@ -904,6 +904,10 @@ class CrealityAdapter(PrinterAdapter):
     def homed_axes_field(self) -> str | None:
         return self._backend.homed_axes_field()
 
+    def factory_bed_size_mm(self) -> tuple[float, float, float] | None:
+        """The bed size the printer's own factory settings state, read live through the backend."""
+        return self._backend.factory_bed_size_mm()
+
     def _z_lifts_before_home(self) -> bool | None:
         return self._backend._z_lifts_before_home()
 

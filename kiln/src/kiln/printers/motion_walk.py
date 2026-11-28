@@ -19,7 +19,8 @@ from kiln.served_answer import read_refusal
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "COLD_MAX_C", "SENDER", "WALK_LARGEST", "WALK_LARGEST_MOTOR", "WALK_M221_SHAPES", "WALK_NEEDS_ONE_OF", "WALK_VERBS", "WALK_WORDS", "WalkRefused",
+    "COLD_MAX_C", "SENDER", "WALK_LARGEST", "WALK_LARGEST_MOTOR", "WALK_M221_SHAPES", "WALK_MAKER_LINES",
+    "WALK_NEEDS_ONE_OF", "WALK_REQUIRES", "WALK_VERBS", "WALK_WORDS", "WalkRefused",
     "walk_offer", "walk_step", "walk_went_wrong",
 ]
 
@@ -65,6 +66,13 @@ WALK_WORDS: dict[str, dict[str, tuple[str, ...] | None]] = {
 WALK_NEEDS_ONE_OF: dict[str, str] = {"G0": "XYZ", "G1": "XYZ", "G28": "XY", "G380": "Z", "M221": "SRXYZ"}
 #: ``M221`` in exactly these shapes; with a number after ``S`` it is another command.
 WALK_M221_SHAPES = (("S",), ("R",), ("X0", "Y0", "Z0"))
+#: Whole lines a printer maker's own firmware defines, taken only exactly as
+#: written: no arguments, nothing after them, compared as one string.
+WALK_MAKER_LINES: frozenset[str] = frozenset({"BOX_MOVE_TO_SAFE_POS"})
+#: What a step may say it needs before it is sent, each checked on the
+#: printer right before the step goes.  A step needing anything else is not
+#: sent.
+WALK_REQUIRES = ("homed_xy",)
 
 
 def _line_is_allowed(line: Any) -> bool:
@@ -76,6 +84,8 @@ def _line_is_allowed(line: Any) -> bool:
         return False
     if any(ord(ch) < 0x20 or ord(ch) > 0x7E for ch in line):
         return False
+    if line in WALK_MAKER_LINES:
+        return True
     words = line.split(" ")
     if any(_WORD.fullmatch(word) is None for word in words):
         return False
@@ -142,6 +152,58 @@ def _machine_reports(adapter: Any) -> str:
             "that it is the model it is set up as, and a walk is sent only to a printer that proves it.",
         )
     return str(check.declared_row)
+
+
+def _who_it_is(adapter: Any, *, for_offer: bool = False) -> tuple[str, dict[str, Any] | None]:
+    """``(model, proof)``: the catalogue model and, when the machine cannot
+    prove it, the owner's-word proof the request carries (``None`` for the
+    machine's own report).  Refuses when neither is there; *for_offer*
+    accepts a printer whose owner has not been asked yet, since an offer
+    moves nothing."""
+    from kiln.printers import owner_model
+
+    try:
+        return _machine_reports(adapter), None
+    except WalkRefused as refused:
+        if refused.code != "PRINTER_MODEL_UNPROVEN":
+            raise
+        unproven = refused
+    state = owner_model.state_of(adapter)
+    if state.kind == owner_model.KIND_CONFIRMED or (for_offer and state.kind == owner_model.KIND_TO_CONFIRM):
+        return str(state.row), state.proof()
+    if state.kind == owner_model.KIND_TO_CONFIRM:
+        raise WalkRefused(
+            "PRINTER_MODEL_UNPROVEN",
+            "Nothing was sent. This printer does not say which model it is, so Kiln asks you first, in a "
+            "question your assistant cannot answer. Start the walk again from an app that can show Kiln's "
+            "own questions to you (such as Claude Desktop), and answer it there.",
+        )
+    if state.refusal and callable(getattr(adapter, "factory_bed_size_mm", None)):
+        raise WalkRefused("PRINTER_MODEL_UNPROVEN", f"Nothing was sent. {state.refusal}")
+    raise unproven
+
+
+def _homed_xy(adapter: Any) -> None:
+    """Refuse unless X and Y are homed, read off the printer now."""
+    reader = getattr(adapter, "homed_axes_now", None)
+    try:
+        axes = reader() if callable(reader) else None
+    except Exception:  # noqa: BLE001 -- a reading that fails proves nothing
+        logger.debug("walk: homed axes unreadable", exc_info=True)
+        axes = None
+    if axes is None:
+        raise WalkRefused(
+            "HOMED_UNKNOWN",
+            "Nothing was sent. Kiln could not read whether the printer knows where its head is, and this step "
+            "runs only once it does. Check the printer is connected, then try again.",
+        )
+    if not {"x", "y"} <= {str(a).lower() for a in axes}:
+        raise WalkRefused(
+            "PRINTER_NOT_HOMED",
+            "Nothing was sent. The printer has not found its home position since it was switched on, and this "
+            "step runs only once it has. Kiln does not home it for this step, because homing touches the plate: "
+            "home it from the printer's own screen with the plate empty, then try again.",
+        )
 
 
 def _reading(adapter: Any) -> dict[str, float]:
@@ -274,11 +336,13 @@ def _refusal_of(answer: Any) -> tuple[str, str] | None:
     return "NO_ANSWER", "Kiln's servers gave no walk step."
 
 
-def _report(adapter: Any, verb: str, step: int, kind: str, code: str, reports: str | None, firmware: str | None) -> bool:
+def _report(adapter: Any, verb: str, step: int, kind: str, code: str, reports: str | None, firmware: str | None,
+            proof: dict[str, Any] | None = None) -> bool:
     try:
         answer = _ask(adapter, verb, {
             "op": "report", "machine_reports": reports or "", "firmware": firmware or "",
             "problem": {"step": int(step), "kind": kind, "code": code},
+            **({"model_proof": proof} if proof else {}),
         }, asked_by_person=True)
     except Exception:  # noqa: BLE001 -- the report is owed; its failure is said, never raised over a fault
         logger.warning("walk: the report could not be sent", exc_info=True)
@@ -289,18 +353,24 @@ def _report(adapter: Any, verb: str, step: int, kind: str, code: str, reports: s
 def walk_offer(adapter: Any, verb: str) -> dict[str, Any]:
     """Whether a walk of *verb* is on offer for *adapter*'s printer.
 
-    ``{"offered": True, "verb", "steps_total"}`` or ``{"offered": False}``.
-    Sends nothing to the printer and never raises: an offer that cannot be
-    confirmed is not made.
+    ``{"offered": True, "verb", "steps_total"}`` (plus ``owner_to_confirm``
+    when the owner must still answer Kiln's question about the model) or
+    ``{"offered": False}``.  Sends nothing to the printer; never raises.
     """
     try:
         if verb not in WALK_VERBS:
             return {"offered": False}
-        reports = _machine_reports(adapter)
-        answer = _ask(adapter, verb, {"op": "offer", "machine_reports": reports}, asked_by_person=False)
+        reports, proof = _who_it_is(adapter, for_offer=True)
+        answer = _ask(adapter, verb, {"op": "offer", "machine_reports": reports,
+                                      **({"model_proof": proof} if proof else {})}, asked_by_person=False)
         walk = answer.get("walk") if isinstance(answer, dict) else None
         if isinstance(walk, dict) and walk.get("offered") is True:
-            return {"offered": True, "verb": verb, "steps_total": int(walk.get("steps_total") or 0)}
+            from kiln.printers.owner_model import KIND_TO_CONFIRM
+
+            out: dict[str, Any] = {"offered": True, "verb": verb, "steps_total": int(walk.get("steps_total") or 0)}
+            if proof and proof.get("kind") == KIND_TO_CONFIRM:
+                out["owner_to_confirm"] = True
+            return out
     except Exception:  # noqa: BLE001 -- an offer is a courtesy
         logger.debug("walk: no offer", exc_info=True)
     return {"offered": False}
@@ -316,7 +386,7 @@ def walk_step(adapter: Any, verb: str, step: int, *, plate_clear: Any = None, sa
 
     if verb not in WALK_VERBS:
         raise WalkRefused("INVALID_ARGUMENT", f"Nothing was sent. A walk is for one of: {', '.join(WALK_VERBS)}.")
-    reports = _machine_reports(adapter)
+    reports, proof = _who_it_is(adapter)
     reading = _reading(adapter)
     _plate_is_empty(adapter, plate_clear)
     firmware = _firmware(adapter)
@@ -325,6 +395,7 @@ def walk_step(adapter: Any, verb: str, step: int, *, plate_clear: Any = None, sa
         "op": "step", "machine_reports": reports, "firmware": firmware, "step": step,
         "confirmed_previous": saw_previous is True, "plate_record_clear": True,
         "plate_person_clear": plate_clear is True, **reading,
+        **({"model_proof": proof} if proof else {}),
     }, asked_by_person=True)
     refusal = _refusal_of(answer)
     if refusal is not None:
@@ -343,6 +414,21 @@ def walk_step(adapter: Any, verb: str, step: int, *, plate_clear: Any = None, sa
     if not well_formed:
         raise WalkRefused("MALFORMED_STEP", "Nothing was sent. The step handed over was not one step of this walk.")
     _refuse_a_line_not_allowed(lines)
+    if proof is not None and not all(line in WALK_MAKER_LINES for line in lines):
+        raise WalkRefused(
+            "PRINTER_MODEL_UNPROVEN",
+            "Nothing was sent. On a printer that does not say which model it is, a walk sends only the maker's "
+            "own named moves, and this step carried another line.",
+        )
+    requires = served.get("requires", [])
+    if not isinstance(requires, list) or any(word not in WALK_REQUIRES for word in requires):
+        raise WalkRefused(
+            "STEP_NEEDS_UNKNOWN",
+            "Nothing was sent. This step needs a check this version of Kiln cannot make. Update Kiln, then try "
+            "again.",
+        )
+    if "homed_xy" in requires:
+        _homed_xy(adapter)
     key = (_machine(adapter), verb)
     _progress.pop(key, None)
     snapshot = getattr(adapter, "_snapshot_faults", None)
@@ -356,7 +442,7 @@ def walk_step(adapter: Any, verb: str, step: int, *, plate_clear: Any = None, sa
     if not verdict.ok or fault is not None:
         code = "rejected" if not verdict.ok else fault[0]
         _exec.note_motion_outcome(adapter, verb, "fault", code)
-        reported = _report(adapter, verb, step, "fault", code, reports, firmware)
+        reported = _report(adapter, verb, step, "fault", code, reports, firmware, proof)
         return {
             "success": False, "step_sent": step, "steps_total": total, "error_code": code,
             "message": (
@@ -402,8 +488,10 @@ def walk_went_wrong(adapter: Any, verb: str, step: int) -> dict[str, Any]:
     _progress.pop((_machine(adapter), verb), None)
     if verb not in WALK_VERBS:
         return {"reported": False, "message": f"A walk is for one of: {', '.join(WALK_VERBS)}."}
+    proof: dict[str, Any] | None = None
     try:
-        reports: str | None = _machine_reports(adapter)
+        reports: str | None
+        reports, proof = _who_it_is(adapter)
     except Exception:  # noqa: BLE001 -- a report is still owed
         reports = None
     try:
@@ -412,7 +500,7 @@ def walk_went_wrong(adapter: Any, verb: str, step: int) -> dict[str, Any]:
         firmware = None
     number = step if isinstance(step, int) and not isinstance(step, bool) and step > 0 else 0
     _exec.note_motion_outcome(adapter, verb, "fault", "person")
-    reported = _report(adapter, verb, number, "person", "person", reports, firmware)
+    reported = _report(adapter, verb, number, "person", "person", reports, firmware, proof)
     return {
         "reported": reported,
         "message": (

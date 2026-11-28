@@ -39,6 +39,7 @@ SHORT_FILES = (
     "printers/motion_plan_cache.py",
     "printers/motion_walk.py",
     "printers/octoprint.py",
+    "printers/owner_model.py",
     "printers/print_file_scan.py",
     "printers/print_gate.py",
     "printers/progress_motion.py",
