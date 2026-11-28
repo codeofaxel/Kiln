@@ -17,9 +17,8 @@ module holds the five ways it differs, in one place:
 * a project file (one an Orca-family slicer saved, its settings inside) is
   sliced only with the settings it holds, never with Kiln's
   (:func:`is_project_3mf`);
-* it writes an acceleration of ``0`` on the first layer for a role nobody
-  stated, and leaves out a first-layer acceleration equal to the printer's
-  maximum (:func:`settle_accelerations`).
+* its G-code's accelerations are brought in line with the settings it
+  states (:func:`settle_accelerations`).
 """
 
 from __future__ import annotations
@@ -299,10 +298,9 @@ def settle_accelerations(gcode_path: str) -> dict[str, int]:
 
     An acceleration of ``0`` is a setting nobody stated, never a request, so
     every command setting one is taken out.  When the file sets no
-    acceleration at all while its settings state a first-layer one (Creality
-    Print leaves it out when it equals the printer's maximum), that value is
-    written once before the first printed line, in the form the file's G-code
-    flavour takes.  Returns ``{"zero_taken", "first_layer_written"}``.
+    acceleration at all while its settings state a first-layer one, that
+    value is written once before the first printed line, in the form the
+    file's G-code flavour takes.  Returns ``{"zero_taken", "first_layer_written"}``.
     """
     text = open(gcode_path, encoding="utf-8", errors="surrogateescape", newline="").read()
     lines = text.splitlines(keepends=True)
