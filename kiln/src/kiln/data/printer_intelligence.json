@@ -1672,6 +1672,78 @@
       210
     ]
   },
+  "prusa_mk3": {
+    "display_name": "Prusa i3 MK3",
+    "aliases": [
+      "mk3",
+      "original prusa i3 mk3",
+      "i3 mk3"
+    ],
+    "motion": {
+      "z_carrier": "head",
+      "xy_layout": "i3",
+      "z_home_method": "probe_inductive",
+      "z_home_xy_mm": [
+        35,
+        11
+      ],
+      "home_routine_travels_blind": true,
+      "firmware_family": "prusa_firmware",
+      "unhomed_move_policy": "clamped",
+      "z_travel_limit_mm": 210,
+      "z_travel_limit_kind": "firmware_config",
+      "park_verb": "none",
+      "park_position_mm": null,
+      "park_refuses_unhomed": null,
+      "purge_wipe_station": null,
+      "_sources": {
+        "z_carrier": {
+          "class": "vendor_sentence"
+        },
+        "xy_layout": {
+          "class": "vendor_config"
+        },
+        "z_home_method": {
+          "class": "vendor_config"
+        },
+        "z_home_xy_mm": {
+          "class": "vendor_config"
+        },
+        "home_routine_travels_blind": {
+          "class": "firmware_docs"
+        },
+        "firmware_family": {
+          "class": "firmware_docs"
+        },
+        "unhomed_move_policy": {
+          "class": "firmware_docs"
+        },
+        "z_travel_limit_mm": {
+          "class": "vendor_config"
+        },
+        "z_travel_limit_kind": {
+          "class": "vendor_config"
+        },
+        "park_verb": {
+          "class": "firmware_docs"
+        },
+        "park_position_mm": {
+          "class": "not_found"
+        },
+        "park_refuses_unhomed": {
+          "class": "not_found"
+        },
+        "purge_wipe_station": {
+          "class": "not_found"
+        }
+      }
+    },
+    "rated_build_volume_mm": [
+      250,
+      210,
+      210
+    ]
+  },
   "prusa_mk4": {
     "display_name": "Prusa MK4 / MK4S",
     "aliases": [
