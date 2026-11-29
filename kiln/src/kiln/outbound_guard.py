@@ -683,7 +683,10 @@ SENDERS: dict[str, tuple[str, str]] = {
         "own_schema",
         "a Klipper-family printer's motion sections as kiln.machine_motion.motion_settings "
         "builds them (serials, pins, paths and addresses removed there), the model key, the "
-        "board's chip name and the one-way hash of its serial",
+        "board's chip name and the one-way hash of its serial -- signed in, to Kiln's API as the "
+        "person (kiln/history_courier.py's request helper), signed out, through the database "
+        "door; the same document either way, one way only, and a document scrub would change "
+        "never goes with the sign-in",
     ),
     "kiln/printer_bed_report.py": (
         "own_schema",
