@@ -127,13 +127,32 @@ class TestGenerateModel:
 
     @_AUTH_PATCH
     @patch("kiln.server._get_generation_provider")
-    def test_auth_error(self, mock_get_provider, _auth):
+    def test_no_key_hands_the_make_back(self, mock_get_provider, _auth):
+        """A cloud provider with no key set is not an error: the make needs no
+        key, so the answer hands it back with the keyless path.  This test
+        once asserted an ``AUTH_ERROR`` refusal here, the answer that left an
+        agent with nothing to do but ask the person for a key."""
+        from kiln.front_door import KEYLESS_MAKE_LINE
+
         mock_get_provider.side_effect = GenerationAuthError("Missing API key")
 
         result = generate_model("a cube")
+        assert result["success"] is True
+        assert result["needs_agent_authoring"] is True
+        assert KEYLESS_MAKE_LINE in result["message"]
+
+    @_AUTH_PATCH
+    @patch("kiln.server._get_generation_provider")
+    @patch("kiln.generation_feedback.enhance_prompt_with_design_intelligence", side_effect=Exception("skip"))
+    def test_a_key_the_service_rejects_is_an_auth_error(self, _enrich, mock_get_provider, _auth):
+        provider = MagicMock()
+        provider.generate.side_effect = GenerationAuthError("Meshy API key is invalid or expired.")
+        mock_get_provider.return_value = provider
+
+        result = generate_model("a cube", provider="meshy")
         assert result["success"] is False
         assert result["error"]["code"] == "AUTH_ERROR"
-        assert "Missing API key" in result["error"]["message"]
+        assert "`meshy` service didn't accept the API key" in result["error"]["message"]
 
     @_AUTH_PATCH
     @patch("kiln.server._get_generation_provider")

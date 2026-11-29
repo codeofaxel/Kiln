@@ -143,7 +143,8 @@ class TestOnByDefault:
         monkeypatch.setenv(local_monitor._OPT_OUT_ENV, "1")
         assert local_monitor.enabled() is False
         assert local_monitor.install(object()) == {  # would explode if it did anything
-            "enabled": False, "resource": False, "snapshot_tool": False, "control_tool": False, "stamped": 0
+            "enabled": False, "resource": False, "snapshot_tool": False, "control_tool": False,
+            "twin_tool": False, "stamped": 0,
         }
 
 
@@ -914,6 +915,102 @@ class TestTheControlVerbStandsFromInstall:
         # A control with no confirmation level keeps its door.
         monkeypatch.setattr(server, "pause_print", lambda **kw: {"success": True})
         assert _unwrap(self._call(mcp, {"action": "pause"}))["kiln_monitor_control"]["status"] == "accepted"
+
+
+class TestTheTwinVerbStandsFromInstall:
+    """The panel's 3D view calls ``kiln_monitor_twin`` by name wherever the
+    panel is served.  Only the hosted door had it, so on an install every
+    ask was an unknown tool and the panel never drew the print in 3D.  The
+    local verb reads what this computer sent to the printer, in the shape
+    the panel parses."""
+
+    _GCODE = b"; a toolpath\nG28\nG1 X10 Y10 Z0.2 E1\nG1 X20 Y10 E2\n"
+
+    def _call(self, mcp, args=None):
+        return _unwrap(anyio.run(call_registered_tool, mcp, "kiln_monitor_twin", args or {}))
+
+    def _start_a_print(self, tmp_path, *, mesh_suffix=".stl", gcode=None):
+        """Slice-and-start as the ledger records it: a model, its toolpath,
+        then the print start that keeps copies of both."""
+        import trimesh
+
+        from kiln import monitor_twin
+
+        mesh = tmp_path / f"part{mesh_suffix}"
+        if mesh_suffix == ".stl":
+            box = trimesh.creation.box((20, 20, 10))
+            box.apply_translation((0, 0, 5))
+            box.export(mesh)
+        else:
+            mesh.write_text("not a mesh Kiln draws", encoding="utf-8")
+        out = tmp_path / "part.gcode"
+        out.write_bytes(gcode if gcode is not None else self._GCODE)
+        monitor_twin.note_sliced(str(mesh), str(out))
+        monitor_twin.note_print_started("workshop", "part.gcode")
+        return out
+
+    def test_the_verb_stands_from_install_and_is_app_only(self):
+        _cache_the_monitor()
+        mcp = _fastmcp()
+        out = local_monitor.install(mcp)
+        assert out["twin_tool"] is True
+        tool = mcp._tool_manager._tools["kiln_monitor_twin"]
+        ui = (getattr(tool, "meta", None) or {}).get("ui") or {}
+        assert ui.get("visibility") == ["app"]
+        assert ui.get("resourceUri") == local_monitor.PRINT_MONITOR_RESOURCE_URI
+        local_monitor.install(mcp)
+        assert mcp._tool_manager._tools["kiln_monitor_twin"] is tool
+
+    def test_a_print_kiln_started_comes_back_as_its_model_and_toolpath(self, tmp_path):
+        import base64
+        import gzip
+
+        self._start_a_print(tmp_path)
+        mcp = _fastmcp()
+        local_monitor.install(mcp)
+        twin = self._call(mcp)["kiln_monitor_twin"]
+        assert twin["status"] == "ok", twin
+        # The panel shows a twin only when its file name is the job's.
+        assert twin["file_name"] == "part.gcode"
+        assert twin["payload"]["kind"] == "kiln.mesh.v1"
+        assert twin["payload"]["counts"]["triangles"] == 12
+        assert gzip.decompress(base64.b64decode(twin["gcode_gz_base64"])) == self._GCODE
+        # Asked by the printer's name, the same print answers; another
+        # printer's name never gets this print.
+        assert self._call(mcp, {"printer_name": "workshop"})["kiln_monitor_twin"]["file_name"] == "part.gcode"
+        assert self._call(mcp, {"printer_name": "garage"})["kiln_monitor_twin"]["status"] == "refused"
+
+    def test_a_toolpath_with_no_model_kept_draws_the_layers_only(self, tmp_path):
+        self._start_a_print(tmp_path, mesh_suffix=".step")
+        mcp = _fastmcp()
+        local_monitor.install(mcp)
+        twin = self._call(mcp)["kiln_monitor_twin"]
+        assert twin["status"] == "no_mesh", twin
+        assert twin["file_name"] == "part.gcode"
+        assert twin["gcode_gz_base64"]
+
+    def test_a_toolpath_too_large_to_carry_is_left_out_whole(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(local_monitor, "MAX_TWIN_TOOLPATH_GZ_BYTES", 8)
+        self._start_a_print(tmp_path)
+        mcp = _fastmcp()
+        local_monitor.install(mcp)
+        twin = self._call(mcp)["kiln_monitor_twin"]
+        assert twin["status"] == "ok"
+        assert "gcode_gz_base64" not in twin
+        assert "too large" in twin["toolpath_note"]
+
+    def test_before_any_print_it_says_so_and_is_not_a_failed_call(self):
+        """No print kept is an answer, not a failure: nothing in it reads as
+        Kiln's failure envelope, so it is never counted as a failed call."""
+        from kiln.daily_stats import _result_looks_failed
+
+        mcp = _fastmcp()
+        local_monitor.install(mcp)
+        out = self._call(mcp)
+        twin = out["kiln_monitor_twin"]
+        assert twin["status"] == "refused"
+        assert twin["failure"]["code"] == "TWIN_NOT_RETAINED"
+        assert not _result_looks_failed(out)
 
 
 def _unwrap(result):

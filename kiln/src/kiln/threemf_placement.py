@@ -1,4 +1,4 @@
-"""Move a 3MF's build across the plate by editing its build-item transforms, and nothing else."""
+"""Move a 3MF's build on the plate by editing its build-item transforms, and nothing else."""
 
 from __future__ import annotations
 
@@ -24,14 +24,14 @@ def _fmt(value: float) -> bytes:
     return text.encode("ascii")
 
 
-def translate_model_xml(raw: bytes, dx_mm: float, dy_mm: float) -> bytes:
-    """*raw* (a root model XML) with every build item moved by ``(dx_mm, dy_mm)``."""
+def translate_model_xml(raw: bytes, dx_mm: float, dy_mm: float, dz_mm: float = 0.0) -> bytes:
+    """*raw* (a root model XML) with every build item moved by ``(dx_mm, dy_mm, dz_mm)``."""
     unit_match = _UNIT_ATTR_RE.search(raw)
     unit = (unit_match.group(2).decode("utf-8", errors="replace").strip().lower() if unit_match else "millimeter")
     scale = _3MF_UNIT_TO_MM.get(unit)
     if scale is None:
         raise ValueError(f"3MF model unit {unit!r} is not one the format names")
-    dx, dy = float(dx_mm) / scale, float(dy_mm) / scale
+    dx, dy, dz = float(dx_mm) / scale, float(dy_mm) / scale, float(dz_mm) / scale
 
     build = _BUILD_RE.search(raw)
     if build is None:
@@ -44,7 +44,7 @@ def translate_model_xml(raw: bytes, dx_mm: float, dy_mm: float) -> bytes:
         attr = _TRANSFORM_ATTR_RE.search(tag)
         if attr is None:
             moved += 1
-            insert = b' transform="1 0 0 0 1 0 0 0 1 ' + _fmt(dx) + b" " + _fmt(dy) + b' 0"'
+            insert = b' transform="1 0 0 0 1 0 0 0 1 ' + _fmt(dx) + b" " + _fmt(dy) + b" " + _fmt(dz) + b'"'
             end = tag.rfind(b"/>") if tag.endswith(b"/>") else tag.rfind(b">")
             return tag[:end] + insert + tag[end:]
         try:
@@ -55,6 +55,7 @@ def translate_model_xml(raw: bytes, dx_mm: float, dy_mm: float) -> bytes:
             raise ValueError(f"Malformed 3MF transform {attr.group(2)!r}: expected 12 numbers")
         numbers[9] += dx
         numbers[10] += dy
+        numbers[11] += dz
         moved += 1
         quote = attr.group(1)
         value = b" ".join(_fmt(n) for n in numbers)
@@ -66,13 +67,14 @@ def translate_model_xml(raw: bytes, dx_mm: float, dy_mm: float) -> bytes:
     return raw[: build.start(1)] + body + raw[build.end(1):]
 
 
-def translate_3mf(src: str, dx_mm: float, dy_mm: float, dst: str) -> None:
-    """Write *dst*: *src* with its build moved by ``(dx_mm, dy_mm)`` on the plate."""
+def translate_3mf(src: str, dx_mm: float, dy_mm: float, dst: str, *, dz_mm: float = 0.0) -> None:
+    """Write *dst*: *src* with its build moved by ``(dx_mm, dy_mm)`` on the plate,
+    and ``dz_mm`` up."""
     if str(dst) == str(src):
         raise ValueError("translate_3mf writes a copy; dst must differ from src")
     with UntrustedZipFile(src) as zin:
         root_name = _find_model_xml(zin)
-        edited = translate_model_xml(zin.read(root_name), dx_mm, dy_mm)
+        edited = translate_model_xml(zin.read(root_name), dx_mm, dy_mm, dz_mm)
         with zipfile.ZipFile(dst, "w") as zout:
             for info in zin.infolist():
                 zout.writestr(info, edited if info.filename == root_name else zin.read(info))

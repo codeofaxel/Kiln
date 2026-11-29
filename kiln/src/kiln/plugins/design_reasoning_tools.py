@@ -1019,10 +1019,14 @@ class _DesignReasoningToolsPlugin:
             best_result: dict[str, Any] | None = None
             best_score = -1
 
+            from kiln.front_door import provider_or_handoff
+
             try:
-                gen = _srv._get_generation_provider(provider)
+                gen, handoff = provider_or_handoff(provider, prompt)
             except Exception as exc:
                 return _srv._error_dict(f"The model generator ran into a problem: {_plain_words.said(exc)}.", code="PROVIDER_ERROR")
+            if handoff is not None:
+                return handoff
 
             current_prompt = prompt
             material_basic: dict[str, Any] | None = None

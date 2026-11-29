@@ -865,15 +865,27 @@ def _center_on_plate(payload: dict | None) -> dict | None:
     return stand_on_plate(payload)
 
 
-def _payload_for_mesh(mesh: str, **encode: Any) -> dict:
+def _payload_for_mesh(
+    mesh: str,
+    *,
+    plate_printer: str | None = None,
+    gcode_path: str | None = None,
+    **encode: Any,
+) -> dict:
     """Encode *mesh*, stand it on the plate, and stamp this install's bed on.
 
-    The one place a payload is built for the stage — all FOUR doors go
+    The one place a payload is built for the stage — all FIVE doors go
     through it: the result hook, the panel's lazy fetch, the still
     renderer in :mod:`kiln.stage_still`, which photographs this same stage,
-    and the software painter in :mod:`kiln.stage_paint`, which paints it
-    where no browser can photograph it.  A painter that read files itself
-    would never see a painted part's colours.
+    the software painter in :mod:`kiln.stage_paint`, which paints it
+    where no browser can photograph it, and the print monitor's 3D view of
+    a running print (:func:`kiln.local_monitor.local_twin`).  A painter
+    that read files itself would never see a painted part's colours.
+
+    *plate_printer* names the printer whose plate the part stands on (left
+    out, this install's default printer; ``""``, the reference plate) and
+    *gcode_path* the slice that is printing, for a door that already holds
+    both.
     None of them can ship geometry with no bed under it: the stage draws the
     plate from what arrives here, and a payload that names no plate falls
     back to a reference square for a bed it knows nothing about.  Same
@@ -883,7 +895,7 @@ def _payload_for_mesh(mesh: str, **encode: Any) -> dict:
     A stills door that built its payload directly would be exempt from
     both — so a still and the live stage would disagree about the same
     mesh.  That is the failure this docstring is here to prevent, and
-    it is why the count above is worth keeping accurate: a fifth caller
+    it is why the count above is worth keeping accurate: a sixth caller
     that reaches for ``mesh_to_viewer_payload`` instead of this function
     silently opts out of the bed and the centring.
 
@@ -918,7 +930,7 @@ def _payload_for_mesh(mesh: str, **encode: Any) -> dict:
     # A mechanism played at compose: every part's pose through the cycle
     # (kiln.mechanism_stage), put on before the plate step like the joints.
     payload = mechanism_stage.attach_to_payload(payload, mesh)
-    payload = attach_stage_plate(payload, mesh_path=mesh)
+    payload = attach_stage_plate(payload, plate_printer, mesh_path=mesh, gcode_path=gcode_path)
     if isinstance(payload, dict) and payload.get("pose") and payload.get("mechanism"):
         mechanism_stage.withhold(
             payload["mechanism"], "the stage shows the part turned as the slicer placed it",

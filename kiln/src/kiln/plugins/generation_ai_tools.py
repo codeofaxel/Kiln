@@ -17,6 +17,7 @@ from typing import Any
 
 from kiln import plain_words as _plain_words
 from kiln import print_keeping
+from kiln.front_door import provider_or_handoff
 from kiln.plain_words import listed as _listed
 from kiln.print_start_verdict import resolve_print_start
 from kiln.quoted_text import fence
@@ -48,6 +49,31 @@ def _keyless_make_line() -> str:
     from kiln.front_door import KEYLESS_MAKE_LINE
 
     return KEYLESS_MAKE_LINE
+
+
+def _failed_at_once(provider: str, job: Any) -> dict[str, Any]:
+    """The answer for a make whose provider ran at once and failed.
+
+    The provider's own reason goes in ``detail``; the sentence says what to
+    do.  The ``openscad`` provider compiles OpenSCAD code, so its sentence
+    says that too: a description sent to it never compiles.
+    """
+    from kiln import server as _srv
+    from kiln.plain_words import DETAIL_FIELD
+    from kiln.redaction import redact_for_report
+
+    if provider == "openscad":
+        message = (
+            "OpenSCAD couldn't build the prompt, so nothing was made. The `openscad` provider "
+            f"takes OpenSCAD code, not a description. {_keyless_make_line()}"
+        )
+    else:
+        message = f"The `{provider}` service couldn't make the model, so nothing was made."
+    extra: dict[str, Any] = {}
+    if getattr(job, "error", None):
+        extra[DETAIL_FIELD] = redact_for_report(str(job.error))
+    return _srv._error_dict(message, code="GENERATION_FAILED", extra=extra)
+
 
 class _GenerationAIToolsPlugin:
     """AI generation pipeline tools.
@@ -219,11 +245,18 @@ class _GenerationAIToolsPlugin:
             **For OpenSCAD**, the prompt must be valid OpenSCAD code.  The job
             completes synchronously and the result is immediately available.
 
+            **No key, no dead end:** a cloud provider with no API key set on
+            this computer is not an error.  The answer has
+            ``needs_agent_authoring: true`` and nothing was made: write the
+            OpenSCAD yourself and make it the keyless way the ``message``
+            names.
+
             Args:
                 prompt: Text description (or OpenSCAD code for ``openscad``).
                 provider: Generation provider: ``"meshy"``, ``"gemini"``,
-                    ``"tripo3d"``, ``"stability"`` (cloud, each needs its own
-                    key) or ``"openscad"`` (local, keyless).  Default
+                    ``"tripo3d"``, ``"stability"`` (cloud, each needs the
+                    person's own key) or ``"openscad"`` (local, keyless;
+                    the prompt must be OpenSCAD code).  Default
                     ``"meshy"``.
                 format: Desired output format (``"stl"``).  Default: ``"stl"``.
                 style: Optional style hint: ``"realistic"`` or ``"sculpture"``
@@ -236,12 +269,15 @@ class _GenerationAIToolsPlugin:
             from kiln.generation import (
                 GenerationAuthError,
                 GenerationError,
+                GenerationStatus,
             )
 
             if err := _srv._check_auth("generate"):
                 return err
             try:
-                gen = _srv._get_generation_provider(provider)
+                gen, handoff = provider_or_handoff(provider, prompt)
+                if handoff is not None:
+                    return handoff
 
                 # Auto-enrich prompts with design intelligence (skip for OpenSCAD
                 # which takes raw code, not natural language).
@@ -274,6 +310,10 @@ class _GenerationAIToolsPlugin:
                         _logger.debug("Design intelligence enrichment unavailable", exc_info=True)
 
                 job = gen.generate(prompt, format=format, style=style)
+                if job.status == GenerationStatus.FAILED:
+                    # A provider that runs at once (OpenSCAD) has already
+                    # failed: the answer says so now, not "submitted".
+                    return _failed_at_once(provider, job)
                 result_dict: dict[str, Any] = {
                     "success": True,
                     "job": job.to_dict(),
@@ -304,9 +344,13 @@ class _GenerationAIToolsPlugin:
                 # point where the mesh actually exists.
                 return result_dict
             except GenerationAuthError as exc:
+                # A key is set and the service turned it down.
                 return _srv._error_dict(
-                    f"Kiln couldn't make the model: {_plain_words.said(exc)}. Check that the service's API key is set (`KILN_MESHY_API_KEY` or `KILN_GEMINI_API_KEY`).",
+                    f"The `{provider}` service didn't accept the API key set on this computer, so "
+                    "nothing was made. The person can check their key, or you can make it without "
+                    f"one: {_keyless_make_line()}",
                     code="AUTH_ERROR",
+                    extra=_plain_words.detail_field(exc),
                 )
             except GenerationError as exc:
                 return _srv._error_dict(f"Kiln couldn't make the model: {_plain_words.said(exc)}.", code=exc.code or "GENERATION_ERROR")
@@ -838,11 +882,15 @@ class _GenerationAIToolsPlugin:
             if err := _srv._check_auth("print"):
                 return err
             try:
-                gen = _srv._get_generation_provider(provider)
+                gen, handoff = provider_or_handoff(provider, prompt, printed=True)
+                if handoff is not None:
+                    return handoff
 
                 # Step 1: Generate
                 job = gen.generate(prompt, format="stl", style=style)
                 _logger.info("Generation job %s submitted to %s", job.id, gen.display_name)
+                if job.status == GenerationStatus.FAILED:
+                    return _failed_at_once(provider, job)
 
                 # Step 2: Wait for completion (skip polling for synchronous providers)
                 if job.status != GenerationStatus.SUCCEEDED:
@@ -1218,9 +1266,13 @@ class _GenerationAIToolsPlugin:
                 except ImportError:
                     return resp
             except GenerationAuthError as exc:
+                # A key is set and the service turned it down.
                 return _srv._error_dict(
-                    f"Kiln couldn't generate and print: {_plain_words.said(exc)}. Check that `KILN_MESHY_API_KEY` is set.",
+                    f"The `{provider}` service didn't accept the API key set on this computer, so "
+                    "nothing was made or printed. The person can check their key, or you can make "
+                    f"it without one: {_keyless_make_line()}",
                     code="AUTH_ERROR",
+                    extra=_plain_words.detail_field(exc),
                 )
             except GenerationError as exc:
                 return _srv._error_dict(f"Kiln couldn't generate and print: {_plain_words.said(exc)}.", code=exc.code or "GENERATION_ERROR")

@@ -608,6 +608,7 @@ def _register_resource(mcp: Any) -> bool:
         # it holds.
         _register_snapshot_verb(mcp)
         _register_control_verb(mcp)
+        _register_twin_verb(mcp)
         return doc
 
     mcp.add_resource(
@@ -781,6 +782,152 @@ def _register_control_verb(mcp: Any) -> bool:
         return True
     except Exception:
         logger.warning("local monitor: control verb failed", exc_info=True)
+        return False
+
+
+#: The largest gzipped toolpath the twin verb hands the panel.  A toolpath
+#: past it is left out whole with a note, never cut short: a partial file
+#: would draw a confidently wrong layer view.
+MAX_TWIN_TOOLPATH_GZ_BYTES = 8 * 1024 * 1024
+
+#: The panel's twin verb name, the one the panel asks for wherever it is
+#: served.
+MONITOR_TWIN_TOOL = "kiln_monitor_twin"
+
+
+def local_twin(printer_name: str | None = None) -> dict[str, Any]:
+    """The live print's 3D twin, read from what this computer sent to the printer.
+
+    The answer the panel's 3D view parses, keyed by ``status``:
+
+    * ``ok`` -- ``payload`` is the ``kiln.mesh.v1`` stage payload of the
+      model the print was sliced from, standing on the printer's plate;
+    * ``no_mesh`` -- the print's toolpath is here and its model is not (a
+      G-code file sliced elsewhere), so the panel draws the layers only;
+    * ``refused`` -- Kiln has not started a print on this computer that it
+      kept a copy of, said in ``failure``.
+
+    ``file_name`` is the print's own file name: the panel shows a twin only
+    when it names the job on screen.  ``gcode_gz_base64`` carries the
+    gzipped toolpath for the layer view, or ``toolpath_note`` says why it
+    was left out.  Never raises.
+    """
+    from kiln.monitor_twin import active_twin
+
+    record = active_twin(printer_name)
+    if not isinstance(record, dict):
+        return {
+            "status": "refused",
+            "failure": {
+                "code": "TWIN_NOT_RETAINED",
+                "message": (
+                    "Kiln draws a print in 3D when it sliced and started that print on this "
+                    "computer, and it hasn't here yet. The camera and readings above are live."
+                ),
+            },
+        }
+    out: dict[str, Any] = {"file_name": record.get("file_name")}
+
+    gcode_path = str(record.get("gcode") or "")
+    has_gcode = bool(gcode_path) and os.path.isfile(gcode_path)
+    if has_gcode:
+        out.update(_twin_toolpath(gcode_path))
+
+    payload = _twin_mesh_payload(
+        str(record.get("mesh") or ""),
+        record.get("printer_name") or printer_name,
+        gcode_path if has_gcode else None,
+    )
+    if payload is None:
+        return {"status": "no_mesh", "note": "no model kept for this print", **out}
+    return {"status": "ok", "payload": payload, **out}
+
+
+def _twin_toolpath(gcode_path: str) -> dict[str, Any]:
+    """The kept toolpath, gzipped for the panel, or a note saying why not."""
+    import gzip
+
+    try:
+        with open(gcode_path, "rb") as fh:
+            gz = gzip.compress(fh.read(), compresslevel=6)
+    except OSError:
+        logger.debug("local twin: toolpath unreadable", exc_info=True)
+        return {"toolpath_note": "the print's toolpath could not be read"}
+    if len(gz) > MAX_TWIN_TOOLPATH_GZ_BYTES:
+        return {
+            "toolpath_note": (
+                f"the print's toolpath is too large to show here "
+                f"({len(gz) // (1024 * 1024)} MB compressed)"
+            )
+        }
+    return {"gcode_gz_base64": base64.b64encode(gz).decode("ascii")}
+
+
+def _twin_mesh_payload(
+    mesh_path: str, printer_name: str | None, gcode_path: str | None,
+) -> dict[str, Any] | None:
+    """The stage payload of the print's model on its printer's plate, or ``None``."""
+    if not mesh_path or not os.path.isfile(mesh_path):
+        return None
+    try:
+        from kiln.local_stage import _MAX_INLINE_PAYLOAD_BYTES, _payload_for_mesh
+        from kiln.printer_model_resolver import resolve_printer_model_for
+
+        # The plate is the printer's that ran the print: one with no model on
+        # record stands on the reference plate, never on another machine's.
+        plate = (resolve_printer_model_for(printer_name) or "") if printer_name else None
+        payload = _payload_for_mesh(
+            mesh_path,
+            plate_printer=plate,
+            gcode_path=gcode_path,
+            max_bytes=_MAX_INLINE_PAYLOAD_BYTES,
+        )
+    except Exception:  # noqa: BLE001 -- no model view is the layers-only answer, never a failed call
+        logger.debug("local twin: model payload not built", exc_info=True)
+        return None
+    if not isinstance(payload, dict) or payload.get("error"):
+        return None
+    return payload
+
+
+def _register_twin_verb(mcp: Any) -> bool:
+    """Register ``kiln_monitor_twin`` -- the panel's 3D view of the live print.
+
+    Idempotent and never raises; app-only, standing from install, for the
+    same host-caches-its-tool-list reason as the snapshot verb.  The panel
+    asks for it by name wherever it is served, so a panel served here and
+    a verb served only elsewhere is a 3D view that never draws.
+    """
+    try:
+        registry = getattr(getattr(mcp, "_tool_manager", None), "_tools", None)
+        if isinstance(registry, dict) and MONITOR_TWIN_TOOL in registry:
+            return True
+
+        @mcp.tool(
+            name=MONITOR_TWIN_TOOL,
+            meta={"ui": {"resourceUri": PRINT_MONITOR_RESOURCE_URI,
+                         "visibility": ["app"]}},
+        )
+        def kiln_monitor_twin(printer_name: str | None = None) -> dict:
+            """Internal support for Kiln's inline print monitor.
+
+            Returns the live print's 3D view for the panel: the model it was
+            sliced from on the printer's plate, and its toolpath for the layer
+            view, both read from what this computer sent to the printer.
+            Called by the panel itself; not useful to call directly.
+            """
+            try:
+                return {MONITOR_TWIN_TOOL: local_twin(printer_name)}
+            except Exception as exc:  # noqa: BLE001 -- the panel keeps its camera view
+                return {MONITOR_TWIN_TOOL: {
+                    "status": "unavailable",
+                    "note": _plain_words.sentence(exc),
+                    **_plain_words.detail_field(exc),
+                }}
+
+        return True
+    except Exception:
+        logger.warning("local monitor: twin verb failed", exc_info=True)
         return False
 
 
@@ -1026,6 +1173,7 @@ def install(mcp: Any) -> dict[str, Any]:
         "resource": False,
         "snapshot_tool": False,
         "control_tool": False,
+        "twin_tool": False,
         "stamped": 0,
     }
     if not enabled():
@@ -1042,6 +1190,7 @@ def install(mcp: Any) -> dict[str, Any]:
     # list at initialize (see _register_snapshot_verb).
     out["snapshot_tool"] = _register_snapshot_verb(mcp)
     out["control_tool"] = _register_control_verb(mcp)
+    out["twin_tool"] = _register_twin_verb(mcp)
 
     try:
         out["stamped"] = _stamp_tools(mcp)

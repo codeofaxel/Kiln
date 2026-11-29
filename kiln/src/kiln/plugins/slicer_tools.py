@@ -305,6 +305,89 @@ def _attach_bed_fit(response: dict, gate_info: dict | None) -> None:
             response["warnings"] = [*response.get("warnings", []), *said]
 
 
+def _auto_center_off_bed(
+    input_path: str, fit: dict, effective_printer_id: str, auto_center: bool,
+    bed: Any | None = None,
+) -> tuple[str, dict | None, dict]:
+    """Move an off-bed STL or 3MF onto the bed centre in a temp copy.
+
+    *fit* is the file's own ``OFF_BED_GEOMETRY`` verdict.  Returns the bed
+    gate's ``(effective_input_path, error_dict_or_None, bed_fit_info)``: the
+    copy and the copy's own verdict, or the refusal when ``auto_center`` is
+    off, no move is suggested, or the moved copy still does not fit.  The
+    original file is never touched.
+    """
+    from kiln.printers.bed_fit import validate_mesh_for_printer
+
+    if not (auto_center and fit.get("suggested_translate")):
+        # auto_center disabled or translation path unavailable — block.
+        return input_path, fit, fit
+    import tempfile
+
+    stem, ext = os.path.splitext(os.path.basename(input_path))
+    tmp_dir = tempfile.mkdtemp(prefix="kiln_bedfit_")
+    centered_path = os.path.join(tmp_dir, f"{stem}_bedcentered{ext.lower()}")
+    try:
+        _write_translated_copy(input_path, fit["suggested_translate"], centered_path)
+        _logger.info(
+            "Auto-centered off-bed mesh for %s: translate %s -> %s",
+            effective_printer_id, fit["suggested_translate"],
+            centered_path,
+        )
+        fit["auto_centered"] = True
+        fit["centered_input_path"] = centered_path
+        fit["approval_carries"] = False
+        _dx, _dy = (list(fit["suggested_translate"]) + [0.0, 0.0])[:2]
+        fit["approval_note"] = (
+            f"moved {math.hypot(float(_dx), float(_dy)):.0f} mm to fit "
+            "the bed, so a yes given on the design mesh does not carry; "
+            "the stage on this result shows the plate as it will print "
+            "— approve from here"
+        )
+        # The verdict is of the copy that is sliced, measured as a
+        # turned copy is, never of where the design stood.
+        fit.update(validate_mesh_for_printer(centered_path, effective_printer_id, bed=bed))
+        if not fit["ok"] and fit["error_code"] in ("OFF_BED_GEOMETRY", "EXCEEDS_BED"):
+            return input_path, fit, fit
+        return centered_path, None, fit
+    except Exception as exc:  # noqa: BLE001
+        _logger.warning("Auto-center failed: %s", exc)
+        fit["error_message"] = (
+            f"{fit['error_message']} "
+            f"(auto-center also failed: {_plain_words.said(exc)})"
+        )
+        return input_path, fit, fit
+
+
+def _write_translated_copy(input_path: str, translate: list[float], dst: str) -> None:
+    """Write *dst*: the STL or 3MF at *input_path* moved by ``(x, y, z)`` mm."""
+    tx, ty, tz = (list(translate) + [0.0, 0.0, 0.0])[:3]
+    if input_path.lower().endswith(".3mf"):
+        from kiln.threemf_placement import translate_3mf
+
+        translate_3mf(input_path, float(tx), float(ty), dst, dz_mm=float(tz))
+        return
+    from kiln.printers.bed_fit import apply_translation_to_stl
+
+    apply_translation_to_stl(input_path, [tx, ty, tz], dst)
+
+
+def _cannot_move_sentence(input_path: str, fit: dict) -> str:
+    """The off-bed refusal for a file Kiln does not move itself.
+
+    The bed check's own sentence offers ``auto_center``, which is already on
+    here and moves only STL and 3MF files, so this says what does work.
+    """
+    ext = os.path.splitext(input_path)[1].lower() or "this"
+    bed = fit.get("build_volume") or (256, 256)
+    return (
+        f"This {ext} file sits off the printer's bed, and Kiln moves only STL and 3MF files onto "
+        f"the bed itself. Centre it first with center_model_on_bed(file_path=..., "
+        f"bed_x_mm={float(bed[0]):g}, bed_y_mm={float(bed[1]):g}), which writes an STL beside "
+        "it, then slice that file."
+    )
+
+
 def _apply_bed_fit_gate(
     input_path: str,
     effective_printer_id: str | None,
@@ -330,10 +413,7 @@ def _apply_bed_fit_gate(
     ``error_dict_or_None`` is not None, the caller should return it
     immediately instead of slicing.
     """
-    from kiln.printers.bed_fit import (
-        apply_translation_to_stl,
-        validate_mesh_for_printer,
-    )
+    from kiln.printers.bed_fit import validate_mesh_for_printer
 
     if not effective_printer_id:
         # No printer context — skip the gate.  The caller probably knows
@@ -348,17 +428,25 @@ def _apply_bed_fit_gate(
         return input_path, temp_block, temp_block
 
     if not input_path.lower().endswith(".stl"):
-        # Only STLs are moved in place: a 3MF or OBJ would need its own
-        # rewriter, so those are measured and never fixed.  A STEP the
+        # An STL and a 3MF are moved onto the bed in a copy (the 3MF by its
+        # build-item transforms, so its parts, colours and settings stay as
+        # they are); other formats are measured and never moved.  A STEP the
         # slicer places itself, with one exception -- a part that fits only
         # lying on another face is turned as Kiln's mesh of it.
         fit = validate_mesh_for_printer(input_path, effective_printer_id, bed=bed)
-        fit["approval_carries"] = True  # nothing below moves the mesh but the turn
+        fit["approval_carries"] = True  # nothing below moves the mesh but the turn or the centring
         if fit.get("fits_on_another_face") and auto_center:
             laid = _lay_step_down_to_fit(input_path, effective_printer_id, fit.get("bbox"))
             if laid is not None:
                 return laid[0], None, laid[1]
+        if (
+            not fit["ok"] and fit["error_code"] == "OFF_BED_GEOMETRY"
+            and input_path.lower().endswith(".3mf")
+        ):
+            return _auto_center_off_bed(input_path, fit, effective_printer_id, auto_center, bed=bed)
         if not fit["ok"] and fit["error_code"] in ("OFF_BED_GEOMETRY", "EXCEEDS_BED"):
+            if fit["error_code"] == "OFF_BED_GEOMETRY" and auto_center:
+                fit["error_message"] = _cannot_move_sentence(input_path, fit)
             _attach_fit_enrichment(fit, input_path, effective_printer_id, material_id)
             return input_path, fit, fit
         return input_path, None, fit
@@ -384,46 +472,7 @@ def _apply_bed_fit_gate(
         _attach_fit_enrichment(fit, input_path, effective_printer_id, material_id)
         return input_path, fit, fit
     if fit["error_code"] == "OFF_BED_GEOMETRY":
-        if auto_center and fit.get("suggested_translate"):
-            # Auto-center: translate STL into a temp copy and use it.
-            import tempfile
-            stem = os.path.splitext(os.path.basename(input_path))[0]
-            tmp_dir = tempfile.mkdtemp(prefix="kiln_bedfit_")
-            centered_path = os.path.join(tmp_dir, f"{stem}_bedcentered.stl")
-            try:
-                apply_translation_to_stl(
-                    input_path, fit["suggested_translate"], centered_path,
-                )
-                _logger.info(
-                    "Auto-centered off-bed mesh for %s: translate %s -> %s",
-                    effective_printer_id, fit["suggested_translate"],
-                    centered_path,
-                )
-                fit["auto_centered"] = True
-                fit["centered_input_path"] = centered_path
-                fit["approval_carries"] = False
-                _dx, _dy = (list(fit["suggested_translate"]) + [0.0, 0.0])[:2]
-                fit["approval_note"] = (
-                    f"moved {math.hypot(float(_dx), float(_dy)):.0f} mm to fit "
-                    "the bed, so a yes given on the design mesh does not carry; "
-                    "the stage on this result shows the plate as it will print "
-                    "— approve from here"
-                )
-                # The verdict is of the copy that is sliced, measured as a
-                # turned copy is, never of where the design stood.
-                fit.update(validate_mesh_for_printer(centered_path, effective_printer_id))
-                if not fit["ok"] and fit["error_code"] in ("OFF_BED_GEOMETRY", "EXCEEDS_BED"):
-                    return input_path, fit, fit
-                return centered_path, None, fit
-            except Exception as exc:  # noqa: BLE001
-                _logger.warning("Auto-center failed: %s", exc)
-                fit["error_message"] = (
-                    f"{fit['error_message']} "
-                    f"(auto-center also failed: {_plain_words.said(exc)})"
-                )
-                return input_path, fit, fit
-        # auto_center disabled or translation path unavailable — block.
-        return input_path, fit, fit
+        return _auto_center_off_bed(input_path, fit, effective_printer_id, auto_center)
     # Unknown warn-only states (BBOX_UNKNOWN, VOLUME_UNKNOWN) — pass through.
     return input_path, None, fit
 
