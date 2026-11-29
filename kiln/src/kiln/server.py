@@ -1640,6 +1640,9 @@ def _install_mcp_request_context_capture() -> None:
             # A printer marked from another computer that may be this one:
             # where this app can draw a dialog, the person is asked directly.
             await _ask_the_person_about_the_machine(name, arguments, context)
+            # A printer that does not say which model it is, about to start a
+            # walk: where this app can draw a dialog, the person is asked.
+            await _ask_the_person_about_the_model(name, arguments, context)
             # ``null`` for a non-Optional field and a bare string for a list
             # field are coerced here, once, for every tool — see
             # kiln.tool_args.  Everything else pydantic still judges.
@@ -2957,6 +2960,8 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
         print_signoff.verified_resume, file_value, arguments, printer_name=arguments.get("printer_name"),
     ):
         return None  # already running, already approved
+    await _learn_the_local_copy(file_value, arguments)
+    await _offer_to_finish_the_file(tool_name, file_value, arguments)
     note_window_outcome(None)  # nothing from an earlier call rides this result
     note_alerted_devices(None)
     printer_name = arguments.get("printer_name")
@@ -3259,6 +3264,60 @@ async def _ask_the_person_about_the_machine(tool_name: str, arguments: dict | No
         return
     _audit("set_machine_repair", "printer_question_answered",
            details={"printer": printer_name, "answer": answer, "question_id": question["id"]})
+
+
+async def _ask_the_person_about_the_model(tool_name: str, arguments: dict | None, ctx: Any) -> None:
+    """``printer_bench`` starting a walk on a printer that does not say which
+    model it is: the person is asked, in a dialog the assistant does not
+    hold, whether it is the model it is set up as
+    (:mod:`kiln.printers.owner_model`).  Asked only when a walk is on offer
+    for it, the printer's own settings agree on the bed size, and the
+    person has not already answered for this model and bed.  A yes is kept
+    for that machine; a no or a not sure is noted for the tool and anything
+    kept is dropped.  Where no dialog can be drawn nothing is kept, and the
+    tool says how to answer.  Never raises.
+    """
+    from kiln.printers import owner_model
+
+    owner_model.note_answer("")
+    args = arguments if isinstance(arguments, dict) else {}
+    lesson = str(args.get("lesson") or "").strip().lower()
+    move = str(args.get("move") or "").strip().lower()
+    if tool_name != "printer_bench" or ctx is None or move not in ("home", "park") or lesson not in ("", "walk"):
+        return
+    try:
+        if _hosted_now():
+            return
+        from kiln.mcp_compat import ASKED_NO, ASKED_UNSURE, ASKED_YES, ask_user_yes_or_no
+        from kiln.printers.motion_walk import walk_offer
+
+        adapter, target_name = _resolve_control_target(args.get("printer_name") or None)
+        state = await asyncio.to_thread(owner_model.state_of, adapter)
+        if state.kind != owner_model.KIND_TO_CONFIRM:
+            return
+        offered = await asyncio.to_thread(walk_offer, adapter, move)
+        if not offered.get("offered") or not offered.get("owner_to_confirm"):
+            return
+        if not host_can_ask_the_user(mcp, ctx) or screen_code.host_dialog_hook(_host_client_name(ctx)):
+            owner_model.note_answer(owner_model.ANSWER_UNAVAILABLE)
+            return
+        asked = owner_model.question(str(state.row))
+        answer = await ask_user_yes_or_no(
+            ctx, asked["message"], title="IsThisThePrinterModel",
+            yes=asked["yes"], no=asked["no"], unsure=asked["unsure"],
+        )
+    except Exception:  # noqa: BLE001 -- a question that could not be put is not an answer
+        logger.debug("the person could not be asked about the printer's model", exc_info=True)
+        owner_model.note_answer(owner_model.ANSWER_UNAVAILABLE)
+        return
+    if answer == ASKED_YES and owner_model.record_confirmation(adapter, how=owner_model.SOURCE_DIALOG):
+        owner_model.note_answer(owner_model.ANSWER_YES)
+    elif answer in (ASKED_NO, ASKED_UNSURE):
+        owner_model.forget(adapter)
+        owner_model.note_answer(owner_model.ANSWER_NO if answer == ASKED_NO else owner_model.ANSWER_UNSURE)
+    else:
+        owner_model.note_answer(owner_model.ANSWER_UNAVAILABLE)
+    _audit("printer_bench", "model_question_answered", details={"printer": target_name, "answer": answer})
 
 
 def _host_client_name(ctx: Any) -> str:
@@ -3914,7 +3973,7 @@ async def _consent_from_account(
         PrintConsent(
             tool=tool_name, file_name=file_value, printer_name=printer_name, source=source,
             identity=identity, window_id=answer.id if window else "",
-            expires_at=answer.expires_at if window else None,
+            expires_at=answer.expires_at if window else None, file_sha256=file_sha256,
         )
     )
 
@@ -3988,7 +4047,7 @@ async def _consent_from_account_always(
     return set_consent(
         PrintConsent(
             tool=tool_name, file_name=file_value, printer_name=printer_name, source=SOURCE_ALWAYS,
-            identity=entry.set_by, window_id=entry.id, granted_at=entry.set_at,
+            identity=entry.set_by, window_id=entry.id, granted_at=entry.set_at, file_sha256=file_sha256,
         )
     )
 
@@ -4021,7 +4080,10 @@ def _consent_from_code_answer(
     # ``door`` stays empty: a code says yes, it shows nothing, so the
     # preview gate still asks for the token that proves the print was seen.
     return set_consent(
-        PrintConsent(tool=tool_name, file_name=file_value, printer_name=printer_name, source=SOURCE_CODE, identity=identity)
+        PrintConsent(
+            tool=tool_name, file_name=file_value, printer_name=printer_name, source=SOURCE_CODE, identity=identity,
+            file_sha256=issued.file_sha256,
+        )
     )
 
 
@@ -4121,6 +4183,7 @@ def consent_from_dialog_answer(
             printer_name=printer_name,
             source=SOURCE_ELICITED,
             identity=identity,
+            file_sha256=_sha256_if_local(file_value),
         )
     )
 
@@ -4202,6 +4265,7 @@ def _covered_by_approval(
             scope=outer.scope,
             identity=outer.identity,
             window_id=outer.window_id,
+            file_sha256=_sha256_if_local(derived_file),
         )
     )
     try:
@@ -4279,6 +4343,11 @@ def _no_yes_at_home(tool_name: str, name: str, aimed: str) -> str:
         "first step, not a failure: do not tell the person the print failed or was refused. Tell them "
         f"{name} is ready for {aimed}, and how they say go."
     )
+    if _PREVIEW_IS_NOT_THE_PRINTERS.get():
+        ready += (
+            f" The {name} on {aimed} is not the file that was previewed: what they are asked to approve "
+            "is the file on the printer, which is what would print."
+        )
     monitor = ""
     if pending:
         alert = (
@@ -4304,6 +4373,14 @@ def _no_yes_at_home(tool_name: str, name: str, aimed: str) -> str:
     signin = (
         f"`{kiln_command('signin')}` on this machine lets them approve from their phone next time."
         if why and signed_out
+        else ""
+    )
+    # Signed in, and still nothing is waiting on the account: say so, so
+    # nobody looks for it on their phone or in a browser.
+    no_card = (
+        ' Tell them, in these words: "Kiln couldn\'t send this approval to your phone or the Kiln '
+        'website this time, so approve it here instead."'
+        if why and not pending and not signed_out
         else ""
     )
     # The account page's switch reaches this machine only once it is signed in.
@@ -4344,8 +4421,15 @@ def _no_yes_at_home(tool_name: str, name: str, aimed: str) -> str:
                 " Notifications from Kiln are turned off on this Mac, so the code went out another "
                 "way and may not show: they can turn them on in System Settings, Notifications, Kiln."
             )
+        sent = (
+            "code was just sent in a notification to the screen of the computer Kiln runs on. Windows "
+            "can hold a notification back without saying so (Do not disturb, or notifications turned "
+            "off for Kiln), so they may not see it."
+            if screen_code.may_go_unseen()
+            else "code was just shown in a notification on the screen of the computer Kiln runs on."
+        )
         code = (
-            "code was just shown in a notification on the screen of the computer Kiln runs on." + hook + switch
+            sent + hook + switch
             + f" They type the code here to print {name} on {aimed} — the code alone approves this print; "
             f"the code followed by 2h or today also keeps printing on {aimed} without asking — and you pass "
             "their exact words to give_print_code, then start again. Nothing you can call reveals the "
@@ -4359,7 +4443,7 @@ def _no_yes_at_home(tool_name: str, name: str, aimed: str) -> str:
         )
         if monitor and agent_host.person_is_in_a_chat_app():
             return f"{ready} First, they can {monitor} Or, at the computer: a {code}{terminal}{always}"
-        account = f" Or they can {monitor}" if monitor else (f" {signin}" if signin else "")
+        account = f" Or they can {monitor}" if monitor else (f" {signin}" if signin else no_card)
         return f"{ready} A {code}{account}{terminal}{always}"
     if why.startswith(NOT_ASKED_CODE_COOLDOWN):
         secs = why.split(":", 1)[1] if ":" in why else "60"
@@ -4388,7 +4472,7 @@ def _no_yes_at_home(tool_name: str, name: str, aimed: str) -> str:
                 f"these yeses.{always}"
             )
         return (
-            f"{lead}{(' ' + signin) if signin else ''} Their yes has to be given at a terminal: "
+            f"{lead}{(' ' + signin) if signin else no_card} Their yes has to be given at a terminal: "
             f"{terminal}either yes.{always}"
         )
     doors = (
@@ -4656,9 +4740,11 @@ def _preview_gate_error(
             return _look_first_error(tool_name, aimed, bed_look, window=granted.source == SOURCE_WINDOW)
 
     # SAW.  The token half lives in kiln.print_signoff so every door asks
-    # the same question of the same code.  We can't hash a file on the
-    # printer, so the token is matched against the name it was issued for.
+    # the same question of the same code.  The token is FOUND by the name it
+    # was issued for; the bytes it was issued for ride the clearance, and the
+    # start is held to them where every door ends (kiln.approved_bytes).
     saw = ""
+    shown = ""
     if preview_token:
         verdict = print_signoff.token_verdict(
             tool_name,
@@ -4674,6 +4760,7 @@ def _preview_gate_error(
             code = "PREVIEW_TOKEN_INVALID" if verdict.code == print_signoff.CODE_TOKEN_INVALID else "PREVIEW_NOT_CONFIRMED"
             return _error_dict(verdict.message, code=code)
         saw = verdict.door or "token"
+        shown = verdict.file_hash
     elif granted.door:
         # The door that took the yes also judged the preview (the terminal
         # path issues its token through the same judge, or records
@@ -4702,6 +4789,7 @@ def _preview_gate_error(
         tool_name, file_name, printer_name,
         source=granted.source, door=saw,
         scope=granted.scope, window_id=granted.window_id, identity=granted.identity,
+        yes_sha256=getattr(granted, "file_sha256", "") or "", preview_sha256=shown,
     )
     # The door the person saw the print through rides the audit line — a
     # PNG-only sign-off is distinguishable from a stage sign-off after
@@ -5306,14 +5394,176 @@ def _remember_upload(remote_name: str | None, local_path: str | None) -> None:
         _UPLOADED_FROM.pop(next(iter(_UPLOADED_FROM)), None)
 
 
+#: What the start being served binds its approval to, decided once per call
+#: by :func:`_learn_the_local_copy`: ``(printer-side name, local path or
+#: None)``.  While set it answers for that name before the upload memory, so
+#: a copy Kiln cannot vouch for is no copy.  Lives as long as the call.
+_START_COPY: ContextVar[tuple[str, str | None] | None] = ContextVar("kiln_start_local_copy", default=None)
+
+#: Set for the call when the file on the printer is not the file the
+#: start's preview token was made for (:func:`_learn_the_local_copy`).
+_PREVIEW_IS_NOT_THE_PRINTERS: ContextVar[bool] = ContextVar("kiln_preview_is_not_the_printers", default=False)
+
+
 def _local_copy_of(file_name: str | None) -> str | None:
     """A readable local copy of a printer-side file name, or ``None``."""
     if not file_name:
         return None
     if os.path.isfile(file_name):
         return file_name
+    held = _START_COPY.get()
+    if held is not None and held[0] == file_name:
+        return held[1] if held[1] and os.path.isfile(held[1]) else None
     local = _UPLOADED_FROM.get(os.path.basename(file_name))
     return local if local and os.path.isfile(local) else None
+
+
+def _previewed_copy(file_name: str, preview_token: Any) -> str | None:
+    """The local file this call's preview token was issued for, when it has
+    *file_name*'s name and its bytes are unchanged since the preview."""
+    if not preview_token:
+        return None
+    with contextlib.suppress(Exception):
+        from kiln.preview_gate import get_preview_gate
+
+        return get_preview_gate().previewed_source(str(preview_token), file_name)
+    return None
+
+
+def _printer_reports_another_size(adapter: Any, file_name: str, local: str) -> bool:
+    """Whether the printer reports a size for *file_name* other than
+    *local*'s: then something replaced it since Kiln sent it.  A printer
+    that cannot say is taken at Kiln's word, as before."""
+    with contextlib.suppress(Exception):
+        found = adapter.print_file_identity(file_name) if adapter is not None else None
+        size = found[0] if found else None
+        if isinstance(size, int):
+            return size != os.path.getsize(local)
+    return False
+
+
+def _the_bytes_to_ask_about(file_name: str, printer_name: str | None, preview_token: Any) -> tuple[str | None, bool]:
+    """``(local path, preview differs)``: the bytes the account's approval of
+    this start is bound to, and whether the start's preview token was made
+    for other bytes.
+
+    The bytes are the ones the printer holds.  A file this process sent is
+    those bytes unless the printer now reports another size for the name;
+    otherwise the printer's own copy is read back
+    (:func:`kiln.printer_copy.copy_from_printer`).  A preview never stands
+    in for them: when nothing can be read from the printer there is no copy,
+    and when the previewed file differs from what the printer holds, the
+    printer's bytes are what is asked about."""
+    adapter = None
+    with contextlib.suppress(Exception):
+        adapter = _resolve_adapter(printer_name)
+    bound: str | None = None
+    sent = _UPLOADED_FROM.get(os.path.basename(file_name))
+    if sent and os.path.isfile(sent) and not _printer_reports_another_size(adapter, file_name, sent):
+        bound = sent
+    elif adapter is not None:
+        from kiln.printer_copy import copy_from_printer
+
+        bound = copy_from_printer(adapter, file_name).path
+    previewed = _previewed_copy(file_name, preview_token)
+    if not bound or not previewed:
+        return bound, False
+    from kiln.bridge_client import _sha256_of
+
+    return bound, _sha256_of(previewed) != _sha256_of(bound)
+
+
+async def _learn_the_local_copy(file_name: str | None, arguments: dict[str, Any]) -> None:
+    """Decide, once for this call, which bytes a start that names a file
+    only by its name on the printer is put to the person's account about
+    (:func:`_the_bytes_to_ask_about`).  Off the hosted server only; a path
+    is its own copy.  Never raises."""
+    if not file_name or _hosted_now() or "/" in file_name or "\\" in file_name or os.path.isfile(file_name):
+        return
+    bound: str | None = None
+    differs = False
+    try:
+        bound, differs = await asyncio.to_thread(
+            _the_bytes_to_ask_about, file_name, arguments.get("printer_name"), arguments.get("preview_token"),
+        )
+    except Exception:  # noqa: BLE001 -- bytes nobody could read are no copy
+        logger.debug("consent: no copy decided for %s", file_name, exc_info=True)
+    _START_COPY.set((file_name, bound))
+    _PREVIEW_IS_NOT_THE_PRINTERS.set(differs)
+
+
+#: Tools that take ``finish_file``: a start of a file already on the printer.
+_FINISHES_FILES = frozenset({"start_print"})
+
+
+def _finish_and_send(adapter: Any, local: str, file_name: str) -> str:
+    """Add what the printer's screen reads to *local* and put it on the
+    printer as *file_name*; the finished copy's path.  Raises in words."""
+    from kiln.printers.print_gate import finished_copy
+
+    finished = finished_copy(adapter, local, file_name)
+    if not finished:
+        raise RuntimeError(f"Kiln could not add what the printer's screen needs to {fence(file_name)}, so it changed nothing")
+    sent = adapter.upload_file(finished)
+    if not getattr(sent, "success", False):
+        raise RuntimeError(f"Kiln could not put the fixed {fence(file_name)} on the printer: {getattr(sent, 'message', '')}")
+    return finished
+
+
+async def _offer_to_finish_the_file(tool_name: str, file_value: str | None, arguments: dict[str, Any]) -> None:
+    """Before a file already on the printer is put to the person, ask whether
+    Kiln should first add what it lacks for the printer's own screen.
+
+    With no ``finish_file`` the question is raised, before anyone is asked to
+    approve; ``True`` adds it and sends the fixed file, so the approval is
+    for that file; ``False`` prints it as it is.  A name inside a folder is
+    not offered, since a fixed file would land beside it."""
+    if tool_name not in _FINISHES_FILES or not file_value or _hosted_now():
+        return
+    held = _START_COPY.get()
+    if held is None or held[0] != file_value or not held[1] or os.path.basename(file_value) != file_value:
+        return
+    choice = arguments.get("finish_file")
+    from kiln.printers import print_gate
+
+    if choice is False:
+        print_gate.print_as_it_is()
+        return
+    adapter = None
+    with contextlib.suppress(Exception):
+        adapter = _resolve_adapter(arguments.get("printer_name"))
+    if adapter is None:
+        return
+    try:
+        missing, refused = await asyncio.to_thread(print_gate.screen_gaps, adapter, held[1], file_value)
+    except Exception:  # noqa: BLE001 -- a check that cannot run asks nothing
+        return
+    if not missing:
+        return
+    lacks = " or ".join(missing)
+    name = fence(file_value)
+    if choice is None:
+        printer = _printer_label_for_a_person(arguments.get("printer_name") or _resolve_effective_printer_name(None))
+        either = (
+            "The printer's screen will not start it without its preview picture, so call start_print again "
+            "with finish_file=true to add it."
+            if refused
+            else "Then call start_print again with finish_file=true to add them, or finish_file=false to print it "
+            "as it is."
+        )
+        raise RuntimeError(
+            f"{name} is ready to print on {printer}, and nothing has started. It has no {lacks} for the "
+            f"printer's own screen; the print itself is not affected. Ask the person whether Kiln should add "
+            f"{'it' if len(missing) == 1 else 'them'} first: only comment lines change, every move stays the "
+            f"same, and the fixed file replaces {name} on the printer. {either}"
+        )
+    from kiln import print_signoff
+
+    finished = await asyncio.to_thread(_finish_and_send, adapter, held[1], file_value)
+    print_signoff.note_copy(held[1], finished, how=print_signoff.COPY_FINISHED)
+    _remember_upload(file_value, finished)
+    _START_COPY.set((file_value, finished))
+
 
 # Rate limits: {tool_name: (min_interval_ms, max_per_minute)}.
 # Read-only tools have no limits.  Physically-dangerous tools get cooldowns.
@@ -10353,6 +10603,7 @@ def start_print(
     design_id: str | None = None,
     branch_id: str | None = None,
     keep_record: bool | None = None,
+    finish_file: bool | None = None,
     printer_name: str | None = None,
 ) -> dict:
     """Start printing a file already uploaded to the printer (file must exist on printer).
@@ -10466,6 +10717,12 @@ def start_print(
             ``True`` keeps the print, for a start a team's rule held
             (``TEAM_KEEPS_PRINTS``) after the person agreed.  Omit otherwise:
             the print is kept the way the person's account says.
+        finish_file: The person's answer when Kiln asked whether to add what
+            the file on the printer lacks for the printer's own screen (a
+            preview picture, the filament amount) before printing: ``True``
+            adds them (comment lines only, every move unchanged) and puts the
+            fixed file on the printer under the same name, ``False`` prints it
+            as it is.  Omit until Kiln asks.
 
     Branch on ``print_start`` — one field, three values:
 
@@ -10512,6 +10769,7 @@ def start_print(
             "design_id": design_id,
             "branch_id": branch_id,
             "keep_record": keep_record,
+            "finish_file": finish_file,
         },
     ):
         return conf
@@ -15659,7 +15917,11 @@ def set_printer_model(
     and when they say it is right pass ``bed_mm``, ``bed_source`` and
     ``bed_confirmed=True``.  Never guess the size and never ask the person
     to know it.  A catalogue printer's bed is the catalogue's
-    (``BED_IS_THE_CATALOGUES``).
+    (``BED_IS_THE_CATALOGUES``), except a printer built in several sizes
+    (a Voron 2.4 or Trident, a RatRig V-Core 3): its own configuration
+    states the size at its first print, or ask the person which of the
+    maker's sizes they built (the refusal lists them) and pass that one as
+    ``bed_mm`` (``NOT_ONE_OF_ITS_SIZES`` for any other).  Never pick a size.
 
     Args:
         printer_model: The model, in any spelling the catalogue knows.
@@ -15673,7 +15935,8 @@ def set_printer_model(
             by default: the model decides the limits Kiln checks against,
             so a wrong one is worse than none.
         bed_mm: The bed size ``[x, y, z]`` in mm its maker publishes, for a
-            printer outside the catalogue.  With ``printer_model`` only.
+            printer outside the catalogue, or the size the person built for
+            one built in several sizes.  With ``printer_model`` only.
         bed_source: Where that size came from: the maker's page (a URL)
             or manual.  Required with ``bed_mm``.
         bed_confirmed: True only once the person has seen the size and its
@@ -21821,17 +22084,17 @@ def _anonymous_api_call(tool_name: str, /, **kwargs) -> dict:
     payload.pop("contact_ok", None)
 
     try:
+        from kiln.api_device import client_headers
+        from kiln.served_answer import tool_answer_in_words
+
         req = urllib.request.Request(
             f"{api_url.rstrip('/')}{route}",
             data=json.dumps(payload).encode(),
-            headers={
-                "Content-Type": "application/json",
-                "X-Kiln-Client-Version": _current_version(),
-            },
+            headers=client_headers({"Content-Type": "application/json"}),
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=30) as resp:
-            return json.loads(resp.read())
+            return tool_answer_in_words(tool_name, json.loads(resp.read()))
     except urllib.error.HTTPError as exc:
         try:
             body = json.loads(exc.read().decode("utf-8"))
@@ -21874,7 +22137,9 @@ def _terms_agreement_handed_over(status: int, body: object, bearer: str) -> bool
     agreement of its own answers ``False``: the refusal, with its accept link,
     goes to the person, who is the only one who can agree.
     """
-    if status != 403 or not isinstance(body, dict) or body.get("error") != "terms_required":
+    from kiln.served_answer import read_refusal
+
+    if status != 403 or not isinstance(body, dict) or read_refusal(body).code.lower() != "terms_required":
         return False
     version = body.get("version")
     try:
@@ -22116,10 +22381,12 @@ def _pro_api_call(
     import urllib.error
     import urllib.request
 
-    from kiln.api_device import device_fingerprint_headers
-    from kiln.version_check import _current_version
+    from kiln.api_device import client_headers, device_fingerprint_headers
+    from kiln.served_answer import tool_answer_in_words
     try:
-        headers = {"Content-Type": "application/json"}
+        # Name this Kiln's version, so the servers answer in the shape this
+        # release reads and can hold a minimum-version floor.
+        headers = client_headers({"Content-Type": "application/json"})
         headers["Authorization"] = f"Bearer {bearer}"
         # Name this device so the hosted activation cap can count it: a
         # license-key bearer on a metered tool is metered per-device, and
@@ -22130,10 +22397,6 @@ def _pro_api_call(
         # served answer bound to a machine this install has reported (a
         # motion plan for a paired printer) can find the heartbeat row.
         headers.update(_heartbeat_device_header())
-        # Announce our version so the hosted server can apply a minimum-version
-        # floor (e.g. force an upgrade for a release with new terms / fixes).
-        # A client that never sends this is treated as below the floor.
-        headers["X-Kiln-Client-Version"] = _current_version()
         # A heavy make (a texture over a whole model) runs for minutes, longer
         # than one request stays open.  The servers accept such a tool as a
         # job when asked this way and answer every other tool as usual.
@@ -22167,7 +22430,7 @@ def _pro_api_call(
                     return _await_served_job(tool_name, api_url, headers, answer, _http=_http)
                 if _http is not None:
                     _http["status"] = status
-                return answer
+                return tool_answer_in_words(tool_name, answer, kind=_PRO_TOOL_OFFLINE_KIND.get(tool_name))
             except urllib.error.HTTPError as exc:
                 if _http is not None:
                     _http["status"] = exc.code
@@ -22241,7 +22504,8 @@ def _await_served_job(
     import urllib.error
     import urllib.request
 
-    from kiln.served_answer import envelope_for_http
+    from kiln.api_device import client_headers
+    from kiln.served_answer import envelope_for_http, tool_answer_in_words
 
     kind = _PRO_TOOL_OFFLINE_KIND.get(tool_name)
     poll = str(accepted.get("poll") or f"/api/tools/jobs/{accepted.get('job_id')}")
@@ -22273,7 +22537,7 @@ def _await_served_job(
         except Exception:
             pass
         req = urllib.request.Request(
-            f"{api_url.rstrip('/')}{poll}", headers=poll_headers, method="GET",
+            f"{api_url.rstrip('/')}{poll}", headers=client_headers(poll_headers), method="GET",
         )
         try:
             with urllib.request.urlopen(req, timeout=_SERVED_WAIT_S) as resp:
@@ -22297,7 +22561,7 @@ def _await_served_job(
         if not (isinstance(answer, dict) and answer.get("status") == "running"):
             if _http is not None:
                 _http["status"] = status
-            return answer
+            return tool_answer_in_words(tool_name, answer, kind=kind)
     # The whole wait passed with no answer.  Whatever the last poll did, what
     # the person needs to hear is that the make ran out of time, not that a
     # minute's wait will fix it.

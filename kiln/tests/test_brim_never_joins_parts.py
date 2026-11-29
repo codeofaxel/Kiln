@@ -20,7 +20,7 @@ pytest.importorskip("manifold3d")
 
 from tests import _real_exports as rx  # noqa: E402
 
-GLUE = "glue stick on a clean plate"
+GLUE = "ordinary glue stick on the clean plate"
 
 
 def _save(meshes: list, tmp_path, name: str) -> str:
@@ -76,8 +76,10 @@ def test_parts_a_clearance_apart_get_no_brim_and_are_told_what_holds_them(tmp_pa
     assert adhesion["parts_gap_mm"] == pytest.approx(0.5, abs=0.02), adhesion
     assert reply["verdict"] == "check", reply["message"]
     assert (
-        "likely to come off the bed before it finishes, so hold it down with glue stick on a clean plate: "
-        "a brim would join its separate pieces where they stand 0.5 mm apart on the bed."
+        "likely to come off the bed before it finishes. Don't add a brim: it would join the separate "
+        "pieces. Rub a thin layer of ordinary glue stick on the clean plate instead; it helps the first "
+        "layer grip so the part doesn't come loose. If the part still lifts, turn on a raft in your "
+        "slicer: a thin base printed underneath that peels off afterwards."
     ) in reply["message"], reply["message"]
     said = " ".join(text for _where, text in rx._sentences(reply))
     assert "mm brim" not in said, said
@@ -92,6 +94,18 @@ def test_parts_a_clearance_apart_get_no_brim_and_are_told_what_holds_them(tmp_pa
     assert not any(r.get("hold") == "brim" or "brim_mm" in r or r["id"] == "other" for r in facts), facts
 
 
+def test_the_hold_said_is_the_same_for_every_plastic(tmp_path):
+    """The same walls in ABS are told the same hold as in PLA: glue stick,
+    then a raft if it still lifts."""
+    path = _walls_a_clearance_apart(tmp_path)
+    pla = _call("analyze_printability", file_path=path, material="PLA")
+    abs_ = _call("analyze_printability", file_path=path, material="ABS")
+    assert abs_["report"]["adhesion"]["brim_width_mm"] == 0 and not abs_["report"]["adhesion"]["use_raft"]
+    for reply in (pla, abs_):
+        assert GLUE in reply["message"] and "turn on a raft in your slicer:" in reply["message"], reply["message"]
+    assert abs_["report"]["adhesion"]["rationale"] == pla["report"]["adhesion"]["rationale"]
+
+
 def test_parts_further_apart_on_the_bed_get_the_widest_brim_that_leaves_the_gap(tmp_path):
     reply = _call("analyze_printability", file_path=_walls_apart_on_the_bed(tmp_path))
     report = reply["report"]
@@ -101,8 +115,8 @@ def test_parts_further_apart_on_the_bed_get_the_widest_brim_that_leaves_the_gap(
     assert adhesion["brim_width_mm"] == 3, adhesion
     assert adhesion["parts_gap_mm"] == pytest.approx(8.0, abs=0.02), adhesion
     assert (
-        "so print it with a 3 mm brim and glue stick on a clean plate: a wider brim would join its "
-        "separate pieces where they stand 8 mm apart on the bed."
+        "before it finishes. Use a 3 mm brim, no wider: a wider one would join the separate pieces. "
+        "Rub a thin layer of ordinary glue stick on the clean plate for extra hold."
     ) in reply["message"], reply["message"]
     # The approval card's facts carry both halves of that hold: the narrow
     # brim and the glue stick beside it.
@@ -161,7 +175,15 @@ class TestTheDecisionItself:
         assert rec.brim_width_mm == width and rec.parts_gap_mm == gap, rec
         assert rec.brim_left_off is (width == 0)
         assert rec.slicer_overrides == ({"brim_width": str(width), "brim_type": "outer_only"} if width else {})
-        assert "glue stick on a clean plate" in rec.rationale.lower(), rec.rationale
+        assert GLUE in rec.rationale, rec.rationale
+
+    @pytest.mark.parametrize("material", ["ABS", "ASA", "NYLON", "PC"])
+    @pytest.mark.parametrize(("gap", "width"), [(0.5, 0), (8.0, 3)])
+    def test_the_hold_said_does_not_change_with_the_plastic(self, material, gap, width):
+        """Where the brim is held back, every plastic is told the same hold."""
+        rec = self._decide(20.0, gap, material=material)
+        assert not rec.use_raft and rec.brim_width_mm == width and rec.parts_gap_mm == gap, rec
+        assert rec.rationale == self._decide(20.0, gap, material="PLA").rationale, rec.rationale
 
     def test_a_raft_still_holds_it_down(self):
         rec = self._decide(1.0, 1.3, material="ABS")

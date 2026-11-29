@@ -1,6 +1,6 @@
 # Kiln Terms of Use
 
-*Last updated: 2026-11-21 · Version 3.9*
+*Last updated: 2026-11-28 · Version 3.10*
 
 > **Plain-English summary** — These terms govern your use of Kiln,
 > operated by Hadron Labs Inc. Kiln has two sides:
@@ -542,6 +542,27 @@ By using Kiln you acknowledge and agree that:
    safety checks to work. Worn thermistors, loose wiring,
    improperly-levelled beds, and degraded hotends are outside
    Kiln's ability to detect.
+
+4. **Kiln's checks are built with care, and the final decision is
+   yours.** Kiln's warnings, material and strength estimates, food-,
+   skin-, heat- and child-related cautions, and its other safety and
+   engineering checks are built carefully and say what they are
+   based on wherever they can. They can still be incomplete or
+   wrong, and a missing warning does not mean an object is safe.
+   Unless a signed agreement with Kiln says otherwise, no answer
+   from Kiln certifies that an object is safe, suitable for a
+   purpose, or compliant with any standard; certification comes
+   from the tests and bodies your product requires. Sections 15 and
+   16 still apply.
+
+5. **You are responsible for the objects you make, sell, or give to
+   others.** If you make, sell, distribute, or give away an object
+   made with Kiln, you alone are responsible for its safety and for
+   meeting every law, standard, test, certification, label and
+   warning that applies to it, including rules for children's
+   products, food-contact items, electrical items, and personal
+   protective equipment. Kiln does not take on any of those
+   responsibilities.
 
 ## 9. Automated control risks — AI-agent operation
 

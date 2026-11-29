@@ -1324,6 +1324,16 @@ def support_verdict(report: PrintabilityReport | SupportJudgement) -> str | None
     return ", ".join(reasons) if reasons else None
 
 
+def _only_a_bridge(report: PrintabilityReport | SupportJudgement) -> bool:
+    """Whether the only reason *report* gives for supports is a bridge held
+    at both ends (no overhang that needs them, nothing starting in mid-air,
+    nothing sticking out from one side)."""
+    if int(getattr(report.overhangs, "mid_air_starts", 0) or 0) or report.overhangs.needs_supports:
+        return False
+    bridge_mm, sticks_out_mm = _unsupported_flats(report.bridging)
+    return bool(bridge_mm) and not sticks_out_mm
+
+
 def _unsupported_flats(bridging: BridgingAnalysis) -> tuple[float, float]:
     """The flat undersides that need supports, as the two things a person
     can measure: ``(the bridge to support, how far an overhang sticks
@@ -4620,9 +4630,10 @@ _BRIDGE_CHORD_DIRECTIONS: int = 12
 # worst point is interior, which stride sampling still hits.
 _BRIDGE_SPAN_SAMPLE_CAP: int = 200
 
-# Ceilings this close to the bed (three 0.2 mm layers) are exempt
-# from the needs-supports verdict: the bed itself catches any sag, a
-# support could not fit in the gap, and the empirically proven QR
+# Ceilings this close to the bed, or to the part's own material below
+# them (three 0.2 mm layers), are exempt from the needs-supports
+# verdict: what lies below catches any sag, a support could not fit in
+# the gap, and the empirically proven QR
 # workflow prints an 84 mm pocket ceiling at 0.5 mm.  Deliberately
 # NOT extended further: at millimeter-plus gaps a fused sag starts
 # ruining functional clearances rather than cosmetics.
@@ -4636,6 +4647,30 @@ _BED_PROXIMATE_CEILING_MM: float = 0.61
 # a dome) are free edges: bridging toward them has nothing to anchor
 # on.
 _BRIDGE_SUPPORTED_EDGE_DROP_MM: float = 1e-3
+
+
+def _drops_below_edge(
+    tri: tuple[tuple[float, ...], ...], a: tuple[float, ...], b: tuple[float, ...], edge_z: float,
+) -> bool:
+    """Whether the face *tri* on the edge *a*-*b* reaches below that edge:
+    a corner of it lower than the edge stands at that corner's place along
+    the edge (by more than :data:`_BRIDGE_SUPPORTED_EDGE_DROP_MM`).  Read
+    against the edge where the corner is, a face going down from a sloped
+    edge holds it whichever way its surface was cut into faces; an edge
+    level in XY (one corner above the other) is read at its lower end,
+    *edge_z*."""
+    ax, ay, az = a[0], a[1], a[2]
+    dx, dy, dz = b[0] - ax, b[1] - ay, b[2] - az
+    run = dx * dx + dy * dy
+    for v in tri:
+        if run > 0.0:
+            t = min(1.0, max(0.0, ((v[0] - ax) * dx + (v[1] - ay) * dy) / run))
+            at = az + t * dz
+        else:
+            at = edge_z
+        if v[2] < at - _BRIDGE_SUPPORTED_EDGE_DROP_MM:
+            return True
+    return False
 
 # Two-sided bridge spans up to this print reliably without supports:
 # the general bridge figure (kiln.generic_limits).
@@ -5103,17 +5138,18 @@ def _analyze_downward_regions(
     # deck point asked (each probe is one point against the whole mesh).
     _inside: _InsideMeshTest | None = None
 
-    def _solid_directly_below(cx: float, cy: float, cz: float) -> bool:
-        """True when the point one-and-a-half layers under the deck is
-        inside the solid — the deck face rests on material below (a
-        boolean seam, a feature starting flush on a floor) and prints
-        as an ordinary layer bond even though the mesh topology reads
-        it as an unanchored underside."""
+    def _solid_directly_below(cx: float, cy: float, cz: float, depth: float | None = None) -> bool:
+        """True when the point one-and-a-half layers (or *depth* mm) under
+        the deck is inside the solid — the deck face rests on material
+        below (a boolean seam, a feature starting flush on a floor) and
+        prints as an ordinary layer bond even though the mesh topology
+        reads it as an unanchored underside; with *depth*, material lies
+        no farther than that below the deck."""
         nonlocal _tris_arr, _inside
         if _tris_arr is None:
             _tris_arr = np.asarray(triangles, dtype=np.float64)
         probe = np.array(
-            [[cx, cy, cz - 1.5 * layer_height]], dtype=np.float64,
+            [[cx, cy, cz - (1.5 * layer_height if depth is None else depth)]], dtype=np.float64,
         )
         try:
             if _inside is None:
@@ -5155,9 +5191,7 @@ def _analyze_downward_regions(
             for ni in [] if supported else mesh_edges.get(e, []):
                 if ni in member_set:
                     continue
-                ntri = triangles[ni]
-                n_min_z = min(v[2] for v in ntri)
-                if n_min_z < edge_z - _BRIDGE_SUPPORTED_EDGE_DROP_MM:
+                if _drops_below_edge(triangles[ni], a, b, edge_z):
                     supported = True
                     break
             seg_a.append((a[0], a[1]))
@@ -5233,13 +5267,19 @@ def _analyze_downward_regions(
             elif _solid_directly_below(cx, cy, _cz):
                 point_span = 0.0
                 point_free_air = 0.0
-            elif _cz - z_min <= _BED_PROXIMATE_CEILING_MM:
+            elif _cz - z_min <= _BED_PROXIMATE_CEILING_MM or _solid_directly_below(
+                cx, cy, _cz, _BED_PROXIMATE_CEILING_MM,
+            ):
                 # First-layers recess (a bottom QR pocket, a debossed
                 # logo underside): the ceiling bridges with the bed a
                 # hair beneath it, so any sag lands harmlessly on the
                 # plate instead of drooping into air — the coaster
                 # recipe prints an 84 mm pocket ceiling this way and
                 # scans.  Supports could not even fit in the gap.  The
+                # same holds over the part's own material that close
+                # below: a hinge pin inside its knuckle's bore, a
+                # print-in-place part over its neighbour (whether that
+                # gap stays open is the clearance check's to say).  The
                 # span still reports; only the verdict is lifted.
                 point_span = (
                     best_chord if not math.isinf(best_chord) else 0.0
@@ -5637,6 +5677,12 @@ def _bed_contact(
     if not contact:
         return _BedContact(np.empty((0, 3, 3), dtype=np.float64), 0.0, False)
     tris = np.asarray(contact, dtype=np.float64)
+    # A face standing on edge within that layer (the foot of a wall, the end
+    # of a rounded knuckle) covers no bed, and read as an outline it adds
+    # edges that bound nothing: it is not contact.
+    tris = tris[_covers_bed(tris[:, :, :2])]
+    if not len(tris):
+        return _BedContact(tris, 0.0, False)
     ids = _corner_ids(tris[:, :, :2].reshape(-1, 2)).reshape(-1, 3)
     _, first = np.unique(np.sort(ids, axis=1), axis=0, return_index=True)
     tris = tris[np.sort(first)]
@@ -5654,6 +5700,21 @@ def _bed_contact(
     if drawn - measured.area > measured.slack + 0.02 * drawn:
         return _BedContact(tris, measured.area, True, measured)
     return _BedContact(tris, drawn, False)
+
+
+#: A triangle whose plan area is no more than this share of the square of
+#: its longest side has its corners on one line on the bed, to rounding.
+_ON_ONE_LINE = 1e-10
+
+
+def _covers_bed(xy: np.ndarray) -> np.ndarray:
+    """Which of the ``(T, 3, 2)`` triangles *xy* cover any of the bed: every
+    one but those whose corners lie on one line in plan (a face standing on
+    edge).  A thin sliver of a fan covers bed and is kept."""
+    e1, e2 = xy[:, 1] - xy[:, 0], xy[:, 2] - xy[:, 0]
+    twice_area = np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0])
+    longest = (np.linalg.norm(xy - np.roll(xy, -1, axis=1), axis=2) ** 2).max(axis=1)
+    return twice_area > _ON_ONE_LINE * longest
 
 
 def _contact_patches(tris: np.ndarray) -> list[np.ndarray]:
@@ -8560,7 +8621,8 @@ def _build_recommendations(
     bridge_mm, sticks_out_mm = _unsupported_flats(bridging)
     if bridge_mm:
         recs.append(
-            f"Long bridges detected ({bridge_mm:.1f} mm).  Enable supports or reduce bridge spans.{between_parts}"
+            f"Long bridge ({bridge_mm:.1f} mm): it may sag.  Your slicer may bridge it on its own; if it "
+            f"does not, turn supports on or shorten the span.{between_parts}"
         )
         between_parts = ""
     if sticks_out_mm:
@@ -11306,16 +11368,18 @@ def footing(report: PrintabilityReport) -> str:
         dims = report.dimensions_mm or {}
         width_mm, depth_mm = dims.get("width_mm"), dims.get("depth_mm")
         under = f" under a part {width_mm:.0f} x {depth_mm:.0f} mm across" if width_mm and depth_mm else ""
-        return f"It stands on only {_mm2_said(bed.contact_area_mm2)} mm2 of the bed{under}, so {_hold_down(report)}."
+        return _then_held_down(report, f"It stands on only {_mm2_said(bed.contact_area_mm2)} mm2 of the bed{under}")
     force = report.adhesion_force
     level = getattr(force, "risk_level", "") if force is not None else ""
     if level == "likely_detach":
-        return f"It is tall for what it stands on and is likely to come off the bed before it finishes, so {_hold_down(report)}."
+        return _then_held_down(report, "It is tall for what it stands on and is likely to come off the bed before it finishes")
     if level == "marginal":
         weak = getattr(force, "secure_withheld_for", "")
         if weak:
-            return f"{weak} holds a standard build surface weakly, so it could come off the bed before it finishes; {_hold_down(report)}."
-        return f"It is tall for what it stands on and could come off the bed before it finishes, so {_hold_down(report)}."
+            return _then_held_down(
+                report, f"{weak} holds a standard build surface weakly, so it could come off the bed before it finishes", ";",
+            )
+        return _then_held_down(report, "It is tall for what it stands on and could come off the bed before it finishes")
     return ""
 
 
@@ -11329,30 +11393,43 @@ def _on_a_small_spot(bed: BedAdhesionAnalysis) -> bool:
     return span is not None and _adhesion_risk_for_contact(span) == "high"
 
 
-def _hold_down(report: PrintabilityReport) -> str:
-    """How *report*'s part is held down, from its own brim or raft decision.
-    A brim narrowed or left off so it does not join the part's separate
-    pieces on the bed is said with why, and with what holds it down
-    instead."""
+#: What a raft is, said to someone who may never have turned one on.
+_RAFT_SAID = "a thin base printed underneath that peels off afterwards"
+
+
+def held_without_brim(brim_mm: int = 0) -> str:
+    """How to hold a part down when a brim as wide as it asks for would join
+    its separate pieces on the bed, said to the person in everyday words:
+    ordinary glue stick on the plate, then a raft if it still lifts.  The
+    same words for every plastic.  With *brim_mm*, a brim that narrow
+    leaves the pieces apart and is kept."""
+    if brim_mm:
+        return (
+            f"Use a {brim_mm} mm brim, no wider: a wider one would join the separate pieces. "
+            "Rub a thin layer of ordinary glue stick on the clean plate for extra hold."
+        )
+    return (
+        "Don't add a brim: it would join the separate pieces. Rub a thin layer of ordinary glue "
+        "stick on the clean plate instead; it helps the first layer grip so the part doesn't come loose. "
+        f"If the part still lifts, turn on a raft in your slicer: {_RAFT_SAID}."
+    )
+
+
+def _then_held_down(report: PrintabilityReport, why: str, joiner: str = ", so") -> str:
+    """*why* the part may come off the bed, then how it is held down, from
+    its own brim or raft decision: a clause after *joiner*, or, where the
+    brim is held back so it does not join the part's separate pieces on the
+    bed, the sentences :func:`held_without_brim` says."""
     rec = report.adhesion
     if rec is not None and rec.use_raft:
-        return "print it on a raft"
-    gap = getattr(rec, "parts_gap_mm", None) if rec is not None else None
+        return f"{why}{joiner} print it on a raft."
+    if rec is not None and rec.parts_gap_mm is not None:
+        return f"{why}. {held_without_brim(rec.brim_width_mm)}"
     if rec is not None and rec.brim_width_mm > 0:
         width = rec.brim_width_mm
         article = "an" if str(width).startswith("8") or width in (11, 18) else "a"
-        if gap is not None:
-            return (
-                f"print it with {article} {width} mm brim and glue stick on a clean plate: a wider brim "
-                f"would join its separate pieces where they stand {_gaps_said([gap])} apart on the bed"
-            )
-        return f"print it with {article} {width} mm brim"
-    if gap is not None:
-        return (
-            "hold it down with glue stick on a clean plate: a brim would join its separate pieces "
-            f"where they stand {_gaps_said([gap])} apart on the bed"
-        )
-    return "print it with a brim"
+        return f"{why}{joiner} print it with {article} {width} mm brim."
+    return f"{why}{joiner} print it with a brim."
 
 
 def checks_due(report: PrintabilityReport) -> list[str]:
@@ -11522,19 +11599,23 @@ def verdict(report: PrintabilityReport) -> tuple[str, str]:
         (report.plan_check or {}).get("note", ""),
     )
     reason = support_verdict(report)
+    # A long bridge alone is one a slicer may bridge unsupported: said as a
+    # maybe, while supports stay asked for in the slice.
+    maybe = reason is not None and _only_a_bridge(report)
     due = checks_due(report)
     if due:
         said = (
             f"Check before printing: {due[0]}",
             *due[1:],
-            f"It also needs supports ({reason})." if reason else "",
+            (f"It may also need supports ({reason})." if maybe else f"It also needs supports ({reason}).") if reason else "",
             "" if held in due else held,
             *after,
         )
         return "check", " ".join(filter(None, said))
     notes = (held, *after)
     if reason:
-        return "prints_with_supports", " ".join(filter(None, (f"Prints with supports ({reason}).", *notes)))
+        first = f"May need supports ({reason})." if maybe else f"Prints with supports ({reason})."
+        return "prints_with_supports", " ".join(filter(None, (first, *notes)))
     if report.printable:
         return "ready", " ".join(filter(None, ("Ready to print.", *notes)))
     first = report.recommendations[0] if report.recommendations else "see the report"
@@ -11797,16 +11878,8 @@ def recommend_adhesion(
                     f"{rationale} A {width} mm brim with it, no wider: a wider one would join {apart}."
                     if width else f"{rationale} No brim with it: one would join {apart}."
                 )
-            elif width:
-                rationale = (
-                    f"{width}mm brim, no wider: a wider one would join {apart}.  "
-                    "Glue stick on a clean plate adds hold without joining them."
-                )
             else:
-                rationale = (
-                    f"No brim: one would join {apart}, so hold it down with glue stick "
-                    "on a clean plate instead."
-                )
+                rationale = held_without_brim(width)
             brim = width
 
     # Build slicer overrides

@@ -49,7 +49,8 @@ def _rows() -> dict[str, dict]:
 
 def _names_for(key: str, row: dict) -> list[str]:
     """Every spelling of one row this test holds every door to."""
-    names = [key, *listed_names(row.get("display_name") or "")]
+    # The key run together, as an owner or an app writes it ("bambuh2s", "BambuH2S").
+    names = [key, key.replace("_", ""), key.replace("_", "").upper(), *listed_names(row.get("display_name") or "")]
     if key.startswith("bambu_"):
         model = key.removeprefix("bambu_")
         names += [f"bambu_lab_{model}", f"Bambu Lab {model.replace('_', ' ')}", f"bambulab_{model}"]
@@ -237,11 +238,18 @@ class TestTheNamesThemselves:
         keys = list(_rows())
         assert resolve_printer_key(spelling, keys) == row
 
-    @pytest.mark.parametrize("spelling", ["Bambu Lab X1", "prusa_mk3", "voron_trident_300", "a printer", "default"])
+    @pytest.mark.parametrize("spelling", ["Bambu Lab X1", "prusa_mk2", "voron_trident_300", "a printer", "default"])
     def test_a_name_no_row_gives_is_no_row(self, spelling):
-        """Spelling, never family: the plain X1 is not the X1 Carbon, an MK3
-        is not an MK3S, a Trident 300 is not the row's bed size."""
+        """Spelling, never family: the plain X1 is not the X1 Carbon, an MK2
+        is not an MK2.5S, a Trident 300 is not the row's bed size."""
         assert resolve_printer_key(spelling, list(_rows())) is None
+
+    @pytest.mark.parametrize(("spelling", "row"), [("prusa_mk3", "prusa_mk3"), ("Original Prusa i3 MK3", "prusa_mk3"),
+                                                   ("I3MK3", "prusa_mk3"), ("mk3s", "prusa_mk3s")])
+    def test_the_mk3_and_the_mk3s_are_each_their_own_row(self, spelling, row):
+        """Prusa's own firmware builds the two from one source with a
+        different filament sensor and multi-material unit; each is its row."""
+        assert resolve_printer_key(spelling, list(_rows())) == row
 
     def test_a_name_another_row_owns_as_its_key_stays_that_rows(self, monkeypatch):
         """A listed name that is itself another row's key belongs to that

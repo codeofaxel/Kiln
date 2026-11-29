@@ -1647,7 +1647,7 @@ BENCH_LESSONS: tuple[str, ...] = ("motion", "limits", "walk")
 #: Each stage, and the details it may carry (an empty tuple: none).  The
 #: dashboard reads this rather than keeping a copy.
 BENCH_FUNNEL: dict[str, tuple[str, ...]] = {
-    "offered": ("first_print", "print_beside", "setup_check", "motion_refusal", "lesson"),
+    "offered": ("first_print", "print_beside", "setup_check", "motion_refusal", "motion_park", "lesson"),
     "started": (),
     "finished": (),
     "learned": ("session", "real_print"),

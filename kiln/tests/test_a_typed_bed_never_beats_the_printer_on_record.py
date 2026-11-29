@@ -23,9 +23,18 @@ from tests import _real_exports as rx
 #: A printer in the bundled catalogue with a 256 mm bed.
 ON_RECORD_MODEL = "bambu_a1"
 ON_RECORD_NAME = "bench"
-#: A catalogue model with a 350 mm bed, for the named-other-model case.
+#: A catalogue model with a 350 mm wide bed, for the named-other-model case.
 BIG_MODEL = "voron_2_4_350"
 TYPED = 350.0
+
+
+def _big_bed() -> tuple[float, float, float]:
+    """The catalogue's own bed for ``BIG_MODEL``."""
+    from kiln.printers.bed_fit import get_build_volume
+
+    bed = get_build_volume(BIG_MODEL)
+    assert bed is not None and bed[0] == bed[1] == 350.0
+    return tuple(float(v) for v in bed)
 
 
 def _box_stl(path: Path, x: float, y: float, z: float) -> str:
@@ -204,7 +213,7 @@ def test_a_named_other_model_is_answered_for_and_the_printer_on_record_is_said_f
     reply = _call("analyze_printability", {"file_path": big_part, "printer_id": BIG_MODEL})
 
     assert reply["bed_used"]["source"] == "named_model"
-    assert reply["bed_used"]["bed_mm"] == [350.0, 350.0, 350.0]
+    assert reply["bed_used"]["bed_mm"] == list(_big_bed())
     assert reply["bed_used"]["your_printer"] == {"printer": ON_RECORD_NAME, "bed_mm": [256.0, 256.0, 256.0], "fits": False}
     assert reply["message"].startswith("This part does not fit your printer bench")
     assert "not a printer Kiln has on record for you" in reply["message"]
@@ -226,7 +235,7 @@ def test_rung_b_a_model_named_is_never_called_the_persons_printer(no_printer):
     from kiln.assumed_bed import assumed_bed
 
     bed = assumed_bed(BIG_MODEL, stated=(100.0, 100.0, 100.0))
-    assert (bed.source, bed.volume, bed.own) == ("named_model", (350.0, 350.0, 350.0), None)
+    assert (bed.source, bed.volume, bed.own) == ("named_model", _big_bed(), None)
     assert "your printer" not in bed.sentence()
 
 

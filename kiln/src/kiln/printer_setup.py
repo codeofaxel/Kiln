@@ -227,6 +227,37 @@ def _held_bed(key: str | None) -> tuple[float, float, float] | None:
     return printer_bed_volume(key)
 
 
+def _kit_size_held(key: str | None, printer: str | None) -> tuple[float, float, float] | None:
+    """The size recorded for the saved printer *printer* of the catalogue
+    model *key*, when it is built in several sizes; ``None`` otherwise."""
+    from kiln.printers.bed_fit import kit_beds
+    from kiln.printers.kit_bed import bed_of
+
+    if not key or not kit_beds(key):
+        return None
+    kept = bed_of(printer or key, key)
+    return kept[0] if kept is not None else None
+
+
+def _kit_size_note(key: str, printer: str) -> str:
+    """For a printer built in several sizes with none recorded: its size read
+    off its own configuration now, if it answers, else the one question."""
+    from kiln.printers.bed_fit import kit_beds, kit_size_question
+
+    if not kit_beds(key) or _kit_size_held(key, printer) is not None:
+        return ""
+    try:
+        import kiln.server as server
+        from kiln.printers.kit_bed import learn_from_printer
+
+        learned = learn_from_printer(server._get_registry().get(printer), key)
+    except Exception:  # noqa: BLE001 -- a printer that does not answer is asked about instead
+        learned = None
+    if learned is not None:
+        return f"Its own configuration says it is the {learned[0][0]:g} mm size."
+    return kit_size_question(key, printer_name=printer)
+
+
 def _bed_differs(setup: SlicerSetup, key: str | None) -> bool:
     held = _held_bed(key)
     return bool(setup.bed_mm and held and _bed_differs_from(setup.bed_mm, held))
@@ -364,14 +395,22 @@ def _bed_given(bed_mm: Any, bed_source: str | None, bed_confirmed: bool) -> tupl
     return bed, None  # type: ignore[return-value]
 
 
-def _record_bed(key: str, bed: tuple[float, float, float], bed_source: str) -> str:
-    """Save *bed* as the bed of *key*, a printer outside the catalogue, and
-    say so.  A web page is the maker's published spec; anything else (a
+def _record_bed(key: str, bed: tuple[float, float, float], bed_source: str, *, printer: str | None = None) -> str:
+    """Save *bed* as the bed of *key*, a printer outside the catalogue (or
+    the size of one built in several sizes), and say so.  A web page is the maker's published spec; anything else (a
     manual, the person's own measurement) is recorded as the owner's word."""
     from kiln.safety_profiles import BED_FROM_MAKER_SPEC, BED_FROM_OWNER, set_local_printer_bed
 
+    from kiln.printers.bed_fit import kit_beds
+
     where = str(bed_source).strip()
     kind = BED_FROM_MAKER_SPEC if re.match(r"https?://", where, re.IGNORECASE) else BED_FROM_OWNER
+    if kit_beds(key) and printer:
+        # One of its maker's sizes, kept on this printer's own entry: its limits stay its own.
+        from kiln.printers.kit_bed import remember
+
+        remember(printer, bed, kind=kind, where=where)
+        return f"Kiln checks {printer}'s prints against the {_mm(bed)} bed of the size its owner built."
     set_local_printer_bed(key, bed, kind=kind, where=where)
     return f"Kiln checks its prints against the {_mm(bed)} bed from {where}, confirmed by its owner."
 
@@ -421,7 +460,9 @@ def set_printer_model(
     *bed_mm*: the size its maker publishes, *bed_source* saying where, and
     *bed_confirmed* the person's yes (:func:`_bed_given`); *replace* also
     lets it correct a bed already recorded.  A catalogue printer's bed is
-    the catalogue's, and is never taken from a caller.
+    the catalogue's, and is never taken from a caller, except for a printer
+    built in several sizes, where *bed_mm* is the one of its maker's sizes
+    its owner built (``NOT_ONE_OF_ITS_SIZES`` otherwise).
     Refused outright on the hosted server, before any file is opened.
     """
     from kiln.printer_profile_ids import resolve_declared_model
@@ -490,15 +531,26 @@ def set_printer_model(
         if current and _slug(current) == _slug(named):
             key = current
     if bed is not None and in_catalogue:
-        from kiln.printers.bed_fit import get_build_volume
+        from kiln.printers.bed_fit import get_build_volume, kit_bed_named, kit_beds
 
-        held = get_build_volume(key)
-        return _refused(
-            "BED_IS_THE_CATALOGUES",
-            f"{key} is in Kiln's catalogue, and Kiln checks its prints against the catalogue's bed"
-            f"{f' ({_mm(held)})' if held else ''}, never one given here.  Nothing was changed; set the "
-            "model without bed_mm.",
-        )
+        if kit_beds(key):
+            built = kit_bed_named(key, bed)
+            if built is None:
+                sizes = ", ".join("[" + ", ".join(f"{v:g}" for v in size) + "]" for size in kit_beds(key))
+                return _refused(
+                    "NOT_ONE_OF_ITS_SIZES",
+                    f"{key} is built in these sizes: {sizes}. The bed given is none of them, so nothing was "
+                    "changed; give the one its owner built.",
+                )
+            bed = built
+        else:
+            held = get_build_volume(key)
+            return _refused(
+                "BED_IS_THE_CATALOGUES",
+                f"{key} is in Kiln's catalogue, and Kiln checks its prints against the catalogue's bed"
+                f"{f' ({_mm(held)})' if held else ''}, never one given here.  Nothing was changed; set the "
+                "model without bed_mm.",
+            )
 
     # A model the catalogue does not know, named with no file: recorded as
     # the printer its make and model say, under the generic limits.
@@ -588,7 +640,8 @@ def set_printer_model(
     out["previous"] = previous
     # A previous value Kiln does not recognise was never doing anything.
     previous_key = (resolve_declared_model(previous)[0] or _known_locally(previous)) if previous else None
-    if bed is not None and (stated := _held_bed(key)) is not None and not replace and _bed_differs_from(bed, stated):
+    stated = _kit_size_held(key, target) if in_catalogue else _held_bed(key)
+    if bed is not None and stated is not None and not replace and _bed_differs_from(bed, stated):
         return refused(
             "BED_ALREADY_SET",
             f"Kiln already holds a {_mm(stated)} bed for {key}, and this says {_mm(bed)}.  Nothing was "
@@ -607,7 +660,7 @@ def set_printer_model(
         statement = {**statement, **said_by}
         replace = True
     if previous == key and not refresh and statement is None:
-        said = [_record_bed(key, bed, str(bed_source))] if bed is not None else []
+        said = [_record_bed(key, bed, str(bed_source), printer=target)] if bed is not None else []
         out["applied"] = bool(said)
         out["message"] = " ".join([f"{target} is already set up as {key}.", *said, *notes])
         return out
@@ -647,7 +700,9 @@ def set_printer_model(
         _write(target, key, config_path=config_path, statement=statement)
         invalidate_cache()
     if bed is not None:
-        said = f"{said} {_record_bed(key, bed, str(bed_source))}"
+        said = f"{said} {_record_bed(key, bed, str(bed_source), printer=target)}"
+    elif in_catalogue and (size_note := _kit_size_note(key, target)):
+        said = f"{said} {size_note}"
     out["applied"] = True
     # The model is set: fetch its record now, and say once what an install
     # that could not get it is held to (the same engine every setup door

@@ -167,6 +167,10 @@
     "printer_id": "prusa_mk3s",
     "display_name": "Prusa i3 MK3S / MK3S+"
   },
+  "prusa_mk3": {
+    "printer_id": "prusa_mk3",
+    "display_name": "Prusa i3 MK3"
+  },
   "elegoo_neptune4": {
     "printer_id": "elegoo_neptune4",
     "display_name": "Elegoo Neptune 4 / 4 Pro"

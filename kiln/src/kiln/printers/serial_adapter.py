@@ -658,6 +658,10 @@ class SerialPrinterAdapter(PrinterAdapter):
         self._send_command(f"M30 {file_path}")
         return True
 
+    # Prints start from the SD card and Marlin cannot send a stored file
+    # back, so read-back stays the base one (read_back.NO_READ_BACK); the
+    # M20 size is no identity, since uploads send trimmed command lines.
+
     # ------------------------------------------------------------------
     # PrinterAdapter -- print control
     # ------------------------------------------------------------------

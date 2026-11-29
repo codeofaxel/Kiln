@@ -149,6 +149,11 @@ PUBLIC_PROFILE_FIELDS: frozenset[str] = frozenset(
     }
 )
 
+#: Fields a roster row carries only when they apply.  A printer built in one
+#: of several sizes lists them, each as its own configuration states it, so
+#: a signed-out bed check knows not to assume one (kiln.printers.bed_fit.kit_beds).
+PUBLIC_OPTIONAL_PROFILE_FIELDS: frozenset[str] = frozenset({"kit_beds_mm"})
+
 #: Field names reserved out of the bundled catalogues.  The printer
 #: catalogue's schema is fixed, and these markers must not appear anywhere
 #: in the printer-keyed files -- the test suite sweeps for them.

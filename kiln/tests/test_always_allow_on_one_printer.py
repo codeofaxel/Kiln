@@ -330,11 +330,13 @@ def _gcode(tmp_path: pathlib.Path, name: str = "part.gcode") -> str:
     return str(path)
 
 
-def _previewed(path: str) -> str:
-    """The SAW half, on record the way an agent puts it there."""
+def _previewed(path: str, printer_name: str | None = "garage") -> str:
+    """The SAW half, on record the way an agent puts it there, for the file
+    Kiln sent to the printer under that name."""
     preview_evidence.record("stage", path, via="panel_fetch")
     out = server.issue_preview_token(path, door="stage")
     assert out["success"], out
+    _sent(path, printer_name)
     return out["token"]
 
 
@@ -368,8 +370,18 @@ def _start(tmp_path: pathlib.Path, *, printer_name: str | None = "garage", previ
     if printer_name is not None:
         arguments["printer_name"] = printer_name
     if previewed:
-        arguments["preview_token"] = _previewed(_gcode(tmp_path))
+        arguments["preview_token"] = _previewed(_gcode(tmp_path), printer_name)
     return _call("start_print", **arguments)
+
+
+def _sent(path: str, printer_name: str | None) -> None:
+    """The file on the printer is the one that was shown: Kiln sent it there
+    under that name, the way a door does before it starts a file by name."""
+    registry = server._get_registry()
+    for name in (printer_name, "garage"):
+        if name and name in registry.list_names():
+            registry.get(name).upload_file(path)
+            return
 
 
 def _always_entries() -> list[consent_windows.Window]:

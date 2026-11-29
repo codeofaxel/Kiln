@@ -75,6 +75,7 @@ GATED_ACTIONS = frozenset(
         # Reads what the machine holds and how it is set.
         "list_files",
         "read_print_file",
+        "print_file_identity",
         "get_filament_status",
         "get_ams_status",
         "get_cfs_status",
@@ -84,6 +85,7 @@ GATED_ACTIONS = frozenset(
         "read_nozzle_setting",
         "read_nozzle_clumping_detection",
         "get_printer_config",
+        "factory_bed_size_mm",
         "get_bed_mesh",
         "homed_axes_now",
         "reported_firmware_version",
@@ -927,6 +929,7 @@ _READ_ACTIONS = frozenset(
     {
         "list_files",
         "read_print_file",
+        "print_file_identity",
         "get_filament_status",
         "get_ams_status",
         "get_cfs_status",
@@ -936,6 +939,7 @@ _READ_ACTIONS = frozenset(
         "read_nozzle_setting",
         "read_nozzle_clumping_detection",
         "get_printer_config",
+        "factory_bed_size_mm",
         "get_bed_mesh",
         "homed_axes_now",
         "reported_firmware_version",

@@ -2421,7 +2421,7 @@ class PrinterAdapter(ABC):
         try:
             from kiln.print_signoff import adapter_verdict
 
-            unsigned = adapter_verdict(self, file_name, kwargs)
+            unsigned = adapter_verdict(self, file_name, kwargs, printed=kept[0] if kept else None)
         except Exception:  # noqa: BLE001 — bookkeeping must not strand a legitimate print
             import logging as _logging
 
@@ -2431,6 +2431,10 @@ class PrinterAdapter(ABC):
             unsigned = None
         if unsigned is not None:
             _discard_copies(kept)
+            if unsigned.get("code"):
+                return CodedPrintResult(
+                    success=False, message=unsigned["reason"], refused_before_send=True, code=unsigned["code"],
+                )
             return PrintResult(success=False, message=unsigned["reason"], refused_before_send=True)
         # How this print is kept: decided once, before anything is sent.  A
         # print that carries on the one held for this printer keeps its way.
@@ -2458,6 +2462,13 @@ class PrinterAdapter(ABC):
         finally:
             _discard_copies(kept)
         if getattr(result, "success", False):
+            try:
+                from kiln.printers.print_gate import unfinished_note
+
+                if note := unfinished_note():
+                    result.message = f"{result.message} {note}".strip()
+            except Exception:  # noqa: BLE001 -- a note that cannot be read is no note
+                pass
             try:
                 from kiln.machine_repairs import start_warning
 
@@ -4482,6 +4493,12 @@ class PrinterAdapter(ABC):
 
     def read_print_file(self, file_name: str) -> bytes | None:
         """The bytes of *file_name* as the printer holds them, or ``None``."""
+        return None
+
+    def print_file_identity(self, file_name: str) -> tuple[int | None, int | None] | None:
+        """``(size in bytes, Unix time stamp)`` the printer reports for
+        *file_name* without sending it, either part ``None`` when not
+        reported; ``None`` when the printer cannot say."""
         return None
 
     # -- async wrappers (hot-path methods) --------------------------------

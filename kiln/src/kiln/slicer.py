@@ -46,8 +46,22 @@ from typing import Any
 from kiln import plain_words as _plain_words
 from kiln import run_program
 from kiln.gcode import LAYER_CHANGE_LINE, LAYER_Z_LINE
+from kiln.multicolor_3mf import plate_parts_readable
 from kiln.openscad_runner import present_signals
 from kiln.output_paths import kiln_output_dir
+from kiln.slicer_creality import PROJECT_REFUSAL as CREALITY_PROJECT_REFUSAL
+from kiln.slicer_creality import PROJECT_REFUSED_SAID as CREALITY_PROJECT_REFUSED_SAID
+from kiln.slicer_creality import (
+    build_object_count,
+    is_creality_print,
+    is_project_3mf,
+    named_creality_print,
+    offer_exact_layout,
+    plate_placed,
+    version_banner,
+)
+from kiln.slicer_creality import command_for as creality_command
+from kiln.slicer_creality import settle_accelerations as settle_creality_accelerations
 from kiln.slicer_filament import LOADED_OBSERVED, SOURCE_PROFILE, SliceFilament, ensure_profile_filament
 from kiln.slicer_layer import SliceLayer, ensure_profile_layer, for_the_slicer
 from kiln.slicer_layer import witnessed as layer_witnessed
@@ -97,6 +111,8 @@ _SLICER_NAMES: list[str] = [
     "bambu-studio",
     "BambuStudio",
     "bambustudio",
+    "CrealityPrint",
+    "crealityprint",
 ]
 
 # Common install locations on macOS (app bundles).
@@ -107,6 +123,7 @@ _MACOS_PATHS: list[str] = (
         "/Applications/Original Prusa Drivers/PrusaSlicer.app/Contents/MacOS/PrusaSlicer",
         "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer",
         "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio",
+        "/Applications/Creality Print.app/Contents/MacOS/CrealityPrint",
     ]
     if sys.platform == "darwin"
     else []
@@ -119,7 +136,7 @@ _MACOS_PATHS: list[str] = (
 # refusing Orca.  Both are drivable now, so it says so — and this stays the
 # only copy of the sentence.
 _INSTALL_SLICER = (
-    "Kiln slices with PrusaSlicer, OrcaSlicer or BambuStudio:\n"
+    "Kiln slices with PrusaSlicer, OrcaSlicer, BambuStudio or Creality Print:\n"
     "  Windows: install OrcaSlicer or PrusaSlicer from orcaslicer.com / prusaslicer.org\n"
     "  macOS: brew install --cask prusaslicer  (or orcaslicer)\n"
     "  Linux/WSL: apt install prusa-slicer  (or download from prusaslicer.org)\n"
@@ -170,6 +187,13 @@ class MaterialNotPrintableError(SlicerError):
         self.verdict = verdict or {}
 
 
+class FilamentNotForPlateError(MaterialNotPrintableError):
+    """The plate the print is for is one its filament's maker says that
+    filament must not be printed on (:func:`kiln.maker_slicer.plate_for_print`),
+    or a plate Kiln does not know, raised before the slicer runs.  ``code``
+    is ``FILAMENT_NOT_FOR_PLATE`` or ``UNKNOWN_BED_TYPE``."""
+
+
 class ProjectPlateError(SlicerError):
     """A project of several plates was handed over with no plate named, or
     the plate named cannot be had (:mod:`kiln.project_plates`).
@@ -193,6 +217,8 @@ REFUSED_PATHS_COLLIDE = "paths_collide"
 REFUSED_NOZZLE_REACH = "nozzle_cannot_reach"
 #: The layer asked for is as tall as the line the nozzle lays, or taller.
 REFUSED_LAYER_TOO_TALL = "layer_too_tall"
+#: The plate the print is for is one its filament's settings rule out.
+REFUSED_FILAMENT_PLATE = "filament_not_for_plate"
 
 
 #: How long, in seconds, a slicer may run before it is stopped, unless a
@@ -354,6 +380,11 @@ class SliceResult:
     #: file draws none: the width asked for and the sentence that says so
     #: (:func:`_brim_left_out`).  ``None`` for every other slice.
     brim: dict[str, Any] | None = None
+    #: Set when Creality Print placed the plate itself and moved or turned it:
+    #: how far, whether turned, whether the parts were kept together, and the
+    #: sentence that says so (:func:`kiln.slicer_creality.plate_placed`).
+    #: ``None`` for every other slice.
+    plate_placed: dict[str, Any] | None = None
 
     def to_dict(self) -> dict:
         d = {
@@ -390,6 +421,8 @@ class SliceResult:
             d["speed_by_height"] = self.speed_by_height
         if self.brim is not None:
             d["brim"] = self.brim
+        if self.plate_placed is not None:
+            d["plate_placed"] = self.plate_placed
         if self.stderr:
             d["stderr"] = self.stderr[:500]
         return d
@@ -463,12 +496,15 @@ def slicer_cli_family(info: SlicerInfo) -> str:
     because Orca is a Slic3r derivative and a build whose banner mentions
     Slic3r must not read as PrusaSlicer.
 
+    Creality Print is built on OrcaSlicer and speaks its dialect, with the
+    differences :mod:`kiln.slicer_creality` holds.
+
     Anything unrecognised is treated as PrusaSlicer — the behaviour before
     this function existed, so a binary Kiln cannot place keeps its old path
     instead of gaining a new refusal.
     """
     banner = (info.version or "").lower()
-    if "orca" in banner or "bambu" in banner:
+    if "orca" in banner or "bambu" in banner or is_creality_print(info):
         return _CLI_BAMBU
     if "prusaslicer" in banner or "slic3r" in banner:
         return _CLI_PRUSA
@@ -478,14 +514,15 @@ def slicer_cli_family(info: SlicerInfo) -> str:
     return _CLI_PRUSA
 
 
-def _find_bambu_dialect_slicer() -> SlicerInfo | None:
+def _find_bambu_dialect_slicer(*, besides_creality_print: bool = False) -> SlicerInfo | None:
     """The installed Orca/BambuStudio binary, if any — else ``None``.
 
     The multicolor auto-switch's probe: same candidate lists as
     :func:`find_slicer`, but keeping only a binary that speaks the Bambu
     dialect (judged by :func:`slicer_cli_family`, banner first).  Returns
     ``None`` quietly — the caller falls back to the slicer it already
-    resolved.
+    resolved.  *besides_creality_print* passes over Creality Print, for a
+    file it cannot slice with Kiln's settings (:func:`kiln.slicer_creality.is_project_3mf`).
     """
     candidates: list[str] = []
     for name in _SLICER_NAMES:
@@ -500,6 +537,8 @@ def _find_bambu_dialect_slicer() -> SlicerInfo | None:
         candidates.append(env_path)
 
     for path in candidates:
+        if besides_creality_print and named_creality_print(path):
+            continue
         info = SlicerInfo(
             path=path, name=Path(path).stem.lower(), version=_get_version(path),
         )
@@ -569,11 +608,14 @@ def _get_version(slicer_path: str) -> str | None:
 
     An app bundle's version is read from its ``Info.plist``
     (:func:`_app_bundle_version`), never by starting the app; only a bare
-    binary is asked with ``--version``.
+    binary is asked with ``--version``, or Creality Print, which has no such
+    option, for its command-line help (:func:`kiln.slicer_creality.version_banner`).
     """
     bundled = _app_bundle_version(slicer_path)
     if bundled:
         return bundled
+    if named_creality_print(slicer_path):
+        return version_banner(slicer_path)
     try:
         result = run_program.run(
             [slicer_path, "--version"],
@@ -719,6 +761,9 @@ _ORCA_REFUSAL_WORDS = (
     (REFUSED_LAYER_TOO_TALL, re.compile(
         r"layer height (?:cannot exceed|can't be greater than) nozzle diameter|too small line width", re.IGNORECASE,
     )),
+    (REFUSED_FILAMENT_PLATE, re.compile(
+        r"does not support filament|filaments are not compatible with the plate type", re.IGNORECASE,
+    )),
 )
 #: Return codes read as a refusal, by kind.
 _ORCA_REFUSAL_STATUSES = {
@@ -777,6 +822,12 @@ def _orca_refusal(slicer_name: str, returncode: int, said: str) -> SlicerRefusal
         )
     if kind == REFUSED_LAYER_TOO_TALL:
         return _layer_too_tall(slicer_name)
+    if kind == REFUSED_FILAMENT_PLATE:
+        return SlicerRefusal(
+            f"{slicer_name} refused to slice: its settings for this filament rule out the plate the print is "
+            f"for. Slice for a plate the filament may be printed on, or choose a filament made for this plate.",
+            kind=kind, code="FILAMENT_NOT_FOR_PLATE", slicer=slicer_name,
+        )
     return None
 
 
@@ -1208,6 +1259,48 @@ def _printer_name_of(profile: str | None) -> str | None:
     printer_id = origin.printer_id or origin.standing_in_for
     name = (raw_profile(printer_id) or {}).get("display_name") if printer_id else None
     return str(name) if name else None
+
+
+def _plate_for_slice(
+    slicer: SlicerInfo,
+    profile: str | None,
+    input_abs: str,
+    filament: SliceFilament,
+    bed_type: str | None,
+    *,
+    slots: int,
+    nozzle_mm: Any = None,
+) -> Any:
+    """The plate this slice is for and its filaments' makers' facts
+    (:func:`kiln.maker_slicer.plate_for_print`): one filament per slot, each
+    the type the file states for it, else the slice's own.  ``None`` when no
+    maker's facts were read and no plate was named.
+
+    :raises FilamentNotForPlateError: a plate Kiln does not know, or one a
+        filament's maker says it must not be printed on.
+    """
+    from kiln.maker_slicer import PlateRefused, plate_for_print
+    from kiln.slicer_filament import slicer_type_name
+    from kiln.slicer_profiles import profile_origin, roster_display_name
+
+    own = filament.filament_type or "PLA"
+    kinds = [slicer_type_name(word) or own if word else own for word in _file_slot_types(input_abs, slots)]
+    # The printer the slice is for, also when the generic profile stands in for it.
+    origin = profile_origin(profile)
+    printer_id = origin.standing_in_for or origin.printer_id
+    try:
+        choice = plate_for_print(
+            kinds or [own],
+            roster_display_name(printer_id) if printer_id else None,
+            plate=bed_type,
+            nozzle=nozzle_mm,
+            slicer=slicer,
+        )
+    except PlateRefused as exc:
+        from kiln.plain_words import sentence
+
+        raise FilamentNotForPlateError(sentence(exc), code=exc.code) from exc
+    return choice if choice.plate is not None else None
 
 
 def _signal_of(returncode: int) -> int:
@@ -1736,8 +1829,14 @@ def _slice_with_orca(
     filament_map: list[int] | None = None,
     routines: Mapping[str, str] | None = None,
     part_path: str | None = None,
+    plate: Any = None,
 ) -> SliceResult:
     """Slice through the BambuStudio/OrcaSlicer command line.
+
+    *plate* is the plate the print is for and its filaments' makers' facts
+    (:class:`kiln.maker_slicer.PlateChoice`): the slicer is told the plate,
+    and each filament preset's plate temperatures follow those facts
+    (:func:`kiln.slicer_orca.plate_temperatures`).
 
     *part_path* is the part the slice is of when *input_abs* is a copy of
     it made for the slicer: the slice's record and message name the part.
@@ -1840,6 +1939,8 @@ def _slice_with_orca(
                 "(prime tower at %s)", slots, tower,
             )
 
+        from kiln.maker_slicer import is_slicer
+
         presets = write_orca_presets(
             settings,
             work_dir,
@@ -1849,20 +1950,47 @@ def _slice_with_orca(
             wipe_tower_width_mm=None if tower is None else tower[2],
             nozzles=nozzles,
             routines=routines,
+            makers=getattr(plate, "makers", None),
+            bed_type_name=(
+                plate.setting_name("bambu_studio" if is_slicer("bambu_studio", slicer) else "orcaslicer")
+                if plate is not None else None
+            ),
         )
         cmd += ["--load-settings", f"{presets.machine_path};{presets.process_path}"]
         cmd += ["--load-filaments", ";".join(presets.filament_paths)]
         if filament_map:
             cmd += ["--filament-map-mode", "Manual", "--filament-map", ",".join(str(n) for n in filament_map)]
-        from kiln.maker_slicer import is_slicer
-
         if nozzles and is_slicer("bambu_studio", slicer):
             # The slicer writes the print package for this slice beside it.
             cmd += ["--export-3mf", _SLICER_PACKAGE_NAME]
 
         if extra_args:
             cmd.extend(extra_args)
-        cmd.append(input_abs)
+        sliced_input = input_abs
+        plate_expected: dict[str, float] | None = None
+        kept_together = True
+        creality = is_creality_print(slicer)
+        if creality:
+            # Creality Print arranges every plate it is handed, so a plate of
+            # several objects goes to it joined into one, and where it lands
+            # is read back after the slice.
+            cmd = creality_command(cmd)
+            if input_abs.lower().endswith(".3mf"):
+                from kiln.multicolor_3mf import one_object_copy
+                from kiln.printers.bed_fit import compute_3mf_geometry_bbox
+
+                plate_expected = compute_3mf_geometry_bbox(input_abs)
+                joined = os.path.join(work_dir, "kiln_joined_plate.3mf")
+                # A project goes over as Kiln's own plate, so Kiln's settings
+                # for this printer are the ones it slices with.
+                project = is_project_3mf(input_abs)
+                if one_object_copy(input_abs, joined, as_kiln_plate=project):
+                    sliced_input = joined
+                elif project:
+                    raise SlicerError(CREALITY_PROJECT_REFUSED_SAID)
+                else:
+                    kept_together = (build_object_count(input_abs) or 0) <= 1
+        cmd.append(sliced_input)
 
         logger.info("Slicing (Orca dialect): %s", " ".join(cmd))
 
@@ -1948,6 +2076,8 @@ def _slice_with_orca(
                     f"rearrange it) — move the part in from the bed edge, or "
                     f"re-place it, and slice again."
                 )
+            if creality and CREALITY_PROJECT_REFUSAL in stderr_snippet:
+                raise SlicerError(CREALITY_PROJECT_REFUSED_SAID)
             refusal = _orca_refusal(os.path.basename(slicer.path), result.returncode, stderr_snippet)
             if refusal is not None:
                 raise refusal
@@ -1986,6 +2116,8 @@ def _slice_with_orca(
 
         if str(settings.get("machine_limits_usage", "")).strip() != "emit_to_gcode":
             _drop_unasked_machine_limits(str(produced[0]))
+        if creality:
+            settle_creality_accelerations(str(produced[0]))
         shutil.move(str(produced[0]), out_file)
         made_package: str | None = None
         written = Path(work_dir, _SLICER_PACKAGE_NAME)
@@ -2003,6 +2135,13 @@ def _slice_with_orca(
             f"signal {_signal_of(result.returncode)}; the output was verified complete "
             f"and kept)"
         )
+    placed = plate_placed(plate_expected, out_file, kept_together=kept_together) if creality else None
+    if placed is not None:
+        from kiln.maker_slicer import said_name
+
+        exact = _find_bambu_dialect_slicer(besides_creality_print=True)
+        placed = offer_exact_layout(placed, said_name(exact) if exact else None, exact.path if exact else None)
+        message += f". {placed['said']}"
     # The colour the part was asked to be shown -- and printed -- in follows
     # the file it was sliced into, so the print door that reads the G-code
     # still knows it (kiln.declared_color).
@@ -2020,6 +2159,7 @@ def _slice_with_orca(
         stdout=(result.stdout or "").strip(),
         stderr=(result.stderr or "").strip(),
         filament_map=used_map,
+        plate_placed=placed,
     )
 
 
@@ -2337,10 +2477,19 @@ def _slice_file(
     soft_nozzle_confirmed: bool = False,
     mixed_nozzle_experiment: bool = False,
     speed_by_height: Any = None,
+    bed_type: str | None = None,
 ) -> SliceResult:
     """Slice a 3D model file to G-code.
 
     Args:
+        bed_type: The build plate the print is for
+            (:data:`kiln.maker_slicer.PLATES`: ``"textured_plate"``,
+            ``"cool_plate"``, ...).  Left out, the print is for the plate the
+            printer's maker's slicer picks for it, else the first plate every
+            filament may be printed on.  A plate the filament's maker says it
+            must not be printed on is refused before slicing
+            (:class:`FilamentNotForPlateError`), whichever slicer makes the
+            slice; OrcaSlicer and Bambu Studio are told the plate.
         speed_by_height: The person's own speeds for height ranges of the
             part (:func:`kiln.speed_by_height.checked` reads and refuses
             them).  The slicer applies them, the sliced file is read back,
@@ -2587,6 +2736,25 @@ def _slice_file(
             _carry_layer(input_abs, printed_only[0])
             input_abs = printed_only[0]
 
+    # Creality Print slices a project file only with the settings saved in it
+    # (kiln.slicer_creality.is_project_3mf), never with Kiln's settings for
+    # this printer.  A project whose parts Kiln can read is handed to it as
+    # Kiln's own plate (_slice_with_orca); one it cannot is sliced with
+    # OrcaSlicer or Bambu Studio when one is installed, and refused when
+    # neither is.
+    project_switched = False
+    if (
+        ext == ".3mf"
+        and is_creality_print(slicer)
+        and is_project_3mf(input_abs)
+        and not plate_parts_readable(input_abs)
+    ):
+        other = _find_bambu_dialect_slicer(besides_creality_print=True)
+        if other is None:
+            raise SlicerError(CREALITY_PROJECT_REFUSED_SAID)
+        slicer = other
+        project_switched = True
+
     # "No profile" cannot mean "no preset" on the Orca dialect the way it
     # does for PrusaSlicer (see _slice_with_orca); Kiln's own generic
     # profile is the answer, resolved here so the identity below is written
@@ -2640,6 +2808,10 @@ def _slice_file(
     )
     if soft_run is not None and soft_nozzle_confirmed is not True:
         raise NozzleMapError(soft_run.parts.message(), code=SOFT_NOZZLE_CODE, parts=soft_run.parts)
+    plate = _plate_for_slice(
+        slicer, slicer_profile, input_abs, filament, bed_type,
+        slots=max(slots_needed, 1), nozzle_mm=(nozzle or {}).get("diameter_mm"),
+    )
     # The layer height the part was designed in, decided here for the same
     # reason: a relief made in whole 0.2 mm layers printed at the profile's
     # 0.3 by every door and lost its levels.  A stated layer height is the
@@ -2772,8 +2944,10 @@ def _slice_file(
             slicer, input_abs, sliced_input, out_path, ext=ext, input_path=input_path,
             profile=profile, slicer_profile=with_profile, extra_args=extra_args, timeout=timeout,
             multicolor=multicolor, multicolor_switched=multicolor_switched, drawn=drawn,
+            project_switched=project_switched,
             filament=filament, nozzle=nozzle, supports=supports, layer=layer,
             nozzles=nozzles, filament_map=asked_map, several=several, maker=maker, prepare=prepare,
+            plate=plate,
         )
 
     def _with_ranges() -> SliceResult:
@@ -3275,9 +3449,12 @@ def _slice_decided(
     several: Any = None,
     maker: Any = None,
     prepare: Any = None,
+    plate: Any = None,
+    project_switched: bool = False,
 ) -> SliceResult:
     """Run the slicer on *sliced_input* with everything :func:`_slice_file`
-    decided; *input_abs* is the part as the caller named it.  *prepare*,
+    decided; *input_abs* is the part as the caller named it.  *plate* is the
+    plate the print is for (:class:`kiln.maker_slicer.PlateChoice`).  *prepare*,
     when given, is called with the file about to be handed to the slicer
     and a scratch folder, and returns the file to hand over in its place
     (:func:`kiln.speed_by_height.sliced`).  *several* is
@@ -3309,6 +3486,7 @@ def _slice_decided(
                 **({"nozzles": nozzles, "filament_map": filament_map} if nozzles else {}),
                 **({"routines": chosen.routines} if chosen is not None else {}),
                 **({"part_path": sliced_input} if prepare is not None else {}),
+                **({"plate": plate} if plate is not None else {}),
             )
         finally:
             if prepared_dir is not None:
@@ -3322,6 +3500,11 @@ def _slice_decided(
             result.message += (
                 f" (multicolor 3MF: auto-selected "
                 f"{os.path.basename(slicer.path)} to keep the colors)"
+            )
+        if project_switched:
+            result.message += (
+                f" (a project file: sliced with {os.path.basename(slicer.path)}, because "
+                f"Creality Print slices a project only with the settings saved in it)"
             )
         return _say_sliced_with(result, chosen)
 

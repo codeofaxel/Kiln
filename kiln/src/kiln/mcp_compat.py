@@ -382,10 +382,13 @@ def _min_human_answer_s() -> float:
 #: What :func:`ask_user_yes_or_no` answers with.
 ASKED_YES = "yes"
 ASKED_NO = "no"
+ASKED_UNSURE = "unsure"
 ASKED_UNAVAILABLE = "unavailable"
 
 
-async def ask_user_yes_or_no(ctx: Any, message: str, *, title: str, yes: str, no: str) -> str:
+async def ask_user_yes_or_no(
+    ctx: Any, message: str, *, title: str, yes: str, no: str, unsure: str | None = None,
+) -> str:
     """Put one yes-or-no question to the person through the host's dialog.
 
     The same channel :func:`ask_user_to_confirm` uses -- the server asks
@@ -397,16 +400,21 @@ async def ask_user_yes_or_no(ctx: Any, message: str, *, title: str, yes: str, no
     no is :data:`ASKED_NO`; a question that could not be put, an answer
     not on the form, or a yes faster than a person reads is
     :data:`ASKED_UNAVAILABLE` -- never a yes.  The default answer is no,
-    so a reflexive accept confirms nothing.
+    so a reflexive accept confirms nothing.  With *unsure* the form offers
+    a third answer, returned as :data:`ASKED_UNSURE`.
     """
     try:
         from pydantic import BaseModel, Field, create_model
 
+        values, names = [ASKED_YES, ASKED_NO], [yes, no]
+        if unsure:
+            values.append(ASKED_UNSURE)
+            names.append(unsure)
         form = create_model(
             title, __base__=BaseModel,
             answer=(str, Field(
                 default=ASKED_NO, description="Your answer.",
-                json_schema_extra={"enum": [ASKED_YES, ASKED_NO], "enumNames": [yes, no]},
+                json_schema_extra={"enum": values, "enumNames": names},
             )),
         )
         form.__doc__ = "Kiln is asking you, not your assistant."
@@ -430,6 +438,8 @@ async def ask_user_yes_or_no(ctx: Any, message: str, *, title: str, yes: str, no
     picked = data.get("answer") if isinstance(data, dict) else getattr(data, "answer", None)
     if picked == ASKED_NO:
         return ASKED_NO
+    if unsure and picked == ASKED_UNSURE:
+        return ASKED_UNSURE
     if picked != ASKED_YES or time.monotonic() - started < _min_human_answer_s():
         return ASKED_UNAVAILABLE
     return ASKED_YES

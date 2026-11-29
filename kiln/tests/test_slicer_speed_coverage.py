@@ -634,9 +634,22 @@ def _find_bambu_studio() -> str | None:
     return mac if os.path.isfile(mac) and os.access(mac, os.X_OK) else None
 
 
+def _find_creality_print() -> str | None:
+    named = os.environ.get("KILN_TEST_CREALITY_PRINT")
+    if named and os.path.isfile(named) and os.access(named, os.X_OK):
+        return named
+    for name in ("CrealityPrint", "crealityprint"):
+        found = shutil.which(name)
+        if found:
+            return found
+    mac = "/Applications/Creality Print.app/Contents/MacOS/CrealityPrint"
+    return mac if os.path.isfile(mac) and os.access(mac, os.X_OK) else None
+
+
 _PRUSA = _find_prusaslicer()
 _ORCA = _find_orca()
 _BAMBU_STUDIO = _find_bambu_studio()
+_CREALITY_PRINT = _find_creality_print()
 
 #: Every acceleration a slicer of the Orca family reads from its process
 #: preset.  Each is handed over on every slice.
@@ -1104,7 +1117,9 @@ class TestOrcaPrintsTheSameProfile:
 # Every slicer Kiln can drive, through the door a slice really goes through
 # ---------------------------------------------------------------------------
 
-_SLICERS = {"PrusaSlicer": _PRUSA, "OrcaSlicer": _ORCA, "Bambu Studio": _BAMBU_STUDIO}
+_SLICERS = {
+    "PrusaSlicer": _PRUSA, "OrcaSlicer": _ORCA, "Bambu Studio": _BAMBU_STUDIO, "Creality Print": _CREALITY_PRINT,
+}
 
 #: One printer per start-sequence family and G-code flavour, and the generic
 #: profile.  A printer whose record is not in hand slices as the generic one.

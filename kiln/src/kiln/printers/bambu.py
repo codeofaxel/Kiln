@@ -84,6 +84,7 @@ from kiln.printers.base import (
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.progress_motion import forget_job_start, job_elapsed_seconds
+from kiln.printers.read_back import READ_BACK_CAP_BYTES as _READ_BACK_CAP
 from kiln.quoted_text import fence
 from kiln.snapshot_analysis import picture_format
 from kiln.untrusted_zip import UntrustedZipFile
@@ -722,6 +723,20 @@ def compose_bambu_faults(
             _attach_reading(entry)
             faults.append(entry)
     return faults
+
+
+def _note_standing_faults(printer: str, faults: list[dict[str, Any]] | None) -> None:
+    """Tell the fault reader which codes stand on *printer* now, so a code
+    that stands is asked about once and a code that clears is asked about
+    again when it comes back."""
+    from kiln import _pro_fault_bridge
+
+    try:
+        _pro_fault_bridge.standing(
+            printer, [(entry["code"], entry["kind"]) for entry in faults or ()]
+        )
+    except Exception:  # noqa: BLE001 -- bookkeeping never costs a status read
+        logger.debug("standing fault codes not recorded", exc_info=True)
 
 
 def _attach_reading(entry: dict[str, Any]) -> None:
@@ -2742,6 +2757,7 @@ class BambuAdapter(PrinterAdapter):
         device_type = device_type_from_serial(getattr(self, "_serial", ""))
         kick_background_refresh(device_type)
         faults = compose_bambu_faults(status, device_type=device_type) or None
+        _note_standing_faults(self.name, faults)
 
         fault_note: str | None = None
         fault_remedy: str | None = None
@@ -5340,7 +5356,7 @@ class BambuAdapter(PrinterAdapter):
 
     _STORAGE_DIRS: tuple[str, ...] = ("/model", "/sdcard", f"/{_BAMBU_FTP_URL_DIR}")
 
-    _READ_BACK_CAP_BYTES: int = 256 * 1024 * 1024
+    _READ_BACK_CAP_BYTES: int = _READ_BACK_CAP
 
     def _storage_file_path(self, ftp: ftplib.FTP_TLS, file_name: str) -> str:
         """*file_name* as a full path on the printer's storage."""
@@ -5395,6 +5411,38 @@ class BambuAdapter(PrinterAdapter):
                 ftp.quit()
             except Exception as exc:
                 logger.debug("Failed to quit FTP session after read-back: %s", exc)
+
+    def print_file_identity(self, file_name: str) -> tuple[int | None, int | None] | None:
+        """``(size, time stamp)`` of *file_name* on the printer, over FTPS
+        ``SIZE`` and ``MDTM``; either part ``None`` when the printer does
+        not answer that one."""
+        ftp = self._ftp_connect()
+        try:
+            path = self._storage_file_path(ftp, file_name)
+            size: int | None = None
+            stamp: int | None = None
+            with contextlib.suppress(Exception):
+                ftp.voidcmd("TYPE I")
+            with contextlib.suppress(Exception):
+                found = ftp.size(path)
+                size = int(found) if found is not None else None
+            with contextlib.suppress(Exception):
+                reply = ftp.sendcmd(f"MDTM {path}")
+                code, _, when = str(reply).partition(" ")
+                if code == "213":
+                    import datetime
+
+                    stamp = int(
+                        datetime.datetime.strptime(when.strip()[:14], "%Y%m%d%H%M%S")
+                        .replace(tzinfo=datetime.timezone.utc)
+                        .timestamp()
+                    )
+            return size, stamp
+        finally:
+            try:
+                ftp.quit()
+            except Exception as exc:
+                logger.debug("Failed to quit FTP session after reading a file's size: %s", exc)
 
     def delete_file(self, file_path: str) -> bool:
         """Delete a file from the printer's storage via FTPS."""
