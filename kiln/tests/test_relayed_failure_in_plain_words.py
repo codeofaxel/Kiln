@@ -36,7 +36,10 @@ def _error_of(tool, exc, *, args=None, fetch=_never_fetch):
 
 
 def test_a_crash_in_a_print_is_said_in_plain_words_with_its_kind_and_detail():
-    error = _error_of("slice_and_print", KeyError("bed_size"))
+    error = _error_of(
+        "slice_and_print", KeyError("bed_size"),
+        args={"cloud_artifact_token": "tok"}, fetch=lambda token: "/tmp/kiln-relay-x/model.stl",
+    )
     message = error["message"]
     assert technical_words(message) == [], message
     assert "KeyError" not in message and "bed_size" not in message

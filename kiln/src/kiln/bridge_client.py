@@ -204,6 +204,8 @@ def handle_relay_request(
     Print path: the web can't hand us a local file, so a ``slice_and_print``
     carrying a ``cloud_artifact_token`` is resolved HERE — fetch the geometry
     from the cloud to a temp file, then run the normal ``slice_and_print`` on it.
+    A print naming no saved make, or one Kiln's servers did not hand over, is
+    answered as the print's own refusal, with a code, before the tool runs.
     Every other tool is a straight passthrough.
 
     The yes: a relayed start may carry ``print_authority`` — the record the
@@ -237,8 +239,18 @@ def handle_relay_request(
     try:
         token = args.pop("cloud_artifact_token", None)
         authority = args.pop("print_authority", None)
-        if tool == "slice_and_print" and token:
-            args["input_path"] = fetch_artifact(str(token))
+        if tool == "slice_and_print" and not token:
+            # The only file a relayed print can name is a saved make.
+            return {"request_id": request_id, "ok": True, "result": _print_refusal(
+                NO_MAKE_TO_PRINT_CODE,
+                "This print request named no saved make, so there was nothing to print. "
+                "Choose the make again and press Print. Nothing was sent to the printer.",
+            )}
+        if tool == "slice_and_print":
+            try:
+                args["input_path"] = fetch_artifact(str(token))
+            except MakeNotHandedOver as refused:
+                return {"request_id": request_id, "ok": True, "result": scrub_relayed(refused.result())}
         if authority:
             consent = _consent_from_authority(
                 authority, file_name=str(args.get("input_path") or args.get("model_path") or ""),
@@ -262,6 +274,94 @@ def handle_relay_request(
             from kiln.print_consent import reset_consent
 
             reset_consent(reset)
+
+
+#: The code a relayed print that names no saved make is answered with.
+NO_MAKE_TO_PRINT_CODE = "NO_MAKE_TO_PRINT"
+#: The code for a saved make Kiln's servers do not hold for the account.
+MAKE_NOT_FOUND_CODE = "NOT_FOUND"
+#: The code for a sign-in Kiln's servers did not accept (``kiln.served_answer``'s).
+SIGN_IN_REFUSED_CODE = "KILN_AUTH_REJECTED"
+#: The code for any other refusal that names no code of its own.
+MAKE_UNAVAILABLE_CODE = "MAKE_UNAVAILABLE"
+_CODE_SHAPE = re.compile(r"[A-Z][A-Z0-9_]{2,63}")
+#: The most of a refusal's body read to find its words.
+_REFUSAL_BODY_MAX = 64 * 1024
+
+
+def _print_refusal(code: str, message: str, *, retryable: bool = False, detail: str = "") -> dict[str, Any]:
+    """A relayed print's refusal from this computer, before the print tool
+    ran, in the shape the print's own refusals take."""
+    error: dict[str, Any] = {"code": code, "message": message, "retryable": retryable}
+    if detail:
+        error["detail"] = detail
+    return {"success": False, "error": error}
+
+
+class MakeNotHandedOver(Exception):
+    """Kiln's servers did not hand over the saved make a relayed print
+    names.  The message is the sentence a person reads; ``code`` and
+    ``retryable`` follow the servers' answer."""
+
+    def __init__(self, message: str, *, code: str, retryable: bool = False, detail: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
+        self.detail = detail
+
+    def result(self) -> dict[str, Any]:
+        """The print's refusal for this answer."""
+        return _print_refusal(self.code, str(self), retryable=self.retryable, detail=self.detail)
+
+
+def make_not_handed_over(status: int, body: bytes | None) -> MakeNotHandedOver:
+    """What a refusal to hand over a saved make means for the person: the
+    servers' own words, or Kiln's standard words for their code, and a stable
+    code; never the status line."""
+    try:
+        answer = json.loads(body.decode("utf-8")) if body else {}
+    except (ValueError, UnicodeDecodeError):
+        answer = {}
+    refusal = read_refusal(answer)
+    own = refusal.code.upper()
+    if status == 401:
+        code = SIGN_IN_REFUSED_CODE
+        default = (
+            "Kiln's servers didn't accept this computer's sign-in. "
+            f"Run `{kiln_command('signin')}` on it, then print again."
+        )
+    elif status == 404:
+        code = MAKE_NOT_FOUND_CODE
+        default = "That saved make isn't on your Kiln account any more. Make or save it again, then print."
+    else:
+        code = own if _CODE_SHAPE.fullmatch(own) else MAKE_UNAVAILABLE_CODE
+        default = "Kiln's servers didn't hand over the saved make just now. Try again in a minute."
+    retryable = (isinstance(answer, dict) and answer.get("retryable") is True) or status == 429 or status >= 500
+    return MakeNotHandedOver(
+        "Kiln on your computer couldn't download the saved make for this print. "
+        f"{refusal.words(default)} Nothing was sent to the printer.",
+        code=code, retryable=retryable, detail=f"the download answered {status}",
+    )
+
+
+#: The endings a downloaded saved make may be kept under, so the slicer
+#: reads it as the kind of file it is.
+_MAKE_ENDINGS = frozenset({"stl", "3mf", "obj", "step", "stp"})
+_DISPOSITION_NAME = re.compile(r'filename="?([^";]+)"?', re.IGNORECASE)
+
+
+def make_ending(first_bytes: bytes, disposition: str | None) -> str:
+    """The ending a downloaded saved make is kept under: what its bytes say
+    (a 3MF is a zip; a STEP opens with its standard's name), else the ending
+    of the name the servers sent when it is a kind of make, else ``stl``.
+    Only an ending from that list is taken from the answer, never a name."""
+    if first_bytes.startswith(b"PK\x03\x04"):
+        return "3mf"
+    if first_bytes.lstrip()[:12].upper() == b"ISO-10303-21":
+        return "step"
+    named = _DISPOSITION_NAME.search(disposition or "")
+    ending = named.group(1).rsplit(".", 1)[-1].strip().lower() if named and "." in named.group(1) else ""
+    return ending if ending in _MAKE_ENDINGS else "stl"
 
 
 #: The shape of ``kind`` in a relayed failure: an identifier from Kiln's code,
@@ -539,13 +639,18 @@ def _default_artifact_fetcher(get_bearer: Callable[[], str]) -> ArtifactFetcher:
         from kiln.output_paths import kiln_temp_dir
 
         folder = tempfile.mkdtemp(prefix=_FETCH_FOLDER_PREFIX, dir=kiln_temp_dir())
-        path = os.path.join(folder, "model.stl")
         try:
             with _open_download(request, 30) as resp:
+                chunk = resp.read(1 << 20)
+                headers = getattr(resp, "headers", None)
+                disposition = headers.get("Content-Disposition") if headers is not None else None
+                # A name of Kiln's own and an ending from a fixed list: the
+                # copy stays in this folder whatever the answer says.
+                path = os.path.join(folder, f"model.{make_ending(chunk, disposition)}")
                 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "wb") as fh:
                     total = 0
-                    while chunk := resp.read(1 << 20):
+                    while chunk:
                         total += len(chunk)
                         if total > _ARTIFACT_MAX_BYTES:
                             raise ValueError(
@@ -553,6 +658,7 @@ def _default_artifact_fetcher(get_bearer: Callable[[], str]) -> ArtifactFetcher:
                                 "Nothing was printed."
                             )
                         fh.write(chunk)
+                        chunk = resp.read(1 << 20)
         except urllib.error.HTTPError as exc:
             shutil.rmtree(folder, ignore_errors=True)
             if 300 <= exc.code < 400:
@@ -560,7 +666,7 @@ def _default_artifact_fetcher(get_bearer: Callable[[], str]) -> ArtifactFetcher:
                     "The download of the saved make was sent somewhere else, and Kiln does not follow it. "
                     "Nothing was printed."
                 ) from exc
-            raise
+            raise make_not_handed_over(exc.code, _refusal_body(exc)) from exc
         except BaseException:
             shutil.rmtree(folder, ignore_errors=True)
             raise
@@ -596,6 +702,14 @@ _DOWNLOAD_OPENER = urllib.request.build_opener(_NoRedirect)
 def _open_download(request: urllib.request.Request, timeout: float) -> Any:
     """Open a saved make's download; a redirect is refused, never followed."""
     return _DOWNLOAD_OPENER.open(request, timeout=timeout)
+
+
+def _refusal_body(exc: urllib.error.HTTPError) -> bytes:
+    """The body of a refused download, for its words; ``b""`` when unreadable."""
+    try:
+        return exc.read(_REFUSAL_BODY_MAX) or b""
+    except Exception:  # noqa: BLE001 -- no body is no words, never a second failure
+        return b""
 
 
 def _discard_fetched(path: str) -> None:
