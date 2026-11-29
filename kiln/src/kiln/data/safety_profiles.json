@@ -91,6 +91,9 @@
   "prusa_mk3s": {
     "display_name": "Prusa i3 MK3S / MK3S+"
   },
+  "prusa_mk3": {
+    "display_name": "Prusa i3 MK3"
+  },
   "prusa_mk4": {
     "display_name": "Prusa MK4 / MK4S"
   },
