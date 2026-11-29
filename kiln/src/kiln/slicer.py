@@ -1297,7 +1297,9 @@ def _plate_for_slice(
             slicer=slicer,
         )
     except PlateRefused as exc:
-        raise FilamentNotForPlateError(str(exc), code=exc.code) from exc
+        from kiln.plain_words import sentence
+
+        raise FilamentNotForPlateError(sentence(exc), code=exc.code) from exc
     return choice if choice.plate is not None else None
 
 

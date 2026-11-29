@@ -10603,8 +10603,8 @@ def start_print(
     design_id: str | None = None,
     branch_id: str | None = None,
     keep_record: bool | None = None,
-    printer_name: str | None = None,
     finish_file: bool | None = None,
+    printer_name: str | None = None,
 ) -> dict:
     """Start printing a file already uploaded to the printer (file must exist on printer).
 
@@ -10769,6 +10769,7 @@ def start_print(
             "design_id": design_id,
             "branch_id": branch_id,
             "keep_record": keep_record,
+            "finish_file": finish_file,
         },
     ):
         return conf

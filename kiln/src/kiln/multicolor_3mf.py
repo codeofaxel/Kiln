@@ -1420,12 +1420,10 @@ class _CopyVolume:
 
 def _plate_build_objects(zf: Any, tp: Any) -> list[tuple[Any, list[_CopyVolume]]] | None:
     """Every build object of the opened 3MF *zf* with its placed parts (mesh,
-    world transform, extruder, mirror flag, name), in build order; ``None``
-    when the file cannot be read that way: no model, a refused sidecar, a
-    part that is not a plain printed part, a PrusaSlicer object of several
-    volumes, a build object placed twice, or more than the reader's budget.
-    The one reader both rewrites (:func:`prusa_multipart_copy`,
-    :func:`one_object_copy`) take a plate's parts from."""
+    world transform, extruder, mirror flag, name), in build order, for both
+    plate rewrites; ``None`` when the file cannot be read that way (no model,
+    a refused sidecar, a part that is not plain, a PrusaSlicer object of
+    several volumes, an object placed twice, or past the reader's budget)."""
     archive = tp._ModelArchive(zf, [], keep_mesh=True)
     root_transform = archive.root_transform_mm()
     if archive.root is None or root_transform is None:
@@ -1622,19 +1620,11 @@ def _write_prusa_multipart_copy(input_path: str, out_path: str) -> bool:
 
 def one_object_copy(input_path: str, out_path: str, *, as_kiln_plate: bool = False) -> bool:
     """Write *out_path*: *input_path* with every build object joined into ONE
-    object of parts, each part keeping its place on the bed, its filament and
-    its painting, in a file Kiln wrote and says so.
-
-    For a slicer that arranges the objects of a plate it is handed: joined,
-    the parts can only move together, so where they sit relative to each
-    other is kept.  *as_kiln_plate* writes the copy for a plate of a single
-    build object too and carries over only the source's pictures, never the
-    slicer settings, sliced prints or plate records another slicer saved in
-    it: the file is handed over as Kiln's own plate.  ``False``, with nothing
-    written, when the plate has fewer than two build objects (and not
-    *as_kiln_plate*) or cannot be read part by part
-    (:func:`_plate_build_objects`); the caller slices the original then.
-    """
+    object of parts, each keeping its place on the bed, filament and painting.
+    *as_kiln_plate* also writes a single-object plate and keeps only the
+    source's pictures, none of another slicer's settings or records.  ``False``,
+    nothing written, with fewer than two objects (and not *as_kiln_plate*) or
+    parts it cannot read (:func:`_plate_build_objects`); slice the original."""
     try:
         return _write_one_object_copy(input_path, out_path, as_kiln_plate=as_kiln_plate)
     except Exception:  # noqa: BLE001 — the caller slices the original instead
