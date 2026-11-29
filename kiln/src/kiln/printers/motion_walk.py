@@ -350,6 +350,42 @@ def _report(adapter: Any, verb: str, step: int, kind: str, code: str, reports: s
     return isinstance(answer, dict) and isinstance(answer.get("walk"), dict) and bool(answer["walk"].get("reported"))
 
 
+def _where_it_stopped(adapter: Any, verb: str, step: int, reports: str, firmware: str,
+                      proof: dict[str, Any] | None) -> dict[str, Any]:
+    """After the walk's last step, when Kiln's servers asked for it: read
+    where the printer says the head is and ask whether that is where the move
+    should have ended.  Returns ``{"checked": bool, "where_expected": bool |
+    None, "withdrawn": bool, "message": str}`` and never raises."""
+    unchecked = {"checked": False, "where_expected": None, "withdrawn": False}
+    reader = getattr(adapter, "get_tool_position", None)
+    try:
+        position = reader() if callable(reader) else None
+    except Exception:  # noqa: BLE001 -- a reading that fails proves nothing
+        logger.debug("walk: head position unreadable", exc_info=True)
+        position = None
+    x = position.get("x") if isinstance(position, dict) else None
+    y = position.get("y") if isinstance(position, dict) else None
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and v == v for v in (x, y)):
+        return {**unchecked, "message": "Kiln could not read where the head stopped, so it could not check the spot."}
+    try:
+        answer = _ask(adapter, verb, {
+            "op": "arrived", "machine_reports": reports, "firmware": firmware, "step": int(step),
+            "stopped_at": {"x": round(float(x), 1), "y": round(float(y), 1)},
+            **({"model_proof": proof} if proof else {}),
+        }, asked_by_person=True)
+    except Exception:  # noqa: BLE001 -- the check is extra; its failure is said, never raised over a move that ended
+        logger.warning("walk: where the head stopped could not be sent", exc_info=True)
+        answer = None
+    out = answer.get("walk") if isinstance(answer, dict) and isinstance(answer.get("walk"), dict) else None
+    if out is None or out.get("checked") is not True:
+        return {**unchecked, "message": "Kiln could not check where the head stopped just now."}
+    return {
+        "checked": True, "where_expected": out.get("where_expected") is True,
+        "withdrawn": out.get("withdrawn") is True,
+        "message": str(out.get("message") or ""),
+    }
+
+
 def walk_offer(adapter: Any, verb: str) -> dict[str, Any]:
     """Whether a walk of *verb* is on offer for *adapter*'s printer.
 
@@ -454,6 +490,15 @@ def walk_step(adapter: Any, verb: str, step: int, *, plate_clear: Any = None, sa
             ),
             "reported": reported,
         }
+    stop = None
+    if walk.get("report_stop") is True and step >= total:
+        stop = _where_it_stopped(adapter, verb, step, reports, firmware, proof)
+        if stop["where_expected"] is False:
+            _exec.note_motion_outcome(adapter, verb, "fault", "stopped_elsewhere")
+            return {
+                "success": False, "step_sent": step, "steps_total": total, "error_code": "stopped_elsewhere",
+                "message": stop["message"], "reported": stop["withdrawn"], "stop_check": stop,
+            }
     _exec.note_motion_outcome(adapter, verb, "step_sent", (step, total))
     if step < total:
         _progress[key] = (step + 1, time.monotonic())
@@ -468,9 +513,11 @@ def walk_step(adapter: Any, verb: str, step: int, *, plate_clear: Any = None, sa
         "stop": str(walk.get("stop") or "The printer's own stop, pause and power switch work at every moment."),
         "next_step": ({"number": int(nxt.get("number") or step + 1), "label": str(nxt.get("label") or "")}
                       if nxt and step < total else None),
+        "stop_check": stop,
         "message": (
             f"Step {step} of {total} sent ({served.get('label') or 'step'}): {served.get('you_will_see') or ''}. "
             f"Raised no fault in {watch:g}s. "
+            + (f"{stop['message']} " if stop and stop.get("message") else "")
             + (f"Before step {step + 1}: {served.get('confirm') or 'did it do exactly that?'}" if step < total
                else "That was the last step; the walk is complete.")
         ),

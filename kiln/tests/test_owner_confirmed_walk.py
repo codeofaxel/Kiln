@@ -88,6 +88,9 @@ class _Servers:
         self.asks: list[dict] = []
         self.lines = [MAKER_LINE]
         self.requires: object = ["homed_xy"]
+        self.report_stop = False
+        self.arrived: dict = {"arrived": True, "checked": True, "where_expected": True,
+                              "message": "The head stopped where this printer's own settings put it."}
 
     def __call__(self, tool: str, *, _asked_by_user: bool = True, **request):
         self.asks.append(request["walk"])
@@ -96,13 +99,15 @@ class _Servers:
             return {"walk": {"reported": True}}
         if asked["op"] == "offer":
             return {"walk": {"offered": True, "steps_total": 1}}
+        if asked["op"] == "arrived":
+            return {"walk": dict(self.arrived)}
         return {"walk": {
             "schema": walk.SCHEMA, "printer_id": request["printer_id"], "verb": request["verb"],
             "steps_total": 1, "review": "reviewed", "sequence": "0" * 32,
             "step": {"number": 1, "label": "to the resting spot", "you_will_see": "the head moves",
                      "stops_when": "it stops", "gcode": list(self.lines), "confirm": "Did it?",
                      "if_not": "Stop.", "requires": self.requires},
-            "stop": "The printer's own stop always works.", "next": None,
+            "stop": "The printer's own stop always works.", "next": None, "report_stop": self.report_stop,
         }}
 
 
@@ -330,3 +335,51 @@ class TestTheServersQuestion:
         printer.factory_bed_size_mm = None  # no factory reading: not a printer the owner's word is for
         asked = self._run(monkeypatch, printer, can_ask=True, picked="yes")
         assert asked == []
+
+
+class TestWhereTheHeadStopped:
+    """After the last step, when Kiln's servers ask, the install reads where
+    the printer says the head is and asks whether that is where the move
+    should have ended."""
+
+    def test_it_reads_the_head_and_says_it_stopped_where_expected(self, printer, servers):
+        _confirm(printer)
+        servers.report_stop = True
+        printer.get_tool_position = lambda: {"x": 205.04, "y": 255.96, "z": 3.0}
+        out = walk.walk_step(printer, "park", 1, plate_clear=True)
+        assert out["success"] and out["stop_check"]["where_expected"] is True
+        arrived = servers.asks[-1]
+        assert arrived["op"] == "arrived" and arrived["stopped_at"] == {"x": 205.0, "y": 256.0}
+        assert arrived["firmware"] == FIRMWARE and arrived["model_proof"]["kind"] == owner_model.KIND_CONFIRMED
+        assert "where this printer's own settings put it" in out["message"]
+
+    def test_a_stop_elsewhere_ends_the_walk_as_a_fault(self, printer, servers, monkeypatch):
+        from kiln.printers import motion_plan
+
+        seen: list = []
+        monkeypatch.setattr(motion_plan, "note_motion_outcome",
+                            lambda adapter, verb, kind, detail=None: seen.append((kind, detail)))
+        _confirm(printer)
+        servers.report_stop = True
+        servers.arrived = {"arrived": True, "checked": True, "where_expected": False, "withdrawn": True,
+                           "message": "The head stopped somewhere other than where this printer's own settings put it."}
+        printer.get_tool_position = lambda: {"x": 10.0, "y": 10.0}
+        out = walk.walk_step(printer, "park", 1, plate_clear=True)
+        assert out["success"] is False and out["error_code"] == "stopped_elsewhere" and out["reported"] is True
+        assert ("fault", "stopped_elsewhere") in seen and ("step_sent", (1, 1)) not in seen
+
+    def test_a_head_it_cannot_read_is_said_and_the_step_still_stands(self, printer, servers):
+        _confirm(printer)
+        servers.report_stop = True
+        printer.get_tool_position = lambda: None
+        out = walk.walk_step(printer, "park", 1, plate_clear=True)
+        assert out["success"] and out["stop_check"]["checked"] is False
+        assert "could not read where the head stopped" in out["message"]
+        assert [a["op"] for a in servers.asks] == ["step"], "nothing is reported when nothing was read"
+
+    def test_nothing_is_read_or_sent_unless_the_servers_ask(self, printer, servers):
+        _confirm(printer)
+        printer.get_tool_position = lambda: (_ for _ in ()).throw(AssertionError("read without being asked"))
+        out = walk.walk_step(printer, "park", 1, plate_clear=True)
+        assert out["success"] and out["stop_check"] is None
+        assert [a["op"] for a in servers.asks] == ["step"]

@@ -1669,6 +1669,8 @@ def _walk_confirm_ask(session: dict[str, Any]) -> str:
     if shown.get("stops_when"):
         stops = _said(shown["stops_when"])
         text += f" It stops when {stops[:1].lower() + stops[1:]}"
+    if shown.get("stop_said"):
+        text += f" {_said(shown['stop_said'])}"
     text += f" {_said(shown['confirm'])}"
     if n < total:
         upcoming = f", {shown['next_label']}" if shown.get("next_label") else ""
@@ -1703,6 +1705,11 @@ def _walk_send(session: dict[str, Any], adapter: Any, number: int) -> dict[str, 
                       options=["try again", "later"])
     if not sent.get("success"):
         code = str(sent.get("error_code") or "")
+        if code == "stopped_elsewhere":
+            return _walk_ended(session, "stopped", _said(sent.get("message") or (
+                "The head stopped somewhere other than where this printer's own settings put it, so the walk stops "
+                "here and Kiln sends nothing more. Use the printer's own controls from here.")),
+                fault=code, reported=bool(sent.get("reported")))
         what = (f"The printer refused step {number}" if code == "rejected"
                 else f"The printer reported a fault ({code}) during step {number}")
         told = " Kiln was told what happened." if sent.get("reported") else " Kiln could not tell its servers just now."
@@ -1712,6 +1719,7 @@ def _walk_send(session: dict[str, Any], adapter: Any, number: int) -> dict[str, 
     session.update(step="walk_confirm", sent_n=number, steps_total=int(sent["steps_total"]), shown={
         "label": sent["label"], "you_should_see": sent["you_should_see"], "stops_when": sent["stops_when"],
         "confirm": sent["confirm"] or "Did it do that?", "next_label": str(upcoming.get("label") or ""),
+        "stop_said": str((sent.get("stop_check") or {}).get("message") or ""),
     })
     return _reply(session, _walk_confirm_ask(session), options=["yes", "no"], stop=sent["stop"], if_not=sent["if_not"])
 
