@@ -355,8 +355,10 @@ def _where_it_stopped(adapter: Any, verb: str, step: int, reports: str, firmware
     """After the walk's last step, when Kiln's servers asked for it: read
     where the printer says the head is and ask whether that is where the move
     should have ended.  Returns ``{"checked": bool, "where_expected": bool |
-    None, "withdrawn": bool, "message": str}`` and never raises."""
-    unchecked = {"checked": False, "where_expected": None, "withdrawn": False}
+    None, "withdrawn": bool, "learning": bool, "message": str}`` and never
+    raises.  ``learning``: Kiln's servers kept the move on despite a stop
+    elsewhere, and the person's answer to the step's question decides."""
+    unchecked = {"checked": False, "where_expected": None, "withdrawn": False, "learning": False}
     reader = getattr(adapter, "get_tool_position", None)
     try:
         position = reader() if callable(reader) else None
@@ -382,6 +384,7 @@ def _where_it_stopped(adapter: Any, verb: str, step: int, reports: str, firmware
     return {
         "checked": True, "where_expected": out.get("where_expected") is True,
         "withdrawn": out.get("withdrawn") is True,
+        "learning": out.get("learning") is True,
         "message": str(out.get("message") or ""),
     }
 
@@ -493,7 +496,7 @@ def walk_step(adapter: Any, verb: str, step: int, *, plate_clear: Any = None, sa
     stop = None
     if walk.get("report_stop") is True and step >= total:
         stop = _where_it_stopped(adapter, verb, step, reports, firmware, proof)
-        if stop["where_expected"] is False:
+        if stop["where_expected"] is False and not stop["learning"]:
             _exec.note_motion_outcome(adapter, verb, "fault", "stopped_elsewhere")
             return {
                 "success": False, "step_sent": step, "steps_total": total, "error_code": "stopped_elsewhere",

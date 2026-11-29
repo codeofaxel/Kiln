@@ -383,3 +383,13 @@ class TestWhereTheHeadStopped:
         out = walk.walk_step(printer, "park", 1, plate_clear=True)
         assert out["success"] and out["stop_check"] is None
         assert [a["op"] for a in servers.asks] == ["step"]
+
+    def test_a_stop_elsewhere_the_servers_keep_on_goes_to_the_persons_answer(self, printer, servers):
+        _confirm(printer)
+        servers.report_stop = True
+        servers.arrived = {"arrived": True, "checked": True, "where_expected": False, "withdrawn": False,
+                           "learning": True, "message": "Answer the question below."}
+        printer.get_tool_position = lambda: {"x": 10.0, "y": 10.0}
+        out = walk.walk_step(printer, "park", 1, plate_clear=True)
+        assert out["success"] is True and out["stop_check"]["learning"] is True
+        assert "Answer the question below." in out["message"] and out["confirm"]
