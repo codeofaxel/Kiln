@@ -25,6 +25,15 @@ try:
 except Exception as _exc:  # pragma: no cover - the guard must never break an import
     _logger.debug("dev home guard skipped: %s", _exc)
 
+# Before any module reads a setting: a KILN_* variable that is only an
+# unfilled ``${...}`` template is unset (kiln.unfilled_env).
+try:
+    from kiln.unfilled_env import drop_unfilled_placeholders as _drop_unfilled
+
+    _drop_unfilled()
+except Exception as _exc:  # pragma: no cover - must never break an import
+    _logger.debug("unfilled setting check skipped: %s", _exc)
+
 
 def _resolve_version() -> str:
     """Resolve the installed package version with a source-tree fallback."""
