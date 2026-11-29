@@ -73,7 +73,7 @@ class TestFlatRebuilds:
         now rises at the named angle and is lifted so its rotated
         thickness cannot dip below the bed."""
         assert "rotate([angle - 90, 0, 0])" in scad(templates, "phone_stand")
-        assert "thickness * cos(angle)" in scad(templates, "phone_stand")
+        assert "translate([0, 0, -sink])" in scad(templates, "phone_stand")
         assert "rotate([ang - 90, 0, 0])" in scad(templates, "tablet_stand")
         assert "t * cos(ang)" in scad(templates, "tablet_stand")
 
@@ -134,8 +134,11 @@ class TestCriticSweepRepairs:
         assert "module tray()" in s
 
     def test_stand_faces_pass_through_the_lip(self, templates):
-        assert "foot_y = max(2," in scad(templates, "phone_stand")
         assert "foot_y = max(2," in scad(templates, "tablet_stand")
+
+    def test_phone_stands_behind_the_lip(self, templates):
+        assert "rest_y = thickness + clearance + phone_thickness * sin(angle)" in scad(templates, "phone_stand")
+        assert "cube([w, thickness, floor_z + lip_height]);" in scad(templates, "phone_stand")
 
     def test_rail_clamp_bore_stays_clear(self, templates):
         s = scad(templates, "rail_clamp")

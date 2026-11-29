@@ -5,7 +5,7 @@
   },
   "phone_stand": {
     "display_name": "Phone Stand",
-    "description": "Holds a phone at a set viewing angle on a desk. Give it your phone's width and the angle you want. Prints upright, no supports.",
+    "description": "Holds a phone at a set viewing angle on a desk. Give it your phone's width, its thickness with the case on, and the angle you want. Prints upright, no supports.",
     "category": "desk_accessories",
     "parameters": {
       "phone_width": {
@@ -14,6 +14,13 @@
         "max": 100,
         "unit": "mm",
         "description": "Phone width"
+      },
+      "phone_thickness": {
+        "default": 11,
+        "min": 6,
+        "max": 16,
+        "unit": "mm",
+        "description": "Phone thickness, case included"
       },
       "angle": {
         "default": 65,
@@ -37,14 +44,14 @@
         "description": "Wall thickness"
       },
       "lip_height": {
-        "default": 12,
+        "default": 10,
         "min": 8,
-        "max": 20,
+        "max": 15,
         "unit": "mm",
-        "description": "Front lip to hold phone"
+        "description": "How far the front lip rises above the floor the phone stands on"
       }
     },
-    "scad_template": "// Parametric Phone Stand\n// The back support rises at the requested angle from the middle of\n// the base, so its underside stays a printable slope and the loaded\n// phone bears over the base footprint.\nphone_width = ${phone_width};\nangle = ${angle};\nbase_depth = ${base_depth};\nthickness = ${thickness};\nlip_height = ${lip_height};\n\nw = phone_width + 10;\nsupport_len = base_depth * 0.8;\n// Foot placed so the support's FRONT FACE plane passes through the\n// lip's inner top edge: the phone then rests flat on the face at the\n// requested angle.  (A fixed mid-base foot left the face parallel to\n// and 28 mm behind the phone plane, so every stand rested at ~45\n// degrees regardless of the angle parameter.)\nfoot_y = max(2, thickness * 2\n    - (lip_height - thickness * cos(angle)) * cos(angle) / sin(angle));\n\nmodule phone_stand() {\n    // Base plate\n    cube([w, base_depth, thickness]);\n    // Back support: inclined at `angle` above the bed, sunk into the\n    // base so it joins on a solid face rather than an edge\n    translate([0, foot_y, thickness * cos(angle)])\n        rotate([angle - 90, 0, 0])\n            cube([w, thickness, support_len]);\n    // Side gussets bracing the support (45-degree hypotenuse)\n    for (x = [0, w - thickness])\n        translate([x, foot_y + thickness * 0.5, 0])\n            rotate([90, 0, 90])\n                linear_extrude(thickness)\n                    polygon([[0, 0], [20, 0], [0, 20]]);\n    // Front lip\n    translate([0, thickness, 0])\n        cube([w, thickness, lip_height]);\n    // Side rails\n    for (x = [0, w - thickness]) {\n        translate([x, 0, 0])\n            cube([thickness, base_depth * 0.4, lip_height]);\n    }\n}\n\nphone_stand();"
+    "scad_template": "// Parametric Phone Stand\n// The phone's back leans on the support at the requested angle, its\n// bottom edge stands on the top of the base, and the front lip rises\n// lip_height above that floor in front of the phone.\nphone_width = ${phone_width};\nphone_thickness = ${phone_thickness};\nangle = ${angle};\nbase_depth = ${base_depth};\nthickness = ${thickness};\nlip_height = ${lip_height};\n\n// The side rails leave the phone 1 mm each side at any wall thickness.\nw = phone_width + 2 + thickness * 2;\nsupport_len = base_depth * 0.8;\nclearance = 1;\n// The floor the phone stands on is the top of the base.\nfloor_z = thickness;\n// Where the support face meets the floor: far enough behind the lip\n// that the phone's front-bottom corner, tilted at `angle`, clears the\n// lip's inner face by `clearance`.\nrest_y = thickness + clearance + phone_thickness * sin(angle);\n// The support runs a little below the floor so it joins the base on a\n// face; the depth keeps its rear corner above the bed at every angle.\nsink = thickness * (1 - cos(angle)) / sin(angle) / 2;\n\nmodule phone_stand() {\n    // Base plate\n    cube([w, base_depth, floor_z]);\n    // Back support: its front face passes through the floor at rest_y\n    // and rises at `angle` above the bed\n    translate([0, rest_y, floor_z])\n        rotate([angle - 90, 0, 0])\n            translate([0, 0, -sink])\n                cube([w, thickness, support_len + sink]);\n    // Side gussets bracing the support (45-degree hypotenuse)\n    for (x = [0, w - thickness])\n        translate([x, rest_y + thickness * 0.5, 0])\n            rotate([90, 0, 90])\n                linear_extrude(thickness)\n                    polygon([[0, 0], [20, 0], [0, 20]]);\n    // Front lip, rising lip_height above the floor in front of the phone\n    cube([w, thickness, floor_z + lip_height]);\n    // Side rails\n    for (x = [0, w - thickness])\n        translate([x, 0, 0])\n            cube([thickness, base_depth * 0.4, floor_z + lip_height]);\n}\n\nphone_stand();"
   },
   "hook": {
     "display_name": "Wall Hook",
