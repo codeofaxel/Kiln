@@ -1176,6 +1176,36 @@ class MoonrakerAdapter(PrinterAdapter):
         axes = self._query_homed_axes()
         return None if axes is None else {c.lower() for c in axes}
 
+    #: Where a maker's own factory settings state the bed size, as Klipper
+    #: serves them: the variables of this macro, read live.
+    _FACTORY_BED_MACRO = "gcode_macro product_param"
+    _FACTORY_BED_FIELDS = ("bed_size_x", "bed_size_y", "bed_size_z")
+
+    def factory_bed_size_mm(self) -> tuple[float, float, float] | None:
+        """The bed size the printer's own factory settings state, in mm, or ``None``.
+
+        Read live from the printer every call.  ``None`` when the printer
+        states none, a value is not a plain positive number, or the read
+        fails.  Never raises.
+        """
+        try:
+            payload = self._get_json(
+                "/printer/objects/query",
+                params={self._FACTORY_BED_MACRO: ",".join(self._FACTORY_BED_FIELDS)},
+            )
+        except PrinterError:
+            return None
+        block = _safe_get(payload, "result", "status", self._FACTORY_BED_MACRO, default=None)
+        if not isinstance(block, dict):
+            return None
+        sizes: list[float] = []
+        for field in self._FACTORY_BED_FIELDS:
+            value = block.get(field)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < float(value) <= 2000:
+                return None
+            sizes.append(float(value))
+        return (sizes[0], sizes[1], sizes[2])
+
     def _z_lifts_before_home(self) -> bool | None:
         """Whether the owner configured ``[safe_z_home]`` -- read off the printer."""
         try:

@@ -76,6 +76,12 @@ def run_home(*, axes: str = "XYZ", printer_name: str | None = None, action: str 
         if not result.success:
             code = f"{action.upper()}_FAULT" if result.error_code else f"{action.upper()}_FAILED"
             return _srv._error_dict(result.message, code=code, extra={action: payload})
+        if action == "park" and not options.get("plan_only"):
+            # A park that went to the home corner, on a printer that has its
+            # own resting spot Kiln can learn with the person: offered once.
+            from kiln import bench
+
+            payload.update(bench.offer_fields(adapter, [action], "motion_park"))
         return payload
     except PlateClearRequired as exc:
         return _srv._error_dict(

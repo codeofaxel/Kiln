@@ -510,3 +510,10 @@ class TestNothingHoldsThePrinter:
         _step(printer, 1)
         assert engagement.check_command(printer, "cancel_print") == before
         assert engagement.check_command(printer, "emergency_stop") == engagement.check_command(printer, "pause_print")
+
+
+class TestAShippedShapeRequest:
+    def test_a_printer_that_proves_its_model_carries_no_owners_word(self, printer, servers):
+        walk.walk_offer(printer, "park")
+        _step(printer, 1)
+        assert servers.asks and all("model_proof" not in ask["walk"] for ask in servers.asks)

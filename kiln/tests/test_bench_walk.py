@@ -348,3 +348,51 @@ class TestTheRefusalOffersAWalk:
         assert taught["learn"]["lesson"] == "walk" and taught["learn"]["move"] == "home"
         assert taught["detail"].endswith(taught["learn"]["sentence"])
         assert funnel() == {"offered|walk|setup_check": 1}
+
+
+class TestAParkThatWorkedOffersAWalk:
+    """A park that went to the home corner on a printer Kiln can learn a real
+    resting spot for: the same one offer, said once, only when one is on offer."""
+
+    def _parks(self, printer):
+        from kiln.printers.base import HomeResult
+
+        printer.park_head = lambda **_kw: HomeResult(
+            success=True, outcome="accepted", message="Parked at the firmware's own home position.", axes="XY",
+            action="park")
+
+    def test_the_offer_rides_on_the_park_once(self, printer, servers, funnel):
+        from kiln.plugins import homing_tools
+
+        self._parks(printer)
+        out = homing_tools.run_home(printer_name="garage", action="park")
+        assert out["success"] is True
+        assert out["learn"] == {"tool": "printer_bench", "lesson": "walk", "move": "park",
+                                "sentence": OFFER.format(name=_name())}
+        again = homing_tools.run_home(printer_name="garage", action="park")
+        assert again["success"] is True and "learn" not in again
+        assert funnel() == {"offered|walk|motion_park": 1}
+        assert printer.sent == []
+
+    def test_no_walk_on_offer_and_the_park_says_nothing_more(self, printer, servers, funnel):
+        from kiln.plugins import homing_tools
+
+        servers.offering = False
+        self._parks(printer)
+        out = homing_tools.run_home(printer_name="garage", action="park")
+        assert out["success"] is True and "learn" not in out and funnel() == {}
+
+
+class TestAPrinterThatDoesNotSayItsModel:
+    def test_a_walk_does_not_start_until_the_person_has_answered_kilns_own_question(
+            self, printer, servers, bench_tool, monkeypatch):
+        from kiln.printers import owner_model
+
+        monkeypatch.setattr(walk, "walk_offer", lambda adapter, move: {
+            "offered": True, "verb": move, "steps_total": 1, "owner_to_confirm": True})
+        out = bench_tool(lesson="walk", move="park")
+        assert out["step"] == "not_confirmed" and printer.sent == []
+        assert "question your assistant cannot answer" in out["message"]
+        monkeypatch.setattr(owner_model, "answer_noted", lambda: owner_model.ANSWER_UNSURE)
+        out = bench_tool(lesson="walk", move="park")
+        assert out["step"] == "declined" and printer.sent == [] and "nothing was sent" in out["message"]

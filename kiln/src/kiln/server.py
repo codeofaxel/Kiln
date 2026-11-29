@@ -1640,6 +1640,9 @@ def _install_mcp_request_context_capture() -> None:
             # A printer marked from another computer that may be this one:
             # where this app can draw a dialog, the person is asked directly.
             await _ask_the_person_about_the_machine(name, arguments, context)
+            # A printer that does not say which model it is, about to start a
+            # walk: where this app can draw a dialog, the person is asked.
+            await _ask_the_person_about_the_model(name, arguments, context)
             # ``null`` for a non-Optional field and a bare string for a list
             # field are coerced here, once, for every tool — see
             # kiln.tool_args.  Everything else pydantic still judges.
@@ -3261,6 +3264,60 @@ async def _ask_the_person_about_the_machine(tool_name: str, arguments: dict | No
         return
     _audit("set_machine_repair", "printer_question_answered",
            details={"printer": printer_name, "answer": answer, "question_id": question["id"]})
+
+
+async def _ask_the_person_about_the_model(tool_name: str, arguments: dict | None, ctx: Any) -> None:
+    """``printer_bench`` starting a walk on a printer that does not say which
+    model it is: the person is asked, in a dialog the assistant does not
+    hold, whether it is the model it is set up as
+    (:mod:`kiln.printers.owner_model`).  Asked only when a walk is on offer
+    for it, the printer's own settings agree on the bed size, and the
+    person has not already answered for this model and bed.  A yes is kept
+    for that machine; a no or a not sure is noted for the tool and anything
+    kept is dropped.  Where no dialog can be drawn nothing is kept, and the
+    tool says how to answer.  Never raises.
+    """
+    from kiln.printers import owner_model
+
+    owner_model.note_answer("")
+    args = arguments if isinstance(arguments, dict) else {}
+    lesson = str(args.get("lesson") or "").strip().lower()
+    move = str(args.get("move") or "").strip().lower()
+    if tool_name != "printer_bench" or ctx is None or move not in ("home", "park") or lesson not in ("", "walk"):
+        return
+    try:
+        if _hosted_now():
+            return
+        from kiln.mcp_compat import ASKED_NO, ASKED_UNSURE, ASKED_YES, ask_user_yes_or_no
+        from kiln.printers.motion_walk import walk_offer
+
+        adapter, target_name = _resolve_control_target(args.get("printer_name") or None)
+        state = await asyncio.to_thread(owner_model.state_of, adapter)
+        if state.kind != owner_model.KIND_TO_CONFIRM:
+            return
+        offered = await asyncio.to_thread(walk_offer, adapter, move)
+        if not offered.get("offered") or not offered.get("owner_to_confirm"):
+            return
+        if not host_can_ask_the_user(mcp, ctx) or screen_code.host_dialog_hook(_host_client_name(ctx)):
+            owner_model.note_answer(owner_model.ANSWER_UNAVAILABLE)
+            return
+        asked = owner_model.question(str(state.row))
+        answer = await ask_user_yes_or_no(
+            ctx, asked["message"], title="IsThisThePrinterModel",
+            yes=asked["yes"], no=asked["no"], unsure=asked["unsure"],
+        )
+    except Exception:  # noqa: BLE001 -- a question that could not be put is not an answer
+        logger.debug("the person could not be asked about the printer's model", exc_info=True)
+        owner_model.note_answer(owner_model.ANSWER_UNAVAILABLE)
+        return
+    if answer == ASKED_YES and owner_model.record_confirmation(adapter, how=owner_model.SOURCE_DIALOG):
+        owner_model.note_answer(owner_model.ANSWER_YES)
+    elif answer in (ASKED_NO, ASKED_UNSURE):
+        owner_model.forget(adapter)
+        owner_model.note_answer(owner_model.ANSWER_NO if answer == ASKED_NO else owner_model.ANSWER_UNSURE)
+    else:
+        owner_model.note_answer(owner_model.ANSWER_UNAVAILABLE)
+    _audit("printer_bench", "model_question_answered", details={"printer": target_name, "answer": answer})
 
 
 def _host_client_name(ctx: Any) -> str:
