@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from kiln.data_manifest import PUBLIC_PROFILE_FIELDS
+from kiln.data_manifest import PUBLIC_OPTIONAL_PROFILE_FIELDS, PUBLIC_PROFILE_FIELDS
 
 _DATA = Path(__file__).resolve().parent.parent / "src" / "kiln" / "data"
 _SAFETY = _DATA / "safety_profiles.json"
@@ -165,8 +165,11 @@ def test_no_roster_row_carries_a_limit_field() -> None:
         if set(row) != _SAFETY_ROSTER_FIELDS or set(row) & _LIMIT_FIELDS:
             offenders.append(f"safety_profiles.json:{key} carries {sorted(set(row) - _SAFETY_ROSTER_FIELDS)}")
     for key, row in _roster(_load(_REGISTRY)).items():
-        if set(row) != PUBLIC_PROFILE_FIELDS or set(row) & _LIMIT_FIELDS:
-            offenders.append(f"printer_intelligence.json:{key} carries {sorted(set(row) - PUBLIC_PROFILE_FIELDS)}")
+        # The declared optional fields (a kit's sizes) may be present; nothing else.
+        if (set(row) - PUBLIC_OPTIONAL_PROFILE_FIELDS != PUBLIC_PROFILE_FIELDS
+                or set(row) & _LIMIT_FIELDS):
+            offenders.append(f"printer_intelligence.json:{key} carries "
+                             f"{sorted(set(row) - PUBLIC_PROFILE_FIELDS - PUBLIC_OPTIONAL_PROFILE_FIELDS)}")
     for key, row in _roster(_load(_ROSTER_FILES["printer_profiles"])).items():
         if set(row) != _DESIGN_ROSTER_FIELDS or set(row) & _LIMIT_FIELDS:
             offenders.append(f"printer_profiles.json:{key} carries {sorted(set(row) - _DESIGN_ROSTER_FIELDS)}")
