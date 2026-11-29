@@ -277,6 +277,8 @@ def _catalogue_index() -> tuple[dict[str, str | None], _TypoIndex]:
             if not compact or keys_compact.get(compact, key) != key:
                 continue
             names[compact] = key if names.get(compact, key) == key else None
+    # A row's own key run together ("bambuh2s") names that row, as the key does.
+    names.update(keys_compact)
     try:
         typo = _build_typo_index(rows, spellings_of)
     except Exception:  # noqa: BLE001 -- a typo is a convenience; names still resolve without it

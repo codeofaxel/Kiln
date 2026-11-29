@@ -49,7 +49,8 @@ def _rows() -> dict[str, dict]:
 
 def _names_for(key: str, row: dict) -> list[str]:
     """Every spelling of one row this test holds every door to."""
-    names = [key, *listed_names(row.get("display_name") or "")]
+    # The key run together, as an owner or an app writes it ("bambuh2s", "BambuH2S").
+    names = [key, key.replace("_", ""), key.replace("_", "").upper(), *listed_names(row.get("display_name") or "")]
     if key.startswith("bambu_"):
         model = key.removeprefix("bambu_")
         names += [f"bambu_lab_{model}", f"Bambu Lab {model.replace('_', ' ')}", f"bambulab_{model}"]
