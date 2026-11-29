@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-11-28T22:04:04.255724+00:00",
+  "generated": "2026-11-29T00:13:26.210930+00:00",
   "tool_count": 411,
   "categories": {
     "product_generators": {
@@ -27008,9 +27008,9 @@
     },
     {
       "name": "enable_auto_proven_recipes",
-      "description": "Turn automatic proven recipes on or off for your Kiln account.",
-      "tier": "free",
-      "access": "free",
+      "description": "Turn automatic proven recipes on or off for your Kiln account.\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
       "category": "provenance_learning",
       "parameters": {
         "properties": {
