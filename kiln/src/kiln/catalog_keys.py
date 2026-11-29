@@ -246,13 +246,15 @@ class _TypoIndex:
 
 
 _names_cache: tuple[int, dict[str, str | None], _TypoIndex] | None = None
+#: ``{key run together: key}`` for the catalogue :data:`_names_cache` was built from.
+_run_together: dict[str, str] = {}
 
 
 def _catalogue_index() -> tuple[dict[str, str | None], _TypoIndex]:
     """The catalogue's names (:func:`_catalogue_names`) and its typo index,
     built once per catalogue.  Both empty when the catalogue cannot be read.
     """
-    global _names_cache  # noqa: PLW0603
+    global _names_cache, _run_together  # noqa: PLW0603
     try:
         from kiln.printers.bed_fit import _load_printer_intelligence
 
@@ -277,8 +279,11 @@ def _catalogue_index() -> tuple[dict[str, str | None], _TypoIndex]:
             if not compact or keys_compact.get(compact, key) != key:
                 continue
             names[compact] = key if names.get(compact, key) == key else None
-    # A row's own key run together ("bambuh2s") names that row, as the key does.
-    names.update(keys_compact)
+    # A row's own key run together ("bambuh2s") names that row, as the key
+    # does -- read only for a spelling itself written run together
+    # (:func:`printer_key_candidates`), so a name split in other places stays
+    # a different name.
+    _run_together = dict(keys_compact)
     try:
         typo = _build_typo_index(rows, spellings_of)
     except Exception:  # noqa: BLE001 -- a typo is a convenience; names still resolve without it
@@ -443,7 +448,8 @@ def printer_key_candidates(printer_id: str, *, typos: bool = True) -> list[str]:
                     out.append(rest)
     names, typo = _catalogue_index()
     for candidate in list(out):
-        named = names.get(_compact(candidate))
+        named = names.get(_compact(candidate)) or (
+            _run_together.get(candidate) if candidate == _compact(candidate) else None)
         if named:
             out.append(named)
             break
