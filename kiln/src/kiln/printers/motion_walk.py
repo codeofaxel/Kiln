@@ -351,7 +351,7 @@ def _report(adapter: Any, verb: str, step: int, kind: str, code: str, reports: s
 
 
 def _where_it_stopped(adapter: Any, verb: str, step: int, reports: str, firmware: str,
-                      proof: dict[str, Any] | None) -> dict[str, Any]:
+                      proof: dict[str, Any] | None, token: Any) -> dict[str, Any]:
     """After the walk's last step, when Kiln's servers asked for it: read
     where the printer says the head is and ask whether that is where the move
     should have ended.  Returns ``{"checked": bool, "where_expected": bool |
@@ -372,6 +372,7 @@ def _where_it_stopped(adapter: Any, verb: str, step: int, reports: str, firmware
     try:
         answer = _ask(adapter, verb, {
             "op": "arrived", "machine_reports": reports, "firmware": firmware, "step": int(step),
+            "stop_token": str(token or ""),
             "stopped_at": {"x": round(float(x), 1), "y": round(float(y), 1)},
             **({"model_proof": proof} if proof else {}),
         }, asked_by_person=True)
@@ -495,7 +496,7 @@ def walk_step(adapter: Any, verb: str, step: int, *, plate_clear: Any = None, sa
         }
     stop = None
     if walk.get("report_stop") is True and step >= total:
-        stop = _where_it_stopped(adapter, verb, step, reports, firmware, proof)
+        stop = _where_it_stopped(adapter, verb, step, reports, firmware, proof, walk.get("stop_token"))
         if stop["where_expected"] is False and not stop["learning"]:
             _exec.note_motion_outcome(adapter, verb, "fault", "stopped_elsewhere")
             return {
