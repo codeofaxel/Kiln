@@ -34,6 +34,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -49,6 +50,7 @@ from typing import Any
 from kiln.api_device import CLIENT_VERSION_HEADER, client_headers
 from kiln.cli_command import kiln_command
 from kiln.outbound_guard import scrub_relayed
+from kiln.plain_words import detail_field, detail_of, said, sentence
 from kiln.served_answer import read_refusal
 
 logger = logging.getLogger(__name__)
@@ -231,6 +233,7 @@ def handle_relay_request(
         return {"request_id": request_id, "ok": False, "error": refusal}
     args = dict(raw_args or {})
     reset = None
+    ran = False
     try:
         token = args.pop("cloud_artifact_token", None)
         authority = args.pop("print_authority", None)
@@ -247,21 +250,93 @@ def handle_relay_request(
                 reset = set_consent(consent)
             if tool == "slice_and_print":
                 args.update(owner_words(authority))
+        ran = True
         result = call_tool(tool, args)
         # The answer leaves this computer here, whichever tool gave it.
         return {"request_id": request_id, "ok": True, "result": scrub_relayed(result)}
     except Exception as exc:  # deliberately broad — one call must not kill the ws
         logger.info("relay tool %r failed: %s", tool, exc)
-        return {
-            "request_id": request_id,
-            "ok": False,
-            "error": {"message": scrub_relayed(str(exc)), "tool": tool},
-        }
+        return {"request_id": request_id, "ok": False, "error": relayed_failure(exc, tool, ran=ran)}
     finally:
         if reset is not None:
             from kiln.print_consent import reset_consent
 
             reset_consent(reset)
+
+
+#: The shape of ``kind`` in a relayed failure: an identifier from Kiln's code,
+#: never text a person, a file or a printer named.
+_KIND_SHAPE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,47}")
+#: ``kind`` when what failed has no name of that shape.
+UNKNOWN_KIND = "unknown"
+
+
+def relayed_kind(exc: BaseException) -> str:
+    """The name of what failed, for Kiln's servers to count: the code Kiln's
+    own failure names for itself (:func:`kiln.failure_kind.named_code`), else
+    the failure's class name, else :data:`UNKNOWN_KIND`."""
+    from kiln.failure_kind import named_code
+
+    for name in (named_code(exc), type(exc).__name__):
+        if isinstance(name, str) and _KIND_SHAPE.fullmatch(name):
+            return name
+    return UNKNOWN_KIND
+
+
+def relayed_failure(exc: BaseException, tool: str, *, ran: bool) -> dict[str, str]:
+    """The error block for a relayed call that failed on this computer.
+
+    ``message`` is the sentence a person reads: a failure's own plain words
+    as written, or, for Python's own failures, what went wrong in everyday
+    words.  *ran* says whether the tool itself was started; before it,
+    nothing reached a printer and the sentence says so, and after it a print
+    may have started, so a print's sentence says where to look.  ``detail``
+    is the technical text, ``kind`` the name of what failed
+    (:func:`relayed_kind`) and ``tool`` the tool asked for.  Every piece of
+    text leaves through :func:`scrub_relayed`.  Never raises.
+    """
+    try:
+        if not detail_field(exc):
+            message = sentence(exc)
+        elif not ran:
+            message = (
+                f"Kiln on your computer stopped before running this request: {said(exc)}. "
+                "Nothing was sent to the printer."
+            )
+        elif tool == "slice_and_print":
+            message = (
+                f"Kiln on your computer couldn't finish this print: {said(exc)}. "
+                "Look at the printer to see whether it started."
+            )
+        else:
+            message = f"Kiln on your computer couldn't finish this request: {said(exc)}."
+        own = getattr(exc, "detail", None)
+        detail = own if isinstance(own, str) and own.strip() else detail_of(exc)
+        return {
+            "message": scrub_relayed(message),
+            "detail": scrub_relayed(detail),
+            "kind": relayed_kind(exc),
+            "tool": tool,
+        }
+    except Exception:  # noqa: BLE001 -- the call is answered whatever went wrong here
+        logger.debug("bridge: a relayed failure could not be worded", exc_info=True)
+        return {
+            "message": "Kiln on your computer couldn't finish this request.",
+            "kind": UNKNOWN_KIND,
+            "tool": tool,
+        }
+
+
+class ToolsUnavailable(RuntimeError):
+    """This computer's printer tools could not be loaded, so no relayed call
+    runs.  The message is the sentence a person reads; ``detail`` is the
+    failure that stopped the tools loading."""
+
+    def __init__(self, cause: BaseException | None) -> None:
+        super().__init__(
+            f"Kiln on this computer couldn't load its printer tools. Run `{kiln_command('doctor')}` on that computer."
+        )
+        self.detail = detail_of(cause)
 
 
 def owner_words(block: Any) -> dict[str, Any]:
@@ -1118,15 +1193,10 @@ class BridgeClient:
         """
         call_tool = self._ensure_tool_caller()
         if call_tool is None:
-            exc = self._tools_error
-            message = (
-                "Kiln on this computer couldn't load its printer tools "
-                f"({type(exc).__name__}: {exc}). Run `{kiln_command('doctor')}` "
-                "on that computer."
-            )
+            unavailable = ToolsUnavailable(self._tools_error)
 
             def call_tool(name: str, args: dict) -> Any:  # noqa: ARG001
-                raise RuntimeError(message)
+                raise unavailable
 
         # A printer saved since this bridge started is known before the call
         # runs, so a call naming it is answered about that printer.

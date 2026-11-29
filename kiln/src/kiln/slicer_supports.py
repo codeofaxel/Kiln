@@ -85,6 +85,7 @@ from pathlib import Path
 from typing import Any
 
 from kiln.gcode import feature_label
+from kiln.plain_words import said
 
 logger = logging.getLogger(__name__)
 
@@ -1251,7 +1252,7 @@ def _decide_supports(
         logger.debug("Support check could not read %s: %s", input_path, exc)
         return SliceSupports(
             enabled=False, decided_by=DECIDED_NOT_CHECKED,
-            reason=f"not checked: {' '.join(str(exc).split())}",
+            reason=f"not checked: {' '.join(said(exc).split())}",
         )
     reason = support_verdict(judged)
     if reason:

@@ -229,7 +229,7 @@ class _SmartPrintToolsPlugin:
                             _logger.debug("Model analysis failed: %s", exc)
                             printability_note = (
                                 "The diagnosis was made without the model's geometry: "
-                                f"{' '.join(str(exc).split())}"
+                                f"{' '.join(_plain_words.said(exc).split())}"
                             )
 
                     # The one way every diagnosis door gathers its signals.

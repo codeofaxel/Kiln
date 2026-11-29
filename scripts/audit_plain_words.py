@@ -19,7 +19,10 @@ Kiln refuses or fails (``kiln.plain_words``):
   ``detail``, ``debug``, ``trace``);
 * judged two ways: a TECHNICAL word in its literal text (``technical_words``),
   and a RAW error, a sentence built from a caught exception
-  (``str(exc)``, ``f"... {exc}"``), whose text is Python's, never Kiln's;
+  (``str(exc)``, ``f"... {exc}"``), whose text is Python's, never Kiln's,
+  however many calls it passes through on the way (``scrub(str(exc))``,
+  ``str(exc).strip()``); a call handed the exception itself words it from the
+  object, and ``kiln.plain_words``' own calls say it in everyday words;
 * and, in any f-string outside a log line or an ``assert``, a PRINTED LIST: a
   list, set, dict or tuple put into the text whole, which prints as Python
   writes it (``['a', 'b']``).  ``kiln.plain_words.listed`` says the items.
@@ -47,6 +50,8 @@ sys.path.insert(0, str(HERE.parent / "kiln" / "src"))
 
 from kiln.plain_words import PERSON_FIELDS, technical_words
 
+from kiln import plain_words
+
 #: Helpers whose first argument (or named argument) is a sentence a person reads.
 _SENTENCE_CALLS: dict[str, tuple[int | None, tuple[str, ...]]] = {
     "_error_dict": (0, ("message",)),
@@ -65,6 +70,9 @@ _REPLY_KEYS = frozenset({"success", "status", "ok", "code", "error", "retryable"
 _ALWAYS_SAID = frozenset({"error", "remedy", "hint", "warning", "suggestion"})
 #: An exception's parts that are Python's text, not Kiln's words.
 _RAW_PARTS = frozenset({"args", "msg", "strerror", "doc", "colno", "pos", "filename"})
+#: Calls that say a failure in everyday words: ``kiln.plain_words``' own,
+#: and the reading they fall back on (``kiln.failure_kind.in_words``).
+_SAYS_IN_WORDS = frozenset(n for n in plain_words.__all__ if n.islower()) | {"in_words"}
 #: Where a sentence passes the chokepoint that rewords it.
 _REWORDED_AT_THE_CHOKEPOINT = frozenset({"_error_dict()", "_error_dict(message=)", "error_dict()", "error_dict(message=)"})
 #: Python's own exception classes: a message given to one is judged by its
@@ -247,6 +255,32 @@ class _Scan(ast.NodeVisitor):
                 return any(is_exc(a) for a in n.args)
             return isinstance(n, ast.Name) and n.id in caught
 
+        def carries_exc(n: ast.AST) -> bool:
+            # A call handed the failure's TEXT, at any depth
+            # (``scrub(str(exc))``, ``str(exc).strip()``), passes Python's
+            # words on.  A call handed the failure itself (``_reason(exc)``,
+            # ``refused.to_dict()``) words it from the object, and a call
+            # that says a failure in words is plain.
+            if isinstance(n, ast.Name):
+                return False
+            if is_exc(n):
+                return True
+            if isinstance(n, ast.Call):
+                name = _name(n.func)
+                if name in _SAYS_IN_WORDS or name.startswith("detail_"):
+                    return False
+                parts = [*n.args, *(k.value for k in n.keywords)]
+                if isinstance(n.func, ast.Attribute):
+                    parts.append(n.func.value)
+                return any(carries_exc(p) for p in parts)
+            # Put into text, the failure itself is its text.
+            if isinstance(n, ast.JoinedStr):
+                return any(is_exc(v.value) or carries_exc(v.value)
+                           for v in n.values if isinstance(v, ast.FormattedValue))
+            if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Add, ast.Mod)):
+                return any(is_exc(side) or carries_exc(side) for side in (n.left, n.right))
+            return False
+
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return node.value, False
         if isinstance(node, ast.JoinedStr):
@@ -255,7 +289,7 @@ class _Scan(ast.NodeVisitor):
                 if isinstance(v, ast.Constant):
                     parts.append(str(v.value))
                 elif isinstance(v, ast.FormattedValue):
-                    raw = raw or is_exc(v.value)
+                    raw = raw or is_exc(v.value) or carries_exc(v.value)
                     parts.append(" ")
             return "".join(parts), raw
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
@@ -264,6 +298,8 @@ class _Scan(ast.NodeVisitor):
             return (lt or "") + " " + (rt or ""), lr or rr or is_exc(node.right)
         if isinstance(node, ast.Call) and _name(node.func) in ("str", "repr"):
             return None, any(is_exc(a) for a in node.args)
+        if isinstance(node, ast.Call):
+            return None, carries_exc(node)
         return None, is_exc(node)
 
     def _quietly(self, node: ast.AST) -> None:

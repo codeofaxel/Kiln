@@ -649,9 +649,10 @@ def test_bridge_client_constructs_without_importing_server(monkeypatch, tmp_path
     assert reply["request_id"] == "r1" and reply["ok"] is False
     assert reply["error"]["tool"] == "printer_status"
     message = reply["error"]["message"]
-    assert message.startswith("Kiln on this computer couldn't load its printer tools (")
-    assert "ModuleNotFoundError" in message
-    assert message.endswith("Run `kiln doctor` on that computer.")
+    assert message == "Kiln on this computer couldn't load its printer tools. Run `kiln doctor` on that computer."
+    # What stopped the tools loading is the technical half, never the sentence.
+    assert reply["error"]["detail"].startswith("ModuleNotFoundError: ")
+    assert reply["error"]["kind"] == "ToolsUnavailable"
     # The failure is remembered, not retried per request.
     assert isinstance(client._tools_error, ModuleNotFoundError)
     assert client._ensure_tool_caller() is None

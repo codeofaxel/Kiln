@@ -38,6 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from kiln.plain_words import said
+
 logger = logging.getLogger(__name__)
 
 #: A bed's rectangle: ``(x0, y0, x1, y1)``.
@@ -709,7 +711,7 @@ def one_plate(
         if plate_number is None:
             return None
         raise PlateChoiceError(
-            f"Kiln could not read the plates of {name}: {' '.join(str(exc).split())}.",
+            f"Kiln could not read the plates of {name}: {' '.join(said(exc).split())}.",
             code=PLATE_NOT_READ, plates=[],
         ) from exc
     return PlateTaken(path=out, plate=chosen, of=len(plates), as_arranged=as_arranged)

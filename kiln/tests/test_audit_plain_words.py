@@ -129,6 +129,68 @@ def door(notes):
     assert _keys(found) == {"built::raw error"}
 
 
+def test_a_failure_s_text_wrapped_in_a_call_is_still_raw(tmp_path):
+    """A call handed the failure's text passes Python's words on, however
+    deep: a scrubber over ``str(exc)``, a method on it, the same inside an
+    f-string, and an error helper's message."""
+    found = _audit().scan(_tree(tmp_path, '''
+def relayed(tool):
+    try:
+        work()
+    except Exception as exc:
+        return {"ok": False, "error": {"message": scrub(str(exc)), "tool": tool}}
+
+def stripped():
+    try:
+        work()
+    except Exception as exc:
+        return {"success": False, "error": str(exc).strip()}
+
+def joined():
+    try:
+        work()
+    except Exception as exc:
+        return {"success": False, "error": f"The read failed: {' '.join(str(exc).split())}"}
+
+def helper():
+    try:
+        work()
+    except Exception as exc:
+        return _refusal(error=cut_short(repr(exc), 200))
+
+def formatted():
+    try:
+        work()
+    except Exception as exc:
+        return {"success": False, "error": scrub(f"Failed: {exc}"), "hint": scrub("Failed: %s" % exc)}
+'''))
+    assert {key.split("::", 1)[1] for key, _line, _text in found} == {
+        "relayed::error.message::raw error",
+        "stripped::error::raw error",
+        "joined::error::raw error",
+        "helper::_refusal(error=)::raw error",
+        "formatted::error::raw error",
+        # The f-string and the % inside are strings built from the failure too.
+        "formatted::built::raw error",
+        "formatted::hint::raw error",
+    }
+
+
+def test_a_call_that_words_the_failure_or_is_handed_the_failure_itself_passes(tmp_path):
+    found = _audit().scan(_tree(tmp_path, '''
+def door(tool):
+    try:
+        work()
+    except Exception as exc:
+        if tool:
+            return {"ok": False, "error": {"message": scrub(sentence(exc)), "detail": scrub(str(exc))}}
+        if tool is None:
+            return {"success": False, "error": f"The read failed: {said(exc)}."}
+        return {"success": False, "error": _reason(exc), "remedy": exc.to_dict()}
+'''))
+    assert found == []
+
+
 def test_text_that_is_technical_on_purpose_is_left_alone(tmp_path):
     found = _audit().scan(_tree(tmp_path, '''
 import logging
