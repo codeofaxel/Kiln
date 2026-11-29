@@ -108,6 +108,7 @@ class _Servers:
                      "stops_when": "it stops", "gcode": list(self.lines), "confirm": "Did it?",
                      "if_not": "Stop.", "requires": self.requires},
             "stop": "The printer's own stop always works.", "next": None, "report_stop": self.report_stop,
+            **({"stop_token": "1700000000.abc"} if self.report_stop else {}),
         }}
 
 
@@ -350,6 +351,7 @@ class TestWhereTheHeadStopped:
         assert out["success"] and out["stop_check"]["where_expected"] is True
         arrived = servers.asks[-1]
         assert arrived["op"] == "arrived" and arrived["stopped_at"] == {"x": 205.0, "y": 256.0}
+        assert arrived["stop_token"] == "1700000000.abc", "the token the step carried goes back with the stop"
         assert arrived["firmware"] == FIRMWARE and arrived["model_proof"]["kind"] == owner_model.KIND_CONFIRMED
         assert "where this printer's own settings put it" in out["message"]
 
