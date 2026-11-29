@@ -15916,7 +15916,11 @@ def set_printer_model(
     and when they say it is right pass ``bed_mm``, ``bed_source`` and
     ``bed_confirmed=True``.  Never guess the size and never ask the person
     to know it.  A catalogue printer's bed is the catalogue's
-    (``BED_IS_THE_CATALOGUES``).
+    (``BED_IS_THE_CATALOGUES``), except a printer built in several sizes
+    (a Voron 2.4 or Trident, a RatRig V-Core 3): its own configuration
+    states the size at its first print, or ask the person which of the
+    maker's sizes they built (the refusal lists them) and pass that one as
+    ``bed_mm`` (``NOT_ONE_OF_ITS_SIZES`` for any other).  Never pick a size.
 
     Args:
         printer_model: The model, in any spelling the catalogue knows.
@@ -15930,7 +15934,8 @@ def set_printer_model(
             by default: the model decides the limits Kiln checks against,
             so a wrong one is worse than none.
         bed_mm: The bed size ``[x, y, z]`` in mm its maker publishes, for a
-            printer outside the catalogue.  With ``printer_model`` only.
+            printer outside the catalogue, or the size the person built for
+            one built in several sizes.  With ``printer_model`` only.
         bed_source: Where that size came from: the maker's page (a URL)
             or manual.  Required with ``bed_mm``.
         bed_confirmed: True only once the person has seen the size and its

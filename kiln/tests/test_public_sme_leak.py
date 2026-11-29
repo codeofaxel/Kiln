@@ -342,7 +342,7 @@ class TestDataTables:
         from kiln import data_manifest
 
         row = _load_gate().load_ledger()["printer_intelligence.json"]
-        assert set(row["fields"]) <= data_manifest.PUBLIC_PROFILE_FIELDS
+        assert set(row["fields"]) <= data_manifest.PUBLIC_PROFILE_FIELDS | data_manifest.PUBLIC_OPTIONAL_PROFILE_FIELDS
 
 
 def _records(n: int = 12, *, maker: bool = False) -> dict:
@@ -575,6 +575,7 @@ class TestPrinterRowRules:
         assert row["offline_doors"] == {
             "motion": "kiln.motion_facts:load_motion_facts",
             "rated_build_volume_mm": "kiln.printers.bed_fit:_rated_build_volume",
+            "kit_beds_mm": "kiln.printers.bed_fit:kit_beds",
         }
         assert row["provenance"] == {"motion._sources": ["class"]}
         assert "design_knowledge/printer_material_compatibility.json" not in ledger

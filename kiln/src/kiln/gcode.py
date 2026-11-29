@@ -1263,12 +1263,22 @@ def _bed_for_bounds(profile: Any, printer_id: str | None) -> tuple[float, float,
     """The bed the bounds check measures *printer_id* against when *profile*
     is the generic floor: the one every bed door reads (the record, else the
     roster's rated bed), or ``None`` to keep the profile's own.  A profile
-    of the printer's own already carries its bed."""
-    if getattr(profile, "id", None) != "default" or not printer_id:
+    of the printer's own already carries its bed, except a printer built in
+    several sizes: the size this one is, else the largest its maker builds,
+    so only a move outside every size is warned about."""
+    if not printer_id:
         return None
     try:
-        from kiln.printers.bed_fit import get_build_volume
+        from kiln.printers.bed_fit import catalogue_printer_id, get_build_volume, kit_beds
+        from kiln.printers.kit_bed import bed_of
 
+        row = catalogue_printer_id(printer_id)
+        sizes = kit_beds(row) if row else ()
+        if sizes:
+            kept = bed_of(printer_id, row)
+            return kept[0] if kept is not None else max(sizes)
+        if getattr(profile, "id", None) != "default":
+            return None
         return get_build_volume(printer_id)
     except Exception:  # noqa: BLE001 -- a warning helper never stops validation
         return None

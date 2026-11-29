@@ -92,7 +92,10 @@ class TestBuildVolumeLookup:
         assert get_build_volume("Kilntest Small 120") == (120.0, 120.0, 120.0)
 
     def test_explicit_size_variants(self):
-        assert get_build_volume("voron_2.4_350") == (350.0, 350.0, 350.0)
+        """A size written in the name is that size's bed, as the maker's own
+        configuration states it (the 350 mm Voron 2.4 has 310 mm of Z)."""
+        assert get_build_volume("voron_2.4_350") == (350.0, 350.0, 310.0)
+        assert get_build_volume("voron_2") == (250.0, 250.0, 210.0), "until it says which, its smallest size"
 
     def test_a_small_bed(self):
         assert get_build_volume("kilntest_small") == (120.0, 120.0, 120.0)

@@ -35,7 +35,7 @@ from unittest import mock
 
 import pytest
 
-from kiln.data_manifest import PUBLIC_PROFILE_FIELDS
+from kiln.data_manifest import PUBLIC_OPTIONAL_PROFILE_FIELDS, PUBLIC_PROFILE_FIELDS
 from kiln.printer_intelligence import (
     _DATA_FILE,
     FailureMode,
@@ -561,12 +561,23 @@ class TestPrinterIntelligenceJSON:
                 )
 
     def test_every_roster_row_has_the_exact_public_floor(self) -> None:
-        """A roster row is a name and the motion block, nothing served."""
+        """A roster row is a name and the motion block, nothing served.  A
+        printer built in several sizes also lists them (``kit_beds_mm``):
+        a signed-out bed check cannot judge it without knowing them."""
         raw = json.loads(_DATA_FILE.read_text(encoding="utf-8"))
         roster = {k: v for k, v in raw.items() if not k.startswith("_") and k not in _full_rows(raw)}
         assert roster, "expected roster rows"
         for key, data in roster.items():
-            assert set(data) == PUBLIC_PROFILE_FIELDS, key
+            assert set(data) - PUBLIC_OPTIONAL_PROFILE_FIELDS == PUBLIC_PROFILE_FIELDS, key
+
+    def test_a_list_of_sizes_is_more_than_one_maker_size(self) -> None:
+        raw = json.loads(_DATA_FILE.read_text(encoding="utf-8"))
+        kits = {k: v["kit_beds_mm"] for k, v in raw.items() if isinstance(v, dict) and "kit_beds_mm" in v}
+        assert set(kits) == {"voron_2", "voron_trident", "ratrig_vcore3"}
+        for key, sizes in kits.items():
+            assert len(sizes) > 1, key
+            assert all(len(bed) == 3 and min(bed) > 0 for bed in sizes), key
+            assert len({bed[0] for bed in sizes}) == len(sizes), f"{key}: two sizes share a width"
 
     def test_the_generic_row_carries_the_floor_whole(self) -> None:
         """The one bundled row every install holds with a spec sheet in it."""

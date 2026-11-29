@@ -997,11 +997,53 @@ def set_printer_model(
     printers = raw.get("printers")
     if not isinstance(printers, dict) or not isinstance(printers.get(name), dict):
         raise ValueError(f"Printer {name!r} not found.")
+    if printers[name].get("printer_model") != printer_model:
+        # A size recorded for the model it was is no fact about the one it is now.
+        for field in KIT_BED_FIELDS:
+            printers[name].pop(field, None)
     printers[name]["printer_model"] = printer_model
     if statement is not None:
         printers[name][STATEMENT_FIELD] = dict(statement)
     else:
         printers[name].pop(STATEMENT_FIELD, None)
+    _write_config_file(path, raw)
+    return path
+
+
+#: The fields a saved printer built in one of several sizes keeps its size
+#: in: the bed, the kind of source (kiln.safety_profiles.BED_SOURCE_KINDS)
+#: and where it was read or said.
+KIT_BED_FIELDS = ("kit_bed_mm", "kit_bed_source", "kit_bed_where")
+
+
+def set_printer_kit_bed(
+    name: str,
+    bed_mm: Any,
+    *,
+    source: str,
+    where: str = "",
+    config_path: Path | None = None,
+) -> Path:
+    """Record which of its maker's sizes the saved printer *name* is.
+
+    Changes only the :data:`KIT_BED_FIELDS` of that one entry.  Raises
+    :class:`ValueError` when no printer of that name is saved or the bed is
+    not three positive numbers.  Returns the path to the config file.
+    """
+    try:
+        bed = [float(side) for side in bed_mm]
+    except (TypeError, ValueError):
+        raise ValueError("bed_mm must be three positive numbers [x, y, z]") from None
+    if len(bed) != 3 or min(bed) <= 0:
+        raise ValueError("bed_mm must be three positive numbers [x, y, z]")
+    path = config_path or get_config_path()
+    raw = _read_config_file(path)
+    printers = raw.get("printers")
+    if not isinstance(printers, dict) or not isinstance(printers.get(name), dict):
+        raise ValueError(f"Printer {name!r} not found.")
+    printers[name]["kit_bed_mm"] = bed
+    printers[name]["kit_bed_source"] = str(source)
+    printers[name]["kit_bed_where"] = str(where or "").strip()[:200]
     _write_config_file(path, raw)
     return path
 

@@ -795,6 +795,26 @@ def _bed_the_printer_states(adapter: Any, printer_id: str | None) -> tuple[str, 
         return None
 
 
+def _learn_kit_size(adapter: Any, printer_id: str | None) -> None:
+    """A printer built in several sizes reads its own limits off its own
+    configuration before its part is judged, unless it already said them:
+    a size its owner chose is the maker's stock one, and the printer may
+    have been set up to reach further."""
+    try:
+        from kiln.printers import kit_bed
+        from kiln.printers.bed_fit import catalogue_printer_id, kit_beds
+        from kiln.safety_profiles import BED_FROM_PRINTER
+
+        row = catalogue_printer_id(printer_id) if printer_id else None
+        if not row or not kit_beds(row):
+            return
+        held = kit_bed.bed_of(kit_bed.config_name_of(adapter) or row, row)
+        if held is None or held[1] != BED_FROM_PRINTER:
+            kit_bed.learn_from_printer(adapter, row)
+    except Exception:  # noqa: BLE001 -- unread, the part is judged against the smallest size
+        _logger.debug("print_gate: the printer's size was not read", exc_info=True)
+
+
 def _unknown_bed_verdict(
     adapter: Any, job_path: str, file_name: str, printer_id: str | None, override: bool,
     plate_number: int | None = None,
@@ -1823,14 +1843,18 @@ def run_adapter_gate(
                 "ok": False, "blocked": True, "code": quiet["code"], "reason": quiet["reason"],
                 "condition": quiet["condition"], "homed_evidence": quiet["homed_evidence"], "quiet_start": quiet,
             }
+    _learn_kit_size(adapter, printer_id)
+    from kiln.printers.kit_bed import config_name_of, judging
+
     try:
-        verdict = evaluate_pre_print_gate(
-            inspected,
-            printer_id,
-            material_id=material_id,
-            allow_oversize=override,
-            plate_number=plate_number,
-        )
+        with judging(config_name_of(adapter)):
+            verdict = evaluate_pre_print_gate(
+                inspected,
+                printer_id,
+                material_id=material_id,
+                allow_oversize=override,
+                plate_number=plate_number,
+            )
         if inspected and verdict.get("blocked") and verdict.get("code") == "NO_HOMING_SEQUENCE":
             verdict = _same_bed_or_original(adapter, inspected, verdict, printer_id, material_id, plate_number)
         if inspected and not verdict.get("blocked"):

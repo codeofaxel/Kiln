@@ -513,6 +513,19 @@ def _did_not_answer(exc: BaseException) -> str:
     )
 
 
+def _kit_size_fact(entry: dict[str, Any], fact: dict[str, Any]) -> None:
+    """The size a printer built in several sizes was recorded as here: three
+    numbers and the kind of source, never where it was read."""
+    bed = entry.get("kit_bed_mm")
+    try:
+        sides = [float(side) for side in bed] if isinstance(bed, list) else []
+    except (TypeError, ValueError):
+        return
+    if len(sides) == 3 and min(sides) > 0:
+        fact["kit_bed_mm"] = sides
+        fact["kit_bed_source"] = str(entry.get("kit_bed_source") or "")[:20]
+
+
 def _printer_facts(tool: str, step: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """The printers this install has, as plain facts; never how to reach one."""
     import concurrent.futures
@@ -551,6 +564,7 @@ def _printer_facts(tool: str, step: dict[str, Any]) -> tuple[dict[str, Any] | No
             "model": str(entry.get("printer_model") or ""),
             "is_default": str(name) == default,
         }
+        _kit_size_fact(entry, fact)
         if "nozzle" in want and str(name) == target:
             # The printer's own setting, read the way the nozzle check here
             # reads it (fresh only, one printer at a time); a size, nothing
