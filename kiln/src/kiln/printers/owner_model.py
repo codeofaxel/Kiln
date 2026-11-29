@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "ANSWER_NO", "ANSWER_UNAVAILABLE", "ANSWER_UNSURE", "ANSWER_YES",
     "KIND_CONFIRMED", "KIND_TO_CONFIRM", "SOURCE_DIALOG", "OwnerModel",
-    "answer_noted", "catalogue_bed_mm", "forget", "note_answer", "proof_for", "question", "record_confirmation",
+    "answer_noted", "catalogue_bed_mm", "forget", "note_answer", "question", "record_confirmation",
     "state_of",
 ]
 
@@ -294,7 +294,3 @@ def state_of(adapter: Any) -> OwnerModel:
             "check. Nothing was sent."))
 
 
-def proof_for(adapter: Any) -> dict[str, Any] | None:
-    """The confirmed proof for *adapter*'s printer, or ``None``."""
-    state = state_of(adapter)
-    return state.proof() if state.kind == KIND_CONFIRMED else None
