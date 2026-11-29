@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-11-29T00:13:26.210930+00:00",
+  "generated": "2026-11-29T02:24:59.024993+00:00",
   "tool_count": 411,
   "categories": {
     "product_generators": {
@@ -27008,7 +27008,7 @@
     },
     {
       "name": "enable_auto_proven_recipes",
-      "description": "Turn automatic proven recipes on or off for your Kiln account.\n\nNeeds Kiln Pro.",
+      "description": "Toggle automatic proven recipe recording on print completion (Pro).",
       "tier": "pro",
       "access": "pro",
       "category": "provenance_learning",
@@ -27018,7 +27018,7 @@
             "default": true,
             "title": "Enabled",
             "type": "boolean",
-            "description": "True to turn it on, False to turn it off."
+            "description": "True to enable, False to disable."
           }
         },
         "title": "enable_auto_proven_recipesArguments",
@@ -27033,7 +27033,8 @@
       "offline": {
         "schema_version": 1,
         "kind": "record"
-      }
+      },
+      "served": false
     },
     {
       "name": "get_proven_recipe",
