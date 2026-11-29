@@ -75,7 +75,7 @@ class TestFlatRebuilds:
         assert "rotate([angle - 90, 0, 0])" in scad(templates, "phone_stand")
         assert "translate([0, 0, -sink])" in scad(templates, "phone_stand")
         assert "rotate([ang - 90, 0, 0])" in scad(templates, "tablet_stand")
-        assert "t * cos(ang)" in scad(templates, "tablet_stand")
+        assert "translate([0, 0, -sink])" in scad(templates, "tablet_stand")
 
     def test_tablet_stand_gussets_are_real(self, templates):
         """The old 'side triangles' were a zero-area polygon (all four
@@ -133,10 +133,9 @@ class TestCriticSweepRepairs:
         assert "half_h - hinge_t" in s
         assert "module tray()" in s
 
-    def test_stand_faces_pass_through_the_lip(self, templates):
-        assert "foot_y = max(2," in scad(templates, "tablet_stand")
-
-    def test_phone_stands_behind_the_lip(self, templates):
+    def test_stands_hold_the_device_behind_the_lip(self, templates):
+        assert "rest_y = t + clearance + tablet_thickness * sin(ang)" in scad(templates, "tablet_stand")
+        assert "cube([w, t, floor_z + lip]);" in scad(templates, "tablet_stand")
         assert "rest_y = thickness + clearance + phone_thickness * sin(angle)" in scad(templates, "phone_stand")
         assert "cube([w, thickness, floor_z + lip_height]);" in scad(templates, "phone_stand")
 
