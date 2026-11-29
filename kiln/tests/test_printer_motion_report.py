@@ -5,7 +5,9 @@ whose settings can be read hands over its motion sections
 (:mod:`kiln.printer_motion_report`), named by the model the person
 declared and fingerprinted the way the service names documents.  Nothing
 goes when telemetry is off, when a machine cannot be asked, or when the
-heartbeat itself did not land; a failure is silent and never raises.
+heartbeat itself did not land; a failure is silent and never raises.  What
+a macro says about where the printer is or how it is reached is taken out
+before either door sees the document.
 """
 
 from __future__ import annotations
@@ -76,6 +78,16 @@ class TestGathering:
         assert "step_pin" not in only["p_sections"]["stepper_x"]
         assert only["p_chip"] == "stm32f401xc" and len(only["p_unit"]) == 32
         assert only["p_fingerprint"] == report.fingerprint_of(only["p_sections"])
+
+    def test_a_document_with_nothing_to_take_out_goes_as_read(self, monkeypatch):
+        """A document that holds no address, serial or secret leaves exactly
+        as it was read, so its fingerprint stays the same."""
+        from kiln.machine_motion import motion_settings
+
+        _install(monkeypatch, {"k1": _Klipper()})
+        [only] = report.gather()
+        assert only["p_sections"] == motion_settings(_CONFIG)["sections"]
+        assert only["p_fingerprint"] == report.fingerprint_of(motion_settings(_CONFIG)["sections"])
 
     def test_the_fingerprint_is_the_services_own(self):
         """The placement service names a document by the same canonical
@@ -164,7 +176,18 @@ class TestSignedIn:
     as the person; signed out, or when that route does not take it, through
     the database door exactly as before.  One way, never both."""
 
-    _ADDRESSED = {**_CONFIG, "gcode_macro CANCEL_PRINT": {"gcode": "G28 X\n# notes at http://192.168.1.5/x"}}
+    #: What a printer's own macros can say about where it is and how it is
+    #: reached: a LAN address, a local host name, the board's serial and a
+    #: token, in a description, a comment and a call, as owners write them.
+    _PRIVATE = ("192.168.1.50", "voron.local", "3D0036000851303531313638", "9f86d081884c7d659a2feaa0c55ad015")
+    _ADDRESSED = {
+        **_CONFIG,
+        "gcode_macro CANCEL_PRINT": {
+            "description": "Cancel, then tell voron.local",
+            "gcode": ("G28 X\n# dashboard at http://192.168.1.50/x\n# board serial: 3D0036000851303531313638\n"
+                      '{action_call_remote_method("notify", token="9f86d081884c7d659a2feaa0c55ad015")}\nG1 Z10'),
+        },
+    }
 
     def _wire(self, monkeypatch, *, token="session-token", sharing=True, api=None):
         """The API's requests and the database door's posts, as they left."""
@@ -269,11 +292,27 @@ class TestSignedIn:
         assert headers["Authorization"] == "Bearer anon-key"
         assert "session-token" not in json.dumps([body, headers])
 
-    def test_a_document_the_outbound_guard_would_change_never_goes_with_a_sign_in(self, monkeypatch):
+    @pytest.mark.parametrize("token, api", [
+        ("session-token", None),                                      # signed in: Kiln's API
+        ("session-token", lambda body: (404, {"detail": "Not Found"})),  # not taken: the database door after it
+        ("", None),                                                   # signed out: the database door
+    ])
+    def test_what_a_macro_says_about_where_the_printer_is_never_leaves_by_either_door(self, monkeypatch, token, api):
         _install(monkeypatch, {"k1": _Klipper(self._ADDRESSED)})
-        api_calls, door_posts = self._wire(monkeypatch)
+        api_calls, door_posts = self._wire(monkeypatch, token=token, api=api)
         assert report.send_after_heartbeat("https://example.supabase.co", "anon-key") == 1
-        assert api_calls == [] and len(door_posts) == 1
+        bodies = [body for (_method, _url, _headers, body) in api_calls] + [body for (_url, body, _h) in door_posts]
+        assert bodies
+        raw = json.dumps(bodies)
+        for private in self._PRIVATE:
+            assert private not in raw, private
+        # The motion is still there, and the database door's fingerprint names
+        # the document it carries.
+        sent = [b["settings"]["sections"] if "settings" in b else b["p_sections"] for b in bodies]
+        assert all(s["gcode_macro CANCEL_PRINT"]["gcode"].endswith("G1 Z10") for s in sent)
+        assert all(b["p_fingerprint"] == report.fingerprint_of(b["p_sections"]) for b in bodies if "p_sections" in b)
+        if token and api is None:
+            assert door_posts == [] and len(api_calls) == 1          # signed in and taken: one way only
 
     def test_a_push_that_raises_is_silent(self, monkeypatch):
         _install(monkeypatch, {"k1": _Klipper()})

@@ -680,13 +680,15 @@ SENDERS: dict[str, tuple[str, str]] = {
         "the printer's serial and the firmware's own version label",
     ),
     "kiln/printer_motion_report.py": (
-        "own_schema",
+        "scrubbed",
         "a Klipper-family printer's motion sections as kiln.machine_motion.motion_settings "
-        "builds them (serials, pins, paths and addresses removed there), the model key, the "
-        "board's chip name and the one-way hash of its serial -- signed in, to Kiln's API as the "
-        "person (kiln/history_courier.py's request helper), signed out, through the database "
-        "door; the same document either way, one way only, and a document scrub would change "
-        "never goes with the sign-in",
+        "builds them (serial ports, pins, file paths and host or port settings left out there), "
+        "passed through scrub where the report is built, so an address, a local host name, a "
+        "labelled serial or a secret in a macro's text is replaced before either door sees it; "
+        "the fingerprint of that scrubbed document, the model key, the board's chip name and the "
+        "one-way hash of its serial -- signed in, to Kiln's API as the person "
+        "(kiln/history_courier.py's request helper), signed out, through the database door; "
+        "the same document either way, one way only",
     ),
     "kiln/printer_bed_report.py": (
         "own_schema",

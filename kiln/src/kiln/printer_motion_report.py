@@ -9,13 +9,17 @@ wild from every install, not only from the ones that print beside a part.
 Same switch as the heartbeat (``KILN_TELEMETRY``), same once-a-day
 cadence, and the same posture: best effort, never blocks, never raises.
 
+The sections pass through the outbound guard (:func:`kiln.outbound_guard.scrub`)
+where a report is built (:func:`gather`), so a network address, a local host
+name, a labelled serial or a secret written into a macro never leaves, and
+the fingerprint names the document that does.
+
 Which way a report goes: on a computer signed in to Kiln that shares
 (:func:`kiln.bench.sharing`), to Kiln's API as the person
 (:data:`PUSH_PATH`), with the sign-in and nothing else added; signed out,
 or when that route does not take it, through the database door
 (:data:`_RPC`) with no account.  A report goes one way, never both, and the
-document is the same either way; one the outbound guard
-(:func:`kiln.outbound_guard.scrub`) would change never goes with a sign-in.
+document is the same either way.
 """
 
 from __future__ import annotations
@@ -53,9 +57,26 @@ def fingerprint_of(sections: dict[str, Any]) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _as_it_leaves(sections: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """*sections* as they may leave this computer: through the outbound
+    guard (:func:`kiln.outbound_guard.scrub`), keeping each option the guard
+    leaves as text and each section that still holds one."""
+    from kiln.outbound_guard import scrub
+
+    out: dict[str, dict[str, str]] = {}
+    for name, options in scrub(sections).items():
+        if not isinstance(options, dict):
+            continue
+        kept = {option: text for option, text in options.items() if isinstance(text, str)}
+        if kept:
+            out[name] = kept
+    return out
+
+
 def gather() -> list[dict[str, Any]]:
     """One report per registered printer whose settings can be read, as the
-    arguments the service's door takes.  Never raises."""
+    arguments the service's door takes, with the sections as they may leave
+    (:func:`_as_it_leaves`) and the fingerprint of those.  Never raises."""
     reports: list[dict[str, Any]] = []
     try:
         from kiln import plate_state
@@ -70,14 +91,15 @@ def gather() -> list[dict[str, Any]]:
                 adapter = reg.get(name)
                 printer_id = plate_state.declared_model_of(adapter)
                 doc = motion_settings_of(adapter) if printer_id else None
+                sections = _as_it_leaves(doc["sections"]) if doc else None
             except Exception:  # noqa: BLE001 -- a machine that cannot be asked sends nothing
                 continue
-            if not doc:
+            if not sections:
                 continue
             reports.append({
                 "p_printer_id": str(printer_id).strip().lower()[:80],
-                "p_fingerprint": fingerprint_of(doc["sections"]),
-                "p_sections": doc["sections"],
+                "p_fingerprint": fingerprint_of(sections),
+                "p_sections": sections,
                 "p_unit": doc.get("unit"),
                 "p_chip": doc.get("chip"),
             })
@@ -127,13 +149,9 @@ def push_signed_in(report: dict[str, Any]) -> str:
     """One report to Kiln's API as the signed-in person: :data:`TAKEN`,
     :data:`WAIT` or :data:`OTHER_DOOR`.  Never raises."""
     try:
-        from kiln import outbound_guard
         from kiln.history_courier import _request
         from kiln.machine_motion import MOTION_SETTINGS_FORMAT
 
-        # A document the outbound guard would change never goes with a sign-in.
-        if outbound_guard.scrub(report["p_sections"]) != report["p_sections"]:
-            return OTHER_DOOR
         body = {
             "format": PUSH_FORMAT,
             "model": report["p_printer_id"],
