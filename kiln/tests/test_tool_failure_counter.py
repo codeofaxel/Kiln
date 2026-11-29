@@ -127,6 +127,92 @@ def test_a_content_block_result_is_read():
 
 
 # ---------------------------------------------------------------------------
+# Refused apart from broke
+# ---------------------------------------------------------------------------
+
+
+def _envelope(code: str) -> dict:
+    return {"success": False, "error": {"code": code, "message": "No.", "retryable": False}}
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        _envelope("PRINTER_NOT_FOUND"),
+        _envelope("FILE_NOT_FOUND"),
+        _envelope("TIER_REQUIRED"),
+        _envelope("INVALID_ARGS"),
+        _envelope("VALIDATION_ERROR"),
+        _envelope("PREFLIGHT_FAILED"),
+        {"status": "error", "code": "PRO_REQUIRED", "error": "Kiln Pro runs this."},
+        {"status": "error", "error": "mfa_required"},
+        {"success": False, "error": "Kiln is signed out.", "why": "signed_out", "why_code": "", "why_detail": ""},
+        {"success": False, "error": "Offline.", "why": "offline", "why_code": "SERVER_UNREACHABLE"},
+        ("unstructured", _envelope("PRINTER_BUSY")),
+    ],
+)
+def test_a_reply_naming_what_kiln_checked_is_a_refusal(result):
+    """A correct "no" (a printer Kiln does not know, a file that is not
+    there, a plan or a sign-in the call needs) is not a crash."""
+    assert daily_stats.failure_was_refused(result) is True
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        _envelope("INTERNAL_ERROR"),
+        _envelope("ERROR"),
+        _envelope("UNKNOWN"),
+        _envelope("SLICER_ERROR"),
+        _envelope("RENDER_FAILED"),
+        _envelope("GENERATION_TIMEOUT"),
+        _envelope("HOSTED_UNAVAILABLE"),
+        _envelope("INVALID_RESPONSE"),
+        _envelope("SERVER_UNREACHABLE"),
+        _envelope("NOT_ASKED"),
+        {"success": False, "error": "Something went wrong."},
+        {"status": "error"},
+        {"success": False, "error": "Kiln's servers didn't answer.", "why": "unanswered",
+         "why_code": "TOOL_X"},
+        {"success": False, "error": {"code": "INTERNAL_ERROR"}, "why": "refused"},
+    ],
+)
+def test_a_reply_that_names_no_check_broke(result):
+    """No code, a code that only says something went wrong, or Kiln's own
+    servers not answering: Kiln did not do what it should have."""
+    assert daily_stats.failure_was_refused(result) is False
+
+
+@pytest.mark.parametrize("result", [{"success": True}, {"status": "ok", "code": "X_REQUIRED"}, None, "text", []])
+def test_a_reply_that_did_not_fail_is_never_a_refusal(result):
+    assert daily_stats.failure_was_refused(result) is False
+
+
+def test_a_content_block_refusal_is_read():
+    class _Block:
+        text = json.dumps(_envelope("PRINTER_NOT_FOUND"))
+
+    assert daily_stats.failure_was_refused([_Block()]) is True
+
+
+def test_a_refusal_is_counted_inside_the_failures_not_instead_of_them():
+    """tool_failures keeps meaning every failure, so a reader that knows
+    nothing of the split reads the same number it always did."""
+    daily_stats.record_tool_failure("start_print", refused=True)
+    daily_stats.record_tool_failure("start_print")
+    day = _today()
+    assert day["tool_failures"] == {"start_print": 2}
+    assert day["tool_failures_refused"] == {"start_print": 1}
+
+
+def test_the_refusal_split_survives_the_day_and_is_returned():
+    assert "tool_failures_refused" in daily_stats._ROLLOVER_MAPS
+    assert daily_stats._empty_day()["tool_failures_refused"] == {}
+    daily_stats.record_tool_failure("slice_model", refused=True)
+    assert daily_stats.get_daily_stats()["tool_failures_refused"] == {"slice_model": 1}
+
+
+# ---------------------------------------------------------------------------
 # The lockstep chain (public half)
 # ---------------------------------------------------------------------------
 
@@ -238,6 +324,45 @@ def test_a_failure_envelope_is_really_counted(monkeypatch):
 def test_a_successful_call_counts_no_failure(monkeypatch):
     _drive_the_real_hook(monkeypatch, lambda: {"success": True, "job_id": "j1"})
     assert _today()["tool_failures"] == {}
+
+
+def test_a_refusal_envelope_is_counted_as_refused(monkeypatch):
+    _drive_the_real_hook(monkeypatch, lambda: _envelope("PRINTER_NOT_FOUND"))
+    day = _today()
+    assert day["tool_failures"] == {"start_print": 1}
+    assert day["tool_failures_refused"] == {"start_print": 1}
+
+
+def test_an_internal_error_envelope_is_counted_as_broke(monkeypatch):
+    _drive_the_real_hook(monkeypatch, lambda: _envelope("INTERNAL_ERROR"))
+    day = _today()
+    assert day["tool_failures"] == {"start_print": 1}
+    assert day["tool_failures_refused"] == {}
+
+
+def test_a_raising_tool_broke(monkeypatch):
+    def _boom():
+        raise RuntimeError("the printer exploded")
+
+    with pytest.raises(RuntimeError):
+        _drive_the_real_hook(monkeypatch, _boom)
+    day = _today()
+    assert day["tool_failures"] == {"start_print": 1}
+    assert day["tool_failures_refused"] == {}
+
+
+def test_a_raise_over_the_callers_missing_file_is_a_refusal(monkeypatch):
+    """A file the caller named that is not there is answered as a refusal,
+    and counted as one, though the tool raised to say so."""
+    def _missing():
+        raise FileNotFoundError(2, "No such file or directory", "/nowhere/part.stl")
+
+    result = _drive_the_real_hook(monkeypatch, _missing)
+    assert result["error"]["code"] == "FILE_NOT_FOUND"
+    day = _today()
+    assert day["tool_failures"] == {"start_print": 1}
+    assert day["tool_failures_refused"] == {"start_print": 1}
+    assert day["tool_calls"] == {"start_print": 1}
 
 
 def test_a_terms_refusal_is_not_a_kiln_failure(monkeypatch):

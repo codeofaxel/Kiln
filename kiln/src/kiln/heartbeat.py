@@ -693,6 +693,12 @@ def _send_heartbeat(also_model: str = "") -> bool:
                 # said "every P2S install fails at start_print" without
                 # anyone having to send us screenshots.
                 "tool_failures": _top_n(stats.get("tool_failures", {}), 100),
+                # The failures above that refused the call rather than broke
+                # -- {tool_name: count_today}, a subset of tool_failures
+                # (daily_stats.failure_was_refused).  Sent beside it, never
+                # instead: tool_failures keeps meaning every failure.  Same
+                # posture: names and counts only.
+                "tool_failures_refused": _top_n(stats.get("tool_failures_refused", {}), 100),
                 # Which multi-material unit the printer carried when a
                 # filament-change door asked — {kind: count_today} over
                 # the closed vocabulary in kiln.multi_material.KINDS.

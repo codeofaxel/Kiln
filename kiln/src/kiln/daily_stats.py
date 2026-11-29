@@ -170,17 +170,43 @@ TOOL_EVENT_MAP: dict[str, str] = {
 }
 
 
+def _result_payload(result: Any) -> dict | None:
+    """The reply dict inside a tool result, or ``None`` when there is none.
+
+    The result arrives in whatever shape the MCP layer produced: the raw
+    dict, an ``(unstructured, structured)`` tuple, or a list of content
+    blocks whose first block's text is the JSON-serialised dict.
+    """
+    try:
+        if isinstance(result, dict):
+            return result
+        if isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], dict):
+            return result[1]
+        if isinstance(result, list):
+            for block in result:
+                text = getattr(block, "text", None)
+                if isinstance(text, str) and text.lstrip().startswith("{"):
+                    parsed = json.loads(text)
+                    if isinstance(parsed, dict):
+                        return parsed
+                break  # only the first block carries the payload
+    except Exception:
+        pass
+    return None
+
+
+def _payload_failed(payload: dict) -> bool:
+    return payload.get("success") is False or payload.get("status") == "error"
+
+
 def _result_looks_failed(result: Any) -> bool:
     """Best-effort: did this tool result carry Kiln's failure shape?
 
     Tools report failure by RETURNING ``{"success": False, ...}``
     (``_error_dict``), not by raising — so the dispatch hook, which only
-    knows the call returned, needs a peek inside.  The result arrives in
-    whatever shape the MCP layer produced: the raw dict, an
-    ``(unstructured, structured)`` tuple, or a list of content blocks
-    whose text is the JSON-serialised dict.  Unknown shapes count as
-    success — the status quo for a returned call — so a new wire format
-    degrades to slight overcount, never to silent zero.
+    knows the call returned, needs a peek inside (:func:`_result_payload`).
+    Unknown shapes count as success — the status quo for a returned call —
+    so a new wire format degrades to slight overcount, never to silent zero.
 
     BOTH failure spellings count.  ``{"success": False}`` is the public
     house style and ``{"status": "error"}`` is common across the kiln-pro
@@ -188,25 +214,56 @@ def _result_looks_failed(result: Any) -> bool:
     only the first meant a failed pro tool was counted as a successful
     generation.
     """
-    def _failed(payload: dict) -> bool:
-        return payload.get("success") is False or payload.get("status") == "error"
+    payload = _result_payload(result)
+    return payload is not None and _payload_failed(payload)
 
+
+#: A failure code that says only that something went wrong, rather than
+#: naming what Kiln checked: a generic label, or a name ending in a word for
+#: a fault.
+_FAULT_CODE = re.compile(
+    r"^(?:UNKNOWN|(?:[A-Z0-9]+_)*(?:ERROR|FAILED|FAILURE|TIMEOUT|UNAVAILABLE|EXCEPTION|CRASH|CRASHED|RESPONSE))$"
+)
+#: Codes of that shape that name one of Kiln's own checks saying no to the
+#: caller's input, sign-in or machine.
+_CHECK_CODES = frozenset({
+    "VALIDATION_ERROR", "VALIDATION_FAILED", "PREFLIGHT_FAILED", "SANITY_GATE_FAILED", "AUTH_ERROR",
+})
+
+
+def failure_was_refused(result: Any) -> bool:
+    """Whether a failed tool reply refused the call rather than broke.
+
+    Refused: the reply names what Kiln checked and why it said no, by a code
+    of its own (a printer Kiln does not know, a file that is not there, a
+    plan or a sign-in the call needs, a value it cannot use, a printer that
+    is busy), or a served door's answer when this computer is offline or
+    Kiln is signed out.
+
+    Broke: the reply carries no code; its code says only that something
+    went wrong (``ERROR``, ``INTERNAL_ERROR``, ``UNKNOWN``, or a code ending
+    in ``_ERROR``, ``_FAILED``, ``_FAILURE``, ``_TIMEOUT``, ``_UNAVAILABLE``,
+    ``_EXCEPTION``, ``_CRASH`` or ``_RESPONSE``), apart from the
+    :data:`_CHECK_CODES`; it is a served door Kiln's servers did not answer;
+    or it cannot be read.  A reply that is not a failure is never refused.
+
+    Counts only: the code is read and dropped, never stored.  Never raises.
+    """
+    payload = _result_payload(result)
+    if payload is None or not _payload_failed(payload):
+        return False
     try:
-        if isinstance(result, dict):
-            return _failed(result)
-        if isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], dict):
-            return _failed(result[1])
-        if isinstance(result, list):
-            for block in result:
-                text = getattr(block, "text", None)
-                if isinstance(text, str) and text.lstrip().startswith("{"):
-                    parsed = json.loads(text)
-                    if isinstance(parsed, dict):
-                        return _failed(parsed)
-                break  # only the first block carries the payload
+        from kiln.served_answer import CAUSES, LOCAL_FAULT_CODE, UNANSWERED_CODES, read_refusal
+
+        why = payload.get("why")
+        if why in CAUSES and why != "refused":
+            return why != "unanswered"
+        code = read_refusal(payload).code.strip().upper()
+        if not code or code in UNANSWERED_CODES or code == LOCAL_FAULT_CODE:
+            return False
+        return code in _CHECK_CODES or not _FAULT_CODE.match(code)
     except Exception:
-        pass
-    return False
+        return False
 
 
 def record_tool_event(tool_name: str, result: Any = None) -> None:
@@ -289,6 +346,12 @@ def _empty_day() -> dict[str, Any]:
         # locked door, a caller we don't know yet.  This one is Kiln not
         # working, which is a different question with a different owner.
         "tool_failures": {},       # {"start_print": 4}
+        # The failures above that were refusals (failure_was_refused): a
+        # reply naming what Kiln checked and why it said no.  The rest of
+        # a tool's failures broke.  A subset of tool_failures, recorded by
+        # the same call, so a refusal this install could not count reads
+        # as broke and never the other way round.
+        "tool_failures_refused": {},  # {"start_print": 3}
         # Which multi-material unit Kiln SAW on the printer it asked —
         # {kind: count_today}, over the closed vocabulary
         # kiln.multi_material.KINDS defines — never re-listed here, so a
@@ -413,6 +476,7 @@ _ROLLOVER_COUNTERS = (
 # these are a different shape answering a different question.
 _ROLLOVER_MAPS = (
     "tier_denials", "account_wall", "tool_calls", "tool_failures",
+    "tool_failures_refused",
     "update_nudge", "account_nudge",
     "texture_names", "decoration_types", "slicer_profiles",
     "marketplace_sources", "template_uses",
@@ -956,11 +1020,14 @@ def record_account_wall(tool_name: str) -> None:
     _record_name_count("account_wall", tool_name)
 
 
-def record_tool_failure(tool_name: str) -> None:
+def record_tool_failure(tool_name: str, *, refused: bool = False) -> None:
     """Increment the failure counter for ``tool_name``.
 
     Called from the tool-dispatch chokepoint for both failure shapes: a
     tool that RAISED, and a tool that returned Kiln's failure envelope.
+    ``refused`` (:func:`failure_was_refused`) also counts the failure in
+    ``tool_failures_refused``; every failure still counts in
+    ``tool_failures``, which keeps meaning all of them.
 
     Deliberately just a name and a count — never the error text, the
     arguments, or a path.  The same posture ``tool_calls`` already ships
@@ -976,6 +1043,8 @@ def record_tool_failure(tool_name: str) -> None:
     read as a defect count would be wrong.
     """
     _record_name_count("tool_failures", tool_name)
+    if refused:
+        _record_name_count("tool_failures_refused", tool_name)
 
 
 # The upgrade funnel's stages.  A CLOSED set, unlike the tool-name maps:
@@ -1713,6 +1782,8 @@ def get_daily_stats() -> dict[str, Any]:
         # a wire built to say "every install of one model fails at
         # start_print" that says nothing instead.
         "tool_failures": data.get("tool_failures", {}),
+        # Same contract again: recorded, rolled over, returned.
+        "tool_failures_refused": data.get("tool_failures_refused", {}),
         "update_nudge": data.get("update_nudge", {}),
         "account_nudge": data.get("account_nudge", {}),
         # Returned here from the start.  A map recorded but not returned

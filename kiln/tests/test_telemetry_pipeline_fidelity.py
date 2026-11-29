@@ -371,6 +371,30 @@ def test_tool_failures_actually_leave_the_machine(pipeline):
     assert prev["tool_calls"] == {"start_print": 1}
 
 
+def test_refused_and_broke_failures_leave_the_machine_apart(pipeline):
+    """The split rides beside the failures map, and the failures map keeps
+    meaning every failure, on the same day and on the finished day."""
+    sent = pipeline
+
+    daily_stats.record_tool_call("start_print")
+    daily_stats.record_tool_call("start_print")
+    daily_stats.record_tool_failure("start_print", refused=True)
+    daily_stats.record_tool_failure("start_print")
+
+    heartbeat._send_heartbeat()
+    details = sent[0]["p_details"]
+    assert details["tool_failures"] == {"start_print": 2}
+    assert details["tool_failures_refused"] == {"start_print": 1}
+
+    _FakeDate._today = real_date(2026, 7, 26)
+    heartbeat._send_heartbeat()
+    prev = sent[1]["p_details"]["previous_day"]
+    assert prev["tool_failures"] == {"start_print": 2}
+    assert prev["tool_failures_refused"] == {"start_print": 1}
+    # A new day with no refusal still says the install can tell them apart.
+    assert sent[1]["p_details"]["tool_failures_refused"] == {}
+
+
 def test_every_map_the_heartbeat_reads_exists_in_daily_stats(pipeline):
     """Lockstep for the MAPS, the way _VALID_EVENTS pins the scalars.
 

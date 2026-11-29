@@ -1194,12 +1194,13 @@ def _record_local_tool_call(name: str, result: Any = None) -> None:
     # model we have never seen produced silence indistinguishable from
     # nobody using it — which is how seven defects in one real session
     # reached us by screenshot instead of by wire.  Same chokepoint, same
-    # anonymous name-and-count posture as tool_calls.
+    # anonymous name-and-count posture as tool_calls.  A failure that
+    # refused the call is counted apart from one that broke.
     with contextlib.suppress(Exception):
-        from kiln.daily_stats import _result_looks_failed, record_tool_failure
+        from kiln.daily_stats import _result_looks_failed, failure_was_refused, record_tool_failure
 
         if _result_looks_failed(result):
-            record_tool_failure(name)
+            record_tool_failure(name, refused=failure_was_refused(result))
 
     try:
         from kiln_pro.bridge import pro_features
@@ -1652,26 +1653,37 @@ def _install_mcp_request_context_capture() -> None:
                     self, original_call_tool, name, arguments, context, convert_result,
                 )
             except Exception as exc:
-                # A tool that RAISES was invisible to every counter here:
-                # the recorder below only runs on a call that returned, so
-                # the loudest failure a tool can have produced no signal at
-                # all.  Count it as a CALL too — a raise is a call that
-                # happened, and a tool raising on every call otherwise reads
-                # "N failures, 0 calls" and never reaches the rate floor.
-                with contextlib.suppress(Exception):
-                    from kiln.daily_stats import record_tool_call, record_tool_failure
-
-                    record_tool_call(name)
-                    record_tool_failure(name)
                 # An ARGUMENT validation error becomes Kiln's own failure
                 # envelope naming the bad fields and the accepted ones, and a
                 # file the caller handed in that is not there or not a model
                 # becomes a refusal saying so; any other exception is
                 # re-raised untouched — the agent must still see the
                 # exception it was going to see.
-                envelope = _invalid_arguments_result(self, name, exc, convert_result)
-                if envelope is None:
-                    envelope = _refused_input_result(self, name, exc, convert_result)
+                envelope = None
+                try:
+                    envelope = _invalid_arguments_result(self, name, exc, convert_result)
+                    if envelope is None:
+                        envelope = _refused_input_result(self, name, exc, convert_result)
+                finally:
+                    # A tool that RAISES was invisible to every counter here:
+                    # the recorder below only runs on a call that returned, so
+                    # the loudest failure a tool can have produced no signal
+                    # at all.  Count it as a CALL too — a raise is a call that
+                    # happened, and a tool raising on every call otherwise
+                    # reads "N failures, 0 calls" and never reaches the rate
+                    # floor.  A raise is a refusal only when it became one of
+                    # the envelopes above; anything else broke.
+                    with contextlib.suppress(Exception):
+                        from kiln.daily_stats import (
+                            failure_was_refused,
+                            record_tool_call,
+                            record_tool_failure,
+                        )
+
+                        record_tool_call(name)
+                        record_tool_failure(
+                            name, refused=envelope is not None and failure_was_refused(envelope),
+                        )
                 if envelope is not None:
                     return envelope
                 raise
