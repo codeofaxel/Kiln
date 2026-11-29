@@ -25945,18 +25945,19 @@ def multi_color_copies(
                 }
             )
 
+        from kiln.assumed_bed import assumed_bed
         from kiln.output_paths import kiln_temp_dir
 
         output_3mf = os.path.join(kiln_temp_dir(), f"kiln_multi_color_{model_name}.3mf")
+        # The copies are laid out on the bed the plate is composed for: the
+        # printer named, else the one Kiln works with; the default plate when
+        # Kiln knows no bed for it.
+        bed = assumed_bed(printer_id)
+        plate_width, plate_depth = (bed.volume[0], bed.volume[1]) if bed.volume else (256.0, 256.0)
         try:
-            try:
-                positioned = auto_arrange_parts(
-                    part_specs, gap_mm=spacing_mm, printer_id=printer_id
-                )
-            except ValueError:
-                # printer_id not in the supported-model catalog — arrange on
-                # the default plate size instead of refusing the print.
-                positioned = auto_arrange_parts(part_specs, gap_mm=spacing_mm)
+            positioned = auto_arrange_parts(
+                part_specs, gap_mm=spacing_mm, plate_width=plate_width, plate_depth=plate_depth
+            )
             # Same pairing as multi_material_print: compose onto the plate
             # the copies were arranged for, never the bare 256 default.
             compose_result = compose_multicolor_3mf(

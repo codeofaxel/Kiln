@@ -240,6 +240,19 @@ def _build_volume_dict(
     }
 
 
+def _printer_used(printer_model: str | None, build_volume: tuple[float, float, float] | None) -> str | None:
+    """The printer every check of one design is for: the one named, else the
+    model of the printer the bed is held to (:func:`kiln.assumed_bed.assumed_bed`),
+    so the bed, the brief and the prompt never answer for different machines."""
+    if printer_model:
+        return printer_model
+    from kiln.assumed_bed import assumed_bed
+    from kiln.printer_model_resolver import resolve_printer_model_for
+
+    on_record = assumed_bed(None, stated=build_volume).printer
+    return (resolve_printer_model_for(on_record) or on_record) if on_record else None
+
+
 def _dedupe_strings(values: list[str]) -> list[str]:
     return list(dict.fromkeys(v for v in values if v))
 
@@ -483,6 +496,7 @@ def audit_original_design(
         Either way the audit's ``recommended_remedies`` field lists the
         candidate fixes the overlay would apply.
     """
+    printer_model = _printer_used(printer_model, build_volume)
     build_volume_dict = _build_volume_dict(build_volume, printer_model)
     build_volume_tuple = (
         (
@@ -1100,6 +1114,7 @@ def generate_original_design(
     if poll_interval < 1:
         raise ValueError("poll_interval must be at least 1 second.")
 
+    printer_model = _printer_used(printer_model, build_volume)
     build_volume_dict = _build_volume_dict(build_volume, printer_model)
     from kiln.output_paths import kiln_output_dir
 
