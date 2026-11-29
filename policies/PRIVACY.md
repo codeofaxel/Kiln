@@ -1,6 +1,6 @@
 # Kiln Privacy Policy
 
-*Last updated: 2026-11-28 · Version 2.57*
+*Last updated: 2026-11-28 · Version 2.58*
 
 > **Plain-English summary** — Kiln is operated by **Hadron Labs Inc.**, a
 > Delaware C corporation headquartered in California. Most of Kiln runs
@@ -250,10 +250,10 @@ joined to your browsing anywhere.
 
 When you create a Kiln account, we also note, once, how you reached
 Kiln, as one word from a fixed list: X, GitHub, PyPI, a search engine,
-an AI assistant such as ChatGPT or Copilot, another website, no referring
-website, the Kiln command line, or an AI app's Kiln connector. Your browser works that word out from the name of
+an AI assistant such as ChatGPT or Copilot, an ad Kiln ran, another website,
+no referring website, the Kiln command line, or an AI app's Kiln connector. Your browser works that word out from the name of
 the website that sent you (never the page's address) or the campaign
-tag on the link you followed. If you land on kiln3d.com first and sign
+tags on the link you followed. If you land on kiln3d.com first and sign
 in from there, the site works the word out on the first page you open.
 It keeps the word in your browser for that tab only, so it's gone when
 you close the tab, and it isn't a cookie. It also adds the word to the
