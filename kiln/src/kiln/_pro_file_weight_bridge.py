@@ -51,10 +51,13 @@ __all__ = ["FREE_ACCOUNT_ADDS", "MATERIAL_UNKNOWN", "WIRE_TOOL", "Weight", "make
 @dataclass(frozen=True)
 class Weight:
     """The grams each extruder's filament weighs, or ``None`` and the one
-    line that says why there is no weight."""
+    line that says why there is no weight.  ``figure`` is what the grams were
+    worked out from (:func:`kiln.material_used.figure_of_served`), ``None``
+    with no grams."""
 
     grams: tuple[float, ...] | None
     said: str = ""
+    figure: str | None = None
 
 
 def weigh(
@@ -105,7 +108,9 @@ def weigh(
             and len(grams) == len(lengths)
             and all(isinstance(g, (int, float)) and not isinstance(g, bool) and g >= 0 for g in grams)
         ):
-            return Weight(tuple(float(g) for g in grams))
+            from kiln.material_used import figure_of_served
+
+            return Weight(tuple(float(g) for g in grams), figure=figure_of_served(answer.get("basis")))
         if answer.get("known") is False:
             why = str(answer.get("why") or "").strip().rstrip(".")
             return Weight(None, f"Kiln left the filament weight out because {why}" if why else MATERIAL_UNKNOWN)

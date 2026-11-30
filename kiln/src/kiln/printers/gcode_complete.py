@@ -776,8 +776,12 @@ _CURA_USED_RE = re.compile(r"^;Filament used:.*$", re.MULTILINE)
 _CURA_WEIGHT_RE = re.compile(r"^;Filament weight = \[", re.MULTILINE)
 
 
-def _fill_weight(text: str, mm: Sequence[float], grams: Sequence[float]) -> str:
-    """Write *grams* where each surface reads a weight, touching nothing else."""
+def _fill_weight(text: str, mm: Sequence[float], grams: Sequence[float], figure: str | None = None) -> str:
+    """Write *grams* where each surface reads a weight, touching nothing else,
+    and the line saying which figure they were worked out from (*figure*,
+    :func:`kiln.material_used.mark_line`) when it is one Kiln supplies."""
+    from kiln.material_used import KILN_FIGURES, mark_line
+
     per = _format_numbers(list(grams))
     total = f"{sum(grams):.2f}"
     lines: list[str] = []
@@ -802,6 +806,8 @@ def _fill_weight(text: str, mm: Sequence[float], grams: Sequence[float]) -> str:
         at = used.end() + 1 if used else text.find("\n") + 1
         text = text[:at] + cura + text[at:]
 
+    if figure in KILN_FIGURES:
+        lines.append(mark_line(figure))
     if not lines:
         return text
     added = "".join(f"{line}\n" for line in lines)
@@ -843,9 +849,11 @@ def complete_gcode_for_printer(
     preview_png: bytes | None = None,
     output_path: str | os.PathLike[str] | None = None,
     grams: Sequence[float] | None = None,
+    grams_figure: str | None = None,
 ) -> str:
     """Give a raw G-code file the preview its surface reads, and the weight
-    *grams* (one per extruder) when it is handed one and the file states none."""
+    *grams* (one per extruder) when it is handed one and the file states none,
+    marked with the figure it was worked out from (*grams_figure*)."""
     src = Path(path)
     dst = Path(output_path) if output_path else src
     surface = surface_for(printer_family)
@@ -903,7 +911,7 @@ def complete_gcode_for_printer(
             )
 
     if grams and sum(grams) > 0 and declared_grams(text) <= 0:
-        text = _fill_weight(text, _lengths_of(text), grams)
+        text = _fill_weight(text, _lengths_of(text), grams, grams_figure)
 
     if text == original and dst == src:
         return str(dst)
@@ -998,6 +1006,7 @@ def finish_copy(adapter: object, path: str, file_name: str | None = None) -> tup
         text = Path(path).read_text(encoding="utf-8", errors="replace")
         grams: tuple[float, ...] | None = None
         weight_said = ""
+        figure: str | None = None
         if surface_for(family).weight_unit == "g" and declared_grams(text) <= 0:
             from kiln._pro_file_weight_bridge import weigh
 
@@ -1007,13 +1016,14 @@ def finish_copy(adapter: object, path: str, file_name: str | None = None) -> tup
                     lengths, diameter_mm=_stated_diameter(text, model), materials=_named_materials(text, adapter),
                     brand=_named_brand(text),
                 )
-                grams, weight_said = weight.grams, weight.said
+                grams, weight_said, figure = weight.grams, weight.said, weight.figure
         digest = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
         folder = Path(kiln_output_dir("kiln-finished-files")) / digest
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         target = folder / (Path(str(file_name)).name if file_name else Path(path).name)
         complete_gcode_for_printer(
             path, family, printer_model=printer_model_for_adapter(adapter), output_path=target, grams=grams,
+            grams_figure=figure,
         )
     except Exception:  # noqa: BLE001 -- a file Kiln could not finish still goes to the printer
         logger.warning("Could not finish %s for the printer", path, exc_info=True)

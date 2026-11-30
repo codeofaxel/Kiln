@@ -147,9 +147,10 @@ def slicer_seconds_for(file_name: str | None, plate_number: int | None = None) -
 
 def note_start_estimate(job_id: str | None, file_name: str | None, plate_number: int | None = None) -> None:
     """Write the plate a start printed, and what that plate says, onto the
-    outcome row the start just opened: the slicer's time for it, which slicer made it, and a one-way
+    outcome row the start just opened: the slicer's time for it, which slicer made it, a one-way
     code of the settings it was sliced with
-    (:func:`kiln.print_evidence.settings_code`).
+    (:func:`kiln.print_evidence.settings_code`), and how much plastic it
+    uses (:func:`kiln.material_used.note_start`).
 
     Called from ``PrinterAdapter.start_print`` with the plate it printed.
     For a sliced 3MF only that plate is read; with no plate named a 3MF of
@@ -166,6 +167,9 @@ def note_start_estimate(job_id: str | None, file_name: str | None, plate_number:
         if plate_number is not None:
             get_db().set_outcome_plate(job_id, plate_number)
         lines = _sent_file_lines(file_name, plate_number)
+        from kiln.material_used import note_start as note_start_material
+
+        note_start_material(job_id, lines)
         if not lines:
             return
         from kiln.gcode import continues_a_print

@@ -26,7 +26,10 @@ an abrasive filament through a nozzle that is not wear-resistant, that word:
 the filaments' type words and each nozzle's position and material
 (:func:`kiln.print_lineage.soft_nozzle_of`); and, for a print that was an
 experiment (:mod:`kiln.experimental_print`), the word for which one and the
-nozzle sizes it used.  No printer name, serial, address, file name, settings, spool
+nozzle sizes it used; and how much plastic it used
+(:func:`kiln.material_used.fields_of`: the grams, where the figure came from
+in one word, the filament's type words and grams per extruder).  No printer
+name, serial, address, file name, settings, spool
 id, spool name or colour; a system string in ``notes`` with no label (a
 hook's "auto-recorded ...") stays here.
 
@@ -235,6 +238,9 @@ def account_row(row: dict[str, Any], sync_id: str) -> dict[str, Any]:
     experiment = read_recorded(row.get("experiment"))
     if experiment:
         out["experiment"], out["nozzle_sizes"] = experiment[0], list(experiment[1])
+    from kiln.material_used import fields_of
+
+    out.update(fields_of(row))
     for key, src in (("started_at", "created_at"), ("ended_at", "ended_at")):
         when = row.get(src)
         if isinstance(when, (int, float)) and not isinstance(when, bool) and when > 0:

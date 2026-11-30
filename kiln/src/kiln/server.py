@@ -20491,10 +20491,17 @@ def print_history(
     machine recorded — another computer running Kiln keeps its own
     history — and ``scope.local.total_records`` gives the store's full
     matching count when ``limit`` truncated the page.
+
+    A record whose print Kiln started carries ``material_used`` when the
+    file it sent stated a weight: ``said`` is how much plastic it used, in
+    words to say as written ("used 48 g of PETG", with "(estimated)" when
+    the figure is the material's general one), beside ``material_grams``,
+    ``material_basis`` and ``material_label``.
     """
     if err := _check_auth("history"):
         return err
     try:
+        from kiln.material_used import for_jobs, with_material_used
         from kiln.store_scope import PRINT_HISTORY, scoped_store_response
 
         capped = min(max(limit, 1), 200)
@@ -20503,6 +20510,8 @@ def print_history(
             status=status,
             limit=capped,
         )
+        used = for_jobs(r.get("job_id") for r in records)
+        records = [with_material_used(r, used.get(r.get("job_id"))) for r in records]
         return scoped_store_response(
             {"success": True, "records": records, "count": len(records)},
             store=PRINT_HISTORY,

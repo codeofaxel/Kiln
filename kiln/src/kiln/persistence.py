@@ -774,6 +774,14 @@ class KilnDB:
                 self._conn.execute(
                     f"ALTER TABLE print_outcomes ADD COLUMN {name} {sql_type} DEFAULT NULL"
                 )
+        # How much plastic the print used, as the file the start sent states
+        # it (kiln.material_used): NULL for a print started before these
+        # columns.  The account's copy carries the same four.
+        for name, sql_type in self.MATERIAL_USE_COLUMNS.items():
+            if name not in columns:
+                self._conn.execute(
+                    f"ALTER TABLE print_outcomes ADD COLUMN {name} {sql_type} DEFAULT NULL"
+                )
         # Which part the printed file is a print of, as the start resolved
         # it (``kiln.print_lineage``): NULL for a print started before this
         # column, or a file Kiln could not see.  Kept on this computer.
@@ -3024,6 +3032,15 @@ class KilnDB:
     #: ``experiment`` is the word for a sent file that is an experiment
     #: (:func:`kiln.experimental_print.recorded_word`); empty for any other.
     START_EVIDENCE_COLUMNS = ("settings_code", "spool_id", "firmware_version", "experiment")
+    #: How much plastic a print used (:mod:`kiln.material_used`): the grams,
+    #: where the figure came from, the filament it is for, and a JSON list
+    #: of grams per extruder when the file states more than one.
+    MATERIAL_USE_COLUMNS = {
+        "material_grams": "REAL",
+        "material_basis": "TEXT",
+        "material_label": "TEXT",
+        "material_grams_by_extruder": "TEXT",
+    }
     #: How long after an ending a row with no open start still takes that
     #: ending's progress reading (seconds).
     PROGRESS_JUST_ENDED_S = 60.0
@@ -3613,6 +3630,49 @@ class KilnDB:
             )
             self._conn.commit()
             return bool(getattr(cur, "rowcount", 0))
+
+    def set_outcome_material(self, job_id: str, facts: dict[str, Any]) -> bool:
+        """Write how much plastic the print *job_id* names used
+        (:func:`kiln.material_used.read`), once: a row that already says
+        keeps what it says.  Returns whether a row took it."""
+        from kiln.material_used import BASES
+
+        basis = facts.get("material_basis") if isinstance(facts, dict) else None
+        if not job_id or basis not in BASES:
+            return False
+        per = facts.get("material_grams_by_extruder")
+        with self._write_lock:
+            cur = self._conn.execute(
+                "UPDATE print_outcomes SET material_grams = ?, material_basis = ?, material_label = ?, "
+                "material_grams_by_extruder = ? WHERE job_id = ? AND material_basis IS NULL",
+                (
+                    facts.get("material_grams"),
+                    basis,
+                    facts.get("material_label"),
+                    json.dumps(per) if isinstance(per, list) else None,
+                    job_id,
+                ),
+            )
+            self._conn.commit()
+            return bool(getattr(cur, "rowcount", 0))
+
+    def material_used_for_jobs(self, job_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """The material-use columns of the print rows *job_ids* name, by job
+        id (:mod:`kiln.material_used`); a job with no row is left out."""
+        out: dict[str, dict[str, Any]] = {}
+        ids = [j for j in dict.fromkeys(job_ids) if isinstance(j, str) and j]
+        columns = ", ".join(self.MATERIAL_USE_COLUMNS)
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            marks = ", ".join("?" for _ in chunk)
+            rows = self._conn.execute(
+                f"SELECT job_id, {columns} FROM print_outcomes WHERE job_id IN ({marks}) ORDER BY id ASC",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                d = dict(row)
+                out[str(d.pop("job_id"))] = d
+        return out
 
     def record_progress_at_end(
         self,
@@ -4881,6 +4941,11 @@ class KilnDB:
             d["settings"] = json.loads(d["settings"])
         if d.get("environment"):
             d["environment"] = json.loads(d["environment"])
+        if isinstance(d.get("material_grams_by_extruder"), str):
+            try:
+                d["material_grams_by_extruder"] = json.loads(d["material_grams_by_extruder"])
+            except ValueError:
+                d["material_grams_by_extruder"] = None
         return d
 
     # ------------------------------------------------------------------
