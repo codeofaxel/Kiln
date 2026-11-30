@@ -46,6 +46,10 @@ _PERSONS_OWN_ASK = {
         "runs only when the person runs the design-limits lesson in printer_bench; "
         "the test print and what they read off it are what they reached for"
     ),
+    "_pro_environment_bridge": (
+        "runs only when the person asks check_material_environment whether a material "
+        "suits where a part will live; that answer is the feature they reached for"
+    ),
     "_pro_material_rules_bridge": (
         "runs only when the person names the rules on check_material_environment; "
         "the per-requirement verdict is the feature they reached for"

@@ -34,7 +34,6 @@ from tests._plan_callers import free_caller  # noqa: F401 -- a fixture
 import kiln.design_intelligence as di
 from kiln.design_intelligence import (
     DesignBrief,
-    EnvironmentReport,
     MaterialProfile,
     MultiMaterialReport,
     PrintDiagnostic,
@@ -45,7 +44,6 @@ from kiln.design_intelligence import (
     _get_kb,
     _PublicMaterialProfile,
     _reset_knowledge_base,
-    check_environment_compatibility,
     check_multi_material_compatibility,
     check_printer_material_compatibility,
     find_templates_for_use_case,
@@ -869,91 +867,6 @@ class TestLoadRoster:
             "LoadEstimate",
         ):
             assert not hasattr(di, name), name
-
-
-# ---------------------------------------------------------------------------
-# Environment compatibility
-# ---------------------------------------------------------------------------
-
-
-class TestEnvironmentCompatibility:
-    def test_outdoor_uv_petg_is_conditional(self):
-        report = check_environment_compatibility("petg", "outdoor UV sun exposure")
-        assert isinstance(report, EnvironmentReport)
-        assert report is not None
-        assert report.per_category_ratings["uv_resistance"] == "moderate"
-        assert report.overall_verdict == "conditional"
-
-    def test_outdoor_uv_asa_is_recommended(self):
-        report = check_environment_compatibility("asa", "direct sunlight and UV")
-        assert report is not None
-        assert report.per_category_ratings["uv_resistance"] == "excellent"
-        assert report.overall_verdict == "recommended"
-
-    def test_nylon_immersion_is_not_recommended(self):
-        report = check_environment_compatibility("nylon", "submerged in water immersion")
-        assert report is not None
-        assert report.overall_verdict == "not_recommended"
-        assert any("immersion" in warning.lower() for warning in report.warnings)
-
-    def test_pla_high_temperature_fails(self):
-        report = check_environment_compatibility("pla", "near engine at 80C")
-        assert report is not None
-        assert report.overall_verdict == "not_recommended"
-        assert any("outside service range" in warning.lower() for warning in report.warnings)
-
-    def test_polycarbonate_100c_is_within_range(self):
-        report = check_environment_compatibility("polycarbonate", "operates at 100C")
-        assert report is not None
-        assert report.overall_verdict in ("recommended", "conditional")
-        assert "temperature_range" in report.per_category_ratings
-
-    def test_solvents_flag_pc_as_not_recommended(self):
-        report = check_environment_compatibility("polycarbonate", "frequent acetone solvent cleaning")
-        assert report is not None
-        assert report.overall_verdict == "not_recommended"
-        assert report.per_category_ratings["chemicals_solvents"] == "poor"
-
-    def test_chemical_oils_good_for_abs(self):
-        report = check_environment_compatibility("abs", "contact with lubricating oil and grease")
-        assert report is not None
-        assert report.per_category_ratings["chemicals_oils_greases"] == "good"
-        assert report.overall_verdict == "recommended"
-
-    def test_tpu_vibration_is_recommended(self):
-        report = check_environment_compatibility("tpu", "high vibration fatigue cycles")
-        assert report is not None
-        assert report.per_category_ratings["vibration_fatigue"] == "outstanding"
-        assert report.overall_verdict == "recommended"
-
-    def test_multiple_environment_factors(self):
-        report = check_environment_compatibility(
-            "petg",
-            "outdoor UV, rain moisture, and household cleaner contact",
-        )
-        assert report is not None
-        assert "uv_resistance" in report.per_category_ratings
-        assert "moisture" in report.per_category_ratings
-        assert "chemicals_household_cleaners" in report.per_category_ratings
-        assert report.overall_verdict == "conditional"
-
-    def test_unknown_material_returns_none(self):
-        assert check_environment_compatibility("unobtanium", "outdoor sun") is None
-
-    def test_vague_environment_returns_baseline(self):
-        report = check_environment_compatibility("petg", "general indoor use")
-        assert report is not None
-        assert report.overall_verdict == "conditional"
-        assert "uv_resistance" in report.per_category_ratings
-        assert len(report.warnings) > 0
-
-    def test_environment_report_to_dict(self):
-        report = check_environment_compatibility("petg", "outdoor UV")
-        assert report is not None
-        data = report.to_dict()
-        assert data["material"] == "petg"
-        assert "overall_verdict" in data
-        assert isinstance(data["warnings"], list)
 
 
 # ---------------------------------------------------------------------------

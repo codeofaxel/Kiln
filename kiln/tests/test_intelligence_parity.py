@@ -47,7 +47,6 @@ KNOWN_GAPS: dict[str, set[str]] = {
     # A material missing here is served by family inheritance meanwhile (see
     # get_skin_contact_floor), which is why a gap is a gap and not silence.
     "skin_contact": set(),
-    "environment_compatibility": set(),
     "material_troubleshooting": set(),
     # Closed entirely: the 35 rigid materials by the bending model, the 3
     # elastomers by the deflection model. Every material is answerable.
@@ -65,7 +64,6 @@ ALLOWED_EXTRAS: dict[str, set[str]] = {
 # table name -> (file, optional sub-key holding the per-material dict)
 TABLES: dict[str, tuple[str, str | None]] = {
     "skin_contact": ("skin_contact.json", None),
-    "environment_compatibility": ("environment_compatibility.json", None),
     "material_troubleshooting": ("material_troubleshooting.json", None),
     "load_tables": ("load_tables.json", None),
 }
