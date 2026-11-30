@@ -1369,10 +1369,12 @@ class _Account:
     switch, and the branch pushes.  Every call recorded; a push answers from
     *pushes* in order, then with an empty success."""
 
-    def __init__(self, *, auto_backup=False, is_set=False, can=True, pushes=None, put=None):
+    def __init__(self, *, auto_backup=False, is_set=False, can=True, pushes=None, put=None, save_offer=None):
         self.prefs = {"auto_backup": auto_backup, "is_set": is_set}
         if can is not None:
             self.prefs["can_auto_backup"] = can
+        if save_offer is not None:
+            self.prefs["account_save_offer"] = save_offer
         self.push_answers = list(pushes or [])
         self.put_answer = put
         self.calls = []
@@ -1382,6 +1384,9 @@ class _Account:
         if path == PREFS and method == "PUT":
             if self.put_answer is not None:
                 return self.put_answer
+            if body == {"account_save_offered": True}:
+                self.prefs["account_save_offer"] = {**self.prefs["account_save_offer"], "offered": True}
+                return {"status": "success", "account_save_offered": True}
             self.prefs.update(auto_backup=body["auto_backup"], is_set=True)
             return {"status": "success", "auto_backup": body["auto_backup"], "is_set": True}
         if path == PREFS:
@@ -1883,6 +1888,62 @@ class TestTheOneTimeOffer:
         finally:
             vault.close()
         assert "auto_push_offer" not in _save_answer("mug", "cube(4);")
+
+
+_KEEPS = "Your free Kiln account can keep it too."
+
+
+def _forget_prefs():
+    vault = HistoryVault()
+    try:
+        vault.set_setting("account_prefs", None)
+    finally:
+        vault.close()
+
+
+class TestTheAccountSaveWord:
+    """A version saved here by an account that has the word to hear is told,
+    once, that its Kiln account can keep the design too."""
+
+    def test_said_on_the_first_save_and_never_again(self, home, monkeypatch, plain_install):
+        account = _Account(can=False, save_offer={"offered": False, "line": _KEEPS})
+        monkeypatch.setattr(courier, "_request", account)
+
+        first = _save_answer("mug", "cube(1);")
+        second = _save_answer("mug", "cube(2);")
+        _forget_prefs()
+        other = _save_answer("cup", "cube(3);")
+
+        offer = first["account_save_offer"]
+        assert offer["said"] == f"Saved on this computer. {_KEEPS} `{offer['command']}` saves it there."
+        assert offer["command"].endswith("cloud push mug")
+        assert "account_save_offer" not in second and "account_save_offer" not in other
+        assert [b for m, _p, b in account.calls if m == "PUT"] == [{"account_save_offered": True}]
+        assert account.pushes() == []
+
+    def test_not_said_when_the_account_does_not_record_it(self, home, monkeypatch, plain_install):
+        refused = {"status": "error", "code": "STORE_UNAVAILABLE", "error": "try again"}
+        account = _Account(can=False, save_offer={"offered": False, "line": _KEEPS}, put=refused)
+        monkeypatch.setattr(courier, "_request", account)
+
+        assert "account_save_offer" not in _save_answer("mug", "cube(1);")
+
+    def test_not_said_when_the_account_has_no_word_or_already_said_it(self, home, monkeypatch, plain_install):
+        for save_offer in (None, {"offered": True, "line": _KEEPS}, {"offered": None, "line": _KEEPS},
+                           {"offered": False, "line": ""}):
+            account = _Account(can=False, save_offer=save_offer)
+            monkeypatch.setattr(courier, "_request", account)
+            _forget_prefs()
+            assert "account_save_offer" not in _save_answer("mug", "cube(1);")
+            assert not [c for c in account.calls if c[0] == "PUT"]
+
+    def test_not_said_while_saves_go_to_the_account_on_their_own(self, home, monkeypatch, plain_install):
+        account = _Account(auto_backup=True, is_set=True, can=True, save_offer={"offered": False, "line": _KEEPS})
+        monkeypatch.setattr(courier, "_request", account)
+
+        out = _save_answer("mug", "cube(1);")
+
+        assert out["auto_push"]["pushed"] is True and "account_save_offer" not in out
 
 
 class TestTheAutoPushCommand:
