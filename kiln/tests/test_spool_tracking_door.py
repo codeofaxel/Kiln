@@ -180,3 +180,29 @@ def test_the_spool_question_never_answers_for_one_named_printer(db):
 
     with pytest.raises(ValueError, match="one named printer"):
         inventory_answer("spools", db, feature="Spool tracking", printer_name="a1", days=30)
+
+
+def test_a_print_kiln_started_is_counted_from_its_own_record(tmp_path):
+    """The grams a start wrote onto the print's own row (kiln.material_used)
+    reach the spool question, joined by the job, with each extruder's grams
+    as a list."""
+    from kiln import material_used
+    from kiln.material_inventory import _print_rows
+    from kiln.persistence import KilnDB
+
+    db = KilnDB(db_path=str(tmp_path / "own.db"))
+    try:
+        db.open_pending_outcome(job_id="j1", printer_name="a1", file_name="part.gcode")
+        db.set_outcome_material("j1", material_used.read(
+            ["; filament used [g] = 30.00, 12.50", "; filament_type = PLA;PETG"]))
+        db.save_print_record({"job_id": "j1", "printer_name": "a1", "file_name": "part.gcode",
+                              "material_type": "PLA", "status": "completed", "started_at": 1.0,
+                              "completed_at": 2.0})
+        db.save_print_record({"job_id": "j2", "printer_name": "a1", "file_name": "other.gcode",
+                              "status": "completed", "started_at": 3.0, "completed_at": 4.0})
+        rows = {r["started_at"]: r for r in _print_rows(db)}
+    finally:
+        db.close()
+    assert (rows[1.0]["material_grams"], rows[1.0]["material_basis"]) == (42.5, "slicer")
+    assert rows[1.0]["material_grams_by_extruder"] == [30.0, 12.5]
+    assert rows[3.0]["material_grams"] is None and rows[3.0]["material_basis"] is None

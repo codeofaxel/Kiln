@@ -1023,14 +1023,29 @@ _PRINT_RECORD_GRAMS = ("material_grams", "material_basis", "material_grams_by_ex
 
 def _print_rows(db: Any) -> list[dict[str, Any]]:
     """Every print this install recorded, cut down to what the spool question
-    reads.  The grams are read from the record, or from its metadata when the
-    record keeps them there; never a file name or a note."""
+    reads.  The grams are the ones the print's own record keeps
+    (:mod:`kiln.material_used`), else the record's or its metadata's; never
+    a file name or a note."""
+    from kiln.material_used import fields_of
+
+    records = db.list_print_history(limit=10000)
+    try:
+        used = db.material_used_for_jobs([rec.get("job_id") for rec in records])
+    except Exception:  # noqa: BLE001 -- a print with no kept grams is counted as such
+        logger.debug("kept grams not read for spool tracking", exc_info=True)
+        used = {}
     rows: list[dict[str, Any]] = []
-    for rec in db.list_print_history(limit=10000):
+    for rec in records:
         meta = rec.get("metadata") if isinstance(rec.get("metadata"), dict) else {}
+        kept = fields_of(used.get(rec.get("job_id")))
         row = {k: rec.get(k) for k in ("printer_name", "material_type", "status", "started_at", "completed_at")}
         for key in _PRINT_RECORD_GRAMS:
-            row[key] = rec[key] if rec.get(key) is not None else meta.get(key)
+            for source in (kept, rec, meta):
+                if source.get(key) is not None:
+                    row[key] = source[key]
+                    break
+            else:
+                row[key] = None
         rows.append(row)
     return rows
 
