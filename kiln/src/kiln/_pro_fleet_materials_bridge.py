@@ -75,8 +75,8 @@ def _miss_refusal(feature: str, miss: Miss) -> dict[str, Any]:
     }
 
 
-#: The one question answered with a single record; every other is a list.
-_RECORD_QUESTIONS = frozenset({"forecast"})
+#: The questions answered with a single record; every other is a list.
+_RECORD_QUESTIONS = frozenset({"forecast", "spools"})
 
 
 def _read(question: str, answer: Any) -> tuple[Any, Miss | None]:

@@ -17521,7 +17521,7 @@ def check_material_match(
 
 
 @mcp.tool(annotations=read_only("List spools"))
-def list_spools() -> dict:
+def list_spools(days: int = 30) -> dict:
     """List all tracked filament spools in inventory.
 
     ``remaining_grams`` is what Kiln believes is left on each spool, and
@@ -17533,16 +17533,39 @@ def list_spools() -> dict:
     count, never as a measurement.  When the person says the figure is
     wrong, correct it with ``add_spool(spool_id=..., remaining_grams=...)``;
     when they say a spool is used up, ``remove_spool``.
+
+    On Kiln Business the answer also carries ``spool_tracking``: every
+    spool across the machines with what is left on it from the grams its
+    prints used, when it will run out, and what each part cost in plastic
+    per printer and per material, where a price is on record.  Those
+    figures are estimates from the print records; relay its ``note``.  On
+    other plans ``spool_tracking_note`` says once what Kiln Business adds;
+    relay it once and do not repeat it.
+
+    Args:
+        days: How many days of prints set the daily use and the part costs
+            in ``spool_tracking``, from 1 to 3650 (default 30).
     """
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 3650:
+        return _error_dict("`days` must be a whole number of days from 1 to 3650.", code="VALIDATION_ERROR")
     try:
         spools = _get_material_tracker().list_spools()
-        return {
+        answer: dict[str, Any] = {
             "success": True,
             "spools": [s.to_dict() for s in spools],
         }
     except Exception as exc:
         logger.exception("Unexpected error in list_spools")
         return _error_dict(f"Kiln couldn't list the spools: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
+    if not spools:
+        return answer
+    try:
+        from kiln.material_inventory import spool_tracking
+
+        answer.update(spool_tracking(get_db(), days=days, tool="list_spools"))
+    except Exception:  # noqa: BLE001 -- the spools are listed whatever the tracking does
+        logger.debug("spool tracking skipped", exc_info=True)
+    return answer
 
 
 @mcp.tool(annotations=destructive("Add or correct a spool"))

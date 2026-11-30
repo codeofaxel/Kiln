@@ -987,7 +987,101 @@ FLEET_QUESTIONS: dict[str, tuple[str, ...]] = {
     "assign": ("loaded", "jobs"),
     "swaps": ("loaded", "spools", "jobs"),
     "on_hand": ("spools", "loaded"),
+    "spools": ("spools", "loaded", "history"),
 }
+
+
+#: The questions answered only on Kiln's servers, on the plan that includes
+#: them, whatever the number of machines: nothing of them is worked out here.
+SERVED_QUESTIONS: dict[str, str] = {"spools": "business"}
+
+#: What the person is asked about when a served question's plan is checked.
+_SERVED_SUBJECTS: dict[str, str] = {"spools": "Tracking every spool across your machines"}
+
+
+def _tracked_spool_rows(db: Any) -> list[dict[str, Any]]:
+    """The spool records as the spool question reads them: with what each
+    held new and the price the person recorded for it."""
+    return [
+        {k: s.get(k) for k in ("id", "material_type", "color", "brand", "weight_grams", "cost_usd", "remaining_grams")}
+        for s in db.list_spools()
+    ]
+
+
+def _tracked_loaded_rows(db: Any) -> list[dict[str, Any]]:
+    """What each printer has loaded, and since when, as the spool question reads it."""
+    return [
+        {k: m.get(k) for k in ("printer_name", "tool_index", "material_type", "color", "spool_id", "loaded_at")}
+        for m in _get_all_materials(db)
+    ]
+
+
+#: The fields of a print record the spool question reads from it: where it
+#: ran, how it ended, when, and the grams the record gives with their source.
+_PRINT_RECORD_GRAMS = ("material_grams", "material_basis", "material_grams_by_extruder")
+
+
+def _print_rows(db: Any) -> list[dict[str, Any]]:
+    """Every print this install recorded, cut down to what the spool question
+    reads.  The grams are read from the record, or from its metadata when the
+    record keeps them there; never a file name or a note."""
+    rows: list[dict[str, Any]] = []
+    for rec in db.list_print_history(limit=10000):
+        meta = rec.get("metadata") if isinstance(rec.get("metadata"), dict) else {}
+        row = {k: rec.get(k) for k in ("printer_name", "material_type", "status", "started_at", "completed_at")}
+        for key in _PRINT_RECORD_GRAMS:
+            row[key] = rec[key] if rec.get(key) is not None else meta.get(key)
+        rows.append(row)
+    return rows
+
+
+def _served_only(question: str, db: Any, *, feature: str, params: dict[str, Any]) -> tuple[Any, dict[str, Any] | None]:
+    """A served question: asked of Kiln's servers when the plan includes it,
+    else the plan check's own words, never asked."""
+    from kiln.tiers_and_terms import plan_offer
+
+    offer = plan_offer(SERVED_QUESTIONS[question], _SERVED_SUBJECTS[question])
+    if not offer.covered:
+        refused: dict[str, Any] = {"success": False, "code": "PLAN_REQUIRED", "error": offer.words}
+        if offer.buying:
+            refused["sells"] = SERVED_QUESTIONS[question]
+        return None, refused
+    from kiln import _pro_fleet_materials_bridge as bridge
+
+    rows = {"spools": _tracked_spool_rows(db), "loaded": _tracked_loaded_rows(db), "history": _print_rows(db)}
+    return bridge.fleet_answer(question, rows=rows, params={**params, "now": time.time()}, feature=feature)
+
+
+#: The one line a plan without spool tracking is told, beside its spools.
+SPOOL_TRACKING_LINE = (
+    "Every spool across your machines, counted down from the grams each print used, with when each "
+    "will run out and what each part cost in plastic, is part of Kiln Business ({link}). The grams "
+    "each print used stay on your print records on every plan."
+)
+
+
+def spool_tracking(db: Any, *, days: int, tool: str) -> dict[str, Any]:
+    """What a door listing spools adds about tracking them across machines.
+
+    On Kiln Business, ``spool_tracking``: every spool with what is left on it
+    from the grams its prints used, when it runs out, and what each part cost
+    in plastic per printer and material, answered on Kiln's servers.  A miss
+    there is said in ``spool_tracking_note``.  Below the plan, the one line
+    saying what the plan adds, once a session; a paying caller Kiln cannot
+    confirm is told the plan check's own words instead, never sold the plan.
+    """
+    from kiln.tiers_and_terms import claim_once, upgrade_link
+
+    answer, refused = inventory_answer("spools", db, feature="Spool tracking", days=days)
+    if refused is None:
+        return {"spool_tracking": answer}
+    if refused.get("code") != "PLAN_REQUIRED":
+        return {"spool_tracking_note": refused.get("error")}
+    if not claim_once(f"{tool}:spool_tracking"):
+        return {}
+    if refused.get("sells"):
+        return {"spool_tracking_note": SPOOL_TRACKING_LINE.format(link=upgrade_link(tool))}
+    return {"spool_tracking_note": refused["error"]} if refused.get("error") else {}
 
 
 #: The questions one named printer answers for itself, on every plan.
@@ -1111,9 +1205,18 @@ def inventory_answer(
     question needs (:data:`FLEET_QUESTIONS`, via
     :mod:`kiln._pro_fleet_materials_bridge`), and a miss is said in the
     shared served-answer voice.
+
+    A question in :data:`SERVED_QUESTIONS` is answered only on Kiln's
+    servers, on the plan it names, whatever the number of machines; below
+    that plan the refusal is ``PLAN_REQUIRED`` in the plan check's words and
+    nothing is asked.
     """
     if question not in FLEET_QUESTIONS:
         raise ValueError(f"not a material question: {question!r}")
+    if question in SERVED_QUESTIONS:
+        if printer_name is not None:
+            raise ValueError(f"not a question one named printer answers: {question!r}")
+        return _served_only(question, db, feature=feature, params=params)
     if printer_name is not None:
         if question not in ONE_PRINTER_QUESTIONS:
             raise ValueError(f"not a question one named printer answers: {question!r}")
