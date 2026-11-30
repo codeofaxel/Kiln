@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-11-30T21:25:09.037582+00:00",
+  "generated": "2026-11-30T23:44:35.481392+00:00",
   "tool_count": 412,
   "categories": {
     "product_generators": {
@@ -25242,6 +25242,12 @@
             "title": "Include Step",
             "type": "boolean",
             "description": "Also emit a CAD-exact STEP file \u2014 REAL analytic B-rep from the same typed parameters, never a tessellated conversion.  On success the response gains a ``step`` block with ``step_path``.  Photo interiors and QR bottoms refuse honestly \u2014 the mesh outputs are always unaffected."
+          },
+          "font": {
+            "default": "",
+            "title": "Font",
+            "type": "string",
+            "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           }
         },
         "title": "generate_ashtrayArguments",
@@ -25343,6 +25349,12 @@
             "title": "Include Step",
             "type": "boolean",
             "description": "Also emit a CAD-exact STEP file.  The STEP is REAL analytic B-rep built from the same typed parameters as the mesh \u2014 true planes and cylinders a machine shop's CAD opens clean, never a tessellated conversion.  On success the response gains a ``step`` block with ``step_path``.  SVG-decorated bookmarks export too \u2014 the logo rides along as exact vector contours, the same outlines the mesh carves \u2014 and the mesh outputs are always unaffected."
+          },
+          "font": {
+            "default": "",
+            "title": "Font",
+            "type": "string",
+            "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           }
         },
         "title": "generate_bookmarkArguments",
@@ -25431,6 +25443,12 @@
             "title": "Include Step",
             "type": "boolean",
             "description": "Also emit a CAD-exact STEP file.  The STEP is REAL analytic B-rep built from the same typed parameters as the mesh \u2014 true cylinders and planes a machine shop's CAD opens clean, never a tessellated conversion.  On success the response gains a ``step`` block with ``step_path``.  Photo and QR coasters refuse the STEP honestly (heightmap relief has no analytic form; a QR coaster is a two-solid assembly) \u2014 the mesh outputs are always unaffected."
+          },
+          "font": {
+            "default": "",
+            "title": "Font",
+            "type": "string",
+            "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           }
         },
         "title": "generate_coasterArguments",
@@ -25550,6 +25568,12 @@
             "title": "Include Step",
             "type": "boolean",
             "description": "Also write a CAD-exact STEP file built from the same parameters as the mesh; on success the answer gains a ``step`` block with ``step_path``.  A photo front or a QR back cannot be exported as STEP and the answer says so; the mesh outputs are unaffected."
+          },
+          "font": {
+            "default": "",
+            "title": "Font",
+            "type": "string",
+            "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           }
         },
         "title": "generate_fridge_magnetArguments",
@@ -25645,6 +25669,12 @@
             "title": "Include Step",
             "type": "boolean",
             "description": "Also emit a CAD-exact STEP file \u2014 REAL analytic B-rep (true cone taper, exact spheroid dome as an analytic surface of revolution), never a tessellated conversion.  On success the response gains a ``step`` block with ``step_path``.  Text and image decoration refuse honestly (the flight plate is a domed surface) \u2014 the mesh outputs are always unaffected."
+          },
+          "font": {
+            "default": "",
+            "title": "Font",
+            "type": "string",
+            "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           }
         },
         "title": "generate_frisbeeArguments",
@@ -25775,6 +25805,12 @@
             "title": "Include Step",
             "type": "boolean",
             "description": "Also emit a CAD-exact STEP file.  The STEP is REAL analytic B-rep built from the same typed parameters as the mesh \u2014 true planes and cylinders a machine shop's CAD opens clean, never a tessellated conversion.  On success the response gains a ``step`` block with ``step_path``.  Photo-interior and QR trays refuse the STEP honestly (heightmap relief has no analytic form; QR is a two-solid assembly) \u2014 the mesh outputs are always unaffected."
+          },
+          "font": {
+            "default": "",
+            "title": "Font",
+            "type": "string",
+            "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           }
         },
         "title": "generate_jewelry_trayArguments",
@@ -25888,6 +25924,12 @@
             "title": "Include Step",
             "type": "boolean",
             "description": "Also emit a CAD-exact STEP file.  The STEP is REAL analytic B-rep built from the same typed parameters as the mesh \u2014 true cylinders, planes and elliptical walls a machine shop's CAD opens clean, never a tessellated conversion.  On success the response gains a ``step`` block with ``step_path``. SVG-logo fronts ride into the STEP as exact vector contours \u2014 the same outlines the mesh carves.  Photo and QR keychains refuse the STEP honestly (heightmap relief has no analytic form; QR is a two-solid assembly) \u2014 the mesh outputs are always unaffected."
+          },
+          "font": {
+            "default": "",
+            "title": "Font",
+            "type": "string",
+            "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           }
         },
         "title": "generate_keychainArguments",
@@ -25991,10 +26033,10 @@
             "description": "Font size in mm; 0 = auto-fit to band."
           },
           "font": {
-            "default": "Liberation Sans:style=Bold",
+            "default": "",
             "title": "Font",
             "type": "string",
-            "description": "OpenSCAD font spec."
+            "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           },
           "material": {
             "default": "ASA",
@@ -26080,10 +26122,10 @@
             "description": "Line-1 font size in mm; 0 = auto-fit."
           },
           "font": {
-            "default": "Liberation Sans:style=Bold",
+            "default": "",
             "title": "Font",
             "type": "string",
-            "description": "OpenSCAD font spec (default Liberation Sans Bold)."
+            "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           },
           "border_frame": {
             "default": true,
@@ -26245,6 +26287,12 @@
             "title": "Include Step",
             "type": "boolean",
             "description": "Also emit a CAD-exact STEP file.  The STEP is REAL analytic B-rep built from the same typed parameters as the mesh \u2014 a true cylinder (or a true extruded star profile) with a real drilled hanging hole, the kind a machine shop's CAD opens clean, never a tessellated conversion.  On success the response gains a ``step`` block with ``step_path``.  Photo-front ornaments refuse the STEP honestly (heightmap relief has no analytic form) \u2014 the mesh outputs are always unaffected."
+          },
+          "font": {
+            "default": "",
+            "title": "Font",
+            "type": "string",
+            "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           }
         },
         "title": "generate_ornamentArguments",
@@ -26370,6 +26418,12 @@
             "title": "Include Step",
             "type": "boolean",
             "description": "Also emit a CAD-exact STEP file \u2014 REAL analytic B-rep from the same typed parameters, never a tessellated conversion.  On success the response gains a ``step`` block with ``step_path``.  Image decorations refuse (heightmaps have no analytic form); wrapped wall text on a round cup refuses with the interior-bottom alternative named; QR bottoms refuse (two-solid assembly).  The mesh outputs are always unaffected."
+          },
+          "font": {
+            "default": "",
+            "title": "Font",
+            "type": "string",
+            "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           }
         },
         "title": "generate_pen_cupArguments",
@@ -26472,6 +26526,12 @@
             "title": "Include Step",
             "type": "boolean",
             "description": "Also emit a CAD-exact STEP file \u2014 REAL analytic B-rep (true cones for the tapered wall, rim flare and cavity), never a tessellated conversion.  On success the response gains a ``step`` block with ``step_path``.  Wall text, image decorations and QR bottoms refuse honestly \u2014 the mesh outputs are always unaffected."
+          },
+          "font": {
+            "default": "",
+            "title": "Font",
+            "type": "string",
+            "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           }
         },
         "title": "generate_pet_bowlArguments",
@@ -26592,6 +26652,12 @@
             "title": "Include Step",
             "type": "boolean",
             "description": "Also emit a CAD-exact STEP file.  The STEP is REAL analytic B-rep built from the same typed parameters as the mesh \u2014 true cylinders, planes and elliptical walls a machine shop's CAD opens clean, never a tessellated conversion.  On success the response gains a ``step`` block with ``step_path``. QR tags refuse the STEP honestly (a QR tag is a two-solid multicolor assembly) \u2014 the mesh outputs are always unaffected."
+          },
+          "font": {
+            "default": "",
+            "title": "Font",
+            "type": "string",
+            "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           }
         },
         "required": [
@@ -26719,6 +26785,12 @@
             "title": "Include Step",
             "type": "boolean",
             "description": "Also emit a CAD-exact STEP file of the tray body; on success the response gains a ``step`` block with ``step_path``.  A QR underside or a photo on the work surface refuses the STEP with the reason; the mesh outputs are always unaffected.  Defaults to False."
+          },
+          "font": {
+            "default": "",
+            "title": "Font",
+            "type": "string",
+            "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           }
         },
         "title": "generate_rolling_trayArguments",
@@ -26832,6 +26904,12 @@
             "title": "Include Step",
             "type": "boolean",
             "description": "Also emit a CAD-exact STEP file \u2014 REAL analytic B-rep (the tapered spout as an exact hull of circles, drain ridges as true capsules), never a tessellated conversion.  On success the response gains a ``step`` block with ``step_path``.  Image decorations refuse honestly \u2014 the mesh outputs are always unaffected."
+          },
+          "font": {
+            "default": "",
+            "title": "Font",
+            "type": "string",
+            "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           }
         },
         "title": "generate_soap_dishArguments",
@@ -26937,6 +27015,12 @@
             "title": "Include Step",
             "type": "boolean",
             "description": "A wall plaque's photo relief is a heightmap with no analytic CAD form, so the STEP is always refused honestly (NOT_ANALYTIC) \u2014 the mesh outputs carry the product."
+          },
+          "font": {
+            "default": "",
+            "title": "Font",
+            "type": "string",
+            "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           }
         },
         "required": [
