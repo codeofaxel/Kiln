@@ -202,6 +202,24 @@ class TestSummaryReviewMarker:
         assert "https://kiln3d.com/terms" in _TERMS_SUMMARY
         assert "https://kiln3d.com/privacy" in _TERMS_SUMMARY
 
+    def test_summary_states_the_fee_free_orders_the_terms_give(self):
+        """The fee-free orders the summary names are the ones Terms §6.1
+        gives each plan.  The review marker above moves only when every user
+        must accept again, so a change to the allowance never trips it."""
+        import re
+        from pathlib import Path
+
+        terms = (Path(__file__).resolve().parents[2] / "policies" / "TERMS_OF_USE.md").read_text()
+        section = terms.split("### 6.1", 1)[1].split("\n### ", 1)[0]
+        summary = " ".join(_TERMS_SUMMARY.split())
+
+        assert "**Free**: your first fulfillment order is fee-free" in section
+        assert "none on your first order" in summary
+        pro = re.search(r"\*\*Pro\*\*: your first (\d+) fulfillment orders each calendar month", section)
+        assert pro, "Terms §6.1 no longer states Pro's monthly fee-free orders"
+        assert f"Pro's first {pro.group(1)} each month" in summary
+        assert "your first 3 each month are free" not in summary
+
 
 # ---------------------------------------------------------------------------
 # Account-scoped acceptance — honored across the user's devices
