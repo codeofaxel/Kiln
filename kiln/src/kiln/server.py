@@ -27096,7 +27096,15 @@ def decorate_surface(
         # --- Step 1: Detect content type ---
         # A style nobody named is chosen once the face is known; until
         # then the mark is treated as cut in, as a wall and a code are.
-        style_named = (mode or "").strip().lower() not in ("", "auto")
+        mode = (mode or "").strip().lower()
+        style_named = mode not in ("", "auto")
+        if style_named and mode not in ("deboss", "emboss", "inlay"):
+            _refund_decoration_quota(quota_consumed)
+            return _error_dict(
+                f"Kiln doesn't know the style {mode!r}. Leave `mode` out for Kiln to pick, or use "
+                "`deboss` (cut in), `emboss` (raised) or `inlay` (flush in a second colour).",
+                code="VALIDATION_ERROR",
+            )
         if not style_named:
             mode = "deboss"
         is_inlay = (mode or "").strip().lower() == "inlay"
@@ -27740,6 +27748,12 @@ def decorate_surface(
             from kiln.image_to_surface import generate_text_image
 
             text_content = content.split(":", 1)[1] if ":" in content else content
+            if not re.sub(r"\\n", "", text_content).strip():
+                _refund_decoration_quota(quota_consumed)
+                return _error_dict(
+                    "There are no words to put on. Give the words after `text:`, as in `text:KILN`.",
+                    code="INVALID_CONTENT",
+                )
             # Words on lines of their own, where the caller wrote a line
             # break between them: every line the same size, stacked and
             # centred on the face.

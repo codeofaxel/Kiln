@@ -369,6 +369,36 @@ class TestWordsOnTwoLines:
         assert carved["success"] is True and "two_lines_offer" not in carved
 
 
+# --- defects a lap found (each fails at f4254102) ---
+
+
+@needs_openscad
+class TestWhatALapFound:
+    @pytest.mark.parametrize("named", [" Emboss ", "EMBOSS"])
+    def test_a_style_named_in_capitals_or_with_spaces_is_made(self, plain_install, plate, named):
+        """A lap named a style as a person types it and was told the style did
+        not exist: the name was compared as typed.  No test named a style in
+        anything but lower case."""
+        carved = _decorate(model_path=plate, content="text:KILN", face="top", mode=named)
+        assert carved["success"] is True and carved["decoration"]["mode"] == "emboss"
+
+    def test_an_unknown_style_is_refused_naming_every_style(self, plain_install, plate):
+        """The refusal named two of the four styles; it came from the carve
+        engine, which knows only those two."""
+        refused = _decorate(model_path=plate, content="text:KILN", face="top", mode="garbage")
+        said = refused["error"]["message"]
+        assert refused["success"] is False
+        assert all(word in said for word in ("deboss", "emboss", "inlay", "Leave `mode` out"))
+
+    @pytest.mark.parametrize("words", ["text:   ", "text:\\n\\n", "text:"])
+    def test_no_words_is_said_as_no_words(self, plain_install, plate, words):
+        """Empty words were carved, changed nothing, and came back as a long
+        report about a cutter that never met the part."""
+        refused = _decorate(model_path=plate, content=words, face="top", mode="deboss")
+        assert refused["success"] is False
+        assert "There are no words to put on" in refused["error"]["message"]
+
+
 def _step_converts() -> bool:
     try:
         from kiln.step_import import _ocp_available
