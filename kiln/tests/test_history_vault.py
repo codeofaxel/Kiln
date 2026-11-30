@@ -1915,11 +1915,24 @@ class TestTheAccountSaveWord:
         other = _save_answer("cup", "cube(3);")
 
         offer = first["account_save_offer"]
-        assert offer["said"] == f"Saved on this computer. {_KEEPS} `{offer['command']}` saves it there."
+        assert offer["said"] == f"Saved on this computer. {_KEEPS} Want me to save it there?"
+        assert "`" not in offer["said"] and "cloud push" not in offer["said"]
+        assert offer["said_in_terminal"] == f"Saved on this computer. {_KEEPS} `{offer['command']}` saves it there."
         assert offer["command"].endswith("cloud push mug")
+        assert offer["if_yes"]["tool"] == "cloud_push_branch"
+        assert offer["if_yes"]["arguments"]["design_id"] == "mug" and offer["if_yes"]["arguments"]["branch_id"]
         assert "account_save_offer" not in second and "account_save_offer" not in other
         assert [b for m, _p, b in account.calls if m == "PUT"] == [{"account_save_offered": True}]
         assert account.pushes() == []
+
+    def test_the_terminal_names_the_command_and_a_chat_offers_to_do_it(self, capsys):
+        from kiln.cli.history_commands import _say_after
+
+        offer = {"said": "Saved on this computer. Keeps it. Want me to save it there?",
+                 "said_in_terminal": "Saved on this computer. Keeps it. `kiln cloud push mug` saves it there."}
+        _say_after({"account_save_offer": offer})
+        printed = capsys.readouterr().out
+        assert "kiln cloud push mug" in printed and "Want me to" not in printed
 
     def test_not_said_when_the_account_does_not_record_it(self, home, monkeypatch, plain_install):
         refused = {"status": "error", "code": "STORE_UNAVAILABLE", "error": "try again"}

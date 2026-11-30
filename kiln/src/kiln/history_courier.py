@@ -2191,7 +2191,9 @@ def _pushes(prefs: dict[str, Any] | None) -> bool:
     return bool(prefs and prefs.get("auto_backup") is True and prefs.get("can_auto_backup") is True)
 
 
-def _account_save_offer(design_id: str, prefs: dict[str, Any] | None, vault: Any) -> dict[str, Any] | None:
+def _account_save_offer(
+    design_id: str, prefs: dict[str, Any] | None, vault: Any, branch_id: str | None = None,
+) -> dict[str, Any] | None:
     """The one-time word that a design saved here can be kept in the person's
     Kiln account too, or ``None``.
 
@@ -2199,7 +2201,12 @@ def _account_save_offer(design_id: str, prefs: dict[str, Any] | None, vault: Any
     (anything else, an account that could not be read included, says
     nothing), and only once the account has recorded it: a record that did
     not land means no word, so it is never said twice.  The sentence about
-    the account is the servers'; the command is this computer's.
+    the account is the servers'.
+
+    ``said`` is for a person talking to an AI app: it ends by offering to
+    save the design there, and ``if_yes`` names the call that does it, so
+    nobody in a chat is handed a command.  ``said_in_terminal`` is for a
+    person at the terminal, and names the command instead.
     """
     offer = (prefs or {}).get("save_offer")
     if not isinstance(offer, dict) or offer.get("offered") is not False or vault.setting(_SAVE_OFFER_KEY):
@@ -2210,7 +2217,15 @@ def _account_save_offer(design_id: str, prefs: dict[str, Any] | None, vault: Any
     vault.set_setting(_SAVE_OFFER_KEY, {"offered_at": time.time()})
     vault.set_setting(_PREFS_KEY, {**prefs, "save_offer": {**offer, "offered": True}})
     command = kiln_command("cloud push", design_id)
-    return {"said": f"Saved on this computer. {offer['line']} `{command}` saves it there.", "command": command}
+    said = f"Saved on this computer. {offer['line']}"
+    out: dict[str, Any] = {
+        "said": f"{said} Want me to save it there?",
+        "said_in_terminal": f"{said} `{command}` saves it there.",
+        "command": command,
+    }
+    if branch_id:
+        out["if_yes"] = {"tool": _AUTO_PUSH_TOOL, "arguments": {"design_id": design_id, "branch_id": branch_id}}
+    return out
 
 
 def _after_change(
@@ -2234,7 +2249,8 @@ def _after_change(
     out: dict[str, Any] = {}
     if saved_design and prefs is not None and not _pushes(prefs):
         try:
-            save_offer = _account_save_offer(saved_design, prefs, vault)
+            branches = changed.get(saved_design) or []
+            save_offer = _account_save_offer(saved_design, prefs, vault, branches[0] if branches else None)
         except Exception:  # noqa: BLE001 -- the version is saved; the word is the extra
             logger.debug("history: the account-save word was not said", exc_info=True)
             save_offer = None
