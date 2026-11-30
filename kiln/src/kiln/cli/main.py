@@ -6358,13 +6358,18 @@ def monitor(ctx: click.Context, interval: float,
 def history(limit: int, filter_status: str | None, json_mode: bool) -> None:
     """Show print history from the local database.
 
-    Displays past print jobs with status, duration, and timestamps.
+    Displays past print jobs with status, duration, timestamps and, for a
+    print Kiln started whose file stated it, how much plastic it used.
     """
     try:
         from kiln.persistence import get_db
 
         db = get_db()
         jobs = db.list_jobs(status=filter_status, limit=min(limit, 100))
+        from kiln.material_used import for_prints, with_material_used
+
+        used = for_prints({**j, "job_id": j.get("id")} for j in jobs)
+        jobs = [with_material_used(j, used.get(j.get("id"))) for j in jobs]
 
         click.echo(format_history(jobs, json_mode=json_mode))
 
@@ -9457,24 +9462,61 @@ def material_show(ctx: click.Context, json_mode: bool, live: bool) -> None:
         sys.exit(1)
 
 
+def _spool_tracking_lines(tracking: dict[str, Any]) -> list[str]:
+    """The terminal's lines for what :func:`kiln.material_inventory.spool_tracking`
+    added: when each spool runs out, what each part cost, and its note."""
+    answer = tracking.get("spool_tracking")
+    if not isinstance(answer, dict):
+        note = tracking.get("spool_tracking_note")
+        return ["", str(note)] if note else []
+    lines = [""]
+    for spool in answer.get("spools") or []:
+        days_left = spool.get("days_until_empty")
+        if isinstance(days_left, (int, float)):
+            lines.append(f"{str(spool.get('spool_id') or '')[:8]}  runs out in about {days_left:g} days")
+    for row in answer.get("part_costs") or []:
+        each = row.get("cost_per_part_usd")
+        if isinstance(each, (int, float)):
+            lines.append(f"{row.get('printer_name')} {row.get('material_type') or ''}: "
+                         f"{row.get('parts')} parts, about ${each:.2f} of plastic each")
+    if answer.get("note"):
+        lines.append(str(answer["note"]))
+    return lines
+
+
 @material.command("spools")
+@click.option("--days", default=30, type=click.IntRange(1, 3650),
+              help="Days of prints that set each spool's pace and the part costs (default 30).")
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
-def material_spools(json_mode: bool) -> None:
-    """List all tracked filament spools."""
+def material_spools(days: int, json_mode: bool) -> None:
+    """List all tracked filament spools.
+
+    On Kiln Business the list also says when each spool will run out and
+    what each part cost in plastic, across your machines (the same answer
+    as the ``list_spools`` tool).
+    """
     import json as _json
 
+    from kiln.material_inventory import spool_tracking
     from kiln.materials import MaterialTracker
     from kiln.persistence import get_db
 
     try:
         tracker = MaterialTracker(db=get_db())
         spools = tracker.list_spools()
+        tracking: dict[str, Any] = {}
+        if spools:
+            try:
+                tracking = spool_tracking(get_db(), days=days, tool="material_spools", src="cli")
+            except Exception:  # noqa: BLE001 -- the spools are listed whatever the tracking does
+                tracking = {}
         if json_mode:
             click.echo(
                 _json.dumps(
                     {
                         "status": "success",
                         "data": [s.to_dict() for s in spools],
+                        **tracking,
                     },
                     indent=2,
                 )
@@ -9489,6 +9531,8 @@ def material_spools(json_mode: bool) -> None:
                 if s.brand:
                     line += f" — {s.brand}"
                 line += f" — {s.remaining_grams:.0f}/{s.weight_grams:.0f}g"
+                click.echo(line)
+            for line in _spool_tracking_lines(tracking):
                 click.echo(line)
     except OSError as exc:
         click.echo(format_error(str(exc), json_mode=json_mode))

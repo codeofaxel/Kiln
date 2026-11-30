@@ -312,3 +312,27 @@ def test_a_file_that_carries_on_a_print_keeps_no_weight(kiln_env, monkeypatch): 
 def test_a_small_print_keeps_its_tenth_of_a_gram():
     row = {"material_grams": 4.26, "material_basis": "slicer", "material_label": None, "outcome": "success"}
     assert material_used.said(row) == "used 4.3 g of filament"
+
+
+def test_the_terminal_history_says_how_much_plastic_each_print_used(kiln_env):  # noqa: F811
+    from click.testing import CliRunner
+
+    from kiln.cli.main import cli
+    from kiln.persistence import get_db
+
+    queue_id, row = _printed_through_the_queue(kiln_env)
+    get_db().save_job({"id": queue_id, "file_name": "bracket.gcode", "status": "completed",
+                       "printer_name": "voron", "submitted_at": row["created_at"] - 5,
+                       "started_at": row["created_at"] - 2, "completed_at": row["created_at"] + 600})
+    out = CliRunner().invoke(cli, ["history", "--json"])
+    assert out.exit_code == 0, out.output
+    (job,) = json.loads(out.output)["data"]["jobs"]
+    assert job["material_used"]["said"] == "used 48 g of PETG"
+
+
+def test_the_printers_recent_prints_say_their_plastic(kiln_env):  # noqa: F811
+    from kiln.plugins.learning_tools import _with_plastic_said
+
+    _printed_through_the_queue(kiln_env)
+    said = _with_plastic_said(_row())
+    assert said["material_used"]["said"] == "used 48 g of PETG"

@@ -510,6 +510,13 @@ def format_printers(
 # ---------------------------------------------------------------------------
 
 
+def _plastic_said(job: dict[str, Any]) -> str:
+    """How much plastic a history entry's print used, in the record's own
+    words (:func:`kiln.material_used.with_material_used`), or nothing."""
+    used = job.get("material_used")
+    return str(used.get("said") or "") if isinstance(used, dict) else ""
+
+
 def format_history(
     jobs: list[dict[str, Any]],
     *,
@@ -538,6 +545,7 @@ def format_history(
         table.add_column("Status")
         table.add_column("Printer")
         table.add_column("Duration", justify="right")
+        table.add_column("Plastic")
         table.add_column("Date")
 
         for j in jobs:
@@ -567,6 +575,7 @@ def format_history(
                 f"[{color}]{status}[/{color}]",
                 j.get("printer_name", "") or "",
                 duration,
+                _plastic_said(j),
                 date_str,
             )
         return _render(table)
@@ -591,6 +600,7 @@ def format_history(
         lines.append(
             f"{j.get('file_name', ''):<30} {j.get('status', ''):<12} "
             f"{(j.get('printer_name') or ''):<15} {duration:>10} {date_str}"
+            + (f"  {_plastic_said(j)}" if _plastic_said(j) else "")
         )
     return "\n".join(lines)
 

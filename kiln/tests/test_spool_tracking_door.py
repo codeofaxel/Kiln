@@ -192,3 +192,21 @@ def test_the_spool_question_never_answers_for_one_named_printer(db):
 
     with pytest.raises(ValueError, match="one named printer"):
         inventory_answer("spools", db, feature="Spool tracking", printer_name="a1", days=30)
+
+
+def test_the_terminal_spool_list_carries_the_same_answer(db, plan, servers, monkeypatch):
+    from click.testing import CliRunner
+
+    from kiln.cli.main import cli
+
+    monkeypatch.setattr("kiln.persistence.get_db", lambda: db)
+    plan(BUSINESS)
+    out = CliRunner().invoke(cli, ["material", "spools", "--json", "--days", "7"])
+    assert out.exit_code == 0, out.output
+    body = json.loads(out.output)
+    assert body["spool_tracking"] == TRACKED and servers[-1]["params"]["days"] == 7
+
+    plan(FREE)
+    reset_spoken_keys()
+    text = CliRunner().invoke(cli, ["material", "spools"]).output
+    assert "Kiln Business" in text and "src=cli" in text and len(servers) == 1

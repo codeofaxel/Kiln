@@ -975,8 +975,9 @@ def swaps_for_one_machine(db: Any, *, jobs: list[dict[str, Any]]) -> list[str]:
 # ---------------------------------------------------------------------------
 
 #: The questions a door asks, and what each needs sent when it is answered
-#: across machines (Kiln's servers): spool rows, loaded rows, completed
-#: prints, the jobs.  Nothing else of the install leaves.
+#: across machines (Kiln's servers): spool rows, loaded rows, prints
+#: (completed ones, or for ``spools`` every print Kiln started here), the
+#: jobs.  Nothing else of the install leaves.
 FLEET_QUESTIONS: dict[str, tuple[str, ...]] = {
     "summary": ("spools", "loaded"),
     "history": ("history",),
@@ -1082,7 +1083,7 @@ SPOOL_TRACKING_LINE = (
 )
 
 
-def spool_tracking(db: Any, *, days: int, tool: str) -> dict[str, Any]:
+def spool_tracking(db: Any, *, days: int, tool: str, src: str = "agent") -> dict[str, Any]:
     """What a door listing spools adds about tracking them across machines.
 
     On Kiln Business, ``spool_tracking``: every spool with what is left on it
@@ -1102,7 +1103,7 @@ def spool_tracking(db: Any, *, days: int, tool: str) -> dict[str, Any]:
     if not claim_once(f"{tool}:spool_tracking"):
         return {}
     if refused.get("sells"):
-        return {"spool_tracking_note": SPOOL_TRACKING_LINE.format(link=upgrade_link(tool))}
+        return {"spool_tracking_note": SPOOL_TRACKING_LINE.format(link=upgrade_link(tool, src))}
     return {"spool_tracking_note": refused["error"]} if refused.get("error") else {}
 
 
