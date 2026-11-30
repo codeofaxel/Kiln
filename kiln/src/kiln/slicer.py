@@ -45,7 +45,7 @@ from typing import Any
 
 from kiln import plain_words as _plain_words
 from kiln import run_program
-from kiln.gcode import LAYER_CHANGE_LINE, LAYER_Z_LINE
+from kiln.gcode import LAYER_CHANGE_LINE, LAYER_Z_LINE, state_first_filament
 from kiln.multicolor_3mf import plate_parts_readable
 from kiln.openscad_runner import present_signals
 from kiln.output_paths import kiln_output_dir
@@ -2118,6 +2118,7 @@ def _slice_with_orca(
             _drop_unasked_machine_limits(str(produced[0]))
         if creality:
             settle_creality_accelerations(str(produced[0]))
+        state_first_filament(str(produced[0]))
         shutil.move(str(produced[0]), out_file)
         made_package: str | None = None
         written = Path(work_dir, _SLICER_PACKAGE_NAME)

@@ -2214,6 +2214,72 @@ def tool_changes(gcode: str | Iterable[str]) -> tuple[int, int]:
     return changes, len(tools)
 
 
+#: The line a slicer writes after its start block to name the filament the
+#: print opens with, when it leaves the selecting of it to the start block.
+_OPENING_FILAMENT_NOTE_RE = re.compile(r"^;\s*VT(\d+)\b")
+
+
+def state_first_filament(gcode_path: str) -> int | None:
+    """Write the missing first ``T<n>`` into the file at *gcode_path*.
+
+    A file that changes filament and never selects the one it opens with
+    reads, to every count and every printer, as opening with the first tray.
+    Where the slicer named the opening filament in a note instead, this
+    writes the selection on the line after the note, so the file states it
+    as a command.  Returns the filament written, or ``None`` when the file
+    was left alone: it already selects a filament before it first extrudes,
+    it carries no such note, the note names the first tray, or it never
+    changes filament.  Never raises.
+    """
+    try:
+        with open(gcode_path, encoding="utf-8", errors="surrogateescape", newline="") as src:
+            lines = src.readlines()
+    except OSError:
+        return None
+    noted: int | None = None
+    note_at = -1
+    selects_later = False
+    extruded = False
+    for index, raw in enumerate(lines):
+        if not extruded and noted is None:
+            found = _OPENING_FILAMENT_NOTE_RE.match(raw)
+            if found and int(found.group(1)) < FIRST_PSEUDO_TOOL:
+                noted, note_at = int(found.group(1)), index
+                continue
+        code = raw.split(";", 1)[0].strip()
+        head = _COMMAND_WORD_RE.match(code) if code else None
+        if head is None or head.group(3):
+            continue
+        letter = head.group(1).upper()
+        number = int(head.group(2))
+        if letter == "T":
+            if number >= FIRST_PSEUDO_TOOL:
+                continue
+            if not extruded:
+                return None
+            selects_later = True
+            break
+        if (
+            not extruded
+            and f"{letter}{number}" in _EXTRUDING_MOVES
+            and has_axis_word(code, "XYZ")
+            and (axis_value(code, "E") or 0.0) > 0
+        ):
+            extruded = True
+    if not noted or not selects_later:
+        return None
+    ending = "\r\n" if lines[note_at].endswith("\r\n") else "\n"
+    lines.insert(note_at + 1, f"T{noted}{ending}")
+    tmp_path = f"{gcode_path}.first"
+    try:
+        with open(tmp_path, "w", encoding="utf-8", errors="surrogateescape", newline="") as dst:
+            dst.writelines(lines)
+        os.replace(tmp_path, gcode_path)
+    except OSError:
+        return None
+    return noted
+
+
 @dataclass(frozen=True)
 class SlicerFilamentTotals:
     """What a slicer wrote about the filament a file uses, per extruder.
