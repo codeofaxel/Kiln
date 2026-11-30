@@ -14,7 +14,7 @@ from typing import Any
 from kiln import step_import
 from kiln.gcode import _MAX_SCAN_BYTES, GCODE_NUMBER, PRINT_START_LINE, axis_value
 from kiln.gcode_metadata import read_member_text, sliced_gcode_member
-from kiln.printers.start_macros import NEVER_HOME, called_word, macro_homes, printer_macros
+from kiln.printers.start_macros import CANNOT_TELL, HOMES, NEVER_HOME, called_word, macro_homing, printer_macros
 from kiln.untrusted_zip import UntrustedZipFile
 
 logger = logging.getLogger(__name__)
@@ -1218,18 +1218,25 @@ def _homed_by_a_macro(calls: list[str], source: str, line_number: int) -> dict[s
     first homes (:mod:`kiln.printers.start_macros`), else refused, in words
     that say whether those macros were read."""
     macros = printer_macros()
-    if macros is not None:
-        homing = next((word for word in calls if macro_homes(word, macros)), None)
-        if homing is not None:
-            return {
-                "ok": True, "error_code": None, "error_message": None, "homed_by_macro": homing,
-            }
+    answers = {word: macro_homing(word, macros) for word in calls if word in macros} if macros else {}
+    homing = next((word for word, answer in answers.items() if answer == HOMES), None)
+    if homing is not None:
+        return {"ok": True, "error_code": None, "error_message": None, "homed_by_macro": homing}
     remedy = (
         "Slice it again through slice_and_print, which adds the printer's own start "
         "sequence, or wrap the G-code with wrap_gcode_as_3mf for this printer."
     )
     named = [word for word in calls if word not in NEVER_HOME]
-    if macros is None and named:
+    unclear = [word for word, answer in answers.items() if answer == CANNOT_TELL]
+    if unclear:
+        said = " and ".join(f"`{word}`" for word in unclear[:3])
+        message = (
+            f"{source.capitalize()} file starts printing at line {line_number} with no G28 of its own, "
+            f"after calling {said} on the printer.  Kiln read the printer's own {said} but could not "
+            f"tell whether {'it homes' if len(unclear) == 1 else 'they home'} every axis each time, so "
+            f"it cannot confirm the printer is homed before it moves.  Add G28 to the file's start."
+        )
+    elif macros is None and named:
         said = " and ".join(f"`{word}`" for word in named[:3])
         message = (
             f"{source.capitalize()} file starts printing at line {line_number} with no G28 of its own, "

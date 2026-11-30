@@ -189,15 +189,84 @@ def test_the_start_of_a_print_still_refuses_a_start_that_never_homes(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_a_macro_that_calls_one_that_homes_homes(tmp_path):
+def _judged(tmp_path, config: dict[str, Any]) -> dict[str, Any]:
+    with judged_on(_Klipper(config)):
+        return check_gcode_has_homing(_file(tmp_path))
+
+
+def _cannot_tell(result: dict[str, Any]) -> bool:
+    return result["error_code"] == "NO_HOMING_SEQUENCE" and "could not tell" in result["error_message"]
+
+
+def test_a_macro_that_calls_one_that_always_homes_homes(tmp_path):
+    config = {
+        f"gcode_macro {MACRO}": {"gcode": "HOME_ALL\nM109 S215"},
+        "gcode_macro home_all": {"gcode": "G28"},
+    }
+    assert _judged(tmp_path, config)["ok"] is True
+
+
+def test_homing_x_and_y_then_z_on_their_own_lines_homes(tmp_path):
+    assert _judged(tmp_path, {f"gcode_macro {MACRO}": {"gcode": "G28 X Y\nG1 X150 Y150 F6000\nG28 Z"}})["ok"] is True
+
+
+# ---------------------------------------------------------------------------
+# A G28 that does not run every time is not homing
+# ---------------------------------------------------------------------------
+
+
+def test_a_g28_behind_a_condition_is_refused(tmp_path):
+    body = "{% if params.HOME|default(0)|int == 1 %}\nG28\n{% endif %}\nM109 S215"
+    assert _cannot_tell(_judged(tmp_path, {f"gcode_macro {MACRO}": {"gcode": body}}))
+
+
+def test_a_g28_behind_a_condition_on_one_line_is_refused(tmp_path):
+    body = "{% if params.HOME|default(0)|int == 1 %}G28{% endif %}"
+    assert _cannot_tell(_judged(tmp_path, {f"gcode_macro {MACRO}": {"gcode": body}}))
+
+
+def test_a_g28_in_the_else_of_a_condition_is_refused(tmp_path):
+    body = "{% if printer.toolhead.homed_axes == 'xyz' %}\nM117 ready\n{% else %}\nG28\n{% endif %}"
+    assert _cannot_tell(_judged(tmp_path, {f"gcode_macro {MACRO}": {"gcode": body}}))
+
+
+def test_a_g28_in_a_loop_is_refused(tmp_path):
+    body = "{% for i in range(params.TIMES|default(0)|int) %}\nG28\n{% endfor %}"
+    assert _cannot_tell(_judged(tmp_path, {f"gcode_macro {MACRO}": {"gcode": body}}))
+
+
+def test_a_g28_whose_axes_the_template_sets_is_refused(tmp_path):
+    body = "G28 {params.AXES|default('Z')}"
+    assert _cannot_tell(_judged(tmp_path, {f"gcode_macro {MACRO}": {"gcode": body}}))
+
+
+def test_homing_z_alone_is_refused(tmp_path):
+    result = _judged(tmp_path, {f"gcode_macro {MACRO}": {"gcode": "M140 S60\nG28 Z"}})
+    assert result["error_code"] == "NO_HOMING_SEQUENCE"
+    assert f"`{MACRO}`" in result["error_message"] and "does not home" in result["error_message"]
+
+
+def test_a_call_to_a_macro_whose_g28_is_conditional_is_refused(tmp_path):
     config = {
         f"gcode_macro {MACRO}": {"gcode": "HOME_IF_NEEDED\nM109 S215"},
         "gcode_macro home_if_needed": {"gcode": (
             "{% if 'xyz' not in printer.toolhead.homed_axes %}\n  G28\n{% endif %}"
         )},
     }
-    with judged_on(_Klipper(config)):
-        assert check_gcode_has_homing(_file(tmp_path))["ok"] is True
+    assert _cannot_tell(_judged(tmp_path, config))
+
+
+def test_a_conditional_call_to_a_macro_that_homes_is_refused(tmp_path):
+    config = {
+        f"gcode_macro {MACRO}": {"gcode": "{% if params.HOME|default(0)|int %}\nHOME_ALL\n{% endif %}"},
+        "gcode_macro home_all": {"gcode": "G28"},
+    }
+    assert _cannot_tell(_judged(tmp_path, config))
+
+
+def test_a_body_whose_tags_do_not_balance_is_refused(tmp_path):
+    body = "{% if params.HOME|default(0)|int %}\nM117 homing\n{% endif %}\n{% endif %}\nG28"
+    assert _cannot_tell(_judged(tmp_path, {f"gcode_macro {MACRO}": {"gcode": body}}))
 
 
 def test_a_start_that_never_homes_is_refused_and_the_macro_named(tmp_path):
