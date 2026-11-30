@@ -27082,6 +27082,7 @@ def decorate_surface(
     font_named = bool((font or "").strip())
     size_named = absolute_size_mm > 0
     lettering: str | None = None
+    two_lines_offer: str | None = None
     pro_adds: dict[str, Any] | None = None
     bed_next_step: str | None = None
     as_given = model_path
@@ -27738,6 +27739,73 @@ def decorate_surface(
             from kiln.image_to_surface import generate_text_image
 
             text_content = content.split(":", 1)[1] if ":" in content else content
+            # Words on lines of their own, where the caller wrote a line
+            # break between them: every line the same size, stacked and
+            # centred on the face.
+            text_lines = [ln.strip() for ln in re.split(r"\r?\n|\\n", text_content) if ln.strip()]
+            if len(text_lines) > 1:
+                from kiln.decoration_helpers import (
+                    DepthBelowLegibilityFloor,
+                    TextDoesNotFitError,
+                    compute_text_line_layout,
+                    emboss_text_lines_on_face,
+                )
+
+                if is_inlay or style_named and (mode or "").lower() not in ("deboss", "emboss"):
+                    _refund_decoration_quota(quota_consumed)
+                    return _error_dict(
+                        "Words on more than one line are cut in or raised. For a flush mark in a "
+                        "second colour, put the words on one line.",
+                        code="INVALID_CONTENT",
+                    )
+                even = [1.0] * len(text_lines)
+                try:
+                    stacked = emboss_text_lines_on_face(
+                        os.path.abspath(model_path), text_lines,
+                        mode=mode, depth_mm=depth_mm if depth_mm > 0 else None,
+                        hierarchy=even, output_dir=work_dir, collect_warnings=warnings,
+                        face=face_info, font=text_font.spec, line_scale=1.0,
+                    )
+                    laid = compute_text_line_layout(
+                        text_lines, face=face_info, hierarchy=even, font=text_font.spec, line_scale=1.0,
+                    )
+                except (TextDoesNotFitError, DepthBelowLegibilityFloor) as exc:
+                    _refund_decoration_quota(quota_consumed)
+                    return _error_dict(_plain_words.sentence(exc), code="TEXT_DOES_NOT_FIT")
+                heights = [round(float(h), 1) for h in laid.get("line_heights_mm") or []]
+                result_dict = {
+                    "success": True,
+                    "message": (
+                        f"Put {len(text_lines)} lines of words on the "
+                        f"{face_info.get('face_name', 'surface')} face of {os.path.basename(as_given)}."
+                    ),
+                    "output_stl": stacked,
+                    "file_size_bytes": os.path.getsize(stacked) if os.path.isfile(stacked) else 0,
+                    "face": {
+                        "name": face_info.get("face_name"),
+                        "area_mm2": round(face_info.get("area_mm2", 0), 1),
+                        "width_mm": round(face_info.get("width_mm", 0), 1),
+                        "height_mm": round(face_info.get("height_mm", 0), 1),
+                    },
+                    "decoration": {
+                        "content_type": "text", "mode": mode, "lines": text_lines,
+                        "scale": scale, "material": material,
+                    },
+                    "font": text_font.id,
+                }
+                if heights:
+                    result_dict["lettering"] = (
+                        f"The words are on {len(text_lines)} lines, {min(heights):g} mm tall, in "
+                        f"{text_font.label}. For one line, send the words without the line break."
+                    )
+                if style_said:
+                    result_dict["style_picked"] = " ".join(style_said)
+                    result_dict["style_change"] = _colour_route.STYLE_CHANGE
+                if warnings:
+                    result_dict["warnings"] = warnings
+                if done:
+                    result_dict["changed_for_you"] = done
+                return _finish_decoration_result(result_dict, content=content, before=as_given)
             # Size the text to the face with MEASURED metrics so it can
             # never run off the edges.  Kiln knows the face parametrically
             # and can measure the exact rendered text width (probe
@@ -27908,6 +27976,33 @@ def decorate_surface(
                         f"{plain_font.label} gave on this face"
                     )
                 lettering += ". To change it, name a font (font=) or a size (absolute_size_mm=)."
+                two = text_content.split()
+                if len(two) == 2 and (read_at_a_glance or tall < _floor) and not is_inlay:
+                    # Two words that would stand clearly taller stacked, on a
+                    # face with nothing in their way: offered, never done.
+                    try:
+                        from kiln.decoration_helpers import compute_text_line_layout
+                        from kiln.emboss_generator import footprint_material_coverage
+
+                        laid = compute_text_line_layout(
+                            two, face=face_info, hierarchy=[1.0, 1.0], font=text_font.spec, line_scale=1.0,
+                        )
+                        line_tall = min(float(h) for h in laid["line_heights_mm"])
+                        block_w = max(float(w) for w in laid["line_widths_mm"])
+                        block_h = abs(float(laid["offsets_mm"][0]) - float(laid["offsets_mm"][-1])) + line_tall
+                        clear = footprint_material_coverage(
+                            os.path.abspath(model_path), face_info, tuple(face_info.get("center", (0, 0, 0))),
+                            block_w, block_h, 0.0, 0.0,
+                        )
+                        if line_tall >= 1.25 * tall and clear.get("checked") and not clear.get("missed"):
+                            two_lines_offer = (
+                                f"On two lines ({two[0]} over {two[1]}) the words would stand about "
+                                f"{line_tall:.1f} mm tall instead of {tall:g} mm. To do that, call "
+                                f"decorate_surface again on the part as it was, with content "
+                                f"'text:{two[0]}\\n{two[1]}'."
+                            )
+                    except Exception:  # noqa: BLE001 -- no offer is the safe answer
+                        logger.debug("decorate_surface: two lines were not measured", exc_info=True)
                 if tall < _floor and not any("legibility floor" in w for w in warnings):
                     warnings.append(
                         f"The letters are {tall:g} mm tall, under the {_floor:g} mm that prints cleanly. "
@@ -28218,6 +28313,8 @@ def decorate_surface(
             result_dict["sketch_face"] = sketch_wall
         if lettering:
             result_dict["lettering"] = lettering
+        if two_lines_offer:
+            result_dict["two_lines_offer"] = two_lines_offer
         if style_said:
             result_dict["style_picked"] = " ".join(style_said)
             result_dict["style_change"] = _colour_route.STYLE_CHANGE

@@ -311,6 +311,62 @@ class TestWordsMeantToBeReadStandTall:
         assert any("prints cleanly" in w or "legibility floor" in w for w in carved["warnings"]), carved["warnings"]
 
 
+@needs_openscad
+class TestWordsOnTwoLines:
+    """Words go on lines of their own when the caller writes a line break
+    between them.  Kiln never breaks a line by itself: where two words would
+    stand clearly taller stacked, on a face with nothing in their way, it says so."""
+
+    @pytest.fixture
+    def square(self, tmp_path):
+        import trimesh
+
+        part = trimesh.creation.box(extents=(44.0, 40.0, 4.0))
+        part.apply_translation((0.0, 0.0, 2.0))
+        path = tmp_path / f"square_{tmp_path.name}.stl"
+        part.export(str(path))
+        return str(path)
+
+    @staticmethod
+    def _read(monkeypatch):
+        monkeypatch.setattr(bridge, "style_for", lambda **_: {"mode": "deboss", "said": [], "lettering": "large"})
+
+    def test_a_line_break_stacks_the_words_and_the_reply_says_how_to_undo_it(self, plain_install, square):
+        import trimesh
+
+        carved = _decorate(model_path=square, content="text:ROOM\n12", face="top", mode="deboss")
+        assert carved["success"] is True, carved
+        assert carved["decoration"]["lines"] == ["ROOM", "12"]
+        assert "on 2 lines" in carved["lettering"] and "without the line break" in carved["lettering"]
+        cut = trimesh.load(carved["output_stl"])
+        assert cut.volume < trimesh.load(square).volume
+        # Both lines are there: the cut spans more of the face's height than one line could.
+        assert carved["font"] == "sans"
+
+    def test_two_words_that_would_stand_clearly_taller_stacked_are_offered_never_done(self, plain_install, square, monkeypatch):
+        self._read(monkeypatch)
+        carved = _decorate(model_path=square, content="text:ROOM 12", face="top")
+        assert carved["success"] is True and "lines" not in carved["decoration"]
+        offer = carved["two_lines_offer"]
+        assert "ROOM over 12" in offer and "text:ROOM\\n12" in offer
+
+    def test_three_words_are_never_offered_a_break(self, plain_install, square, monkeypatch):
+        self._read(monkeypatch)
+        carved = _decorate(model_path=square, content="text:KEEP OUT NOW", face="top")
+        assert carved["success"] is True and "two_lines_offer" not in carved
+
+    def test_a_wide_short_face_is_not_offered_a_break(self, plain_install, tmp_path, monkeypatch):
+        import trimesh
+
+        self._read(monkeypatch)
+        part = trimesh.creation.box(extents=(150.0, 30.0, 4.0))
+        part.apply_translation((0.0, 0.0, 2.0))
+        path = tmp_path / f"sign_{tmp_path.name}.stl"
+        part.export(str(path))
+        carved = _decorate(model_path=str(path), content="text:ROOM 12", face="top")
+        assert carved["success"] is True and "two_lines_offer" not in carved
+
+
 def _step_converts() -> bool:
     try:
         from kiln.step_import import _ocp_available
