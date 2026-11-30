@@ -14,6 +14,7 @@ from typing import Any
 from kiln import step_import
 from kiln.gcode import _MAX_SCAN_BYTES, GCODE_NUMBER, PRINT_START_LINE, axis_value
 from kiln.gcode_metadata import read_member_text, sliced_gcode_member
+from kiln.printers.start_macros import NEVER_HOME, called_word, macro_homes, printer_macros
 from kiln.untrusted_zip import UntrustedZipFile
 
 logger = logging.getLogger(__name__)
@@ -1173,6 +1174,7 @@ def check_gcode_has_homing(
     first_home = -1
     first_print_move = -1
     in_print_region = False
+    calls: list[str] = []
     lines = gcode_text.split("\n")
     has_layer_marker = any(
         PRINT_START_LINE.match(line)
@@ -1183,6 +1185,8 @@ def check_gcode_has_homing(
     for i, line in enumerate(lines):
         stripped_raw = line.strip()
         stripped = line.split(";", 1)[0].strip()
+        if first_home < 0 and (word := called_word(stripped)) is not None and word not in calls:
+            calls.append(word)
         if not in_print_region:
             if PRINT_START_LINE.match(stripped_raw):
                 in_print_region = True
@@ -1203,21 +1207,48 @@ def check_gcode_has_homing(
             break
     if first_print_move < 0:
         return {"ok": True, "error_code": None, "error_message": None}
-    if first_home < 0 or first_home > first_print_move:
-        return {
-            "ok": False,
-            "error_code": "NO_HOMING_SEQUENCE",
-            "error_message": (
-                f"{source.capitalize()} file starts printing at line "
-                f"{first_print_move + 1} without homing the printer first (no "
-                f"G28), so the printer does not know where the nozzle is and "
-                f"could drive it into the bed or frame.  Slice it again through "
-                f"slice_and_print, which adds the printer's own start "
-                f"sequence, or wrap the G-code with wrap_gcode_as_3mf for "
-                f"this printer."
-            ),
-        }
-    return {"ok": True, "error_code": None, "error_message": None}
+    if 0 <= first_home < first_print_move:
+        return {"ok": True, "error_code": None, "error_message": None}
+    return _homed_by_a_macro(calls, source, first_print_move + 1)
+
+
+def _homed_by_a_macro(calls: list[str], source: str, line_number: int) -> dict[str, Any]:
+    """The homing answer for a file with no ``G28`` before it prints at
+    *line_number*: passed when one of the printer's own macros it *calls*
+    first homes (:mod:`kiln.printers.start_macros`), else refused, in words
+    that say whether those macros were read."""
+    macros = printer_macros()
+    if macros is not None:
+        homing = next((word for word in calls if macro_homes(word, macros)), None)
+        if homing is not None:
+            return {
+                "ok": True, "error_code": None, "error_message": None, "homed_by_macro": homing,
+            }
+    remedy = (
+        "Slice it again through slice_and_print, which adds the printer's own start "
+        "sequence, or wrap the G-code with wrap_gcode_as_3mf for this printer."
+    )
+    named = [word for word in calls if word not in NEVER_HOME]
+    if macros is None and named:
+        said = " and ".join(f"`{word}`" for word in named[:3])
+        message = (
+            f"{source.capitalize()} file starts printing at line {line_number} with no G28 of its own, "
+            f"after calling {said} on the printer.  Kiln could not read the printer's macros, so it "
+            f"cannot confirm the printer is homed before it moves.  Add G28 to the file's start, or "
+            f"send it to the Klipper printer whose macros those are so Kiln can read them."
+        )
+    else:
+        read = [word for word in named if macros and word in macros]
+        either = ""
+        if read:
+            said = " and ".join(f"`{word}`" for word in read[:3])
+            either = f", and the printer's own {said} {'does' if len(read) == 1 else 'do'} not home either"
+        message = (
+            f"{source.capitalize()} file starts printing at line {line_number} without homing the "
+            f"printer first (no G28{either}), so the printer does not know where the nozzle is and "
+            f"could drive it into the bed or frame.  {remedy}"
+        )
+    return {"ok": False, "error_code": "NO_HOMING_SEQUENCE", "error_message": message}
 
 
 def apply_translation_to_stl(

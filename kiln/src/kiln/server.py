@@ -9309,14 +9309,17 @@ def upload_file(file_path: str, printer_name: str | None = None) -> dict:
             _live_model = _resolve_printer_model_live(printer_name) or (
                 "" if printer_name else _PRINTER_MODEL
             )
-            if _ext in _GCODE_EXTENSIONS:
-                bed_fit_result = validate_gcode_for_printer(
-                    file_path, _live_model,
-                )
-            elif _ext == ".3mf" or file_path.lower().endswith(".gcode.3mf"):
-                bed_fit_result = validate_3mf_for_printer(
-                    file_path, _live_model,
-                )
+            from kiln.printers.start_macros import judged_on
+
+            with judged_on(adapter):
+                if _ext in _GCODE_EXTENSIONS:
+                    bed_fit_result = validate_gcode_for_printer(
+                        file_path, _live_model,
+                    )
+                elif _ext == ".3mf" or file_path.lower().endswith(".gcode.3mf"):
+                    bed_fit_result = validate_3mf_for_printer(
+                        file_path, _live_model,
+                    )
             if bed_fit_result and not bed_fit_result.get("ok", True):
                 code = bed_fit_result.get("error_code", "BED_FIT_ERROR")
                 if code in ("OFF_BED_GEOMETRY", "EXCEEDS_BED", "NO_HOMING_SEQUENCE"):

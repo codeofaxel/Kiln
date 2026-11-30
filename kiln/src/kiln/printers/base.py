@@ -5018,10 +5018,13 @@ def _preflight_upload_or_raise(adapter: PrinterAdapter, file_path: str) -> str:
                 validate_3mf_for_printer,
                 validate_gcode_for_printer,
             )
-            if ext in (".gcode", ".gco", ".g"):
-                result = validate_gcode_for_printer(file_path, printer_id)
-            else:
-                result = validate_3mf_for_printer(file_path, printer_id)
+            from kiln.printers.start_macros import judged_on
+
+            with judged_on(adapter):
+                if ext in (".gcode", ".gco", ".g"):
+                    result = validate_gcode_for_printer(file_path, printer_id)
+                else:
+                    result = validate_3mf_for_printer(file_path, printer_id)
             if not result.get("ok", True):
                 code = result.get("error_code")
                 if code in ("OFF_BED_GEOMETRY", "EXCEEDS_BED", "NO_HOMING_SEQUENCE"):

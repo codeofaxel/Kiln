@@ -1845,9 +1845,10 @@ def run_adapter_gate(
             }
     _learn_kit_size(adapter, printer_id)
     from kiln.printers.kit_bed import config_name_of, judging
+    from kiln.printers.start_macros import judged_on
 
     try:
-        with judging(config_name_of(adapter)):
+        with judging(config_name_of(adapter)), judged_on(adapter):
             verdict = evaluate_pre_print_gate(
                 inspected,
                 printer_id,
