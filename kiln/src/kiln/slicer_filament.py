@@ -234,6 +234,25 @@ def _first_number(value: Any) -> float | None:
 # ---------------------------------------------------------------------------
 
 
+#: The profile keys that name a filament's maker or product.
+_BRAND_KEYS = ("filament_vendor", "filament_settings_id")
+
+
+def _makers_figure(word: str, family: str, brand: str) -> float | None:
+    """The density of a known maker's filament named by *word* (and the
+    profile's *brand* words) from Kiln's servers, or ``None``.  Asked only
+    when the words name more than the bare *family*."""
+    named = re.findall(r"[A-Za-z0-9]+", f"{brand} {word}")
+    if len(named) <= len(re.findall(r"[A-Za-z0-9]+", family)):
+        return None
+    try:
+        from kiln._pro_file_weight_bridge import maker_density
+
+        return maker_density(word, brand)
+    except Exception:  # noqa: BLE001 -- the general figure stands
+        return None
+
+
 def resolve_slice_filament(
     material: str | None = None,
     *,
@@ -263,6 +282,9 @@ def resolve_slice_filament(
     table_diameter = BUILTIN_MATERIALS[DEFAULT_MATERIAL].filament_diameter_mm
     diameter = _first_number(settings.get(DIAMETER_KEY)) or table_diameter
     profile_type = str(settings.get(TYPE_KEY) or "").split(";")[0].split(",")[0].strip()
+    brand = " ".join(
+        str(settings.get(key) or "").split(";")[0].strip().strip('"') for key in _BRAND_KEYS
+    ).strip()
     material = str(material).strip() if material is not None else ""
     loaded_type = str(loaded_type).strip() if loaded_type is not None else ""
     determined_by = str(loaded_determined_by or "").strip().lower()
@@ -281,12 +303,14 @@ def resolve_slice_filament(
         clean = safe_filament_type(candidate)
         as_given = clean.upper() if clean == candidate else name
         spelled = f" ({as_given})" if name.upper() != as_given.upper() else ""
+        makers = _makers_figure(candidate, name, brand if source == SOURCE_PROFILE else "")
+        figure = f"{makers:g} g/cm³ (its maker's own figure, to the nearest 0.02)" if makers else f"{density:g} g/cm³"
         return SliceFilament(
             material=name,
-            density_g_per_cm3=density,
+            density_g_per_cm3=makers or density,
             diameter_mm=diameter,
             source=source,
-            note=f"{name}{spelled} at {density:g} g/cm³ — {why}",
+            note=f"{name}{spelled} at {figure} — {why}",
             filament_type=slicer_type_name(as_given) or as_given,
             determined_by=(determined_by or None) if source == SOURCE_LOADED else None,
         )

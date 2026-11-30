@@ -949,7 +949,7 @@ def _stated_diameter(text: str, printer_model: str | None) -> float | None:
 
 def _named_materials(text: str, adapter: object) -> list[str]:
     """The material the file names for its filaments, else the one the
-    printer reports loaded, else none."""
+    printer reports loaded, else the one Kiln was told is loaded, else none."""
     from kiln.gcode import slicer_filament_types
 
     named = [t for t in slicer_filament_types(text) if t]
@@ -961,6 +961,15 @@ def _named_materials(text: str, adapter: object) -> list[str]:
         loaded = loaded_filament_type(adapter)
         if loaded:
             return [loaded]
+    with contextlib.suppress(Exception):
+        import kiln.server as _srv
+        from kiln.printers.kit_bed import config_name_of
+
+        name = config_name_of(adapter)
+        told = _srv._get_material_tracker().get_material(name) if name else None
+        kind = str(getattr(told, "material_type", "") or "").strip()
+        if kind and kind.lower() != "unknown":
+            return [kind]
     return []
 
 

@@ -42,7 +42,10 @@ FREE_ACCOUNT_ADDS = (
     f"from other slicers (sign in with the `kiln_signin` tool, or `{kiln_command('signin')}` in a terminal)"
 )
 
-__all__ = ["FREE_ACCOUNT_ADDS", "MATERIAL_UNKNOWN", "WIRE_TOOL", "Weight", "weigh"]
+#: The densities a maker's figure may have, g/cm3; anything else is no answer.
+DENSITY_RANGE = (0.8, 2.5)
+
+__all__ = ["FREE_ACCOUNT_ADDS", "MATERIAL_UNKNOWN", "WIRE_TOOL", "Weight", "maker_density", "weigh"]
 
 
 @dataclass(frozen=True)
@@ -110,6 +113,38 @@ def weigh(
     if miss.no_answer:
         _service_down_until = time.monotonic() + SERVICE_BACKOFF_S
     return _missed(miss)
+
+
+def maker_density(material: str, brand: str = "") -> float | None:
+    """The density Kiln's servers hold for a known maker's *material*, to
+    the step they round it to, for Kiln's own slice of it; ``None`` when no
+    maker's figure is known or nothing answered, and the slice keeps the
+    material's general figure.  Asked once, for at most :data:`TIMEOUT_S`,
+    never while uploads go without asking.  Never raises."""
+    global _service_down_until
+    if not material or time.monotonic() < _service_down_until:
+        return None
+    try:
+        import kiln.server as _srv
+
+        answer = _srv._pro_api_call(
+            WIRE_TOOL, _timeout=TIMEOUT_S, _asked_by_user=False,
+            material=[material], brand=brand or None, purpose="slice",
+        )
+    except Exception:  # noqa: BLE001 -- a slice never waits on, or fails for, a figure
+        logger.debug("%s slice figure not asked", WIRE_TOOL, exc_info=True)
+        _service_down_until = time.monotonic() + SERVICE_BACKOFF_S
+        return None
+    density = answer.get("density_g_cm3") if isinstance(answer, dict) and answer.get("known") is True else None
+    low, high = DENSITY_RANGE
+    if isinstance(density, (int, float)) and not isinstance(density, bool) and low <= density <= high:
+        return float(density)
+    from kiln import served_answer
+
+    miss = served_answer.classify_answer(answer) if isinstance(answer, dict) and answer.get("success") is not True else None
+    if miss is not None and miss.no_answer:
+        _service_down_until = time.monotonic() + SERVICE_BACKOFF_S
+    return None
 
 
 def _missed(miss: object) -> Weight:

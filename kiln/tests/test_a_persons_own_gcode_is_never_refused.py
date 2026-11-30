@@ -223,3 +223,42 @@ def test_a_server_that_does_not_answer_never_holds_up_the_upload(tmp_path, monke
     assert first.success and second.success and len(printer.uploaded) == 2
     assert calls == ["asked"], "after no answer, the next upload does not ask again"
     assert "weight" in first.message
+
+
+def test_a_weight_the_slicer_wrote_is_kept_and_nothing_is_asked(tmp_path, asked, monkeypatch):
+    monkeypatch.setattr("kiln.slicer_filament.loaded_filament_type", lambda _adapter: "PETG")
+    weighed = CURA.replace(";Filament used: 0.5m\n", ";Filament used: 0.5m\n; total filament used [g] = 5.00\n")
+    printer = _Klipper()
+    printer.upload_file(_file(tmp_path, weighed))
+    text = Path(printer.uploaded[0]).read_text(encoding="utf-8")
+    assert gcode_complete.declared_grams(text) == pytest.approx(5.0)
+    assert gcode_complete.gcode_thumbnails(text) and asked == []
+
+
+def test_past_the_days_allowance_the_file_goes_and_the_line_says_when_it_resets(tmp_path, monkeypatch):
+    import kiln.server as srv
+
+    why = ("today's 10 weighings of files from other slicers are used; they start again at midnight UTC. "
+           "Kiln Pro weighs 30 a day (https://kiln3d.com/pricing)")
+    monkeypatch.setattr("kiln.slicer_filament.loaded_filament_type", lambda _adapter: "PETG")
+    monkeypatch.setattr(srv, "_pro_api_call", lambda *_a, **_k: {
+        "success": True, "known": False, "code": "DAILY_ALLOWANCE_USED", "why": why,
+    })
+    printer = _Klipper()
+    result = printer.upload_file(_file(tmp_path))
+    assert result.success and printer.uploaded
+    assert "midnight UTC" in result.message and result.message.count("kiln3d.com") == 1
+
+
+def test_the_material_kiln_was_told_is_loaded_is_used(tmp_path, asked, monkeypatch):
+    from types import SimpleNamespace
+
+    import kiln.server as srv
+
+    monkeypatch.setattr("kiln.printers.kit_bed.config_name_of", lambda _adapter: "garage")
+    monkeypatch.setattr(srv, "_get_material_tracker", lambda: SimpleNamespace(
+        get_material=lambda name, tool_index=0: SimpleNamespace(material_type="PETG") if name == "garage" else None,
+    ))
+    printer = _Klipper()
+    printer.upload_file(_file(tmp_path))
+    assert asked and asked[0]["material"] == ["PETG"]
