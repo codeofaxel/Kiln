@@ -1,15 +1,8 @@
 """The printer's own macros a print file's start calls, read from the printer.
 
-A Klipper print file often starts by calling a macro of the printer's own
-(``PRINT_START``, or any name the owner gave one) whose body homes the
-printer.  The homing check in :mod:`kiln.printers.bed_fit` counts such a call
-as homing when the printer's own configuration shows the macro homes every
-axis each time it runs (:func:`macro_homing`), followed through the macros
-it calls at most :data:`MAX_DEPTH` deep and never twice round a loop.
-
-The configuration is read only for a check made on behalf of one printer
-(:func:`judged_on`), only when the file's start calls a macro and holds no
-``G28`` of its own, and at most once per check.
+A macro the start calls counts as homing when the printer's own configuration
+shows it homes every axis each time it runs (:func:`macro_homing`), read only
+for a check made for one printer (:func:`judged_on`), once, when needed.
 """
 
 from __future__ import annotations
@@ -154,14 +147,10 @@ def _homed_axes(line: str) -> frozenset[str] | None:
 
 def macro_homing(name: str, bodies: Mapping[str, str]) -> str:
     """Whether macro *name* homes every axis each time it runs: :data:`HOMES`,
-    :data:`DOES_NOT_HOME`, or :data:`CANNOT_TELL`.
-
-    It homes when its body homes X, Y and Z with ``G28`` lines (or calls to
-    other macros in *bodies* that do) that run whenever the macro runs: at
-    the top level of the body, outside every template block, on a line that
-    holds no template tag or value.  A ``G28`` or a call inside a block, a
-    ``G28`` whose axes are set by the template, and a body whose tags do not
-    balance are :data:`CANNOT_TELL`."""
+    :data:`DOES_NOT_HOME`, or :data:`CANNOT_TELL` (a ``G28`` or a call inside a
+    template block, axes the template sets, or tags that do not balance).
+    Homing counts only from top-level lines with no template tag or value,
+    followed through other macros in *bodies*."""
 
     def judge(word: str, depth: int, seen: frozenset[str]) -> tuple[frozenset[str], bool]:
         body = bodies.get(word)

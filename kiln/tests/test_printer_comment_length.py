@@ -50,6 +50,7 @@ SHORT_FILES = (
     "printers/routine_ledger.py",
     "printers/safe_motion.py",
     "printers/serial_adapter.py",
+    "printers/start_macros.py",
     "printers/upload_prep.py",
     "ams_routing.py",
     "multicolor_3mf.py",
