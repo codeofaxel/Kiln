@@ -88,9 +88,12 @@ _FIX = {
 }
 
 #: The servers' version floor (HTTP 426): their words name the Kiln it needs,
-#: and the fix is this install's own, so the sentence says it.
+#: and the fix is this install's own, so the sentence says it.  The servers
+#: name the floor with either code; both read the same.
+UPDATE_REQUIRED_CODE = "UPDATE_REQUIRED"
 UPGRADE_REQUIRED_CODE = "UPGRADE_REQUIRED"
-_UPGRADE_FIX = "update Kiln"
+VERSION_FLOOR_CODES = (UPDATE_REQUIRED_CODE, UPGRADE_REQUIRED_CODE)
+_UPDATE_FIX = "update Kiln"
 
 #: The one ``signed_out`` that is not a stranger: this install HAD a
 #: sign-in and can no longer renew it.  Same cause, and the same fix in
@@ -301,6 +304,10 @@ _SIGN_IN_AGAIN = "Kiln's servers didn't accept this computer's sign-in. Sign in 
 _SIGN_IN_UNCONFIRMED = (
     "Kiln couldn't confirm your sign-in just now. That's on Kiln's side, so try again in a moment."
 )
+_UPDATE_NEEDED = (
+    "This Kiln needs an update to continue. Ask your AI app to update Kiln, "
+    "which takes a few seconds and one quick restart."
+)
 
 #: Words for a refusal that carries no sentence of its own, by its code word
 #: (looked up in lower case).
@@ -323,10 +330,8 @@ WORDS_FOR_CODE: dict[str, str] = {
         "Before Kiln can help, please agree to Kiln's Terms of Use: sign in to "
         "your Kiln account on the web and accept them there."
     ),
-    "upgrade_required": (
-        "This Kiln needs an update to continue. Ask your AI app to update Kiln, "
-        "which takes a few seconds and one quick restart."
-    ),
+    "update_required": _UPDATE_NEEDED,
+    "upgrade_required": _UPDATE_NEEDED,
 }
 
 #: Said for a refusal with no words of its own and no code Kiln has words for.
@@ -526,7 +531,7 @@ def _in_words(text: str, answer: dict[str, Any]) -> str:
     """*text* when it is words for a person; otherwise the sentence the
     servers put elsewhere in *answer* (an upgrade block's headline, then its
     ``message``, then its ``detail``), or nothing.  A refusal's ``error`` can
-    be a bare code word ("upgrade_required"), which would otherwise end the
+    be a bare code word ("update_required"), which would otherwise end the
     door's own sentence as if it were one."""
     if not text or any(ch.isspace() for ch in text):
         return text
@@ -655,8 +660,8 @@ def _cause_and_fix(miss: Miss, feature: str) -> tuple[str, str]:
     if miss.cause == "signed_out" and miss.code == SESSION_EXPIRED_CODE:
         return _SESSION_EXPIRED
     cause, fix = _CAUSE_CLAUSE[miss.cause].format(feature=feature), _FIX[miss.cause]
-    if miss.cause == "refused" and miss.code == UPGRADE_REQUIRED_CODE:
-        fix = _UPGRADE_FIX
+    if miss.cause == "refused" and miss.code in VERSION_FLOOR_CODES:
+        fix = _UPDATE_FIX
     if miss.cause == "unanswered" and miss.retry_after_s > 0:
         cause += " when last asked"
         fix = f"wait about {_minutes(miss.retry_after_s)}"
@@ -692,7 +697,7 @@ def clause(miss: Miss, *, feature: str, cannot: str, then: str = "try again") ->
     cause, fix = _cause_and_fix(miss, feature)
     if miss.cause == "refused":
         cause = f"{cause}: {miss.detail.rstrip('. ')}" if miss.detail else f"{cause} and gave no reason"
-        if miss.code != UPGRADE_REQUIRED_CODE:
+        if miss.code not in VERSION_FLOOR_CODES:
             fix = "" if miss.detail else "wait a minute"
     out = f"Kiln can't {cannot.strip()} right now ({cause})"
     if fix:
@@ -975,6 +980,7 @@ __all__ = [
     "SIGNED_OUT_CODES",
     "SERVICE_BACKOFF_S",
     "UNANSWERED_CODES",
+    "VERSION_FLOOR_CODES",
     "WORDS_FOR_CODE",
     "ask_briefly",
     "classify_answer",

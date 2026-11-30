@@ -152,36 +152,51 @@ def test_a_signed_out_miss_says_the_name_with_is(wire, _signed_out_plain_install
 # ---------------------------------------------------------------------------
 
 _HEADLINE = "Kiln 9.9.9 or newer is required to continue."
-#: The servers' version floor, as it answers (HTTP 426): the person's sentence
-#: is in the upgrade block, the ``error`` field is a code word.
-_VERSION_FLOOR = {
-    "success": False,
-    "error": "upgrade_required",
-    "code": "UPGRADE_REQUIRED",
-    "upgrade": {"headline": _HEADLINE, "target": "9.9.9"},
-}
+#: The two codes the servers name their version floor with.
+_FLOOR_CODES = ("UPDATE_REQUIRED", "UPGRADE_REQUIRED")
 
 
-def test_a_code_word_refusal_is_said_in_the_servers_sentence():
-    miss = served_answer.classify_answer(_VERSION_FLOOR)
-    assert miss is not None and miss.cause == "refused" and miss.code == "UPGRADE_REQUIRED"
+def _version_floor(code: str, *, headline: bool = True) -> dict:
+    """The servers' version floor, as it answers (HTTP 426): the person's
+    sentence is in the upgrade block, the ``error`` field is a code word."""
+    answer = {"success": False, "error": code.lower(), "code": code}
+    if headline:
+        answer["upgrade"] = {"headline": _HEADLINE, "target": "9.9.9"}
+    return answer
+
+
+@pytest.mark.parametrize("code", _FLOOR_CODES)
+def test_a_code_word_refusal_is_said_in_the_servers_sentence(code):
+    miss = served_answer.classify_answer(_version_floor(code))
+    assert miss is not None and miss.cause == "refused" and miss.code == code
     assert miss.detail == _HEADLINE
 
 
-def test_a_code_word_with_no_sentence_beside_it_is_no_reason_rather_than_a_word():
-    miss = served_answer.classify_answer({"success": False, "error": "upgrade_required", "code": "UPGRADE_REQUIRED"})
+@pytest.mark.parametrize("code", _FLOOR_CODES)
+def test_a_code_word_with_no_sentence_beside_it_is_no_reason_rather_than_a_word(code):
+    miss = served_answer.classify_answer(_version_floor(code, headline=False))
     assert miss is not None and miss.detail == ""
     line = basic_pick_line(miss, feature="material pick")
-    assert "upgrade_required" not in line and "gave no reason" in line
+    assert code.lower() not in line and "gave no reason" in line
 
 
-def test_the_version_floor_names_the_fix():
+@pytest.mark.parametrize("code", _FLOOR_CODES)
+def test_the_version_floor_names_the_fix(code):
     """The servers name the Kiln they need; the fix is the person's own, so
-    the sentence ends with it, with or without the servers' sentence."""
-    for answer in (_VERSION_FLOOR, {"success": False, "error": "upgrade_required", "code": "UPGRADE_REQUIRED"}):
+    the sentence ends with it, with or without the servers' sentence, under
+    either code."""
+    for answer in (_version_floor(code), _version_floor(code, headline=False)):
         line = basic_pick_line(served_answer.classify_answer(answer), feature="material pick")
         assert "Update Kiln and " in line, line
-        assert "upgrade_required" not in line
+        assert code.lower() not in line
+
+
+@pytest.mark.parametrize("code", _FLOOR_CODES)
+def test_a_floor_with_no_sentence_at_all_is_said_as_an_update(code):
+    """A refusal that names the floor and carries no words of its own is
+    shown Kiln's own sentence for it, under either code."""
+    words = served_answer.read_refusal({"success": False, "code": code}).words()
+    assert "needs an update to continue" in words, words
 
 
 def test_a_code_word_takes_the_message_when_there_is_no_upgrade_block():
@@ -195,24 +210,25 @@ def test_a_code_word_takes_the_message_when_there_is_no_upgrade_block():
 def test_every_material_bridge_says_the_version_floor_in_words(wire, _signed_out_plain_install, monkeypatch):
     import kiln.server as srv
 
-    monkeypatch.setattr(srv, "_pro_api_call", lambda *_a, **_k: dict(_VERSION_FLOOR))
+    monkeypatch.setattr(srv, "_pro_api_call", lambda *_a, **_k: _version_floor("UPDATE_REQUIRED"))
     miss = _signed_out_misses()[wire]()
     assert miss is not None and miss.cause == "refused", miss
     assert miss.detail == _HEADLINE, miss.detail
 
 
-def test_the_material_doors_never_end_on_the_code_word(_signed_out_plain_install, monkeypatch):
+@pytest.mark.parametrize("code", _FLOOR_CODES)
+def test_the_material_doors_never_end_on_the_code_word(code, _signed_out_plain_install, monkeypatch):
     import json
 
     import kiln.server as srv
     from kiln.material_routing import recommend_material
 
-    monkeypatch.setattr(srv, "_pro_api_call", lambda *_a, **_k: dict(_VERSION_FLOOR))
+    monkeypatch.setattr(srv, "_pro_api_call", lambda *_a, **_k: _version_floor(code))
     replies = {
         "find_material_substitute": srv.find_material_substitute("PLA"),
         "recommend_material": recommend_material("a shelf bracket").to_dict(),
     }
     for door, reply in replies.items():
         said = json.dumps(reply)
-        assert "upgrade_required" not in said, (door, reply)
+        assert code.lower() not in said, (door, reply)
         assert _HEADLINE in said, (door, reply)

@@ -352,14 +352,16 @@ class TestOtherwiseItRunsHereAndSaysWhyOnce:
         assert result["from"] == "here" and servers.calls == []
         assert result["answered_on_this_computer"]["why"] == "offline"
 
-    def test_turned_away_runs_here_and_passes_on_the_servers_words(self, servers, monkeypatch):
-        """The servers' version floor, as it answers: the person's sentence is
-        in the upgrade block, the error field is a code word."""
+    @pytest.mark.parametrize("code", ["UPDATE_REQUIRED", "UPGRADE_REQUIRED"])
+    def test_turned_away_runs_here_and_passes_on_the_servers_words(self, code, servers, monkeypatch):
+        """The servers' version floor, as it answers under either of its
+        codes: the person's sentence is in the upgrade block, the error field
+        is a code word."""
         servers.status = 426
         servers.answer = {
             "success": False,
-            "error": "upgrade_required",
-            "code": "UPGRADE_REQUIRED",
+            "error": code.lower(),
+            "code": code,
             "upgrade": {"headline": "Kiln 9.9.9 or newer is required to continue.", "target": "9.9.9"},
         }
         _run_here_answers(monkeypatch, "recommend_material", {"success": True, "from": "here"})

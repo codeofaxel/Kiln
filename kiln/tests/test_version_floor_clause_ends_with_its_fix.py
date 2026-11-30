@@ -17,24 +17,29 @@ import pytest
 
 from kiln.served_answer import Miss, classify_answer, clause, envelope_for_http
 
-#: The servers' version-floor answer, as their tool door sends it.
-_FLOOR_BODY = {
-    "success": False,
-    "error": "upgrade_required",
-    "code": "UPGRADE_REQUIRED",
-    "upgrade": {"headline": "Kiln 99.0.0 is required to continue (you're on 1.5.1)."},
-}
+#: The two codes the servers name their version floor with.
+_FLOOR_CODES = ("UPDATE_REQUIRED", "UPGRADE_REQUIRED")
 
 
-@pytest.fixture(autouse=True)
-def _floor(monkeypatch):
+def _floor_body(code: str) -> dict[str, Any]:
+    """The servers' version-floor answer, as their tool door sends it."""
+    return {
+        "success": False,
+        "error": code.lower(),
+        "code": code,
+        "upgrade": {"headline": "Kiln 99.0.0 is required to continue (you're on 1.5.1)."},
+    }
+
+
+@pytest.fixture(autouse=True, params=_FLOOR_CODES)
+def _floor(request, monkeypatch):
     import kiln.server as srv
     from kiln import _pro_catalogue_bridge, _pro_material_bridge, _pro_melt_bridge
 
     monkeypatch.setitem(sys.modules, "kiln_pro", None)
 
     def floor(tool_name, _timeout=None, _asked_by_user=True, _feature=None, **_kwargs) -> dict[str, Any]:
-        return envelope_for_http(tool_name, 426, dict(_FLOOR_BODY))
+        return envelope_for_http(tool_name, 426, _floor_body(request.param))
 
     def served(key: str):
         return None, classify_answer(floor("record"))
@@ -80,8 +85,9 @@ def test_a_clause_door_names_the_update(door):
     assert "update Kiln" in said, said
 
 
-def test_the_clause_keeps_the_fix_for_the_floor_and_no_other_refusal():
-    floor = Miss("refused", "UPGRADE_REQUIRED", "Kiln 99.0.0 is required to continue")
+@pytest.mark.parametrize("code", _FLOOR_CODES)
+def test_the_clause_keeps_the_fix_for_the_floor_and_no_other_refusal(code):
+    floor = Miss("refused", code, "Kiln 99.0.0 is required to continue")
     other = Miss("refused", "INVALID_INPUT", "That request cannot be read")
     assert clause(floor, feature="servers", cannot="get it").endswith("; update Kiln and try again")
     assert ";" not in clause(other, feature="servers", cannot="get it")
