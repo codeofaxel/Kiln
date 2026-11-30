@@ -27823,8 +27823,7 @@ def decorate_surface(
                 result_dict = {
                     "success": True,
                     "message": (
-                        f"Put {len(text_lines)} lines of words on the "
-                        f"{face_info.get('face_name', 'surface')} face of {os.path.basename(as_given)}."
+                        f"Put {len(text_lines)} lines of words on {os.path.basename(as_given)}."
                     ),
                     "output_stl": stacked,
                     "file_size_bytes": os.path.getsize(stacked) if os.path.isfile(stacked) else 0,
