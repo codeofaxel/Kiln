@@ -9491,9 +9491,9 @@ def _spool_tracking_lines(tracking: dict[str, Any]) -> list[str]:
 def material_spools(days: int, json_mode: bool) -> None:
     """List all tracked filament spools.
 
-    On Kiln Business the list also says when each spool will run out and
-    what each part cost in plastic, across your machines (the same answer
-    as the ``list_spools`` tool).
+    Signed in with one printer, or on Kiln Business with several, the list
+    also says when each spool will run out and what each part cost in
+    plastic (the same answer as the ``list_spools`` tool).
     """
     import json as _json
 

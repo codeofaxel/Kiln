@@ -17534,13 +17534,13 @@ def list_spools(days: int = 30) -> dict:
     wrong, correct it with ``add_spool(spool_id=..., remaining_grams=...)``;
     when they say a spool is used up, ``remove_spool``.
 
-    On Kiln Business the answer also carries ``spool_tracking``: every
-    spool across the machines with what is left on it from the grams its
-    prints used, when it will run out, and what each part cost in plastic
-    per printer and per material, where a price is on record.  Those
-    figures are estimates from the print records; relay its ``note``.  On
-    other plans ``spool_tracking_note`` says once what Kiln Business adds;
-    relay it once and do not repeat it.
+    With one printer and a signed-in Kiln account (any plan), or several
+    printers on Kiln Business, the answer also carries ``spool_tracking``:
+    each spool with what is left on it, when it will run out, and what each
+    part cost in plastic per printer and per material, where a price is on
+    record.  Those figures are estimates from the print records; relay its
+    ``note``.  Otherwise ``spool_tracking_note`` says once what a free
+    account or Kiln Business adds; relay it once and do not repeat it.
 
     Args:
         days: How many days of prints set the daily use and the part costs

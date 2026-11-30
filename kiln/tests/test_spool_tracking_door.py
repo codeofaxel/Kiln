@@ -60,6 +60,8 @@ def db(tmp_path, monkeypatch):
     monkeypatch.setattr(srv, "_material_tracker", MaterialTracker(db=db))
     # A kiln-pro on this computer is never what these measure.
     monkeypatch.setitem(sys.modules, "kiln_pro.fleet_materials", None)
+    # Several printers unless a test says one.
+    monkeypatch.setattr("kiln.material_inventory.registered_machines", lambda: 2)
     reset_spoken_keys()
     yield db
     reset_spoken_keys()
@@ -127,7 +129,7 @@ def test_below_business_the_one_line_is_said_once_and_nothing_is_asked(db, plan,
     first = srv.list_spools()
     note = first["spool_tracking_note"]
     assert note.startswith("When each spool will run out") and "Kiln Business" in note
-    assert "count and each print's grams stay yours on every plan" in note
+    assert "With one printer it's free with a Kiln account." in note
     assert note.count("kiln3d.com/pricing") == 1 and "tool=list_spools" in note
     assert "spool_tracking" not in first and servers == []
     second = srv.list_spools()
@@ -210,3 +212,37 @@ def test_the_terminal_spool_list_carries_the_same_answer(db, plan, servers, monk
     reset_spoken_keys()
     text = CliRunner().invoke(cli, ["material", "spools"]).output
     assert "Kiln Business" in text and "src=cli" in text and len(servers) == 1
+
+
+def test_one_printer_is_answered_for_any_signed_in_account_whatever_the_plan(db, plan, servers, monkeypatch):
+    """With one printer the plan is never checked: a signed-in account asks,
+    a signed-out install is told once that a free account adds it, and
+    nothing leaves."""
+    monkeypatch.setattr("kiln.material_inventory.registered_machines", lambda: 1)
+    plan(FREE)
+    monkeypatch.setattr("kiln.material_inventory._signed_in", lambda: True)
+    out = srv.list_spools()
+    assert out["spool_tracking"] == TRACKED and "spool_tracking_note" not in out and len(servers) == 1
+
+    monkeypatch.setattr("kiln.material_inventory._signed_in", lambda: False)
+    reset_spoken_keys()
+    first = srv.list_spools()
+    assert first["spool_tracking_note"].startswith("Sign in to your free Kiln account")
+    assert "Kiln Business" not in first["spool_tracking_note"] and len(servers) == 1
+    assert "spool_tracking_note" not in srv.list_spools()
+
+
+def test_only_the_prints_of_the_days_asked_leave(db, plan, servers):
+    """A print older than the window asked is never sent."""
+    import time
+
+    _printed(db, "start:a1:2", "old.gcode", ["; filament used [g] = 99.0"])
+    db._conn.execute("UPDATE print_outcomes SET created_at = ? WHERE file_name = 'old.gcode'",
+                     (time.time() - 40 * 86400,))
+    db._conn.commit()
+    plan(BUSINESS)
+    srv.list_spools(days=30)
+    sent = servers[-1]["history"]
+    assert all(row["material_grams"] != 99.0 for row in sent) and len(sent) == 1
+    srv.list_spools(days=60)
+    assert len(servers[-1]["history"]) == 2
