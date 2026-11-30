@@ -237,7 +237,14 @@ def note_start(job_id: str | None, lines: Iterable[str] | None) -> None:
     """Write the four facts of the file a start sent (*lines*, or ``None``
     when Kiln could not read it) onto the row that start opened, once.
     Never raises."""
-    if not job_id or _hosted():
+    if not job_id:
+        return
+    try:
+        from kiln.runtime_env import is_hosted_multitenant
+
+        if is_hosted_multitenant():
+            return
+    except Exception:  # noqa: BLE001 -- unsure is treated as the shared process: write nothing
         return
     try:
         from kiln.persistence import get_db
