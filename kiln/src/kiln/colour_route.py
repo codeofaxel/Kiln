@@ -87,6 +87,12 @@ STYLE_CHANGE = (
     "two_colour='no'."
 )
 
+#: How to act on the size and font Kiln used for words, in the tool's own settings.
+LETTERING_CHANGE = (
+    "To change the lettering, call decorate_surface again on the part as it "
+    "was, naming a font (font=) or the width of the words in mm (absolute_size_mm=)."
+)
+
 #: An inlay asked on a face that does not print against the bed.
 INLAY_FACE_SENTENCE = (
     "A flush colour inlay goes in the face that prints against the bed "

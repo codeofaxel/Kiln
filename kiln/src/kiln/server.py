@@ -27083,6 +27083,7 @@ def decorate_surface(
     size_named = absolute_size_mm > 0
     lettering: str | None = None
     two_lines_offer: str | None = None
+    two_lines_how: str | None = None
     pro_adds: dict[str, Any] | None = None
     bed_next_step: str | None = None
     as_given = model_path
@@ -27796,8 +27797,9 @@ def decorate_surface(
                 if heights:
                     result_dict["lettering"] = (
                         f"The words are on {len(text_lines)} lines, {min(heights):g} mm tall, in "
-                        f"{text_font.label}. For one line, send the words without the line break."
+                        f"{text_font.label}."
                     )
+                    result_dict["lettering_change"] = "For one line, send the words without the line break."
                 if style_said:
                     result_dict["style_picked"] = " ".join(style_said)
                     result_dict["style_change"] = _colour_route.STYLE_CHANGE
@@ -27975,7 +27977,7 @@ def decorate_surface(
                         f", a narrower font Kiln used so they stand taller than the {first_tall:g} mm "
                         f"{plain_font.label} gave on this face"
                     )
-                lettering += ". To change it, name a font (font=) or a size (absolute_size_mm=)."
+                lettering += "."
                 two = text_content.split()
                 if len(two) == 2 and (read_at_a_glance or tall < _floor) and not is_inlay:
                     # Two words that would stand clearly taller stacked, on a
@@ -27997,9 +27999,11 @@ def decorate_surface(
                         if line_tall >= 1.25 * tall and clear.get("checked") and not clear.get("missed"):
                             two_lines_offer = (
                                 f"On two lines ({two[0]} over {two[1]}) the words would stand about "
-                                f"{line_tall:.1f} mm tall instead of {tall:g} mm. To do that, call "
-                                f"decorate_surface again on the part as it was, with content "
-                                f"'text:{two[0]}\\n{two[1]}'."
+                                f"{line_tall:.1f} mm tall instead of {tall:g} mm."
+                            )
+                            two_lines_how = (
+                                "To put them on two lines, call decorate_surface again on the part as it "
+                                f"was, with content 'text:{two[0]}\\n{two[1]}'."
                             )
                     except Exception:  # noqa: BLE001 -- no offer is the safe answer
                         logger.debug("decorate_surface: two lines were not measured", exc_info=True)
@@ -28313,8 +28317,10 @@ def decorate_surface(
             result_dict["sketch_face"] = sketch_wall
         if lettering:
             result_dict["lettering"] = lettering
+            result_dict["lettering_change"] = _colour_route.LETTERING_CHANGE
         if two_lines_offer:
             result_dict["two_lines_offer"] = two_lines_offer
+            result_dict["two_lines_how"] = two_lines_how
         if style_said:
             result_dict["style_picked"] = " ".join(style_said)
             result_dict["style_change"] = _colour_route.STYLE_CHANGE

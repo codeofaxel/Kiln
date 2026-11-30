@@ -285,7 +285,8 @@ class TestWordsMeantToBeReadStandTall:
         assert plain["font"] == "sans" and read["font"] == "oswald"
         assert self._tall(read) >= 1.15 * self._tall(plain)
         assert "a narrower font Kiln used so they stand taller" in read["lettering"]
-        assert "font=" in read["lettering"] and "absolute_size_mm=" in read["lettering"]
+        assert "font=" in read["lettering_change"] and "absolute_size_mm=" in read["lettering_change"]
+        assert "=" not in read["lettering"]
         assert "narrower" not in plain["lettering"]
 
     def test_a_font_the_caller_named_is_never_swapped(self, plain_install, tag, monkeypatch):
@@ -337,7 +338,7 @@ class TestWordsOnTwoLines:
         carved = _decorate(model_path=square, content="text:ROOM\n12", face="top", mode="deboss")
         assert carved["success"] is True, carved
         assert carved["decoration"]["lines"] == ["ROOM", "12"]
-        assert "on 2 lines" in carved["lettering"] and "without the line break" in carved["lettering"]
+        assert "on 2 lines" in carved["lettering"] and "without the line break" in carved["lettering_change"]
         cut = trimesh.load(carved["output_stl"])
         assert cut.volume < trimesh.load(square).volume
         # Both lines are there: the cut spans more of the face's height than one line could.
@@ -348,7 +349,8 @@ class TestWordsOnTwoLines:
         carved = _decorate(model_path=square, content="text:ROOM 12", face="top")
         assert carved["success"] is True and "lines" not in carved["decoration"]
         offer = carved["two_lines_offer"]
-        assert "ROOM over 12" in offer and "text:ROOM\\n12" in offer
+        assert "ROOM over 12" in offer and "decorate_surface" not in offer
+        assert "text:ROOM\\n12" in carved["two_lines_how"]
 
     def test_three_words_are_never_offered_a_break(self, plain_install, square, monkeypatch):
         self._read(monkeypatch)
