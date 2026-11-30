@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import struct
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -770,10 +771,15 @@ def _format_numbers(values: tuple[float, ...] | list[float]) -> str:
     return ", ".join(f"{v:.2f}" for v in values) or "0.00"
 
 
-def _fill_weight(text: str, usage) -> str:
-    """Write the weight where each surface reads it, touching nothing else."""
-    grams = _format_numbers(usage.grams)
-    total = f"{usage.total_g:.2f}"
+_CURA_RE = re.compile(r"^;Generated with Cura_SteamEngine", re.MULTILINE)
+_CURA_USED_RE = re.compile(r"^;Filament used:.*$", re.MULTILINE)
+_CURA_WEIGHT_RE = re.compile(r"^;Filament weight = \[", re.MULTILINE)
+
+
+def _fill_weight(text: str, mm: Sequence[float], grams: Sequence[float]) -> str:
+    """Write *grams* where each surface reads a weight, touching nothing else."""
+    per = _format_numbers(list(grams))
+    total = f"{sum(grams):.2f}"
     lines: list[str] = []
 
     if _TOTAL_G_RE.search(text):
@@ -782,12 +788,19 @@ def _fill_weight(text: str, usage) -> str:
         lines.append(f"; total filament used [g] = {total}")
 
     if _USED_G_RE.search(text):
-        text = _USED_G_RE.sub(lambda m: f"; filament used [g] = {grams}", text, count=1)
+        text = _USED_G_RE.sub(lambda m: f"; filament used [g] = {per}", text, count=1)
     else:
-        lines.append(f"; filament used [g] = {grams}")
+        lines.append(f"; filament used [g] = {per}")
 
-    if not _USED_MM_RE.search(text) and usage.total_mm > 0:
-        lines.append(f"; filament used [mm] = {_format_numbers(usage.mm)}")
+    if not _USED_MM_RE.search(text) and sum(mm) > 0:
+        lines.append(f"; filament used [mm] = {_format_numbers(list(mm))}")
+
+    if _CURA_RE.search(text) and not _CURA_WEIGHT_RE.search(text):
+        # A file from Cura states its weight in its own header line.
+        cura = f";Filament weight = [{per}]\n"
+        used = _CURA_USED_RE.search(text)
+        at = used.end() + 1 if used else text.find("\n") + 1
+        text = text[:at] + cura + text[at:]
 
     if not lines:
         return text
@@ -799,6 +812,15 @@ def _fill_weight(text: str, usage) -> str:
     if text and not text.endswith("\n"):
         text += "\n"
     return text + added
+
+
+def _lengths_of(text: str) -> list[float]:
+    """The filament length each extruder pushes, in mm: the slicer's own
+    figures when it wrote them, else counted from the file's moves."""
+    from kiln.gcode import extruded_mm_per_tool, slicer_filament_totals
+
+    stated = [float(v) for v in slicer_filament_totals(text).mm]
+    return stated if sum(stated) > 0 else [float(v) for v in extruded_mm_per_tool(text)]
 
 
 def _asked_colour(path: Path):
@@ -820,8 +842,10 @@ def complete_gcode_for_printer(
     colors: list[str] | None = None,
     preview_png: bytes | None = None,
     output_path: str | os.PathLike[str] | None = None,
+    grams: Sequence[float] | None = None,
 ) -> str:
-    """Give a raw G-code file the preview and the weight its surface reads."""
+    """Give a raw G-code file the preview its surface reads, and the weight
+    *grams* (one per extruder) when it is handed one and the file states none."""
     src = Path(path)
     dst = Path(output_path) if output_path else src
     surface = surface_for(printer_family)
@@ -878,10 +902,8 @@ def complete_gcode_for_printer(
                 "upload door will say so.", src.name,
             )
 
-    if declared_grams(text) <= 0:
-        usage = _usage(text)
-        if round(usage.total_g, 2) > 0:
-            text = _fill_weight(text, usage)
+    if grams and sum(grams) > 0 and declared_grams(text) <= 0:
+        text = _fill_weight(text, _lengths_of(text), grams)
 
     if text == original and dst == src:
         return str(dst)
@@ -901,3 +923,118 @@ def complete_gcode_for_printer(
         f"{declared_grams(text):.2f} g",
     )
     return str(dst)
+
+
+# ---------------------------------------------------------------------------
+# A person's own file, on its way to the printer
+# ---------------------------------------------------------------------------
+
+
+def _stated_diameter(text: str, printer_model: str | None) -> float | None:
+    """The filament diameter the file states, else the printer's profile's."""
+    from kiln.printers.bambu_3mf import _GCODE_FILAMENT_DIAMETER_RE, _number_list
+
+    found = _GCODE_FILAMENT_DIAMETER_RE.search(text)
+    stated = [v for v in _number_list(found[1]) if v > 0] if found else []
+    if stated:
+        return stated[0]
+    if printer_model:
+        with contextlib.suppress(Exception):
+            from kiln.slicer_profiles import get_slicer_profile
+
+            value = float(get_slicer_profile(printer_model).settings.get("filament_diameter") or 0)
+            return value if value > 0 else None
+    return None
+
+
+def _named_materials(text: str, adapter: object) -> list[str]:
+    """The material the file names for its filaments, else the one the
+    printer reports loaded, else the one Kiln was told is loaded, else none."""
+    from kiln.gcode import slicer_filament_types
+
+    named = [t for t in slicer_filament_types(text) if t]
+    if named:
+        return named
+    with contextlib.suppress(Exception):
+        from kiln.slicer_filament import loaded_filament_type
+
+        loaded = loaded_filament_type(adapter)
+        if loaded:
+            return [loaded]
+    with contextlib.suppress(Exception):
+        import kiln.server as _srv
+        from kiln.printers.kit_bed import config_name_of
+
+        name = config_name_of(adapter)
+        told = _srv._get_material_tracker().get_material(name) if name else None
+        kind = str(getattr(told, "material_type", "") or "").strip()
+        if kind and kind.lower() != "unknown":
+            return [kind]
+    return []
+
+
+_VENDOR_LINE_RE = re.compile(r"^;\s*filament_(?:vendor|settings_id)\s*[=:]\s*(?P<v>.+?)\s*$", re.MULTILINE)
+
+
+def _named_brand(text: str) -> str:
+    """The words the file uses for its filament's maker or product, or ``""``."""
+    return " ".join(m.group("v").strip().strip('"') for m in _VENDOR_LINE_RE.finditer(text))[:96]
+
+
+def finish_copy(adapter: object, path: str, file_name: str | None = None) -> tuple[str | None, str]:
+    """``(the finished copy, the one line)`` of a G-code file for *adapter*'s
+    printer: a copy in Kiln's own folder, named *file_name* (else its own
+    name), with the preview drawn from its own moves and, when the material is
+    known, the filament weight from Kiln's servers; every move unchanged.  The
+    line says what could not be added.  ``(None, line)`` when no copy could be
+    made.  Never raises."""
+    import hashlib
+
+    family = family_for_adapter(adapter)
+    model = declared_model_for_adapter(adapter)
+    try:
+        from kiln.output_paths import kiln_output_dir
+
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+        grams: tuple[float, ...] | None = None
+        weight_said = ""
+        if surface_for(family).weight_unit == "g" and declared_grams(text) <= 0:
+            from kiln._pro_file_weight_bridge import weigh
+
+            lengths = _lengths_of(text)
+            if sum(lengths) > 0:
+                weight = weigh(
+                    lengths, diameter_mm=_stated_diameter(text, model), materials=_named_materials(text, adapter),
+                    brand=_named_brand(text),
+                )
+                grams, weight_said = weight.grams, weight.said
+        digest = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
+        folder = Path(kiln_output_dir("kiln-finished-files")) / digest
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target = folder / (Path(str(file_name)).name if file_name else Path(path).name)
+        complete_gcode_for_printer(
+            path, family, printer_model=printer_model_for_adapter(adapter), output_path=target, grams=grams,
+        )
+    except Exception:  # noqa: BLE001 -- a file Kiln could not finish still goes to the printer
+        logger.warning("Could not finish %s for the printer", path, exc_info=True)
+        return None, "Kiln could not add a preview or a filament weight to this file; it was sent as it is."
+    left = gcode_problems(str(target), family, name=str(file_name or ""), printer_model=model)
+    said: list[str] = []
+    if any(p.startswith(("no preview", "no screen preview")) for p in left):
+        said.append("Kiln could not draw a preview for this file, so the printer shows it without one.")
+    if any(p.startswith(("no weight", "no length")) for p in left):
+        said.append(f"{(weight_said or 'Kiln left the filament weight out').rstrip('.')}.")
+    return str(target), " ".join(said)
+
+
+def finish_for_upload(adapter: object, path: str) -> tuple[str, str]:
+    """``(the file to send, the one line)`` for a G-code file on its way to
+    *adapter*'s printer: the file itself when it lacks nothing the printer's
+    screen or file list reads, else its finished copy (:func:`finish_copy`).
+    Never refuses and never raises: a file that cannot be finished is sent
+    as it is, and the line says so."""
+    family = family_for_adapter(adapter)
+    if family is None or not gcode_problems(path, family, printer_model=declared_model_for_adapter(adapter)):
+        return path, ""
+    target, said = finish_copy(adapter, path)
+    return (target or path), said

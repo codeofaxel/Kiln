@@ -41,10 +41,12 @@ from unittest import mock
 import pytest
 
 from kiln.printers import gcode_complete, qoi
-from kiln.printers.base import PrinterError, PrinterInfo
-from tests.test_every_printers_file_leaves_complete import (
+from kiln.printers.base import PrinterInfo
+from tests.test_every_printers_file_leaves_complete import (  # noqa: F401 -- _served_weight is an autouse fixture
+    SERVED_GRAMS,
     _Fake,
     _moves_of,
+    _served_weight,
     png_bytes,
     raw_gcode,
 )
@@ -72,6 +74,7 @@ class _Declared(_Fake):
 
 def complete(path: str, family: str | None, model: str | None = None, **kw) -> str:
     kw.setdefault("preview_png", png_bytes(400, 300))
+    kw.setdefault("grams", SERVED_GRAMS)
     return gcode_complete.complete_gcode_for_printer(path, family, printer_model=model, **kw)
 
 
@@ -359,7 +362,7 @@ def _png_only(tmp_path, family="prusalink") -> str:
     PrusaSlicer export for the MK3, or Kiln's own output before this
     change, looks like."""
     path = raw_gcode(tmp_path)
-    gcode_complete.complete_gcode_for_printer(path, family, preview_png=png_bytes(400, 300))
+    gcode_complete.complete_gcode_for_printer(path, family, preview_png=png_bytes(400, 300), grams=SERVED_GRAMS)
     assert gcode_complete.gcode_problems(path, family) == []
     return path
 
@@ -490,13 +493,15 @@ class TestNothingElseChanges:
 
 
 class TestEveryDoor:
-    def test_the_upload_door_refuses_for_a_declared_buddy_model(self, tmp_path):
+    def test_the_upload_door_adds_the_screens_preview_for_a_declared_buddy_model(self, tmp_path):
+        # Inverted: never refused for a missing preview; the screen's own
+        # preview is added to the copy that is sent.
         path = _png_only(tmp_path)
         adapter = _Declared("prusalink", "prusa_mk4")
-        with pytest.raises(PrinterError) as exc:
-            adapter.upload_file(path)
-        assert "thumbnail_QOI" in str(exc.value) and "313x173" in str(exc.value)
-        assert adapter.uploaded == []
+        with mock.patch.object(gcode_complete, "_render_preview", return_value=png_bytes(400, 300)):
+            assert adapter.upload_file(path).success
+        (sent,) = adapter.uploaded
+        assert qoi_sizes(text_of(sent)) == LARGE and sent != path
 
     def test_the_upload_door_reads_the_declared_model_not_the_self_report(self, tmp_path):
         """A refusal keys off config alone; a self-report only fills in
@@ -528,7 +533,11 @@ class TestEveryDoor:
             slicer_tools._steer_to_complete_gcode(response, path, "prusa_mk4", None)
         assert response["recommended_upload_path"] == path
         assert qoi_sizes(text_of(path)) == LARGE
-        assert gcode_complete.gcode_problems(path, "prusalink", printer_model="prusa_mk4") == []
+        # The screen's preview is drawn here; a slice's weight is the slicer's own.
+        assert not [
+            p for p in gcode_complete.gcode_problems(path, "prusalink", printer_model="prusa_mk4")
+            if not p.startswith(("no weight", "complete"))
+        ]
 
     def test_the_print_doors_use_the_declared_model(self, tmp_path):
         from kiln.printers.upload_prep import prepare_upload_for_adapter
