@@ -167,14 +167,16 @@ def note_start_estimate(job_id: str | None, file_name: str | None, plate_number:
         if plate_number is not None:
             get_db().set_outcome_plate(job_id, plate_number)
         lines = _sent_file_lines(file_name, plate_number)
+        from kiln.gcode import continues_a_print
         from kiln.material_used import note_start as note_start_material
 
-        note_start_material(job_id, lines)
+        continuing = bool(lines) and continues_a_print(lines)
+        # A file that carries on a print states the whole print's plastic,
+        # not what is left: its row keeps no weight.
+        note_start_material(job_id, None if continuing else lines)
         if not lines:
             return
-        from kiln.gcode import continues_a_print
-
-        if continues_a_print(lines):
+        if continuing:
             from kiln.ran_as_sliced import START_FILE_EDITED, note_on_job
 
             note_on_job(job_id, START_FILE_EDITED)

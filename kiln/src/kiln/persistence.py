@@ -3656,23 +3656,77 @@ class KilnDB:
             self._conn.commit()
             return bool(getattr(cur, "rowcount", 0))
 
-    def material_used_for_jobs(self, job_ids: list[str]) -> dict[str, dict[str, Any]]:
-        """The material-use columns of the print rows *job_ids* name, by job
-        id (:mod:`kiln.material_used`); a job with no row is left out."""
+    #: How long before a history entry's start its print's row may have
+    #: opened, and how long after its start the row may open when the entry
+    #: has no end (seconds).
+    PRINT_MATCH_BEFORE_S = 120.0
+    PRINT_MATCH_OPEN_S = 600.0
+
+    def material_used_for_prints(self, prints: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """The print row behind each history entry in *prints*, by the entry's
+        ``key``: its material-use columns (:mod:`kiln.material_used`), the
+        spool that fed it, its ending and how far it got.
+
+        An entry names its own row by ``job_id`` when the row kept that id.
+        Otherwise the row is the one on the entry's ``printer_name`` that
+        opened between its ``started_at`` and its ``completed_at``, and that
+        says how much plastic it used; with several such rows, only the one
+        whose file matches the entry's ``file_name`` is taken, and with no
+        single match the entry gets none.  A row is given to one entry only.
+        """
+        columns = ", ".join(("id", "job_id", "printer_name", "file_name", "created_at", "outcome",
+                             "spool_id", "progress_at_end", *self.MATERIAL_USE_COLUMNS))
         out: dict[str, dict[str, Any]] = {}
-        ids = [j for j in dict.fromkeys(job_ids) if isinstance(j, str) and j]
-        columns = ", ".join(self.MATERIAL_USE_COLUMNS)
+        taken: set[int] = set()
+        by_id: dict[str, dict[str, Any]] = {}
+        ids = [p.get("job_id") for p in prints if isinstance(p.get("job_id"), str) and p.get("job_id")]
         for start in range(0, len(ids), 500):
-            chunk = ids[start:start + 500]
+            chunk = list(dict.fromkeys(ids[start:start + 500]))
             marks = ", ".join("?" for _ in chunk)
-            rows = self._conn.execute(
-                f"SELECT job_id, {columns} FROM print_outcomes WHERE job_id IN ({marks}) ORDER BY id ASC",
+            for row in self._conn.execute(
+                f"SELECT {columns} FROM print_outcomes WHERE job_id IN ({marks}) "
+                "AND material_basis IS NOT NULL ORDER BY id ASC",
                 chunk,
-            ).fetchall()
-            for row in rows:
-                d = dict(row)
-                out[str(d.pop("job_id"))] = d
+            ).fetchall():
+                by_id[str(row["job_id"])] = dict(row)
+        for entry in prints:
+            key = entry.get("key")
+            if not isinstance(key, str) or not key:
+                continue
+            row = by_id.get(str(entry.get("job_id") or ""))
+            if row is None:
+                row = self._print_row_in_window(entry, columns, taken)
+            if row is not None and row["id"] not in taken:
+                taken.add(row["id"])
+                out[key] = row
         return out
+
+    def _print_row_in_window(
+        self, entry: dict[str, Any], columns: str, taken: set[int],
+    ) -> dict[str, Any] | None:
+        """The one print row :meth:`material_used_for_prints` takes for
+        *entry* by its printer and times, or ``None``."""
+        printer = entry.get("printer_name")
+        began = entry.get("started_at")
+        if not isinstance(printer, str) or not printer or isinstance(began, bool) \
+                or not isinstance(began, (int, float)):
+            return None
+        ended = entry.get("completed_at")
+        last = float(ended) if isinstance(ended, (int, float)) and not isinstance(ended, bool) and ended >= began \
+            else float(began) + self.PRINT_MATCH_OPEN_S
+        rows = [
+            dict(r) for r in self._conn.execute(
+                f"SELECT {columns} FROM print_outcomes WHERE printer_name = ? AND material_basis IS NOT NULL "
+                "AND created_at BETWEEN ? AND ? ORDER BY created_at ASC",
+                (printer, float(began) - self.PRINT_MATCH_BEFORE_S, last),
+            ).fetchall()
+        ]
+        # Judged over every row in the window, taken or not: a row left over
+        # because another entry claimed its neighbour is still a guess.
+        if len(rows) != 1:
+            target = _file_stem_token(entry.get("file_name"))
+            rows = [r for r in rows if target and _file_stem_token(r.get("file_name")) == target]
+        return rows[0] if len(rows) == 1 and rows[0]["id"] not in taken else None
 
     def record_progress_at_end(
         self,

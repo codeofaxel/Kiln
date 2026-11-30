@@ -998,6 +998,9 @@ SERVED_QUESTIONS: dict[str, str] = {"spools": "business"}
 #: What the person is asked about when a served question's plan is checked.
 _SERVED_SUBJECTS: dict[str, str] = {"spools": "Tracking every spool across your machines"}
 
+#: What the person can still do when a served question's answer does not come.
+_SERVED_REMEDIES: dict[str, str] = {"spools": "Your spools are listed above from this computer's own records"}
+
 
 def _tracked_spool_rows(db: Any) -> list[dict[str, Any]]:
     """The spool records as the spool question reads them: with what each
@@ -1016,37 +1019,39 @@ def _tracked_loaded_rows(db: Any) -> list[dict[str, Any]]:
     ]
 
 
-#: The fields of a print record the spool question reads from it: where it
-#: ran, how it ended, when, and the grams the record gives with their source.
+#: The grams a print's own row keeps, as the spool question reads them, with
+#: where the figure came from and each extruder's share.
 _PRINT_RECORD_GRAMS = ("material_grams", "material_basis", "material_grams_by_extruder")
+
+#: The most print rows one spool question sends.
+_PRINT_ROWS_SENT = 10000
+
+
+#: A print row's ending, in the words the spool question reads it by.
+_ENDING_AS_STATUS = {"success": "completed", "pending": "printing"}
 
 
 def _print_rows(db: Any) -> list[dict[str, Any]]:
-    """Every print this install recorded, cut down to what the spool question
-    reads.  The grams are the ones the print's own record keeps
-    (:mod:`kiln.material_used`), else the record's or its metadata's; never
-    a file name or a note."""
+    """Every print Kiln started here, from each print's own row
+    (:mod:`kiln.material_used`), cut down to what the spool question reads:
+    its printer, material, ending, start and end, the grams the row keeps
+    with where the figure came from, and the spool that fed it.  Never a
+    file name or a note."""
     from kiln.material_used import fields_of
 
-    records = db.list_print_history(limit=10000)
-    try:
-        used = db.material_used_for_jobs([rec.get("job_id") for rec in records])
-    except Exception:  # noqa: BLE001 -- a print with no kept grams is counted as such
-        logger.debug("kept grams not read for spool tracking", exc_info=True)
-        used = {}
     rows: list[dict[str, Any]] = []
-    for rec in records:
-        meta = rec.get("metadata") if isinstance(rec.get("metadata"), dict) else {}
-        kept = fields_of(used.get(rec.get("job_id")))
-        row = {k: rec.get(k) for k in ("printer_name", "material_type", "status", "started_at", "completed_at")}
-        for key in _PRINT_RECORD_GRAMS:
-            for source in (kept, rec, meta):
-                if source.get(key) is not None:
-                    row[key] = source[key]
-                    break
-            else:
-                row[key] = None
-        rows.append(row)
+    for rec in db.list_print_outcomes(include_all=True, limit=_PRINT_ROWS_SENT):
+        kept = fields_of(rec)
+        ending = str(rec.get("outcome") or "").lower()
+        rows.append({
+            "printer_name": rec.get("printer_name"),
+            "material_type": rec.get("material_type"),
+            "status": _ENDING_AS_STATUS.get(ending, ending or None),
+            "started_at": rec.get("created_at"),
+            "completed_at": rec.get("ended_at"),
+            "spool_id": rec.get("spool_id"),
+            **{key: kept.get(key) for key in _PRINT_RECORD_GRAMS},
+        })
     return rows
 
 
@@ -1064,14 +1069,16 @@ def _served_only(question: str, db: Any, *, feature: str, params: dict[str, Any]
     from kiln import _pro_fleet_materials_bridge as bridge
 
     rows = {"spools": _tracked_spool_rows(db), "loaded": _tracked_loaded_rows(db), "history": _print_rows(db)}
-    return bridge.fleet_answer(question, rows=rows, params={**params, "now": time.time()}, feature=feature)
+    return bridge.fleet_answer(
+        question, rows=rows, params={**params, "now": time.time()}, feature=feature,
+        remedy=_SERVED_REMEDIES[question],
+    )
 
 
 #: The one line a plan without spool tracking is told, beside its spools.
 SPOOL_TRACKING_LINE = (
-    "Every spool across your machines, counted down from the grams each print used, with when each "
-    "will run out and what each part cost in plastic, is part of Kiln Business ({link}). The grams "
-    "each print used stay on your print records on every plan."
+    "When each spool will run out and what each part cost in plastic, across your machines, is part of "
+    "Kiln Business ({link}). Each spool's count and each print's grams stay yours on every plan."
 )
 
 

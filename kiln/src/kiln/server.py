@@ -20524,7 +20524,7 @@ def print_history(
     if err := _check_auth("history"):
         return err
     try:
-        from kiln.material_used import for_jobs, with_material_used
+        from kiln.material_used import for_prints, with_material_used
         from kiln.store_scope import PRINT_HISTORY, scoped_store_response
 
         capped = min(max(limit, 1), 200)
@@ -20533,7 +20533,7 @@ def print_history(
             status=status,
             limit=capped,
         )
-        used = for_jobs(r.get("job_id") for r in records)
+        used = for_prints(records)
         records = [with_material_used(r, used.get(r.get("job_id"))) for r in records]
         return scoped_store_response(
             {"success": True, "records": records, "count": len(records)},

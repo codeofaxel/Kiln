@@ -798,9 +798,13 @@ def _job_history(limit: int = 20, status: str | None = None) -> dict:
             # and a total smaller than the page would read as nonsense.
             total = max(total, len(jobs))
 
-        from kiln.material_used import for_jobs, with_material_used
+        from kiln.material_used import for_prints, with_material_used
 
-        used = for_jobs(j.id for j in jobs)
+        used = for_prints(
+            {"job_id": j.id, "printer_name": j.printer_name, "started_at": j.started_at,
+             "completed_at": j.completed_at, "file_name": j.file_name}
+            for j in jobs
+        )
         return scoped_store_response(
             {
                 "success": True,

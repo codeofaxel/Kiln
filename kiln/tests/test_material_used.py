@@ -19,12 +19,13 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from pathlib import Path
 
 import pytest
 
 from kiln import material_used, outcome_courier
 from kiln.persistence import KilnDB
-from tests.test_learned_print_time import _Adapter, _row, kiln_env  # noqa: F401
+from tests.test_learned_print_time import _Adapter, _row, _watch_to_the_end, kiln_env  # noqa: F401
 from tests.test_outcome_courier import sent, signed_in  # noqa: F401
 
 
@@ -57,7 +58,7 @@ def test_a_print_kiln_starts_keeps_the_grams_its_file_states(kiln_env):  # noqa:
     assert row["material_basis"] == "slicer"
     assert row["material_label"] == "PETG"
     assert row["material_grams_by_extruder"] is None
-    assert material_used.said(row) == "used 48 g of PETG"
+    assert material_used.said(row) == "its file calls for 48 g of PETG"
 
 
 def test_a_weight_kiln_worked_out_from_the_general_figure_says_it_is_an_estimate(kiln_env):  # noqa: F811
@@ -65,7 +66,7 @@ def test_a_weight_kiln_worked_out_from_the_general_figure_says_it_is_an_estimate
     _Adapter().start_print(path)
     row = _row()
     assert row["material_basis"] == "general"
-    assert material_used.said(row) == "used 48 g of PETG (estimated)"
+    assert material_used.said(row) == "its file calls for 48 g of PETG (estimated)"
 
 
 def test_a_weight_from_the_makers_figure_says_maker(kiln_env):  # noqa: F811
@@ -73,7 +74,7 @@ def test_a_weight_from_the_makers_figure_says_maker(kiln_env):  # noqa: F811
     _Adapter().start_print(path)
     row = _row()
     assert row["material_basis"] == "maker"
-    assert material_used.said(row) == "used 48 g of PETG"
+    assert material_used.said({**row, "outcome": "success"}) == "used 48 g of PETG"
 
 
 def test_a_file_that_states_no_weight_is_unknown_and_takes_the_rows_own_material(kiln_env):  # noqa: F811
@@ -133,11 +134,11 @@ def test_kiln_s_own_slice_marks_the_figure_it_handed_the_slicer(tmp_path):
 
     marked = _sliced(tmp_path, name="kiln.gcode")
     _record_slice(None, None, marked, figure="general")
-    assert material_used.read(open(marked).read().splitlines())["material_basis"] == "general"
+    assert material_used.read(Path(marked).read_text().splitlines())["material_basis"] == "general"
 
     own = _sliced(tmp_path, name="own.gcode")
     _record_slice(None, None, own, figure=None)
-    assert material_used.read(open(own).read().splitlines())["material_basis"] == "slicer"
+    assert material_used.read(Path(own).read_text().splitlines())["material_basis"] == "slicer"
 
 
 def test_the_figure_a_slice_hands_follows_where_its_density_came_from():
@@ -207,43 +208,55 @@ def test_a_row_without_the_fields_sends_none_of_their_keys():
 
 # ─────────────────────────── where a person reads it ─────────────────────────
 
-def _history_row(job_id: str) -> None:
+def _printed_through_the_queue(kiln_env, *, extra: str = "") -> tuple[str, dict]:  # noqa: F811
+    """A print as real use leaves it: the adapter starts it (its row opens
+    under the start's own id), the printer's ending settles the row under
+    the printer's job label, and the queue files its history entry under the
+    queue job's id.  Returns the queue id and the settled row."""
     from kiln.persistence import get_db
 
-    now = time.time()
-    get_db().save_print_record({"job_id": job_id, "printer_name": "voron", "file_name": "bracket.gcode",
-                                "status": "completed", "started_at": now - 60, "completed_at": now})
+    adapter = _Adapter()
+    assert adapter.start_print(_sliced(kiln_env, extra=extra)).success
+    _watch_to_the_end(adapter, elapsed=600)
+    row = _row()
+    queue_id = "queue-job-7"
+    assert row["job_id"] != queue_id and row["outcome"] == "success"
+    get_db().save_print_record({"job_id": queue_id, "printer_name": "voron", "file_name": "bracket.gcode",
+                                "status": "completed", "started_at": row["created_at"] - 2,
+                                "completed_at": row["created_at"] + 600})
+    return queue_id, row
 
 
 def test_the_print_history_says_how_much_plastic_each_print_used(kiln_env):  # noqa: F811
     from kiln.persistence import get_db
     from kiln.server import print_history
 
-    _Adapter().start_print(_sliced(kiln_env, extra=material_used.mark_line("general") + "\n"))
-    job_id = _row()["job_id"]
-    _history_row(job_id)
-    _history_row("a-job-kiln-did-not-start")
+    queue_id, row = _printed_through_the_queue(kiln_env, extra=material_used.mark_line("general") + "\n")
+    now = time.time()
+    get_db().save_print_record({"job_id": "a-job-kiln-did-not-start", "printer_name": "ender",
+                                "file_name": "x.gcode", "status": "completed",
+                                "started_at": now - 60, "completed_at": now})
 
     records = {r["job_id"]: r for r in print_history()["records"]}
-    assert records[job_id]["material_used"]["said"] == "used 48 g of PETG (estimated)"
-    assert records[job_id]["material_used"]["material_basis"] == "general"
+    assert records[queue_id]["material_used"]["said"] == "used 48 g of PETG (estimated)"
+    assert records[queue_id]["material_used"]["material_basis"] == "general"
     assert "material_used" not in records["a-job-kiln-did-not-start"]
-    assert get_db().get_print_outcome(job_id)["material_grams"] == 48.21
+    assert get_db().get_print_outcome(row["job_id"])["material_grams"] == 48.21
 
 
 def test_the_job_history_says_it_too(kiln_env, monkeypatch):  # noqa: F811
     from kiln.plugins import queue_tools
     from kiln.queue import JobStatus, PrintJob
 
-    _Adapter().start_print(_sliced(kiln_env))
-    job_id = _row()["job_id"]
+    queue_id, row = _printed_through_the_queue(kiln_env)
 
     class _Queue:
         has_durable_store = False
 
         def list_finished_jobs(self, status=None, limit=20):
-            return [PrintJob(id=job_id, file_name="bracket.gcode", printer_name="voron",
-                             status=JobStatus.COMPLETED, submitted_by="agent")]
+            return [PrintJob(id=queue_id, file_name="bracket.gcode", printer_name="voron",
+                             status=JobStatus.COMPLETED, submitted_by="agent",
+                             started_at=row["created_at"] - 2, completed_at=row["created_at"] + 600)]
 
         def count_finished_on_disk(self, status=None):
             return None
@@ -256,6 +269,46 @@ def test_the_job_history_says_it_too(kiln_env, monkeypatch):  # noqa: F811
     assert job["material_used"]["said"] == "used 48 g of PETG"
 
 
+def test_two_prints_in_one_window_are_told_apart_by_their_file_or_not_at_all(db):
+    """A history entry takes the one print row on its printer that opened in
+    its time; with two there, only the one whose file it names, and with no
+    single match none: never a guess."""
+    for job, name, when in (("a", "left.gcode", 1000.0), ("b", "right.gcode", 1010.0)):
+        db.open_pending_outcome(job_id=job, printer_name="p", file_name=name)
+        db._conn.execute("UPDATE print_outcomes SET created_at = ? WHERE job_id = ?", (when, job))
+        db.set_outcome_material(job, material_used.read([f"; filament used [g] = {10 if job == 'a' else 20}"]))
+    entry = {"printer_name": "p", "started_at": 995.0, "completed_at": 1500.0}
+    got = db.material_used_for_prints([
+        {**entry, "key": "named", "job_id": "q1", "file_name": "right.gcode"},
+        {**entry, "key": "unnamed", "job_id": "q2", "file_name": None},
+    ])
+    assert got["named"]["material_grams"] == 20.0
+    assert "unnamed" not in got
+
+
+def test_a_print_that_did_not_come_out_says_what_its_file_called_for():
+    row = {"material_grams": 48.21, "material_basis": "slicer", "material_label": "PETG"}
+    assert material_used.said({**row, "outcome": "failed"}) == "its file called for 48 g of PETG"
+    assert material_used.said({**row, "ending": "stopped"}) == "its file called for 48 g of PETG"
+    assert material_used.said({**row, "outcome": "success"}) == "used 48 g of PETG"
+    pending = {**row, "outcome": "pending"}
+    assert material_used.with_material_used({"status": "completed"}, pending)["material_used"]["said"] == (
+        "used 48 g of PETG"
+    )
+    assert material_used.with_material_used({"status": "failed"}, pending)["material_used"]["said"] == (
+        "its file called for 48 g of PETG"
+    )
+
+
+def test_a_file_that_carries_on_a_print_keeps_no_weight(kiln_env, monkeypatch):  # noqa: F811
+    from kiln import gcode
+
+    monkeypatch.setattr(gcode, "continues_a_print", lambda lines: True)
+    _Adapter().start_print(_sliced(kiln_env))
+    row = _row()
+    assert (row["material_grams"], row["material_basis"]) == (None, "unknown")
+
+
 def test_a_small_print_keeps_its_tenth_of_a_gram():
-    row = {"material_grams": 4.26, "material_basis": "slicer", "material_label": None}
+    row = {"material_grams": 4.26, "material_basis": "slicer", "material_label": None, "outcome": "success"}
     assert material_used.said(row) == "used 4.3 g of filament"

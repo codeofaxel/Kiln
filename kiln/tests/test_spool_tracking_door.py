@@ -24,7 +24,7 @@ from kiln.tiers_and_terms import PlanOffer, reset_spoken_keys
 SENT_FIELDS = {
     "spools": {"id", "material_type", "color", "brand", "weight_grams", "cost_usd", "remaining_grams"},
     "loaded": {"printer_name", "tool_index", "material_type", "color", "spool_id", "loaded_at"},
-    "history": {"printer_name", "material_type", "status", "started_at", "completed_at",
+    "history": {"printer_name", "material_type", "status", "started_at", "completed_at", "spool_id",
                 "material_grams", "material_basis", "material_grams_by_extruder"},
 }
 
@@ -34,17 +34,28 @@ TRACKED = {"period_days": 30, "spools": [{"spool_id": "s1", "remaining_grams": 8
            "note": "Estimates from the print records."}
 
 
+def _printed(db: KilnDB, job: str, file_name: str, lines: list[str], *, spool: str | None = None,
+             outcome: str = "success") -> None:
+    """A print as Kiln starts and settles it: the row opens at the start
+    with the grams its file states and the spool that fed it, then its
+    ending lands under the printer's own job label, with a note."""
+    from kiln import material_used
+
+    db.open_pending_outcome(job_id=job, printer_name="a1", file_name=file_name, material_type="PLA")
+    db.set_outcome_material(job, material_used.read(lines))
+    if spool:
+        db.set_outcome_evidence(job, "spool_id", spool)
+    db.save_print_outcome({"job_id": f"printer-label-{job[-1]}", "printer_name": "a1", "file_name": file_name,
+                           "outcome": outcome, "notes": "kilntest print note", "determined_by": "observed"})
+
+
 @pytest.fixture()
 def db(tmp_path, monkeypatch):
     db = KilnDB(str(tmp_path / "spools.db"))
     db.save_spool({"id": "s1", "material_type": "PLA", "color": "red", "brand": "Acme", "weight_grams": 1000.0,
                    "remaining_grams": 900.0, "cost_usd": 20.0, "notes": "kilntest private note"})
     db.save_material("a1", 0, "PLA", color="red", spool_id="s1", remaining_grams=900.0)
-    db.save_print_record({"job_id": "j1", "printer_name": "a1", "file_name": "/home/kilntest/secret-part.gcode",
-                          "status": "completed", "material_type": "PLA", "started_at": 5.0, "completed_at": 9.0,
-                          "notes": "kilntest print note",
-                          "metadata": {"material_grams": 12.5, "material_basis": "slicer", "kilntest": "private",
-                                       "filament_used_mm": 4000.0}})
+    _printed(db, "start:a1:1", "/home/kilntest/secret-part.gcode", ["; filament used [g] = 12.5"], spool="s1")
     monkeypatch.setattr(srv, "get_db", lambda: db)
     monkeypatch.setattr(srv, "_material_tracker", MaterialTracker(db=db))
     # A kiln-pro on this computer is never what these measure.
@@ -94,10 +105,10 @@ def test_on_business_the_tracking_comes_from_the_servers_sent_only_what_it_reads
             assert set(row) <= SENT_FIELDS[kind], (kind, sorted(row))
     (sent_print,) = asked["history"]
     assert (sent_print["material_grams"], sent_print["material_basis"]) == (12.5, "slicer")
+    assert (sent_print["status"], sent_print["spool_id"]) == ("completed", "s1")
     assert asked["spools"][0]["cost_usd"] == 20.0 and asked["loaded"][0]["loaded_at"] > 0
     text = json.dumps(servers)
-    for private in ("kilntest private note", "kilntest print note", "secret-part", "kilntest\": \"private",
-                    "filament_used_mm"):
+    for private in ("kilntest private note", "kilntest print note", "secret-part", "printer-label"):
         assert private not in text
 
 
@@ -115,7 +126,8 @@ def test_below_business_the_one_line_is_said_once_and_nothing_is_asked(db, plan,
     plan(FREE)
     first = srv.list_spools()
     note = first["spool_tracking_note"]
-    assert note.startswith("Every spool across your machines") and "Kiln Business" in note
+    assert note.startswith("When each spool will run out") and "Kiln Business" in note
+    assert "count and each print's grams stay yours on every plan" in note
     assert note.count("kiln3d.com/pricing") == 1 and "tool=list_spools" in note
     assert "spool_tracking" not in first and servers == []
     second = srv.list_spools()
@@ -134,7 +146,8 @@ def test_a_miss_on_business_is_said_and_the_spools_still_list(db, plan, monkeypa
         "status": "error", "success": False, "code": "KILN_ACCOUNT_NOT_PAIRED", "error": "x"})
     out = srv.list_spools()
     assert out["success"] is True and out["spools"] and "spool_tracking" not in out
-    assert out["spool_tracking_note"] and "one printer" in out["spool_tracking_note"]
+    note = out["spool_tracking_note"]
+    assert "Your spools are listed above" in note and "one printer" not in note
 
 
 def test_an_answer_in_the_wrong_shape_is_a_miss(db, plan, monkeypatch):
@@ -154,25 +167,24 @@ def test_no_spools_no_tracking_and_nothing_asked(tmp_path, monkeypatch, plan, se
     empty.close()
 
 
-def test_a_print_record_s_grams_are_read_where_the_record_keeps_them():
+def test_every_print_kiln_started_is_sent_from_its_own_row_with_its_spool(tmp_path):
+    """The spool question reads each print's own row, not the queue's
+    history: a print started straight on the printer is there, a failed one
+    says so, and a print whose file stated no weight sends none."""
     from kiln.material_inventory import _print_rows
 
-    class _Db:
-        @staticmethod
-        def list_print_history(limit):
-            return [
-                {"printer_name": "a1", "material_type": "PLA", "status": "completed", "started_at": 1.0,
-                 "completed_at": 2.0, "material_grams": 3.25, "material_basis": "maker",
-                 "metadata": {"material_grams": 99.0}},
-                {"printer_name": "b2", "material_type": "PETG", "status": "failed", "started_at": None,
-                 "completed_at": 3.0, "metadata": {"material_grams_by_extruder": [1.0, 2.0],
-                                                   "material_basis": "unknown"}},
-            ]
-
-    first, second = _print_rows(_Db())
-    assert (first["material_grams"], first["material_basis"]) == (3.25, "maker")
-    assert second["material_grams"] is None and second["material_basis"] == "unknown"
-    assert second["material_grams_by_extruder"] == [1.0, 2.0]
+    db = KilnDB(str(tmp_path / "own.db"))
+    try:
+        _printed(db, "start:a1:1", "part.gcode", ["; filament used [g] = 30.00, 12.50", "; filament_type = PLA;PETG"],
+                 spool="s1")
+        _printed(db, "start:a1:2", "other.gcode", ["G1 X0"], outcome="failed")
+        rows = sorted(_print_rows(db), key=lambda r: r["started_at"])
+    finally:
+        db.close()
+    first, second = rows
+    assert (first["material_grams"], first["material_basis"], first["spool_id"]) == (42.5, "slicer", "s1")
+    assert first["material_grams_by_extruder"] == [30.0, 12.5] and first["status"] == "completed"
+    assert (second["material_grams"], second["status"]) == (None, "failed")
 
 
 def test_the_spool_question_never_answers_for_one_named_printer(db):
@@ -180,29 +192,3 @@ def test_the_spool_question_never_answers_for_one_named_printer(db):
 
     with pytest.raises(ValueError, match="one named printer"):
         inventory_answer("spools", db, feature="Spool tracking", printer_name="a1", days=30)
-
-
-def test_a_print_kiln_started_is_counted_from_its_own_record(tmp_path):
-    """The grams a start wrote onto the print's own row (kiln.material_used)
-    reach the spool question, joined by the job, with each extruder's grams
-    as a list."""
-    from kiln import material_used
-    from kiln.material_inventory import _print_rows
-    from kiln.persistence import KilnDB
-
-    db = KilnDB(db_path=str(tmp_path / "own.db"))
-    try:
-        db.open_pending_outcome(job_id="j1", printer_name="a1", file_name="part.gcode")
-        db.set_outcome_material("j1", material_used.read(
-            ["; filament used [g] = 30.00, 12.50", "; filament_type = PLA;PETG"]))
-        db.save_print_record({"job_id": "j1", "printer_name": "a1", "file_name": "part.gcode",
-                              "material_type": "PLA", "status": "completed", "started_at": 1.0,
-                              "completed_at": 2.0})
-        db.save_print_record({"job_id": "j2", "printer_name": "a1", "file_name": "other.gcode",
-                              "status": "completed", "started_at": 3.0, "completed_at": 4.0})
-        rows = {r["started_at"]: r for r in _print_rows(db)}
-    finally:
-        db.close()
-    assert (rows[1.0]["material_grams"], rows[1.0]["material_basis"]) == (42.5, "slicer")
-    assert rows[1.0]["material_grams_by_extruder"] == [30.0, 12.5]
-    assert rows[3.0]["material_grams"] is None and rows[3.0]["material_basis"] is None
