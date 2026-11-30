@@ -250,6 +250,67 @@ class TestTheStyleIsTheServers:
         assert seen["touches_bed"] is False and seen["flat_mark"] is True and seen["template_id"] == "stamp"
 
 
+@needs_openscad
+class TestWordsMeantToBeReadStandTall:
+    """Words nobody sized or chose a font for, on a face they are there to be
+    read from: the narrow font is used when they stand clearly taller in it,
+    and the reply says the size, the font and how to change either."""
+
+    @pytest.fixture
+    def tag(self, tmp_path):
+        import trimesh
+
+        part = trimesh.creation.box(extents=(40.0, 16.0, 3.0))
+        part.apply_translation((0.0, 0.0, 1.5))
+        path = tmp_path / f"tag_{tmp_path.name}.stl"
+        part.export(str(path))
+        return str(path)
+
+    def _carve(self, monkeypatch, tag, *, glance, **kw):
+        answer = {"mode": "deboss", "said": ["The mark is cut in."]}
+        if glance:
+            answer["lettering"] = "large"
+        monkeypatch.setattr(bridge, "style_for", lambda **_: dict(answer))
+        return _decorate(model_path=tag, content="text:ROOM 12", face="top", **kw)
+
+    @staticmethod
+    def _tall(carved) -> float:
+        import re
+
+        return float(re.search(r"The words are ([0-9.]+) mm tall", carved["lettering"]).group(1))
+
+    def test_they_stand_taller_in_the_narrow_font_and_the_reply_says_so(self, plain_install, tag, monkeypatch):
+        plain = self._carve(monkeypatch, tag, glance=False)
+        read = self._carve(monkeypatch, tag, glance=True)
+        assert plain["font"] == "sans" and read["font"] == "oswald"
+        assert self._tall(read) >= 1.15 * self._tall(plain)
+        assert "a narrower font Kiln used so they stand taller" in read["lettering"]
+        assert "font=" in read["lettering"] and "absolute_size_mm=" in read["lettering"]
+        assert "narrower" not in plain["lettering"]
+
+    def test_a_font_the_caller_named_is_never_swapped(self, plain_install, tag, monkeypatch):
+        carved = self._carve(monkeypatch, tag, glance=True, font="mono")
+        assert carved["font"] == "mono" and "narrower" not in carved["lettering"]
+
+    def test_a_size_the_caller_named_is_used_as_named(self, plain_install, tag, monkeypatch):
+        carved = self._carve(monkeypatch, tag, glance=True, absolute_size_mm=18.0)
+        assert carved["success"] is True and carved["font"] == "sans"
+        assert "lettering" not in carved
+
+    def test_letters_under_the_size_that_prints_cleanly_are_said(self, plain_install, tmp_path, monkeypatch):
+        import trimesh
+
+        part = trimesh.creation.box(extents=(40.0, 16.0, 3.0))
+        part.apply_translation((0.0, 0.0, 1.5))
+        path = tmp_path / f"long_{tmp_path.name}.stl"
+        part.export(str(path))
+        monkeypatch.setattr(bridge, "style_for", lambda **_: {"mode": "deboss", "said": []})
+        carved = _decorate(model_path=str(path), content="text:CONFERENCE ROOM TWELVE B", face="top")
+        assert carved["success"] is True
+        assert self._tall(carved) < 4.0
+        assert any("prints cleanly" in w or "legibility floor" in w for w in carved["warnings"]), carved["warnings"]
+
+
 def _step_converts() -> bool:
     try:
         from kiln.step_import import _ocp_available

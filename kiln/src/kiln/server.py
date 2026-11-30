@@ -27076,6 +27076,12 @@ def decorate_surface(
     }
     done: list[str] = []
     style_said: list[str] = []
+    # Whether the words are there to be read at a glance, the caller named
+    # their font, and the caller named their size.
+    read_at_a_glance = False
+    font_named = bool((font or "").strip())
+    size_named = absolute_size_mm > 0
+    lettering: str | None = None
     pro_adds: dict[str, Any] | None = None
     bed_next_step: str | None = None
     as_given = model_path
@@ -27541,6 +27547,7 @@ def decorate_surface(
                     ))
             else:
                 style_said = [str(line) for line in (chosen.get("said") or [])]
+                read_at_a_glance = chosen.get("lettering") == "large"
                 picked = str(chosen.get("mode") or "deboss")
                 is_inlay = picked == "inlay"
                 mode = "deboss" if is_inlay else picked
@@ -27852,6 +27859,60 @@ def decorate_surface(
             svg_layer=svg_layer,
             nozzle_diameter_mm=nozzle_mm,
         )
+        if ctype == "text":
+            # Words nobody sized or chose a font for: where they are there
+            # to be read, or would come out under the size that prints
+            # cleanly, the narrow font is tried, and kept when the same
+            # words stand clearly taller in it on this face.
+            from kiln.decoration_helpers import _FDM_TEXT_LEGIBILITY_FLOOR_MM as _floor
+            from kiln.text_fonts import NARROW_TEXT_FONT
+
+            def _tall(made: dict[str, Any]) -> float:
+                return float((made.get("text_size_mm") or {}).get("height") or 0.0)
+
+            first_tall = _tall(scad_result)
+            plain_font = text_font
+            if (
+                not font_named and not size_named and first_tall > 0
+                and text_font.id != NARROW_TEXT_FONT
+                and (read_at_a_glance or first_tall < _floor)
+            ):
+                try:
+                    narrow = resolve_text_font(NARROW_TEXT_FONT)
+                    n_w, n_h, _, _ = measure_text_block_mm(text_content, narrow.spec)
+                    n_k = n_h / n_w if n_w > 0 else 0.3
+                    if is_round:
+                        n_allowed = (2.0 * (min(fit_w, fit_h) / 2.0 - ample_margin)) / math.sqrt(1.0 + n_k * n_k)
+                    else:
+                        n_allowed = min(fit_w - 2.0 * ample_margin, (fit_h - 2.0 * ample_margin) / n_k)
+                    trial_dir = os.path.join(work_dir, "narrow")
+                    os.makedirs(trial_dir, exist_ok=True)
+                    trial = generate_emboss_scad(
+                        model_path=os.path.abspath(model_path),
+                        content_info=generate_text_image(text_content, trial_dir, font=narrow.spec),
+                        face=face_info, output_dir=trial_dir, depth_mm=carve_depth, mode=mode,
+                        scale=scale, absolute_size_mm=n_allowed, offset_x_mm=offset_x_mm,
+                        offset_y_mm=offset_y_mm, placement=placement, svg_id=svg_id,
+                        svg_layer=svg_layer, nozzle_diameter_mm=nozzle_mm,
+                    ) if n_allowed > 0 else {}
+                    if _tall(trial) >= 1.15 * first_tall:
+                        scad_result, text_font = trial, narrow
+                except Exception:  # noqa: BLE001 -- the first fit stands
+                    logger.debug("decorate_surface: the narrow font was not tried", exc_info=True)
+            tall = _tall(scad_result)
+            if tall > 0 and not size_named:
+                lettering = f"The words are {tall:g} mm tall, in {text_font.label}"
+                if text_font is not plain_font:
+                    lettering += (
+                        f", a narrower font Kiln used so they stand taller than the {first_tall:g} mm "
+                        f"{plain_font.label} gave on this face"
+                    )
+                lettering += ". To change it, name a font (font=) or a size (absolute_size_mm=)."
+                if tall < _floor and not any("legibility floor" in w for w in warnings):
+                    warnings.append(
+                        f"The letters are {tall:g} mm tall, under the {_floor:g} mm that prints cleanly. "
+                        "Fewer words, a larger part or a bigger face will read better."
+                    )
         # Collect warnings from emboss generator (e.g. absolute_size_mm clamping)
         if scad_result.get("warnings"):
             warnings.extend(scad_result["warnings"])
@@ -28155,6 +28216,8 @@ def decorate_surface(
             result_dict["upgrade_url"] = pro_adds.get("upgrade_url")
         if sketch_wall:
             result_dict["sketch_face"] = sketch_wall
+        if lettering:
+            result_dict["lettering"] = lettering
         if style_said:
             result_dict["style_picked"] = " ".join(style_said)
             result_dict["style_change"] = _colour_route.STYLE_CHANGE
