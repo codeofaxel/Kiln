@@ -774,6 +774,14 @@ class KilnDB:
                 self._conn.execute(
                     f"ALTER TABLE print_outcomes ADD COLUMN {name} {sql_type} DEFAULT NULL"
                 )
+        # How much plastic the print used, as the file the start sent states
+        # it (kiln.material_used): NULL for a print started before these
+        # columns.  The account's copy carries the same four.
+        for name, sql_type in self.MATERIAL_USE_COLUMNS.items():
+            if name not in columns:
+                self._conn.execute(
+                    f"ALTER TABLE print_outcomes ADD COLUMN {name} {sql_type} DEFAULT NULL"
+                )
         # Which part the printed file is a print of, as the start resolved
         # it (``kiln.print_lineage``): NULL for a print started before this
         # column, or a file Kiln could not see.  Kept on this computer.
@@ -3024,6 +3032,15 @@ class KilnDB:
     #: ``experiment`` is the word for a sent file that is an experiment
     #: (:func:`kiln.experimental_print.recorded_word`); empty for any other.
     START_EVIDENCE_COLUMNS = ("settings_code", "spool_id", "firmware_version", "experiment")
+    #: How much plastic a print used (:mod:`kiln.material_used`): the grams,
+    #: where the figure came from, the filament it is for, and a JSON list
+    #: of grams per extruder when the file states more than one.
+    MATERIAL_USE_COLUMNS = {
+        "material_grams": "REAL",
+        "material_basis": "TEXT",
+        "material_label": "TEXT",
+        "material_grams_by_extruder": "TEXT",
+    }
     #: How long after an ending a row with no open start still takes that
     #: ending's progress reading (seconds).
     PROGRESS_JUST_ENDED_S = 60.0
@@ -3613,6 +3630,103 @@ class KilnDB:
             )
             self._conn.commit()
             return bool(getattr(cur, "rowcount", 0))
+
+    def set_outcome_material(self, job_id: str, facts: dict[str, Any]) -> bool:
+        """Write how much plastic the print *job_id* names used
+        (:func:`kiln.material_used.read`), once: a row that already says
+        keeps what it says.  Returns whether a row took it."""
+        from kiln.material_used import BASES
+
+        basis = facts.get("material_basis") if isinstance(facts, dict) else None
+        if not job_id or basis not in BASES:
+            return False
+        per = facts.get("material_grams_by_extruder")
+        with self._write_lock:
+            cur = self._conn.execute(
+                "UPDATE print_outcomes SET material_grams = ?, material_basis = ?, material_label = ?, "
+                "material_grams_by_extruder = ? WHERE job_id = ? AND material_basis IS NULL",
+                (
+                    facts.get("material_grams"),
+                    basis,
+                    facts.get("material_label"),
+                    json.dumps(per) if isinstance(per, list) else None,
+                    job_id,
+                ),
+            )
+            self._conn.commit()
+            return bool(getattr(cur, "rowcount", 0))
+
+    #: How long before a history entry's start its print's row may have
+    #: opened, and how long after its start the row may open when the entry
+    #: has no end (seconds).
+    PRINT_MATCH_BEFORE_S = 120.0
+    PRINT_MATCH_OPEN_S = 600.0
+
+    def material_used_for_prints(self, prints: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """The print row behind each history entry in *prints*, by the entry's
+        ``key``: its material-use columns (:mod:`kiln.material_used`), the
+        spool that fed it, its ending and how far it got.
+
+        An entry names its own row by ``job_id`` when the row kept that id.
+        Otherwise the row is the one on the entry's ``printer_name`` that
+        opened between its ``started_at`` and its ``completed_at``, and that
+        says how much plastic it used; with several such rows, only the one
+        whose file matches the entry's ``file_name`` is taken, and with no
+        single match the entry gets none.  A row is given to one entry only.
+        """
+        columns = ", ".join(("id", "job_id", "printer_name", "file_name", "created_at", "outcome",
+                             "spool_id", "progress_at_end", *self.MATERIAL_USE_COLUMNS))
+        out: dict[str, dict[str, Any]] = {}
+        taken: set[int] = set()
+        by_id: dict[str, dict[str, Any]] = {}
+        ids = [p.get("job_id") for p in prints if isinstance(p.get("job_id"), str) and p.get("job_id")]
+        for start in range(0, len(ids), 500):
+            chunk = list(dict.fromkeys(ids[start:start + 500]))
+            marks = ", ".join("?" for _ in chunk)
+            for row in self._conn.execute(
+                f"SELECT {columns} FROM print_outcomes WHERE job_id IN ({marks}) "
+                "AND material_basis IS NOT NULL ORDER BY id ASC",
+                chunk,
+            ).fetchall():
+                by_id[str(row["job_id"])] = dict(row)
+        for entry in prints:
+            key = entry.get("key")
+            if not isinstance(key, str) or not key:
+                continue
+            row = by_id.get(str(entry.get("job_id") or ""))
+            if row is None:
+                row = self._print_row_in_window(entry, columns, taken)
+            if row is not None and row["id"] not in taken:
+                taken.add(row["id"])
+                out[key] = row
+        return out
+
+    def _print_row_in_window(
+        self, entry: dict[str, Any], columns: str, taken: set[int],
+    ) -> dict[str, Any] | None:
+        """The one print row :meth:`material_used_for_prints` takes for
+        *entry* by its printer and times, or ``None``."""
+        printer = entry.get("printer_name")
+        began = entry.get("started_at")
+        if not isinstance(printer, str) or not printer or isinstance(began, bool) \
+                or not isinstance(began, (int, float)):
+            return None
+        ended = entry.get("completed_at")
+        last = float(ended) if isinstance(ended, (int, float)) and not isinstance(ended, bool) and ended >= began \
+            else float(began) + self.PRINT_MATCH_OPEN_S
+        rows = [
+            dict(r) for r in self._conn.execute(
+                f"SELECT {columns} FROM print_outcomes WHERE printer_name = ? AND material_basis IS NOT NULL "
+                "AND created_at BETWEEN ? AND ? ORDER BY created_at ASC",
+                (printer, float(began) - self.PRINT_MATCH_BEFORE_S, last),
+            ).fetchall()
+        ]
+        # Judged over every row in the window, taken or not: a row left over
+        # because another entry claimed its neighbour is still a guess.
+        if len(rows) != 1:
+            target = _file_stem_token(entry.get("file_name"))
+            rows = [r for r in rows if target and _file_stem_token(r.get("file_name")) == target]
+        return rows[0] if len(rows) == 1 and rows[0]["id"] not in taken else None
 
     def record_progress_at_end(
         self,
@@ -4881,6 +4995,11 @@ class KilnDB:
             d["settings"] = json.loads(d["settings"])
         if d.get("environment"):
             d["environment"] = json.loads(d["environment"])
+        if isinstance(d.get("material_grams_by_extruder"), str):
+            try:
+                d["material_grams_by_extruder"] = json.loads(d["material_grams_by_extruder"])
+            except ValueError:
+                d["material_grams_by_extruder"] = None
         return d
 
     # ------------------------------------------------------------------

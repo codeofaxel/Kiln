@@ -68,6 +68,9 @@ def _say_after(answer: dict[str, Any]) -> None:
     offer = answer.get("auto_push_offer")
     if isinstance(offer, dict) and offer.get("said"):
         click.echo(f"{_shown(offer['said'])} Turn it on: {_shown(offer.get('turn_on', ''))}")
+    keep = answer.get("account_save_offer")
+    if isinstance(keep, dict) and (keep.get("said_in_terminal") or keep.get("said")):
+        click.echo(_shown(keep.get("said_in_terminal") or keep["said"]))
 
 
 def _local_branch(design_id: str, name_or_id: str) -> dict[str, Any] | None:

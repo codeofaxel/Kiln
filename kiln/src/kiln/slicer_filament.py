@@ -56,6 +56,7 @@ from typing import Any
 # The last rung is the table's own default, PLA: its figure is the table's,
 # never restated here.
 from kiln.cost_estimator import DEFAULT_MATERIAL
+from kiln.material_used import GENERAL, MAKER
 from kiln.slicer_material import (
     MaterialRefused,
     MaterialReport,
@@ -135,6 +136,10 @@ class SliceFilament:
     #: rate, cooling -- and why (:mod:`kiln.slicer_material`).  ``None`` only
     #: where no profile was read.
     settings: MaterialReport | None = None
+    #: The figure the slicer weighs the print by, in :mod:`kiln.material_used`'s
+    #: words: ``maker`` or ``general`` when Kiln hands it, ``""`` when Kiln
+    #: hands none and the profile's own stands.
+    figure: str = GENERAL
 
     def __post_init__(self) -> None:
         if not self.filament_type:
@@ -313,6 +318,7 @@ def resolve_slice_filament(
             note=f"{name}{spelled} at {figure} — {why}",
             filament_type=slicer_type_name(as_given) or as_given,
             determined_by=(determined_by or None) if source == SOURCE_LOADED else None,
+            figure=MAKER if makers else GENERAL,
         )
 
     # Rungs one and two: the caller, then the printer.
@@ -340,6 +346,7 @@ def resolve_slice_filament(
             diameter_mm=diameter,
             source=SOURCE_PROFILE,
             note=f"the profile states its own filament density ({stated:g} g/cm³){unmatched_note}",
+            figure="",
         )
     answer = _from_table(profile_type, SOURCE_PROFILE, "the profile's own filament type")
     if answer is not None:
@@ -468,6 +475,7 @@ def ensure_profile_filament(
                 filament,
                 note=filament.note + " — but the profile could not be read, so the slicer "
                 "was handed it as-is and not given this density",
+                figure="",
             )
 
     filament = resolve_slice_filament(

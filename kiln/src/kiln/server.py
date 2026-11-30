@@ -17521,7 +17521,7 @@ def check_material_match(
 
 
 @mcp.tool(annotations=read_only("List spools"))
-def list_spools() -> dict:
+def list_spools(days: int = 30) -> dict:
     """List all tracked filament spools in inventory.
 
     ``remaining_grams`` is what Kiln believes is left on each spool, and
@@ -17533,16 +17533,39 @@ def list_spools() -> dict:
     count, never as a measurement.  When the person says the figure is
     wrong, correct it with ``add_spool(spool_id=..., remaining_grams=...)``;
     when they say a spool is used up, ``remove_spool``.
+
+    With one printer and a signed-in Kiln account (any plan), or several
+    printers on Kiln Business, the answer also carries ``spool_tracking``:
+    each spool with what is left on it, when it will run out, and what each
+    part cost in plastic per printer and per material, where a price is on
+    record.  Those figures are estimates from the print records; relay its
+    ``note``.  Otherwise ``spool_tracking_note`` says once what a free
+    account or Kiln Business adds; relay it once and do not repeat it.
+
+    Args:
+        days: How many days of prints set the daily use and the part costs
+            in ``spool_tracking``, from 1 to 3650 (default 30).
     """
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 3650:
+        return _error_dict("`days` must be a whole number of days from 1 to 3650.", code="VALIDATION_ERROR")
     try:
         spools = _get_material_tracker().list_spools()
-        return {
+        answer: dict[str, Any] = {
             "success": True,
             "spools": [s.to_dict() for s in spools],
         }
     except Exception as exc:
         logger.exception("Unexpected error in list_spools")
         return _error_dict(f"Kiln couldn't list the spools: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
+    if not spools:
+        return answer
+    try:
+        from kiln.material_inventory import spool_tracking
+
+        answer.update(spool_tracking(get_db(), days=days, tool="list_spools"))
+    except Exception:  # noqa: BLE001 -- the spools are listed whatever the tracking does
+        logger.debug("spool tracking skipped", exc_info=True)
+    return answer
 
 
 @mcp.tool(annotations=destructive("Add or correct a spool"))
@@ -20491,10 +20514,17 @@ def print_history(
     machine recorded — another computer running Kiln keeps its own
     history — and ``scope.local.total_records`` gives the store's full
     matching count when ``limit`` truncated the page.
+
+    A record whose print Kiln started carries ``material_used`` when the
+    file it sent stated a weight: ``said`` is how much plastic it used, in
+    words to say as written ("used 48 g of PETG", with "(estimated)" when
+    the figure is the material's general one), beside ``material_grams``,
+    ``material_basis`` and ``material_label``.
     """
     if err := _check_auth("history"):
         return err
     try:
+        from kiln.material_used import for_prints, with_material_used
         from kiln.store_scope import PRINT_HISTORY, scoped_store_response
 
         capped = min(max(limit, 1), 200)
@@ -20503,6 +20533,8 @@ def print_history(
             status=status,
             limit=capped,
         )
+        used = for_prints(records)
+        records = [with_material_used(r, used.get(r.get("job_id"))) for r in records]
         return scoped_store_response(
             {"success": True, "records": records, "count": len(records)},
             store=PRINT_HISTORY,

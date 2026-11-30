@@ -703,8 +703,14 @@ def _record_slice(
     out_file: str | None = None,
     *,
     drawn_as: str | None = None,
+    figure: str | None = None,
 ) -> None:
     """Count one successful slice, and note the pair for the monitor twin.
+
+    *figure* is the figure Kiln handed the slicer to weigh the print by
+    (:attr:`kiln.slicer_filament.SliceFilament.figure`): the sliced file is
+    marked with it first (:func:`kiln.material_used.mark_file`), whether or
+    not the slice is counted, so the file says what its weight rests on.
 
     Recorded at the two runners rather than in a tool body: a count kept in
     the ``slice_model`` tool alone leaves every other path — the pipelines,
@@ -720,6 +726,10 @@ def _record_slice(
     :func:`_drawn_mesh_for`), with the file the slicer read beside it when
     the two differ.
     """
+    if figure and out_file:
+        from kiln.material_used import mark_file
+
+        mark_file(out_file, figure)
     if _unrecorded.get():
         return
     try:
@@ -1830,8 +1840,12 @@ def _slice_with_orca(
     routines: Mapping[str, str] | None = None,
     part_path: str | None = None,
     plate: Any = None,
+    figure: str | None = None,
 ) -> SliceResult:
     """Slice through the BambuStudio/OrcaSlicer command line.
+
+    *figure* is the figure the filament preset weighs the print by, marked
+    on the sliced file (:func:`_record_slice`).
 
     *plate* is the plate the print is for and its filaments' makers' facts
     (:class:`kiln.maker_slicer.PlateChoice`): the slicer is told the plate,
@@ -2126,7 +2140,7 @@ def _slice_with_orca(
             made_package = out_file + ".made.3mf"
             shutil.move(str(written), made_package)
 
-    _record_slice(profile, part_path or input_abs, out_file, drawn_as=drawn_as)
+    _record_slice(profile, part_path or input_abs, out_file, drawn_as=drawn_as, figure=figure)
     if made_package is not None:
         _keep_print_package(made_package, out_file)
     message = f"Sliced {Path(part_path or input_abs).name} -> {Path(out_file).name}"
@@ -3488,6 +3502,7 @@ def _slice_decided(
                 **({"routines": chosen.routines} if chosen is not None else {}),
                 **({"part_path": sliced_input} if prepare is not None else {}),
                 **({"plate": plate} if plate is not None else {}),
+                figure=filament.figure or None,
             )
         finally:
             if prepared_dir is not None:
@@ -3635,7 +3650,7 @@ def _slice_with_slic3r(
             f"Slicer said: {reason[:500] if reason else '(no output)'}"
         )
 
-    _record_slice(profile, input_abs, out_file, drawn_as=drawn)
+    _record_slice(profile, input_abs, out_file, drawn_as=drawn, figure=filament.figure or None)
 
     message = f"Sliced {Path(input_abs).name} -> {Path(out_file).name}"
     if crashed_after_finishing:

@@ -798,10 +798,17 @@ def _job_history(limit: int = 20, status: str | None = None) -> dict:
             # and a total smaller than the page would read as nonsense.
             total = max(total, len(jobs))
 
+        from kiln.material_used import for_prints, with_material_used
+
+        used = for_prints(
+            {"job_id": j.id, "printer_name": j.printer_name, "started_at": j.started_at,
+             "completed_at": j.completed_at, "file_name": j.file_name}
+            for j in jobs
+        )
         return scoped_store_response(
             {
                 "success": True,
-                "jobs": [j.to_dict() for j in jobs],
+                "jobs": [with_material_used(j.to_dict(), used.get(j.id)) for j in jobs],
                 "count": len(jobs),
             },
             store=JOB_HISTORY,
@@ -861,6 +868,11 @@ class _QueueToolsPlugin:
             page, other machines running Kiln keep their own histories,
             and the response marks itself ``incomplete`` if the durable
             store could not be read.
+
+            A job whose file stated a weight carries ``material_used``:
+            ``said`` is how much plastic it used, in words to say as
+            written ("used 48 g of PETG", with "(estimated)" when the
+            figure is the material's general one).
             """
             return _job_history(limit=limit, status=status)
 

@@ -1,6 +1,6 @@
 # Kiln Terms of Use
 
-*Last updated: 2026-11-28 · Version 3.10*
+*Last updated: 2026-11-30 · Version 3.11*
 
 > **Plain-English summary** — These terms govern your use of Kiln,
 > operated by Hadron Labs Inc. Kiln has two sides:
@@ -240,9 +240,10 @@ Enterprise). Tier features, limits, and prices are listed at
 [kiln3d.com/pricing](https://www.kiln3d.com/pricing), and Business and
 Enterprise tiers may be provided pursuant to an Order Form that
 sets the subscription term, fees, and any additional tier-specific
-terms. We may change tier features or pricing with **at least 30
-days' notice** to your account email; changes take effect at your
-next renewal. Fees are exclusive of taxes (see §7).
+terms. We may change tier features as §22.1 describes. We will
+email you **at least 30 days before** we raise the price of a plan
+or fee you pay, and a price rise takes effect at your next renewal
+after that notice. Fees are exclusive of taxes (see §7).
 
 ### 5.2 Auto-renewal
 
@@ -358,10 +359,9 @@ which cap was reached; nothing is deducted from your card.
 These caps apply to all paid tiers and protect your downside
 only — they do not commit Kiln to any minimum order size, nor
 guarantee that an order under the cap will be accepted. We may
-adjust these caps in future versions of these Terms under the
-change-notification rules in §22; an increase or decrease is a
-material change and will be communicated at least 30 days before
-it takes effect.
+adjust these caps in future versions of these Terms; an increase
+or decrease is a material change, and we tell you about it as
+§22.1 describes.
 
 **Adjusting your caps from the web.** Paid users can raise either
 cap above the default through the web app at
@@ -1361,12 +1361,21 @@ changes, we will:
 3. For **material changes** (changes to fees, cancellation
    terms, liability, arbitration, acceptable-use restrictions,
    or other terms that meaningfully reduce your rights or expand
-   your obligations), email you at the address on your account
-   **at least 30 days before the change takes effect**, and require
-   re-acceptance during your next signin if possible.
+   your obligations), also tell you by email or in Kiln when the
+   change takes effect, and we may ask you to accept the Terms
+   again. The one exception is a rise in a price or fee you pay:
+   we email you at least 30 days before it, as §5.1 says.
 
-Non-material changes (clarifications, typos, reorganization) take
-effect immediately and are noted in the version history.
+A change takes effect when we publish it, unless the new version
+names a later date. Non-material changes (clarifications, typos,
+reorganization) are noted in the version history. A change to §21
+never applies to a dispute that either of us has already started
+or given notice of.
+
+**Version 3.11.** Version 3.11 removed the 30-day wait before most
+changes. For an account created before 30 November 2026, version
+3.11 takes effect on 30 December 2026, and version 3.10 applies to
+that account until then.
 
 **Enterprise term-lock.** For Enterprise customers under a signed
 Order Form, the Terms in effect at the start of the current term
@@ -1375,7 +1384,7 @@ agree otherwise in writing.
 
 Continued use of Kiln after the effective date of a change
 constitutes acceptance of the revised Terms. If you don't agree
-with a change, cancel your subscription before the effective date.
+with a change, stop using Kiln and cancel your subscription (§5.3).
 
 ### 22.2 Your ongoing representations
 
