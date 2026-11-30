@@ -137,7 +137,8 @@ class TestACarveStillRunsHere:
     def test_a_bottom_face_word_on_a_plan_without_the_recess_asks_nobody(self, plain_install, plate):
         carved = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6)
         assert carved["success"] is True and plain_install["asked"] == []
-        assert any("flattened" in w for w in carved["warnings"])
+        # A mark cut into the bed face is the offered way to keep it there.
+        assert not any("flattened" in w for w in carved.get("warnings") or [])
 
     def test_with_the_plan_the_servers_run_it_and_their_answer_comes_back(
         self, plain_install, plate, monkeypatch,
@@ -162,7 +163,7 @@ class TestACarveStillRunsHere:
         assert first["success"] is True and again["success"] is True
         said = [w for w in first["warnings"] if "offline" in w]
         assert len(said) == 1 and "recess" in said[0]
-        assert not [w for w in again["warnings"] if "offline" in w]
+        assert not [w for w in again.get("warnings") or [] if "offline" in w]
 
     def test_a_photo_on_the_bottom_is_never_sent_for_a_recess(self, plain_install, plate, monkeypatch, tmp_path):
         from PIL import Image
