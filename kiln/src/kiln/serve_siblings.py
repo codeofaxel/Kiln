@@ -29,9 +29,15 @@ MCP tool and the ``kiln trim`` CLI command.
 
 Detection is a process-table scan (``ps`` on POSIX, a CIM query
 through PowerShell on Windows), restricted to this user's own
-processes.  Nothing here runs in the background: no threads, no
-per-request bookkeeping, no state files.  A scan happens only when a
-health surface asks or the user runs a trim.
+processes, and to the servers of this install: the ones serving the
+same Kiln home.  Each server notes the home it serves when it starts
+(one small file per server, outside every home, removed when it
+exits), so a Kiln run with another home (a sandboxed run, a test, a
+second install) never counts or stops the owner's servers, nor they
+its.  A server with no note is counted only by a Kiln serving the
+account's own home.  Nothing here runs in the background: no threads,
+no per-request bookkeeping.  A scan happens only when a health surface
+asks or the user runs a trim.
 
 WHY TRIMMING IS SAFE, AND WHERE IT ISN'T
 ----------------------------------------
@@ -66,7 +72,9 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 from kiln import plain_words as _plain_words
 from kiln import proc_alive, run_program
@@ -221,16 +229,108 @@ def _process_table_kind() -> str:
     return ""
 
 
-def _list_serve_processes() -> list[dict] | None:
-    """Return one entry per ``kiln serve`` process, or ``None`` when
-    the process table cannot be read (a platform with neither ``ps``
-    nor PowerShell, or the scan failing).  ``None`` means "unknown",
-    never "zero".
+# A server's note is believed only while its start agrees with the
+# process's own age by this much: a PID the system handed to a new server
+# after the noting one exited is not the server the note is about.
+_NOTE_SLACK_S = 120.0
+
+
+def _home_served() -> str:
+    """The Kiln home this process serves (``KILN_HOME`` or ``~/.kiln``, after
+    any move a sandboxed run made to ``HOME``), resolved."""
+    from kiln.startup_failure import kiln_home
+
+    return os.path.realpath(str(kiln_home()))
+
+
+def _notes_dir() -> Path:
+    """Where each running server notes the home it serves: one folder per
+    account in the system's temporary folder, outside every home, so a
+    server started with another home is still seen and told apart."""
+    who = str(os.getuid()) if hasattr(os, "getuid") else (os.environ.get("USERNAME") or "user")
+    return Path(tempfile.gettempdir()) / f"kiln-serve-homes-{who}"
+
+
+def note_this_server() -> None:
+    """Note, for every scan on this machine, the home this server serves.
+
+    Called from ``kiln serve`` at startup; the note goes when the server
+    exits.  Never raises: startup must not fail on a note."""
+    try:
+        folder = _notes_dir()
+        folder.mkdir(mode=0o700, exist_ok=True)
+        note = folder / f"{os.getpid()}.json"
+        note.write_text(json.dumps({"home": _home_served(), "started": time.time()}), encoding="utf-8")
+        import atexit
+
+        atexit.register(lambda: note.unlink(missing_ok=True))
+    except Exception as exc:
+        logger.debug("serve-siblings: this server's home was not noted: %s", exc)
+
+
+def _noted_home(pid: int, age_s: float | None) -> str | None:
+    """The home the server *pid* noted at its start, or ``None`` when it
+    noted none, or the note is about an earlier process with that PID."""
+    try:
+        note = json.loads((_notes_dir() / f"{pid}.json").read_text(encoding="utf-8"))
+        home, started = str(note["home"]), float(note["started"])
+    except Exception:
+        return None
+    if age_s is not None and abs((time.time() - age_s) - started) > _NOTE_SLACK_S:
+        return None
+    return home
+
+
+def _serves_the_accounts_home() -> bool:
+    """Whether this process serves the account's own Kiln home, unmoved."""
+    from kiln.dev_home_guard import account_home, sandboxed
+
+    if sandboxed():
+        return False
+    return _home_served() == os.path.realpath(os.path.join(account_home(), ".kiln"))
+
+
+def _this_installs(procs: list[dict]) -> list[dict]:
+    """The servers in *procs* that serve this process's own Kiln home.  A
+    server's note says which home it serves; one with no note is this
+    install's only when this process serves the account's own home,
+    unmoved.  A Kiln run with another home never sees, counts or stops
+    the owner's servers."""
+    mine = _home_served()
+    unnoted_are_mine: bool | None = None
+    kept = []
+    for proc in procs:
+        noted = _noted_home(proc["pid"], _etime_seconds(proc["age"]))
+        if noted is None:
+            if unnoted_are_mine is None:
+                unnoted_are_mine = _serves_the_accounts_home()
+            if unnoted_are_mine:
+                kept.append(proc)
+        elif noted == mine:
+            kept.append(proc)
+    return kept
+
+
+def _list_serve_processes(every: bool = False) -> list[dict] | None:
+    """Return one entry per ``kiln serve`` process of this install (the
+    ones serving this process's Kiln home, :func:`_this_installs`; every
+    one of this user's with *every*, for naming what holds a printer's
+    connection), or ``None`` when the process table cannot be read (a
+    platform with neither ``ps`` nor PowerShell, or the scan failing).
+    ``None`` means "unknown", never "zero".
 
     On the shared hosted server the table is never read: leftover local
     servers are a question about a person's own computer, and a customer's
     call there must not start a process listing.
     """
+    procs = _every_serve_process()
+    if procs is None or every:
+        return procs
+    return _this_installs(procs)
+
+
+def _every_serve_process() -> list[dict] | None:
+    """Every ``kiln serve`` process of this user's, whatever home it serves."""
     if _on_shared_server():
         return None
     kind = _process_table_kind()
@@ -569,7 +669,7 @@ def printer_connection_holders(host: str) -> dict:
         holders.setdefault(pid, {"pid": pid, "command": parts[0]})
 
     if holders:
-        serve_pids = {p["pid"] for p in (_list_serve_processes() or [])}
+        serve_pids = {p["pid"] for p in (_list_serve_processes(every=True) or [])}
         for pid, entry in holders.items():
             entry["is_kiln"] = pid in serve_pids
     ordered = sorted(holders.values(), key=lambda h: h["pid"])

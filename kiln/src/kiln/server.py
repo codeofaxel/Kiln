@@ -23722,7 +23722,10 @@ def _start() -> None:
     # number of live sessions.  Shared detector: kiln.serve_siblings
     # (also wired into health_check / kiln_health / get_started /
     # ``kiln doctor``).
-    from kiln.serve_siblings import log_sibling_warning_at_startup
+    from kiln.serve_siblings import log_sibling_warning_at_startup, note_this_server
+    # Which Kiln home this server serves, noted for every later scan, so a
+    # Kiln run with another home never counts or stops this one.
+    note_this_server()
     log_sibling_warning_at_startup()
 
     # Community-contribution self-heal: flush any contributions a previous
