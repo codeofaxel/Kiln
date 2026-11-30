@@ -28329,6 +28329,11 @@ def decorate_surface(
             result_dict["upgrade_url"] = pro_adds.get("upgrade_url")
         if sketch_wall:
             result_dict["sketch_face"] = sketch_wall
+        if not is_inlay:
+            # The pictures of this part draw the mark darker so it can be read.
+            from kiln.model_visualizer import MARK_HIGHLIGHT_NOTE
+
+            result_dict["preview_note"] = MARK_HIGHLIGHT_NOTE
         if lettering:
             result_dict["lettering"] = lettering
             result_dict["lettering_change"] = _colour_route.LETTERING_CHANGE
