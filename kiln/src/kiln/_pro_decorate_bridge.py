@@ -1,10 +1,12 @@
 """Public-Kiln -> kiln-pro bridge for what Kiln's servers add to a decoration.
 
 ``decorate_surface`` carves an image or a word into a face on this computer.
-Kiln's servers (kiln-pro, https://kiln3d.com) add three things to the same
+Kiln's servers (kiln-pro, https://kiln3d.com) add four things to the same
 tool: a depth too shallow to show is raised, for everyone; a decoration on
-the face that sits on the bed is put in a shallow recess (Kiln Pro); and a QR
-code is put on the part as one print file in two colours (Kiln Pro).
+the face that sits on the bed is put in a shallow recess (Kiln Pro); a QR
+code is put on the part as one print file in two colours (raised on top:
+Kiln Pro); and a mark is set flush into the face that sits on the bed, in
+its own colour (``mode="inlay"``, on every plan, counted as a decoration).
 
 With kiln-pro installed here (Kiln's servers) those run in this process's
 care.  On an install without it, a call that needs one of them is sent to
@@ -15,8 +17,9 @@ refuse.
 
 Signed out, offline, the servers silent or saying no: a carve still runs on
 this computer as it always has, and says once why the servers' part did not
-come.  A QR code has no version on this computer, so nothing is written and
-the answer says which of the four it was (:mod:`kiln.served_answer`).
+come.  A QR code and an inlay have no version on this computer, so nothing
+is written and the answer says which of the four it was
+(:mod:`kiln.served_answer`).
 """
 
 from __future__ import annotations
@@ -29,13 +32,18 @@ WIRE_TOOL = "decorate_surface"
 LOCAL_MODULE = "kiln_pro.decoration.one_door"
 #: The code on an answer that says the servers were not reached for a QR.
 NO_QR_CODE = "QR_NOT_MADE"
+#: The code on an answer that says the servers were not reached for an inlay.
+NO_INLAY_CODE = "INLAY_NOT_MADE"
 
 __all__ = [
     "LOCAL_MODULE",
+    "NO_INLAY_CODE",
     "NO_QR_CODE",
     "WIRE_TOOL",
     "before_carve",
     "finish_carve",
+    "finish_inlay",
+    "inlay_missed",
     "on_servers",
     "plan_includes_recess",
     "qr_missed",
@@ -74,6 +82,17 @@ def qr_on_part(**asked: Any) -> dict[str, Any] | None:
     return make(**asked)
 
 
+def finish_inlay(**asked: Any) -> dict[str, Any] | None:
+    """The carved part and the piece that fills its carve, as one print file
+    in two colours, or ``None`` on an install where that part is not here
+    (the caller asked the servers before carving, :func:`on_servers`)."""
+    try:
+        from kiln_pro.decoration.one_door import finish_inlay as finish
+    except ImportError:
+        return None
+    return finish(**asked)
+
+
 def sketch_face(model_path: str, face: str) -> dict[str, Any] | None:
     """A sketch-built part's own wall name as the face that reaches it, or
     ``None`` when the name is not one or that reader is not here."""
@@ -102,8 +121,42 @@ def on_servers(arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, Any]:
     return served_public.answer_or_missed(WIRE_TOOL, arguments)
 
 
-def qr_missed(miss: Any, model_name: str) -> dict[str, Any]:
-    """The answer for a QR code the servers did not make, in words."""
+def qr_missed(miss: Any, model_name: str, *, face: str = "top") -> dict[str, Any]:
+    """The answer for a QR code the servers did not make, in words.
+
+    A code raised on top is Kiln Pro; one set flush into the bottom is on
+    every plan, so only the first names a plan."""
+    if (face or "").strip().lower() == "bottom":
+        return _missed(
+            miss, model_name,
+            on_the_line="Kiln sets a QR code flush into a part on its servers",
+            cannot=f"set a QR code into {model_name}",
+            code=NO_QR_CODE,
+        )
+    return _missed(
+        miss, model_name,
+        on_the_line="Kiln makes a QR code for a part on its servers, with Kiln Pro",
+        cannot=f"make a QR code for {model_name}",
+        code=NO_QR_CODE,
+        plan="pro",
+    )
+
+
+def inlay_missed(miss: Any, model_name: str) -> dict[str, Any]:
+    """The answer for a flush colour inlay the servers did not make, in words."""
+    return _missed(
+        miss, model_name,
+        on_the_line="Kiln sets a mark flush into a part, in its own colour, on its servers",
+        cannot=f"set the mark into {model_name}",
+        code=NO_INLAY_CODE,
+    )
+
+
+def _missed(
+    miss: Any, model_name: str, *, on_the_line: str, cannot: str, code: str, plan: str | None = None,
+) -> dict[str, Any]:
+    """A miss of the servers for something with no version on this computer:
+    nothing written, and which of the four it was."""
     from kiln.served_answer import fields, sentence
 
     out: dict[str, Any] = {
@@ -112,12 +165,12 @@ def qr_missed(miss: Any, model_name: str) -> dict[str, Any]:
         "error": sentence(
             miss,
             feature="servers",
-            on_the_line="Kiln makes a QR code for a part on its servers, with Kiln Pro",
-            cannot=f"make a QR code for {model_name}",
+            on_the_line=on_the_line,
+            cannot=cannot,
             wont=f"wrote nothing and left {model_name} as it was",
             safe_remedy="",
         ),
-        "code": miss.code or NO_QR_CODE,
+        "code": miss.code or code,
         "retryable": miss.no_answer,
         **fields(miss),
     }
@@ -125,5 +178,6 @@ def qr_missed(miss: Any, model_name: str) -> dict[str, Any]:
         from kiln.tiers_and_terms import paywall_fields, signin_hint_fields
 
         out.update(signin_hint_fields())
-        out.update(paywall_fields("pro"))
+        if plan:
+            out.update(paywall_fields(plan))
     return out

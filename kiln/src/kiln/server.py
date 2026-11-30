@@ -26811,11 +26811,22 @@ def decorate_surface(
 
     - **Image file** (PNG/JPG/SVG): ``"/path/to/photo.jpg"``
     - **Text**: ``"text:KILN"`` or ``"text:Hello World"``
-    - **QR code**: ``"qr:https://example.com"`` (Kiln Pro, made on Kiln's
-      servers).  ``output_3mf`` is one print file holding the part and the
-      code in two colours, with ``print_recipe`` saying which goes in which
-      slot.  ``face`` is ``"top"`` (printed last; the default) or
-      ``"bottom"`` (set flush into the face on the bed, reading from below).
+    - **QR code**: ``"qr:https://example.com"`` (made on Kiln's servers).
+      ``output_3mf`` is one print file holding the part and the code in two
+      colours, with ``print_recipe`` saying which goes in which slot.
+      ``face`` is ``"top"`` (raised, printed last; the default; Kiln Pro) or
+      ``"bottom"`` (set flush into the face on the bed, reading from below;
+      on every plan, counted as one decoration).
+
+    **Flush colour inlay** (``mode="inlay"``, made on Kiln's servers): a
+    logo, text, SVG or QR code set flush into the face that prints against
+    the bed, as its own piece in a second colour, printing first.  It shows
+    on that face: underneath the part, or on top of a part printed upside
+    down, like a lid.  ``output_3mf`` is one print file holding the part
+    (slot 1) and the mark (slot 2, named after the mark); ``print_recipe``
+    says the first layer to slice with and which colour goes where.  On
+    every plan, counted as one decoration.  A photo is refused (it is carved
+    in depth), and so is a face that does not print against the bed.
 
     **Image styles** for raster images:
 
@@ -26859,7 +26870,10 @@ def decorate_surface(
         *material* and for the content (a photo relief is bounded by how
         much part sits under the face); the response reports the depth
         used.
-    :param mode: ``"deboss"`` (cut into surface) or ``"emboss"`` (raised).
+    :param mode: ``"deboss"`` (cut into surface), ``"emboss"`` (raised) or
+        ``"inlay"`` (set flush into the face that prints against the bed,
+        in a second colour; see above).  A raised mark on that face is
+        offered the inlay first, then cut in, then the top face.
     :param scale: Fraction of the face to cover (0.1-1.0, default 0.7).
     :param material: Material for depth auto-tuning (default ``"PLA"``).
     :param content_type: Override auto-detection: ``"svg"``, ``"image"``,
@@ -27051,12 +27065,21 @@ def decorate_surface(
         done.append(cad_note)
 
     try:
+        from kiln import colour_route as _colour_route
+
         # --- Step 1: Detect content type ---
+        is_inlay = (mode or "").strip().lower() == "inlay"
         ctype = content_type.lower().strip()
         if ctype == "qr" or (ctype == "auto" and content.lower().startswith("qr:")):
             # A QR code is made on Kiln's servers.  Here, with kiln-pro in
             # the process, that is this call; anywhere else the servers are
-            # asked, and a miss writes nothing and says why.
+            # asked, and a miss writes nothing and says why.  An inlay of a
+            # code is the code set flush into the bottom face.
+            if is_inlay:
+                if face.lower().strip() not in ("auto", "bottom"):
+                    _refund_decoration_quota(quota_consumed)
+                    return _error_dict(_colour_route.INLAY_FACE_SENTENCE, code="INVALID_FACE")
+                face = "bottom"
             if face.lower().strip() not in ("auto", "top", "bottom"):
                 _refund_decoration_quota(quota_consumed)
                 return _error_dict(
@@ -27072,13 +27095,22 @@ def decorate_surface(
             if qr_result is None:
                 qr_result, qr_miss = _servers_add.on_servers(asked)
                 if qr_result is None:
-                    qr_result = _servers_add.qr_missed(qr_miss, os.path.basename(model_path))
+                    qr_result = _servers_add.qr_missed(
+                        qr_miss, os.path.basename(model_path), face=face,
+                    )
             if qr_result.get("status") != "success":
                 _refund_decoration_quota(quota_consumed)
                 return qr_result
             if warnings:
                 qr_result["warnings"] = [*(qr_result.get("warnings") or []), *warnings]
             return _finish_decoration_result(qr_result, content=content, before=model_path)
+        if is_inlay:
+            if face.lower().strip() == "wall":
+                _refund_decoration_quota(quota_consumed)
+                return _error_dict(_colour_route.INLAY_FACE_SENTENCE, code="INVALID_FACE")
+            # Carved here as a cut-in mark is; Kiln's servers finish the
+            # inlay (finish_inlay, below).
+            mode = "deboss"
         if ctype == "auto":
             if content.lower().startswith("text:"):
                 ctype = "text"
@@ -27435,18 +27467,34 @@ def decorate_surface(
         # top-facing geometry.  This door used bare largest-flat for years,
         # which picks a tray's UNDERSIDE — its biggest flat face — while
         # every texture tool had already learned better.
+        if is_inlay and face_lower == "auto":
+            face_lower = "bottom"
         face_info = resolve_decoratable_face(model_path, face_lower)
         on_the_bed = (
             face_info.get("face_name") == "bottom"
             and face_info.get("center", (0, 0, 0))[2] < 0.5
         )
+        if is_inlay and not on_the_bed:
+            _refund_decoration_quota(quota_consumed)
+            return _error_dict(_colour_route.INLAY_FACE_SENTENCE, code="INVALID_FACE")
         # A recess can go under a decoration cut to one depth everywhere.
         one_depth = mode == "deboss" and ctype in ("text", "svg")
-        prepared = _servers_add.before_carve(
-            model_path=model_path, face_name=str(face_info.get("face_name") or ""),
-            touches_bed=on_the_bed, depth_mm=depth_mm, material=material,
-            uniform_cut=one_depth,
-        )
+        carve_facts: dict[str, Any] = {
+            "model_path": model_path, "face_name": str(face_info.get("face_name") or ""),
+            "touches_bed": on_the_bed, "depth_mm": depth_mm, "material": material,
+            "uniform_cut": one_depth,
+        }
+        if is_inlay:
+            carve_facts["inlay"] = True
+        prepared = _servers_add.before_carve(**carve_facts)
+        if is_inlay and prepared is None:
+            # The inlay is finished on Kiln's servers: they run this call
+            # whole, and count it.  A miss writes nothing and says why.
+            _refund_decoration_quota(quota_consumed)
+            served, served_miss = _servers_add.on_servers(asked)
+            if served is not None:
+                return served
+            return _servers_add.inlay_missed(served_miss, os.path.basename(model_path))
         if prepared is None and on_the_bed and one_depth and _servers_add.plan_includes_recess():
             # This install's plan includes the bottom recess, which Kiln's
             # servers add: they run this call whole.  A miss carves here.
@@ -27544,6 +27592,9 @@ def decorate_surface(
                 except Exception:  # noqa: BLE001 — detector never blocks a decorate
                     effective_style = "auto"
 
+            if is_inlay and effective_style not in ("stencil", "logo"):
+                _refund_decoration_quota(quota_consumed)
+                return _error_dict(_colour_route.INLAY_CONTENT_SENTENCE, code="INVALID_CONTENT")
             if effective_style in ("stencil", "logo"):
                 # Crisp mark path: trace the ink into native polygon()
                 # geometry and carve ONLY the strokes — no tile frame, no
@@ -27553,6 +27604,9 @@ def decorate_surface(
 
                     content_info = prepare_logo_image_for_emboss(content, work_dir)
                 except (ValueError, ImportError):
+                    if is_inlay:
+                        _refund_decoration_quota(quota_consumed)
+                        return _error_dict(_colour_route.INLAY_CONTENT_SENTENCE, code="INVALID_CONTENT")
                     logger.warning(
                         "Mark trace failed for %s — heightmap stencil fallback",
                         content,
@@ -28035,6 +28089,27 @@ def decorate_surface(
             result_dict["next_step"] = bed_next_step
             # The reply's first line carries the raised mark on the bed face.
             result_dict["message"] = f"{_colour_route.RAISED_ON_BED} {result_dict['message']}"
+        if is_inlay:
+            inlaid = _servers_add.finish_inlay(
+                original_path=os.path.abspath(model_path), carved_path=output_stl,
+                content=content, content_type=ctype, depth_mm=effective_depth,
+            )
+            if not inlaid or inlaid.get("status") != "success":
+                _refund_decoration_quota(quota_consumed)
+                return inlaid or _error_dict(
+                    "The mark was carved, but the inlay could not be finished, so nothing was kept.",
+                    code=_servers_add.NO_INLAY_CODE,
+                )
+            # One print file is the answer: the part as carved and the mark
+            # ride beside it, and nothing is left to paint.
+            for carved_only in ("output_stl", "decoration_faces", "file_size_bytes"):
+                result_dict.pop(carved_only, None)
+            result_dict["decoration"]["mode"] = "inlay"
+            result_dict.update({
+                key: inlaid[key]
+                for key in ("message", "output_3mf", "inlay_stl", "body_stl", "mark_name", "print_recipe")
+                if key in inlaid
+            })
         return _finish_decoration_result(result_dict, content=content, before=as_given)
 
     except FileNotFoundError as exc:

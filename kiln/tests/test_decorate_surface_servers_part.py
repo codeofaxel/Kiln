@@ -91,6 +91,43 @@ class TestAQrCodeIsTheServers:
 
 
 @needs_openscad
+class TestAFlushInlayIsTheServers:
+    """A mark set flush into the face on the bed, in its own colour, is made
+    on Kiln's servers: nothing is written here on a miss, and no plan is named."""
+
+    def test_signed_out_it_writes_nothing_and_says_why(self, plain_install, plate):
+        answer = _decorate(model_path=plate, content="text:KILN", mode="inlay")
+        assert answer["success"] is False and answer["why"] == "signed_out"
+        assert "signed out" in answer["error"] and Path(plate).name in answer["error"]
+        assert "Kiln Pro" not in answer["error"] and "required_tier" not in answer
+        assert "output_stl" not in answer and "output_3mf" not in answer
+        asked = plain_install["asked"][0]
+        assert asked["mode"] == "inlay" and asked["content"] == "text:KILN"
+
+    def test_offline_is_said_as_offline_and_worth_another_try(self, plain_install, plate):
+        plain_install["reply"] = (None, Miss("offline"))
+        answer = _decorate(model_path=plate, content="text:KILN", face="bottom", mode="inlay")
+        assert answer["why"] == "offline" and answer["retryable"] is True
+
+    def test_the_servers_own_answer_is_handed_back_whole(self, plain_install, plate):
+        made = {"success": True, "output_3mf": "/x/inlay.3mf", "mark_name": "KILN"}
+        plain_install["reply"] = (made, None)
+        answer = _decorate(model_path=plate, content="text:KILN", mode="inlay")
+        assert answer["output_3mf"] == "/x/inlay.3mf" and answer["mark_name"] == "KILN"
+
+    def test_a_face_off_the_bed_is_refused_here_and_asks_nobody(self, plain_install, plate):
+        answer = _decorate(model_path=plate, content="text:KILN", face="top", mode="inlay")
+        assert answer["success"] is False and plain_install["asked"] == []
+        assert answer["error"]["code"] == "INVALID_FACE"
+        assert "face='bottom'" in answer["error"]["message"]
+
+    def test_a_qr_code_inlay_is_the_code_set_into_the_bottom_and_names_no_plan(self, plain_install, plate):
+        answer = _decorate(model_path=plate, content="qr:https://kiln3d.com", mode="inlay")
+        assert plain_install["asked"][0]["mode"] == "inlay"
+        assert answer["why"] == "signed_out" and "Kiln Pro" not in answer["error"]
+
+
+@needs_openscad
 class TestACarveStillRunsHere:
     def test_a_top_face_word_asks_nobody(self, plain_install, plate):
         carved = _decorate(model_path=plate, content="text:KILN", face="top", depth_mm=0.6)
