@@ -241,10 +241,9 @@ def note_start(job_id: str | None, lines: Iterable[str] | None) -> None:
         return
     try:
         from kiln.runtime_env import is_hosted_multitenant
-
-        if is_hosted_multitenant():
-            return
-    except Exception:  # noqa: BLE001 -- unsure is treated as the shared process: write nothing
+    except ImportError:  # cannot tell where this runs: write nothing
+        return
+    if is_hosted_multitenant():
         return
     try:
         from kiln.persistence import get_db
