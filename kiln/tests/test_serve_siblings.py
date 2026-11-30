@@ -59,6 +59,19 @@ def _fake_ps(stdout: str):
     return stack
 
 
+_THE_REAL_RULE = serve_siblings._serves_the_accounts_home
+
+
+@pytest.fixture(autouse=True)
+def _the_accounts_own_kiln(tmp_path, monkeypatch):
+    """Every test here runs as the account's own Kiln, with a notes folder
+    of its own: a server that noted no home (every faked row) is this
+    install's, as it is for a Kiln serving the account's home.  The tests
+    of two homes below take this back."""
+    monkeypatch.setattr(serve_siblings, "_notes_dir", lambda: tmp_path / "notes")
+    monkeypatch.setattr(serve_siblings, "_serves_the_accounts_home", lambda: True)
+
+
 def _fake_cim(stdout: str):
     """Patch subprocess.run to return canned PowerShell JSON."""
 
@@ -754,6 +767,89 @@ class TestPerformTrim:
             result = serve_siblings.perform_trim()
         assert result["trimmed"] == []
         assert "not permitted" in result["failed"][0]["error"]
+
+
+# ---------------------------------------------------------------------------
+# Two homes on one machine: each Kiln sees and stops only its own servers
+# ---------------------------------------------------------------------------
+
+
+class TestTwoHomes:
+    """The account's own Kiln serves ``own/.kiln``; a sandboxed run serves
+    ``sandbox/.kiln``.  Each server notes its home when it starts; one has
+    no note.  Neither Kiln ever lists or stops the other's servers."""
+
+    OWN, SANDBOX, OLD = 801, 802, 803
+
+    @pytest.fixture()
+    def homes(self, tmp_path, monkeypatch):
+        from kiln import dev_home_guard
+
+        # The real rule this time, not the stand-in every other test runs on.
+        monkeypatch.setattr(serve_siblings, "_serves_the_accounts_home", _THE_REAL_RULE)
+        notes = tmp_path / "notes"
+        notes.mkdir()
+        monkeypatch.setattr(serve_siblings, "_notes_dir", lambda: notes)
+        monkeypatch.setattr(dev_home_guard, "account_home", lambda: str(tmp_path / "own"))
+        monkeypatch.delenv("KILN_SANDBOX", raising=False)
+        monkeypatch.delenv("KILN_SANDBOX_HOME", raising=False)
+        homes = {"own": tmp_path / "own" / ".kiln", "sandbox": tmp_path / "sandbox" / ".kiln"}
+        for home in homes.values():
+            home.mkdir(parents=True)
+        an_hour_ago = time.time() - 3600
+        for pid, home in ((self.OWN, homes["own"]), (self.SANDBOX, homes["sandbox"])):
+            (notes / f"{pid}.json").write_text(json.dumps({"home": os.path.realpath(home), "started": an_hour_ago}))
+
+        def kiln_of(name: str) -> None:
+            monkeypatch.setenv("KILN_HOME", str(homes[name]))
+            if name == "sandbox":
+                monkeypatch.setenv("KILN_SANDBOX", "1")
+            else:
+                monkeypatch.delenv("KILN_SANDBOX", raising=False)
+
+        return kiln_of
+
+    def _table(self) -> str:
+        return _ps_output([_ps_line(pid, "01:00:00", "/opt/python /v/bin/kiln serve")
+                           for pid in (self.OWN, self.SANDBOX, self.OLD)])
+
+    def test_each_kiln_lists_only_the_servers_of_its_own_home(self, homes) -> None:
+        homes("own")
+        with _fake_ps(self._table()):
+            assert {p["pid"] for p in serve_siblings._list_serve_processes()} == {self.OWN, self.OLD}
+        homes("sandbox")
+        with _fake_ps(self._table()):
+            assert {p["pid"] for p in serve_siblings._list_serve_processes()} == {self.SANDBOX}
+
+    def test_a_sandboxed_kiln_never_stops_the_owners_servers(self, homes) -> None:
+        homes("sandbox")
+        table = _FakeProcessTable(alive={self.OWN, self.SANDBOX, self.OLD})
+        with _fake_ps(self._table()), _quiet_printers(), _kill_harness(table):
+            result = serve_siblings.perform_trim(open_sessions=0)
+        assert {pid for pid, _sig in table.signals} == {self.SANDBOX}, table.signals
+        assert table.alive >= {self.OWN, self.OLD}
+        assert [t["pid"] for t in result["trimmed"]] == [self.SANDBOX]
+
+    def test_the_owners_kiln_never_stops_a_sandboxed_runs_server(self, homes) -> None:
+        homes("own")
+        table = _FakeProcessTable(alive={self.OWN, self.SANDBOX, self.OLD})
+        with _fake_ps(self._table()), _quiet_printers(), _kill_harness(table):
+            serve_siblings.perform_trim(open_sessions=0)
+        assert {pid for pid, _sig in table.signals} == {self.OWN, self.OLD}, table.signals
+        assert self.SANDBOX in table.alive
+
+    def test_a_note_about_an_earlier_process_with_the_same_pid_is_not_believed(self, homes) -> None:
+        """A PID handed to a new server after the noting one exited: its age
+        disagrees with the note, so the note says nothing about it."""
+        homes("sandbox")
+        stale = _ps_output([_ps_line(self.SANDBOX, "00:05", "/opt/python /v/bin/kiln serve")])
+        with _fake_ps(stale):
+            assert serve_siblings._list_serve_processes() == []
+
+    def test_a_server_notes_the_home_it_serves(self, homes) -> None:
+        homes("sandbox")
+        serve_siblings.note_this_server()
+        assert serve_siblings._noted_home(os.getpid(), 1.0) == os.path.realpath(os.environ["KILN_HOME"])
 
 
 # ---------------------------------------------------------------------------
