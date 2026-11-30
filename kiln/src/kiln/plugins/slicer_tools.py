@@ -1967,6 +1967,7 @@ def _placed_slice(
     copies: int | None = None,
     spacing_mm: float = 10.0,
     plate_number: int | None = None,
+    finish: bool = True,
     **slice_kwargs: Any,
 ) -> tuple[Any | None, dict | None, dict[str, Any]]:
     """The slice every door shares: plate gate, bed-fit gate, slicer, second verdict.
@@ -2001,6 +2002,10 @@ def _placed_slice(
 
     *copies* and *spacing_mm* go to the plate gate, never the slicer: with
     two or more copies it fills the plate (:func:`_fill_plate_placement`).
+
+    A G-code a printer will run leaves with the preview and the weight its
+    screen and file list read (:func:`_finish_for_the_printer`); *finish*
+    ``False`` leaves it as the slicer wrote it, for an estimate's slice.
 
     Whenever the target printer's bed is known, a sliced file whose skirt
     or brim prints past its edge is settled here, before the second
@@ -2114,7 +2119,41 @@ def _placed_slice(
     # wrap honours it on every tier).
     info["quiet_start"] = _quiet_start_plan(place_info)
     info["lift_floor_mm"] = _lift_floor_of(place_info)
+    if plate_gate and finish:
+        _finish_for_the_printer(result, effective_printer_id, adapter, effective_input)
     return result, None, info
+
+
+def _finish_for_the_printer(
+    result: Any, printer_id: str | None, adapter: Any | None, model_path: str | None,
+) -> None:
+    """Give a sliced G-code the preview and the weight its printer's screen
+    and file list read (:mod:`kiln.printers.gcode_complete`), in place,
+    before any door hands it on.  Left as the slicer wrote it: a file Kiln
+    wraps for its printer (a Bambu's), a file for a printer this step does
+    not know, a slice for more than one nozzle, and anything that is not raw
+    G-code.  Never fails the slice: when no preview can be made, the file
+    goes on without one and the upload door says so."""
+    path = str(getattr(result, "output_path", "") or "")
+    if not path.lower().endswith((".gcode", ".gco", ".g")) or isinstance(getattr(result, "filament_map", None), dict):
+        return
+    from kiln.printers.upload_prep import adapter_wraps_gcode
+
+    if adapter is None and not printer_id:
+        return
+    if str(printer_id or "").lower().startswith("bambu") or (adapter is not None and adapter_wraps_gcode(adapter)):
+        return
+    try:
+        from kiln.printers.gcode_complete import complete_gcode_for_printer, family_for_adapter
+
+        complete_gcode_for_printer(
+            path,
+            family_for_adapter(adapter) if adapter is not None else None,
+            printer_model=printer_id,
+            model_path=model_path,
+        )
+    except Exception:  # noqa: BLE001 -- the upload door still refuses an incomplete file
+        _logger.warning("G-code completion failed for %s", path, exc_info=True)
 
 
 def _report_the_sliced_footprint(info: dict[str, Any], gcode_path: str | None) -> None:

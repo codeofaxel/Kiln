@@ -801,6 +801,16 @@ def _fill_weight(text: str, usage) -> str:
     return text + added
 
 
+def _asked_colour(path: Path):
+    """The colour noted beside *path* (:mod:`kiln.declared_color`), or ``None``."""
+    try:
+        from kiln.declared_color import read
+
+        return read(str(path))
+    except Exception:  # noqa: BLE001 -- a note never costs the file
+        return None
+
+
 def complete_gcode_for_printer(
     path: str | os.PathLike[str],
     printer_family: str | None = None,
@@ -875,9 +885,16 @@ def complete_gcode_for_printer(
 
     if text == original and dst == src:
         return str(dst)
+    asked_colour = _asked_colour(src)
     tmp = dst.with_name(dst.name + ".completing")
     tmp.write_text(text, encoding="utf-8")
     os.replace(str(tmp), str(dst))
+    if asked_colour is not None:
+        # The colour the part is to print in is noted against the file's
+        # bytes; the finished bytes keep the same colour.
+        from kiln.declared_color import record
+
+        record(str(dst), asked_colour)
     logger.info(
         "Completed %s for %s: %d preview slot(s), %d screen slot(s), weight %s",
         dst.name, surface.family, len(gcode_thumbnails(text)), len(qoi_thumbnails(text)),
