@@ -26784,7 +26784,7 @@ def decorate_surface(
     content: str,
     face: str = "auto",
     depth_mm: float = 0.0,
-    mode: str = "deboss",
+    mode: str = "auto",
     scale: float = 0.7,
     material: str = "PLA",
     content_type: str = "auto",
@@ -26797,6 +26797,7 @@ def decorate_surface(
     svg_layer: str = "",
     template_id: str = "",
     font: str = "",
+    two_colour: str = "auto",
 ) -> dict:
     """Put any image, text, or pattern onto a 3D model surface.
 
@@ -26859,7 +26860,8 @@ def decorate_surface(
     :param model_path: Path to the base model (STL or OBJ).
     :param content: What to put on the surface — file path (PNG/JPG/SVG)
         or ``"text:..."`` for text.
-    :param face: Which face to decorate: ``"auto"`` (largest flat face),
+    :param face: Which face to decorate, named by the way it points in
+        the file: ``"auto"`` (largest flat face),
         ``"top"``, ``"bottom"``, ``"front"``, ``"back"``, ``"left"``,
         ``"right"``, or ``"wall"`` (wraps text, an SVG logo or a line-art
         mark around the upright round wall of a cup, jar, vase or bowl;
@@ -26868,15 +26870,20 @@ def decorate_surface(
         of the wall, *absolute_size_mm* pins it exactly, and
         *offset_x/y_mm* / *placement* do not apply; the response reports
         the size and depth used.  Placement on ``top``/``bottom``/``front``
-        is exact; on ``back`` content may land rotated 180°.
+        is exact; on ``back`` content may land rotated 180°.  A part
+        drawn the way it prints, upside down (a lid with its top on the
+        bed), has its real top at ``"bottom"``.
     :param depth_mm: Emboss/deboss depth in mm.  ``0`` picks a depth for
         *material* and for the content (a photo relief is bounded by how
         much part sits under the face); the response reports the depth
         used.
-    :param mode: ``"deboss"`` (cut into surface), ``"emboss"`` (raised) or
-        ``"inlay"`` (set flush into the face that prints against the bed,
-        in a second colour; see above).  A raised mark on that face is
-        offered the inlay first, then cut in, then the top face.
+    :param mode: ``"auto"`` (the default: Kiln picks the style for what
+        the part is for and the printer it prints on, and says which and
+        why in ``style_picked``: show the person that line), ``"deboss"`` (cut into surface),
+        ``"emboss"`` (raised) or ``"inlay"`` (set flush into the face that
+        prints against the bed, in a second colour; see above).  Name a
+        style when the person asked for one.  A raised mark on the bed
+        face is offered the inlay first, then cut in, then the top face.
     :param scale: Fraction of the face to cover (0.1-1.0, default 0.7).
     :param material: Material for depth auto-tuning (default ``"PLA"``).
     :param content_type: Override auto-detection: ``"svg"``, ``"image"``,
@@ -26911,10 +26918,16 @@ def decorate_surface(
         ``mode``, ``scale``, and ``image_style`` from a template's curated
         decoration profile, call ``resolve_template_decoration()`` first
         (kiln-pro) and pass its results explicitly.
+    :param two_colour: Whether the printer this prints on prints two
+        colours in one print: ``"yes"``, ``"no"``, or ``"auto"`` (Kiln
+        reads the printer on this computer when the answer decides the
+        style).  Say ``"yes"`` or ``"no"`` when the person told you.
     :returns: Dict with output STL path, preview info, and metadata.  A
-        text carve also reports the ``font`` it used.  ``changed_for_you``
-        lists anything Kiln adjusted so the decoration prints (a depth
-        raised, a recess added); ``pro_adds`` says what a higher plan would
+        text carve also reports the ``font`` it used.  ``style_picked``
+        says the style Kiln picked and why, when the call named none, and
+        ``style_change`` how to ask for another;
+        ``changed_for_you`` lists anything Kiln adjusted so the decoration
+        prints (a depth raised, a recess added); ``pro_adds`` says what a higher plan would
         add to this carve, when there is something.
     :param absolute_size_mm: Exact letter height (text) or mark width (marks)
         in mm, overriding *scale*; ``0`` leaves *scale* in charge.
@@ -27059,8 +27072,10 @@ def decorate_surface(
         "offset_x_mm": offset_x_mm, "offset_y_mm": offset_y_mm,
         "image_style": image_style, "placement": placement,
         "absolute_size_mm": absolute_size_mm, "font": font,
+        "two_colour": two_colour,
     }
     done: list[str] = []
+    style_said: list[str] = []
     pro_adds: dict[str, Any] | None = None
     bed_next_step: str | None = None
     as_given = model_path
@@ -27071,6 +27086,11 @@ def decorate_surface(
         from kiln import colour_route as _colour_route
 
         # --- Step 1: Detect content type ---
+        # A style nobody named is chosen once the face is known; until
+        # then the mark is treated as cut in, as a wall and a code are.
+        style_named = (mode or "").strip().lower() not in ("", "auto")
+        if not style_named:
+            mode = "deboss"
         is_inlay = (mode or "").strip().lower() == "inlay"
         ctype = content_type.lower().strip()
         if ctype == "qr" or (ctype == "auto" and content.lower().startswith("qr:")):
@@ -27477,6 +27497,53 @@ def decorate_surface(
             face_info.get("face_name") == "bottom"
             and face_info.get("center", (0, 0, 0))[2] < 0.5
         )
+        flat_mark = False
+        if not style_named:
+            # Nobody named a style for a word, a logo or a traced mark:
+            # Kiln's servers pick it for what the part is for.  Here, with
+            # kiln-pro in the process, that is this call; anywhere else the
+            # servers run this call whole.  A miss cuts the mark in on this
+            # computer, as before, and says so once.  A photo is carved in
+            # depth and has its own look chosen for it.
+            flat_mark = ctype in ("text", "svg")
+            if ctype == "image":
+                try:
+                    from kiln.mark_geometry import is_bilevel_image
+
+                    flat_mark = image_style in ("stencil", "logo") or (
+                        image_style == "auto" and is_bilevel_image(content)
+                    )
+                except Exception:  # noqa: BLE001 -- unread: carved as a photo is
+                    flat_mark = image_style in ("stencil", "logo")
+        if not style_named and flat_mark:
+            colours = (two_colour or "").strip().lower()
+            if colours not in ("yes", "no"):
+                colours = _servers_add.this_printers_two_colour() if on_the_bed else "unknown"
+            chosen = _servers_add.style_for(
+                model_path=model_path, face_name=str(face_info.get("face_name") or ""),
+                touches_bed=on_the_bed, flat_mark=flat_mark,
+                template_id=template_id, two_colour=colours,
+            )
+            if chosen is None:
+                served, served_miss = _servers_add.on_servers({**asked, "two_colour": colours})
+                if served is not None:
+                    _refund_decoration_quota(quota_consumed)
+                    return served
+                from kiln import served_public as _served_public
+                from kiln.served_answer import sentence as _miss_sentence
+
+                if _served_public.first_this_session(f"decorate_surface:style:{served_miss.cause}"):
+                    warnings.append(_miss_sentence(
+                        served_miss, feature="servers",
+                        on_the_line="Kiln picks how a mark goes on for what the part is for, on its servers",
+                        cannot="pick the style",
+                        wont="cut the mark in on this computer, the style every printer prints",
+                    ))
+            else:
+                style_said = [str(line) for line in (chosen.get("said") or [])]
+                picked = str(chosen.get("mode") or "deboss")
+                is_inlay = picked == "inlay"
+                mode = "deboss" if is_inlay else picked
         if is_inlay and not on_the_bed:
             _refund_decoration_quota(quota_consumed)
             return _error_dict(_colour_route.INLAY_FACE_SENTENCE, code="INVALID_FACE")
@@ -28088,6 +28155,9 @@ def decorate_surface(
             result_dict["upgrade_url"] = pro_adds.get("upgrade_url")
         if sketch_wall:
             result_dict["sketch_face"] = sketch_wall
+        if style_said:
+            result_dict["style_picked"] = " ".join(style_said)
+            result_dict["style_change"] = _colour_route.STYLE_CHANGE
         if bed_next_step:
             result_dict["next_step"] = bed_next_step
             # The reply's first line carries the raised mark on the bed face.

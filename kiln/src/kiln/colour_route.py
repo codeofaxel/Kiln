@@ -77,6 +77,16 @@ RAISED_ON_BED_NEXT_STEP = (
     "face='top' to raise it on top."
 )
 
+#: How to act on a style Kiln picked, in the tool's own settings.
+STYLE_CHANGE = (
+    "To change the style, call decorate_surface again on the part as it was "
+    "before this mark, with mode='emboss' (raised), mode='deboss' (cut in) "
+    "or mode='inlay' (flush in a second colour, on the face that prints "
+    "against the bed: face='bottom'). If the person's printer prints two "
+    "colours in one print, pass two_colour='yes'; if it prints one, "
+    "two_colour='no'."
+)
+
 #: An inlay asked on a face that does not print against the bed.
 INLAY_FACE_SENTENCE = (
     "A flush colour inlay goes in the face that prints against the bed "

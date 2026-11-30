@@ -37,6 +37,8 @@ def plain_install(monkeypatch):
     monkeypatch.setattr(bridge, "before_carve", lambda **_: None)
     monkeypatch.setattr(bridge, "qr_on_part", lambda **_: None)
     monkeypatch.setattr(bridge, "sketch_face", lambda *_: None)
+    monkeypatch.setattr(bridge, "style_for", lambda **_: None)
+    monkeypatch.setattr(bridge, "this_printers_two_colour", lambda: "unknown")
     monkeypatch.setattr(bridge, "on_servers", on_servers)
     monkeypatch.setattr(bridge, "plan_includes_recess", lambda: False)
     monkeypatch.setattr(allowance, "check_decoration_quota", lambda *a, **k: (True, None))
@@ -130,12 +132,12 @@ class TestAFlushInlayIsTheServers:
 @needs_openscad
 class TestACarveStillRunsHere:
     def test_a_top_face_word_asks_nobody(self, plain_install, plate):
-        carved = _decorate(model_path=plate, content="text:KILN", face="top", depth_mm=0.6)
+        carved = _decorate(model_path=plate, content="text:KILN", face="top", depth_mm=0.6, mode="deboss")
         assert carved["success"] is True and plain_install["asked"] == []
         assert "changed_for_you" not in carved and "pro_adds" not in carved
 
     def test_a_bottom_face_word_on_a_plan_without_the_recess_asks_nobody(self, plain_install, plate):
-        carved = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6)
+        carved = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6, mode="deboss")
         assert carved["success"] is True and plain_install["asked"] == []
         # A mark cut into the bed face is the offered way to keep it there.
         assert not any("flattened" in w for w in carved.get("warnings") or [])
@@ -146,7 +148,7 @@ class TestACarveStillRunsHere:
         monkeypatch.setattr(bridge, "plan_includes_recess", lambda: True)
         theirs = {"success": True, "output_stl": "/x/out.stl", "changed_for_you": ["Put the decoration in a recess."]}
         plain_install["reply"] = (theirs, None)
-        carved = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6)
+        carved = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6, mode="deboss")
         assert carved == theirs
         assert plain_install["asked"][0]["face"] == "bottom"
 
@@ -158,8 +160,8 @@ class TestACarveStillRunsHere:
         served_public._reset_for_tests()
         monkeypatch.setattr(bridge, "plan_includes_recess", lambda: True)
         plain_install["reply"] = (None, Miss("offline"))
-        first = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6)
-        again = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6)
+        first = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6, mode="deboss")
+        again = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6, mode="deboss")
         assert first["success"] is True and again["success"] is True
         said = [w for w in first["warnings"] if "offline" in w]
         assert len(said) == 1 and "recess" in said[0]
@@ -173,6 +175,79 @@ class TestACarveStillRunsHere:
         Image.radial_gradient("L").resize((96, 96)).save(art)
         _decorate(model_path=plate, content=str(art), face="bottom")
         assert plain_install["asked"] == []
+
+
+@needs_openscad
+class TestTheStyleIsTheServers:
+    """A word or a logo with no style named: Kiln's servers pick the style.
+    A miss cuts the mark in here, as a carve always could, and says so once."""
+
+    def test_the_servers_are_asked_with_the_call_as_made_and_what_the_printer_prints(
+        self, plain_install, plate, monkeypatch,
+    ):
+        monkeypatch.setattr(bridge, "this_printers_two_colour", lambda: "yes")
+        theirs = {"success": True, "output_3mf": "/x/flush.3mf", "style_picked": "The mark is set flush."}
+        plain_install["reply"] = (theirs, None)
+        answer = _decorate(model_path=plate, content="text:KILN", face="bottom")
+        assert answer == theirs
+        (asked,) = plain_install["asked"]
+        assert asked["mode"] == "auto" and asked["two_colour"] == "yes" and asked["face"] == "bottom"
+
+    def test_the_printer_is_read_only_where_two_colours_could_decide(self, plain_install, plate, monkeypatch):
+        read: list[int] = []
+        monkeypatch.setattr(bridge, "this_printers_two_colour", lambda: read.append(1) or "yes")
+        _decorate(model_path=plate, content="text:KILN", face="top")
+        assert read == [] and plain_install["asked"][0]["two_colour"] == "unknown"
+
+    def test_what_the_person_said_of_their_printer_is_sent_as_said(self, plain_install, plate):
+        _decorate(model_path=plate, content="text:KILN", face="bottom", two_colour="no")
+        assert plain_install["asked"][0]["two_colour"] == "no"
+
+    def test_a_miss_cuts_the_mark_in_here_and_says_why_once(self, plain_install, plate):
+        import trimesh
+
+        from kiln import served_public
+
+        served_public._reset_for_tests()
+        plain_install["reply"] = (None, Miss("offline"))
+        first = _decorate(model_path=plate, content="text:KILN", face="top")
+        again = _decorate(model_path=plate, content="text:KILN", face="top")
+        assert first["success"] is True and again["success"] is True
+        assert first["decoration"]["mode"] == "deboss"
+        assert trimesh.load(first["output_stl"]).volume < trimesh.load(plate).volume
+        said = [w for w in first["warnings"] if "offline" in w]
+        assert len(said) == 1 and "pick the style" in said[0]
+        assert not [w for w in again.get("warnings") or [] if "offline" in w]
+        assert "style_picked" not in first
+
+    def test_a_named_style_asks_nobody(self, plain_install, plate):
+        carved = _decorate(model_path=plate, content="text:KILN", face="top", mode="emboss")
+        assert carved["success"] is True and plain_install["asked"] == []
+
+    def test_a_photo_asks_nobody_and_is_carved_here(self, plain_install, plate, tmp_path):
+        from PIL import Image
+
+        art = tmp_path / "photo.png"
+        Image.radial_gradient("L").resize((96, 96)).save(art)
+        carved = _decorate(model_path=plate, content=str(art), face="top")
+        assert carved["success"] is True and plain_install["asked"] == []
+
+    def test_with_the_servers_part_here_the_pick_is_made_and_said(self, plain_install, plate, monkeypatch):
+        import trimesh
+
+        seen: dict = {}
+
+        def pick(**facts):
+            seen.update(facts)
+            return {"mode": "emboss", "said": ["The mark is raised: a stamp works by its mark standing proud."]}
+
+        monkeypatch.setattr(bridge, "style_for", pick)
+        carved = _decorate(model_path=plate, content="text:KILN", face="top", template_id="stamp")
+        assert carved["success"] is True and plain_install["asked"] == []
+        assert carved["decoration"]["mode"] == "emboss"
+        assert trimesh.load(carved["output_stl"]).volume > trimesh.load(plate).volume
+        assert carved["style_picked"].startswith("The mark is raised")
+        assert seen["touches_bed"] is False and seen["flat_mark"] is True and seen["template_id"] == "stamp"
 
 
 def _step_converts() -> bool:

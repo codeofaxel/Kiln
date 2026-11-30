@@ -7,6 +7,8 @@ the face that sits on the bed is put in a shallow recess (Kiln Pro); a QR
 code is put on the part as one print file in two colours (raised on top:
 Kiln Pro); and a mark is set flush into the face that sits on the bed, in
 its own colour (``mode="inlay"``, on every plan, counted as a decoration).
+When a call names no style, the servers pick one for the part
+(:func:`style_for`), on every plan.
 
 With kiln-pro installed here (Kiln's servers) those run in this process's
 care.  On an install without it, a call that needs one of them is sent to
@@ -49,6 +51,8 @@ __all__ = [
     "qr_missed",
     "qr_on_part",
     "sketch_face",
+    "style_for",
+    "this_printers_two_colour",
 ]
 
 
@@ -91,6 +95,40 @@ def finish_inlay(**asked: Any) -> dict[str, Any] | None:
     except ImportError:
         return None
     return finish(**asked)
+
+
+def style_for(**facts: Any) -> dict[str, Any] | None:
+    """How a mark goes on when the call named no style: ``mode`` and what to
+    say (``said``), or ``None`` on an install where that part is not here
+    (the caller then asks the servers, :func:`on_servers`)."""
+    try:
+        from kiln_pro.decoration.one_door import style_for as choose
+    except ImportError:
+        return None
+    return choose(**facts)
+
+
+def this_printers_two_colour() -> str:
+    """Whether the printer on this computer prints two colours in one print:
+    ``"yes"``, ``"no"``, or ``"unknown"`` when there is no one printer to
+    ask or it did not say.  Never raises."""
+    try:
+        from kiln import callers_printers
+        from kiln import server as _server
+        from kiln.multi_material import multi_material_status
+
+        if callers_printers.known():
+            return "unknown"
+        name = _server._resolve_effective_printer_name(None)
+        adapter = _server._get_registry().get(name) if name else None
+        if adapter is None:
+            return "unknown"
+        status = multi_material_status(adapter)
+        if getattr(status, "kind", "") == "unknown":
+            return "unknown"
+        return "yes" if status.detected else "no"
+    except Exception:  # noqa: BLE001 -- a printer that did not say is not a no
+        return "unknown"
 
 
 def sketch_face(model_path: str, face: str) -> dict[str, Any] | None:
