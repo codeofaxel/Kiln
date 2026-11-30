@@ -30,7 +30,7 @@ from kiln.printers.base import (
     UploadResult,
 )
 from kiln.printers.bed_fit import check_gcode_has_homing
-from kiln.printers.start_macros import judged_on, macro_homes
+from kiln.printers.start_macros import HOMES, judged_on, macro_homing
 
 MACRO = "OPTIMIZED_PRINT_START_HOME"
 
@@ -283,7 +283,7 @@ def test_two_macros_that_call_each_other_end_and_are_refused(tmp_path):
         f"gcode_macro {MACRO}": {"gcode": "LOOP_BACK"},
         "gcode_macro LOOP_BACK": {"gcode": MACRO},
     }
-    assert macro_homes(MACRO, {k.split(" ", 1)[1].upper(): v["gcode"] for k, v in config.items()}) is False
+    assert macro_homing(MACRO, {k.split(" ", 1)[1].upper(): v["gcode"] for k, v in config.items()}) != HOMES
     with judged_on(_Klipper(config)):
         assert check_gcode_has_homing(_file(tmp_path))["error_code"] == "NO_HOMING_SEQUENCE"
 

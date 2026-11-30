@@ -200,11 +200,6 @@ def macro_homing(name: str, bodies: Mapping[str, str]) -> str:
     return CANNOT_TELL if unsure else DOES_NOT_HOME
 
 
-def macro_homes(name: str, bodies: Mapping[str, str]) -> bool:
-    """Whether macro *name* homes every axis each time it runs (:func:`macro_homing`)."""
-    return macro_homing(name, bodies) == HOMES
-
-
 _READER: contextvars.ContextVar[Callable[[], dict[str, str] | None] | None] = contextvars.ContextVar(
     "kiln_start_macros_reader", default=None,
 )
