@@ -861,7 +861,7 @@ class TestAClearanceEndsWithTheCallThatEarnedIt:
             return {"success": True}
 
         client = bridge_client.BridgeClient(
-            license_key="lic", call_tool=_call_tool, fetch_artifact=lambda _t: "",
+            license_key="lic", call_tool=_call_tool, fetch_artifact=lambda _t: "jar.stl",
         )
 
         class _Socket:
@@ -874,8 +874,10 @@ class TestAClearanceEndsWithTheCallThatEarnedIt:
         async def _two_frames() -> _Socket:
             ws = _Socket()
             for tool in ("slice_and_print", "printer_status"):
+                # A web print names the saved make it prints, as the web does.
+                args = {"cloud_artifact_token": "tok"} if tool == "slice_and_print" else {}
                 await client._handle_and_reply(
-                    ws, {"request_id": tool, "tool_name": tool, "args": {}},
+                    ws, {"request_id": tool, "tool_name": tool, "args": args},
                 )
             return ws
 
