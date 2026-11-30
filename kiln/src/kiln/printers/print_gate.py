@@ -1762,23 +1762,11 @@ def screen_gaps(adapter: Any, path: str, file_name: str) -> tuple[list[str], boo
 def finished_copy(adapter: Any, path: str, file_name: str) -> str | None:
     """A copy of *path* named like *file_name*, with what the printer's screen
     reads added and every move unchanged, or ``None`` when it cannot be made
-    whole.  Kept in Kiln's own folder, apart for each file."""
-    import hashlib
+    whole (:func:`kiln.printers.gcode_complete.finish_copy`)."""
+    from kiln.printers.gcode_complete import finish_copy
 
-    from kiln.output_paths import kiln_output_dir
-    from kiln.printers.gcode_complete import complete_gcode_for_printer, family_for_adapter, printer_model_for_adapter
-
-    try:
-        with open(path, "rb") as fh:
-            digest = hashlib.sha256(fh.read()).hexdigest()[:16]
-        folder = os.path.join(kiln_output_dir("kiln-finished-files"), digest)
-        os.makedirs(folder, mode=0o700, exist_ok=True)
-        target = os.path.join(folder, os.path.basename(str(file_name)) or "print.gcode")
-        complete_gcode_for_printer(
-            path, family_for_adapter(adapter), printer_model=printer_model_for_adapter(adapter), output_path=target,
-        )
-    except Exception:  # noqa: BLE001 -- a copy that could not be made is no copy
-        _logger.debug("print_gate: no finished copy of %s", file_name, exc_info=True)
+    target, _said = finish_copy(adapter, path, file_name)
+    if target is None:
         return None
     return None if screen_gaps(adapter, target, file_name)[0] else target
 

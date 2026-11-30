@@ -2104,9 +2104,13 @@ class PrinterAdapter(ABC):
                 except _UnsafeUpload as exc:
                     from kiln.printers import PrinterError
                     raise PrinterError(_plain_words.sentence(exc), code=exc.code) from None
-                if refusal := _incomplete_upload_reason(self, file_path):
-                    from kiln.printers import PrinterError
-                    raise PrinterError(refusal)
+                said = ""
+                if _incomplete_upload_reason(self, file_path):
+                    # Never refused for what only the screen shows: the file
+                    # goes with what Kiln could add, and the line says the rest.
+                    from kiln.printers.gcode_complete import finish_for_upload
+
+                    file_path, said = finish_for_upload(self, file_path)
                 sent = _sent_digest(file_path)
                 if digest is not None and file_path == given and sent != digest:
                     digest = None  # the file changed while it was checked: not the recorded bytes
@@ -2119,6 +2123,8 @@ class PrinterAdapter(ABC):
                 _note_resume_upload(
                     self, file_path, getattr(result, "file_name", None), digest if ok else None, sent, ok=ok,
                 )
+                if said and ok and isinstance(getattr(result, "message", None), str):
+                    result.message = f"{result.message.rstrip()} {said}".strip()
                 return result
 
             _safe_upload_file._kiln_safety_wrapped = True  # type: ignore[attr-defined]
@@ -4961,7 +4967,8 @@ class _UnsafeUpload(Exception):
 
 
 def _incomplete_upload_reason(adapter: PrinterAdapter, file_path: str) -> str | None:
-    """Why this file must not leave for this printer — ``None`` when it may."""
+    """What this file lacks for this printer's screen or file list, in words —
+    ``None`` when it lacks nothing."""
     try:
         from kiln.printers.gcode_complete import (
             declared_model_for_adapter,

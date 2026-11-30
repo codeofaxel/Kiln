@@ -55,7 +55,6 @@ from kiln.printers.base import (
     JobProgress,
     PrinterAdapter,
     PrinterCapabilities,
-    PrinterError,
     PrinterState,
     PrintResult,
     UploadResult,
@@ -120,8 +119,27 @@ def preview() -> bytes:
     return png_bytes(400, 300)
 
 
+#: The weight Kiln's servers answer for the fixture's filament.
+SERVED_GRAMS = (4.46,)
+
+
+@pytest.fixture(autouse=True)
+def _served_weight(monkeypatch):
+    """Kiln's servers stood in: the weight wire answers the fixture's
+    filament, and every other ask goes unanswered."""
+    import kiln.server as srv
+
+    def answer(tool_name, _timeout=None, _asked_by_user=True, _feature=None, **kwargs):
+        if tool_name == "weigh_print_file":
+            return {"success": True, "known": True, "grams": list(SERVED_GRAMS)[: len(kwargs["lengths_mm"])]}
+        return {"success": False, "code": "SERVER_UNREACHABLE", "error": "not stood in"}
+
+    monkeypatch.setattr(srv, "_pro_api_call", answer)
+
+
 def complete(path: str, family: str | None = None, **kw) -> str:
     kw.setdefault("preview_png", png_bytes(400, 300))
+    kw.setdefault("grams", SERVED_GRAMS)
     return gcode_complete.complete_gcode_for_printer(path, family, **kw)
 
 
@@ -228,18 +246,17 @@ class TestThumbnailBlockFormat:
 
 
 class TestWeightFill:
-    def test_the_weight_matches_what_the_usage_reader_computes(self, tmp_path):
-        from kiln.printers.bambu_3mf import filament_usage_from_gcode
-
+    def test_the_weight_written_is_the_one_it_is_handed(self, tmp_path):
         path = raw_gcode(tmp_path)
-        before = Path(path).read_text(encoding="utf-8")
-        expected = filament_usage_from_gcode(before)
-        assert expected.total_g > 0, "the fixture must extrude something"
-
         complete(path, "moonraker")
         text = Path(path).read_text(encoding="utf-8")
         total = float(re.search(r"; total filament used \[g\] = ([\d.]+)", text).group(1))
-        assert total == pytest.approx(round(expected.total_g, 2), abs=0.01)
+        assert total == pytest.approx(sum(SERVED_GRAMS), abs=0.01)
+
+    def test_no_weight_is_written_when_none_is_handed(self, tmp_path):
+        path = raw_gcode(tmp_path)
+        complete(path, "moonraker", grams=None)
+        assert "; total filament used [g] = 0.00" in Path(path).read_text(encoding="utf-8")
 
     def test_the_per_extruder_line_is_written_when_the_slicer_omitted_it(self, tmp_path):
         """PrusaSlicer writes ``filament used [g]`` only for multi-material,
@@ -292,7 +309,7 @@ class TestThePictureCanComeFromTheFileItself:
 
     def test_a_file_with_no_mesh_beside_it_still_completes(self, tmp_path):
         path = raw_gcode(tmp_path)
-        gcode_complete.complete_gcode_for_printer(path, "moonraker")
+        gcode_complete.complete_gcode_for_printer(path, "moonraker", grams=SERVED_GRAMS)
         assert gcode_complete.gcode_problems(path, "moonraker") == []
 
     def test_the_picture_is_drawn_from_the_extrusion_moves(self, tmp_path):
@@ -508,12 +525,17 @@ class TestUploadDoor:
     @pytest.mark.parametrize(
         "family", ["moonraker", "creality", "octoprint", "prusalink", "duet"],
     )
-    def test_an_incomplete_file_never_leaves(self, tmp_path, family):
+    def test_an_incomplete_file_leaves_finished(self, tmp_path, family, preview):
+        # Inverted: a person's own file is never refused for what only the
+        # screen shows; it goes as a finished copy, the original untouched.
         adapter = _Fake(family)
-        with pytest.raises(PrinterError) as exc:
-            adapter.upload_file(raw_gcode(tmp_path))
-        assert gcode_complete.SURFACES[family].surface in str(exc.value)
-        assert adapter.uploaded == []
+        path = raw_gcode(tmp_path)
+        with mock.patch.object(gcode_complete, "_render_preview", return_value=preview):
+            assert adapter.upload_file(path).success
+        (sent,) = adapter.uploaded
+        assert sent != path and Path(sent).name == Path(path).name
+        assert gcode_complete.gcode_problems(sent, family) == []
+        assert Path(path).read_text(encoding="utf-8") == _HEADER + _moves() + _FOOTER
 
     @pytest.mark.parametrize(
         "family", ["moonraker", "creality", "octoprint", "prusalink", "duet"],
@@ -616,13 +638,14 @@ def test_the_slice_steer_completes_the_gcode_it_recommends(tmp_path, preview):
     ):
         slicer_tools._steer_to_complete_gcode(response, path, "prusa_mk4", None)
     assert response["recommended_upload_path"] == path
-    assert gcode_complete.gcode_problems(path, "prusalink") == []
-    assert gcode_complete.gcode_problems(path, "moonraker") == []
+    # The preview is drawn here; the weight of a slice is the slicer's own.
+    for family in ("prusalink", "moonraker"):
+        assert not [p for p in gcode_complete.gcode_problems(path, family) if not p.startswith(("no weight", "complete"))]
 
 
 def test_the_slice_steer_survives_a_renderer_that_cannot_draw(tmp_path):
-    """A missing picture must never fail a slice — the upload door still
-    refuses the file, and the weight is filled either way."""
+    """A missing picture must never fail a slice, and the steer never works
+    out a weight itself: a slice's weight is the slicer's own."""
     from kiln.plugins import slicer_tools
 
     path = raw_gcode(tmp_path)
@@ -631,7 +654,7 @@ def test_the_slice_steer_survives_a_renderer_that_cannot_draw(tmp_path):
         slicer_tools._steer_to_complete_gcode(response, path, "prusa_mk4", None)
     text = Path(path).read_text(encoding="utf-8")
     assert "; thumbnail begin" not in text
-    assert "; total filament used [g] = 0.00" not in text
+    assert response["recommended_upload_path"] == path
 
 
 # ---------------------------------------------------------------------------
@@ -698,8 +721,9 @@ class TestTheThreePrintDoors:
         path = raw_gcode(tmp_path)
         upload_path, wrapped = prepare_upload_for_adapter(adapter, path)
         assert (upload_path, wrapped) == (path, False)
-        assert gcode_complete.gcode_problems(path, "moonraker") == []
+        assert gcode_complete.gcode_thumbnails(Path(path).read_text(encoding="utf-8"))
         assert adapter.upload_file(upload_path).success
+        assert gcode_complete.gcode_problems(adapter.uploaded[0], "moonraker") == []
 
     def test_the_bambu_wrap_path_is_untouched(self, tmp_path):
         """An adapter that wraps still wraps, and nothing writes into the
