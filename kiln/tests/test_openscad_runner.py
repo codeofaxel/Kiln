@@ -518,34 +518,61 @@ class TestEveryDoorRoutesThroughTheRunner:
         )
 
 
-class TestLocaleHypothesisNotShipped:
-    """Guards a claim, not a behaviour.
+class _EnvSpy:
+    """Stands in for :func:`subprocess.run`; keeps the environment of each launch."""
 
-    Pinning ``LC_ALL=C`` for the child is the obvious-sounding fix for a
-    locale race, and the attempt to test it failed rather than the idea:
-    400 launches per arm, zero crashes on both sides, on a probe whose
-    warm code-signature cache probably shut the race window entirely.
-    If someone later ships it, it should arrive with evidence and a
-    deliberate deletion of this test, not by drive-by.
-    """
+    def __init__(self, returncodes=(0,)):
+        self._returncodes = list(returncodes)
+        self.envs: list[dict[str, str]] = []
 
-    def test_runner_does_not_override_child_locale(self, fake_run, monkeypatch):
-        captured = {}
+    def __call__(self, argv, **kwargs):
+        self.envs.append(dict(kwargs["env"]))
+        code = self._returncodes[min(len(self.envs) - 1, len(self._returncodes) - 1)]
+        return subprocess.CompletedProcess(list(argv), code, "", "")
 
-        def spy(argv, **kwargs):
-            captured.update(kwargs)
-            return subprocess.CompletedProcess(argv, 0, "", "")
 
-        fake_run(spy)
-        monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
+class TestOpenSCADLocale:
+    """The locale OpenSCAD is handed: ``C`` on macOS, the caller's elsewhere."""
+
+    def test_macos_launch_runs_in_the_c_locale(self, fake_run, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        for name in ("LC_ALL", "LANG", "LC_NUMERIC", "LC_MONETARY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("LC_CTYPE", "C.UTF-8")
+        spy = fake_run(_EnvSpy())
         run_openscad(CMD, timeout=30)
+        [env] = spy.envs
+        assert env["LC_ALL"] == "C"
 
-        env = captured.get("env")
-        assert env is None or env.get("LC_ALL") == "en_US.UTF-8", (
-            "The runner is overriding the child locale. That was measured "
-            "and not demonstrated to help — see the module docstring."
-        )
+    def test_macos_launch_overrides_the_callers_locale(self, fake_run, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
+        monkeypatch.setenv("LANG", "de_DE.UTF-8")
+        spy = fake_run(_EnvSpy())
+        run_openscad(CMD, timeout=30)
+        assert spy.envs[0]["LC_ALL"] == "C"
         assert os.environ["LC_ALL"] == "en_US.UTF-8"
+
+    def test_every_retry_runs_in_the_c_locale(self, fake_run, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.delenv("LC_ALL", raising=False)
+        spy = fake_run(_EnvSpy([_SEGV, _SEGV, 0]))
+        run_openscad(CMD, timeout=30)
+        assert [env["LC_ALL"] for env in spy.envs] == ["C", "C", "C"]
+
+    def test_other_platforms_keep_the_callers_locale(self, fake_run, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
+        spy = fake_run(_EnvSpy())
+        run_openscad(CMD, timeout=30)
+        assert spy.envs[0]["LC_ALL"] == "en_US.UTF-8"
+
+    def test_other_platforms_add_no_locale(self, fake_run, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.delenv("LC_ALL", raising=False)
+        spy = fake_run(_EnvSpy())
+        run_openscad(CMD, timeout=30)
+        assert "LC_ALL" not in spy.envs[0]
 
 
 # ---------------------------------------------------------------------------

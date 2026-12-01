@@ -56,7 +56,8 @@ The crash retry: when OpenSCAD dies of SIGSEGV before writing any output,
 :func:`run_openscad` retries that crash and only that crash, on the rules its
 own docstring lists, with the salvage rule
 :data:`kiln.slicer._ORCA_SIGSEGV_RETURNCODES` follows for a process that died
-*after* writing good output.
+*after* writing good output.  On macOS every launch also runs in the locale
+:data:`_MACOS_LOCALE` names.
 """
 
 from __future__ import annotations
@@ -67,6 +68,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Sequence
@@ -406,6 +408,11 @@ _SECRET_NAME = re.compile(
     re.IGNORECASE,
 )
 
+#: The locale every OpenSCAD launch on macOS runs in (``LC_ALL``): ``C``, the
+#: locale a process starts in, so OpenSCAD's own startup locale setting
+#: changes nothing.  Pinned by ``TestOpenSCADLocale``.
+_MACOS_LOCALE = "C"
+
 
 def openscad_env() -> dict[str, str]:
     """The environment every OpenSCAD launch gets.
@@ -417,9 +424,11 @@ def openscad_env() -> dict[str, str]:
     ships even where another one is installed.  Folders already on the path
     stay, after it.  Kiln's bundled fonts are added on ``OPENSCAD_FONT_PATH``
     the same way, so ``text()`` draws them on a machine that has none of
-    them installed.
+    them installed.  On macOS, ``LC_ALL`` is :data:`_MACOS_LOCALE`.
     """
     env = {name: value for name, value in os.environ.items() if not _SECRET_NAME.search(name)}
+    if sys.platform == "darwin":
+        env["LC_ALL"] = _MACOS_LOCALE
     library = bundled_library_path()
     if os.path.isdir(library):
         rest = [p for p in env.get("OPENSCADPATH", "").split(os.pathsep) if p and p != library]
