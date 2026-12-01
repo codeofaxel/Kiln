@@ -72,6 +72,27 @@ class TestEveryFontIsReallyDrawn:
 
         assert fonts_not_drawn() == []
 
+    def test_every_letter_of_every_font_draws_as_a_closed_shape(self, tmp_path):
+        """A letter the engine draws as an open shape carves nothing: the
+        part comes out blank, and nothing says so."""
+        import string
+
+        from kiln.emboss_generator import _find_openscad
+        from kiln.mesh_frame import load_mesh
+        from kiln.openscad_runner import run_openscad
+
+        letters = "".join(c for c in string.printable if c.strip() and c not in '"\\')
+        for font in TEXT_FONTS:
+            scad = tmp_path / f"{font.id}.scad"
+            stl = tmp_path / f"{font.id}.stl"
+            scad.write_text(
+                f'linear_extrude(1) text("{letters}", size=10, font="{font.spec}");\n',
+                encoding="utf-8",
+            )
+            done = run_openscad([_find_openscad(), "-o", str(stl), str(scad)], timeout=120, output_path=str(stl))
+            assert done.returncode == 0 and stl.exists(), font.id
+            assert load_mesh(str(stl)).is_watertight, font.id
+
     def test_no_two_fonts_could_pass_for_each_other(self):
         from kiln.text_fonts import _INK_TOLERANCE
 
