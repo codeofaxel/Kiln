@@ -5,7 +5,7 @@
 # baseline:  present when the gate was added; listed, not judged.  The list
 #            only shrinks: a table leaves it when it is served instead, or
 #            when it earns a keep row.  A new table may not join it.
-baseline_count: 12
+baseline_count: 11
 keep:
   'gcode.py::_MATERIAL_TEMPS':
     door: the live-printer filament load, unload, purge and wipe commands
@@ -41,7 +41,6 @@ baseline:
   - 'ambient_safety.py::_ALIASES'
   - 'ambient_safety.py::_MATERIAL_THERMAL_PROFILES'
   - 'cost_estimator.py::BUILTIN_MATERIALS'
-  - 'data/design_knowledge/environment_compatibility.json::(top)'
   - 'data/design_knowledge/load_tables.json::(top)'
   - 'data/design_knowledge/materials.json::(top)'
   - 'data/design_knowledge/printer_material_compatibility.json::default'

@@ -112,16 +112,6 @@ def test_load_tool_never_advertises_a_stale_material_list():
 
 
 @pytest.mark.parametrize("material", MATERIALS)
-def test_environment_question_always_answers(material: str):
-    """Durability in the real world — sun, heat, damp, chemicals, wear."""
-    report = di.check_environment_compatibility(material, "outdoor use in direct sun")
-    assert report is not None, (
-        f"{material}: no environment answer. A material with no durability "
-        "record must still say so rather than return nothing."
-    )
-
-
-@pytest.mark.parametrize("material", MATERIALS)
 def test_co_print_question_always_answers(material: str):
     """Asked against a common partner, every material says something.
 

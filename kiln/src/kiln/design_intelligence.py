@@ -13,7 +13,6 @@ Public API:
     list_material_profiles    — all materials in a domain
     recommend_material_for_design — Kiln's material pick for one part
     basic_material_answer     — the plastics a printer can melt, when no pick came
-    check_environment_compatibility — survivability check by environment
     get_printer_design_profile — capability profile for a printer
     list_printer_profiles     — all known printer capability profiles
     get_design_template       — constraints for a design template
@@ -117,8 +116,7 @@ def _engineering_overlay_loaded(kind: str = "materials") -> bool:
     """Probe whether one kiln-pro engineering overlay actually merged.
 
     Used by free-tier-honest consumer tools (``troubleshoot_print_issue``,
-    ``check_environment_compatibility``, the
-    ``troubleshoot_printer`` MCP wrapper) to attach an ``upgrade_hint``
+    the ``troubleshoot_printer`` MCP wrapper) to attach an ``upgrade_hint``
     field when the response shape is shallow because the overlay didn't
     merge — so a free user (or an agent acting on their behalf) sees an
     honest "here's where to find the depth" signal instead of an empty
@@ -686,29 +684,6 @@ class MaterialRecommendation:
 
 
 @dataclass
-class EnvironmentReport:
-    """Material survivability report for a described environment.
-
-    ``upgrade_hint`` is set (with the canonical Kiln Pro upsell + pricing
-    URL) only when the kiln-pro engineering overlay didn't merge — i.e.
-    free tier, missing license, or overlay endpoint unreachable past
-    grace.  Pro+ tier with a valid license sees this field empty.  Lets
-    an MCP agent surface the upgrade path verbatim without having to
-    invent the copy.
-    """
-
-    material: str
-    environment: str
-    per_category_ratings: dict[str, Any]
-    warnings: list[str]
-    overall_verdict: str
-    upgrade_hint: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-@dataclass
 class PrinterDesignProfile:
     """Printer capability profile for design-for-manufacturing decisions.
 
@@ -990,7 +965,6 @@ class _DesignKnowledgeBase:
         self._templates: dict[str, dict[str, Any]] = {}
         self._requirements: dict[str, dict[str, Any]] = {}
         self._load_tables: dict[str, dict[str, Any]] = {}
-        self._environment: dict[str, dict[str, Any]] = {}
         self._printers: dict[str, dict[str, Any]] = {}
         self._troubleshooting: dict[str, dict[str, Any]] = {}
         self._printer_compatibility: dict[str, dict[str, Any]] = {}
@@ -1029,7 +1003,6 @@ class _DesignKnowledgeBase:
             ("design_templates.json", "_templates"),
             ("functional_requirements.json", "_requirements"),
             ("load_tables.json", "_load_tables"),
-            ("environment_compatibility.json", "_environment"),
             ("printer_profiles.json", "_printers"),
             ("material_troubleshooting.json", "_troubleshooting"),
             ("printer_material_compatibility.json", "_printer_compatibility"),
@@ -1051,13 +1024,12 @@ class _DesignKnowledgeBase:
         self._loaded = True
         logger.info(
             "Design knowledge loaded: %d materials, %d templates, %d requirements, "
-            "%d load tables, %d environments, %d printers, %d troubleshooting, "
+            "%d load tables, %d printers, %d troubleshooting, "
             "%d printer-compat",
             len(self._materials),
             len(self._templates),
             len(self._requirements),
             len(self._load_tables),
-            len(self._environment),
             len(self._printers),
             len(self._troubleshooting),
             len(self._printer_compatibility),
@@ -1137,10 +1109,6 @@ class _DesignKnowledgeBase:
     @property
     def load_tables(self) -> dict[str, dict[str, Any]]:
         return self._table("_load_tables", "load_tables")
-
-    @property
-    def environment(self) -> dict[str, dict[str, Any]]:
-        return self._table("_environment", "environment_compatibility")
 
     @property
     def printers(self) -> dict[str, dict[str, Any]]:
@@ -2131,164 +2099,6 @@ def load_table_materials() -> list[str]:
     table carried thirty-five.
     """
     return sorted(k for k in _get_kb().load_tables if not k.startswith("_"))
-
-
-def check_environment_compatibility(
-    material_id: str,
-    environment: str,
-) -> EnvironmentReport | None:
-    """Check if a material survives in a described environment."""
-    kb = _get_kb()
-    material_key = resolve_material_key(material_id, kb.environment) or material_id.lower()
-    material_data = kb.environment.get(material_key)
-    if material_data is None:
-        return None
-
-    env_text = environment.lower()
-    per_category: dict[str, Any] = {}
-    warnings: list[str] = []
-    has_fail = False
-    has_warning = False
-
-    # --- Simple keyword-to-rating factors (same pattern each) ---
-    _simple_factors: list[tuple[str, tuple[str, ...]]] = [
-        ("uv_resistance", ("uv", "sun", "sunlight", "outdoor", "weather")),
-        (
-            "moisture",
-            (
-                "water", "wet", "moisture", "humidity", "rain",
-                "immersion", "submerged", "wash", "dishwasher", "marine",
-            ),
-        ),
-        ("vibration_fatigue", ("vibration", "vibrate", "fatigue", "cyclic", "oscillation")),
-        ("abrasion_resistance", ("abrasion", "wear", "friction", "rubbing", "sliding", "scratch")),
-    ]
-    for data_key, keywords in _simple_factors:
-        if any(k in env_text for k in keywords):
-            section = material_data.get(data_key, {})
-            rating = str(section.get("rating", "conditional")).lower()
-            per_category[data_key] = rating
-            has_fail, has_warning = _accumulate_rating_outcome(
-                category=data_key,
-                rating=rating,
-                has_fail=has_fail,
-                has_warning=has_warning,
-                warnings=warnings,
-            )
-
-    # Moisture immersion sub-check (only when moisture was already matched)
-    if "moisture" in per_category:
-        moisture_data = material_data.get("moisture", {})
-        immersion_keywords = ("immersion", "submerged", "underwater", "continuous water")
-        if any(k in env_text for k in immersion_keywords) and not moisture_data.get(
-            "immersion_safe", False
-        ):
-            has_fail = True
-            warnings.append("Material is not rated immersion-safe for this environment.")
-
-    # --- Temperature (special: numeric extraction + heat/cold sub-branches) ---
-    heat_keywords = (
-        "heat", "hot", "temperature", "engine", "dashboard", "thermal", "summer", "oven",
-    )
-    cold_keywords = ("cold", "freez", "winter", "subzero", "ice")
-    detected_temps = _extract_temperatures_c(environment)
-    if detected_temps or any(k in env_text for k in heat_keywords + cold_keywords):
-        temp = material_data.get("temperature_range", {})
-        min_service = float(temp.get("min_service_c", -273.0))
-        max_service = float(temp.get("max_service_c", 1000.0))
-        # The material's own record states a highest service temperature too.
-        # A part is held to the lower of the two.
-        stated = ((kb.materials.get(material_key) or {}).get("thermal") or {}).get(
-            "max_service_temp_c"
-        )
-        if isinstance(stated, (int, float)) and stated > 0:
-            max_service = min(max_service, float(stated))
-        per_category["temperature_range"] = {
-            "min_service_c": min_service,
-            "max_service_c": max_service,
-        }
-        if detected_temps:
-            out_of_range = [t for t in detected_temps if t < min_service or t > max_service]
-            if out_of_range:
-                has_fail = True
-                warnings.append(
-                    "Temperature demand outside service range: "
-                    f"{out_of_range} C not within [{min_service:.0f}, {max_service:.0f}] C."
-                )
-        else:
-            if any(k in env_text for k in heat_keywords) and max_service < 70:
-                has_warning = True
-                warnings.append(
-                    f"Heat-exposed use is conditional; max service temperature is {max_service:.0f}C."
-                )
-            if any(k in env_text for k in cold_keywords) and min_service > -15:
-                has_warning = True
-                warnings.append(
-                    f"Cold-exposed use is conditional; minimum service temperature is {min_service:.0f}C."
-                )
-
-    # --- Chemicals (sub-map with per-chemical-class keywords) ---
-    chemical_map: dict[str, tuple[str, ...]] = {
-        "household_cleaners": ("cleaner", "detergent", "bleach", "soap", "ammonia"),
-        "oils_greases": ("oil", "grease", "lubricant"),
-        "fuels": ("fuel", "gasoline", "diesel", "petrol", "kerosene"),
-        "solvents": ("solvent", "acetone", "ipa", "isopropyl", "thinner", "mek"),
-        "acids": ("acid", "vinegar", "citric"),
-    }
-    chemical_data = material_data.get("chemicals", {})
-    for chemical_key, keywords in chemical_map.items():
-        if any(k in env_text for k in keywords):
-            rating = str(chemical_data.get(chemical_key, "conditional")).lower()
-            per_category[f"chemicals_{chemical_key}"] = rating
-            has_fail, has_warning = _accumulate_rating_outcome(
-                category=f"chemicals_{chemical_key}",
-                rating=rating,
-                has_fail=has_fail,
-                has_warning=has_warning,
-                warnings=warnings,
-            )
-
-    if not per_category:
-        # Keep output useful when environment text is vague.
-        per_category = {
-            "uv_resistance": material_data.get("uv_resistance", {}).get(
-                "rating",
-                "conditional",
-            ),
-            "moisture": material_data.get("moisture", {}).get("rating", "conditional"),
-            "vibration_fatigue": material_data.get("vibration_fatigue", {}).get(
-                "rating",
-                "conditional",
-            ),
-            "abrasion_resistance": material_data.get("abrasion_resistance", {}).get(
-                "rating",
-                "conditional",
-            ),
-        }
-        has_warning = True
-        warnings.append(
-            "No specific environment factors detected; returned baseline survivability ratings."
-        )
-
-    if has_fail:
-        verdict = "not_recommended"
-    elif has_warning:
-        verdict = "conditional"
-    else:
-        verdict = "recommended"
-
-    return EnvironmentReport(
-        material=material_key,
-        environment=environment,
-        per_category_ratings=per_category,
-        warnings=warnings,
-        overall_verdict=verdict,
-        upgrade_hint=(
-            ""
-            if _engineering_overlay_loaded("environment_compatibility")
-            else _upgrade_hint("environment_compatibility")
-        ),
-    )
 
 
 # Map a printer_id prefix to its manufacturer for intel-derived profiles.
@@ -3803,31 +3613,6 @@ def get_print_diagnostic(
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
-
-
-def _extract_temperatures_c(text: str) -> list[float]:
-    """Extract explicit Celsius temperatures from text."""
-    matches = re.findall(r"(-?\d+(?:\.\d+)?)\s*(?:°\s*)?c\b", text.lower())
-    return [float(m) for m in matches]
-
-
-def _accumulate_rating_outcome(
-    *,
-    category: str,
-    rating: str,
-    has_fail: bool,
-    has_warning: bool,
-    warnings: list[str],
-) -> tuple[bool, bool]:
-    """Track pass/conditional/fail status for environment categories."""
-    rating_score = _RATING_ORDER.get(rating.lower(), 2)
-    if rating_score <= 1:
-        warnings.append(f"{category} rating is '{rating}', which is not suitable.")
-        return True, True
-    if rating_score <= 3:
-        warnings.append(f"{category} rating is '{rating}'; use with caution.")
-        return has_fail, True
-    return has_fail, has_warning
 
 
 def _find_templates_from_text(text: str) -> list[DesignTemplate]:

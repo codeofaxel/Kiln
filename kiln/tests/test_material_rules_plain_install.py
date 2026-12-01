@@ -12,7 +12,7 @@ These tests pin the door's side of that wire with the server stood in
 * a request the server could not read is relayed as its own ruling;
 * a call that got no answer (offline, signed out, the servers silent) is
   worded in the shared voice, says why, and judges no requirement met;
-* with no requirements nothing is asked and the answer is the old one.
+* with no requirements the rule check is not asked.
 """
 
 from __future__ import annotations
@@ -38,6 +38,13 @@ class _FakeMCP:
         return deco
 
 
+ENVIRONMENT_ANSWER = {
+    "known": True, "material": "abs", "environment": "indoors",
+    "per_category_ratings": {"uv_resistance": "poor"}, "warnings": [], "overall_verdict": "conditional",
+    "upgrade_hint": "",
+}
+
+
 @pytest.fixture(autouse=True)
 def _plain_install(monkeypatch):
     """No kiln-pro on this machine, whatever the test runner has on its path."""
@@ -50,6 +57,11 @@ def _plain_install(monkeypatch):
 
     monkeypatch.setattr(bridge.importlib, "import_module", no_pro)
     monkeypatch.delitem(sys.modules, "kiln_pro", raising=False)
+    # The environment answer is another ask (tests/test_environment_check_door.py);
+    # here it is stood in, so the only ask these tests see is the rule check.
+    from kiln import _pro_environment_bridge as environment
+
+    monkeypatch.setattr(environment, "check", lambda material, sentence: (dict(ENVIRONMENT_ANSWER), None))
 
 
 @pytest.fixture

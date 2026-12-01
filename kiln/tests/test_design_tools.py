@@ -97,28 +97,38 @@ def _fake_public_template(
 class TestCheckMaterialEnvironment:
     """Tests for check_material_environment MCP tool."""
 
-    @patch("kiln.design_intelligence.check_environment_compatibility")
+    _ANSWER = {
+        "known": True,
+        "material": "petg",
+        "environment": "outdoor, UV exposure",
+        "per_category_ratings": {"uv_resistance": "moderate"},
+        "warnings": ["uv_resistance rating is 'moderate'; use with caution."],
+        "overall_verdict": "conditional",
+        "upgrade_hint": "",
+    }
+
+    @patch("kiln._pro_environment_bridge.check")
     def test_happy_path(self, mock_fn, registered_tools):
-        mock_fn.return_value = SimpleNamespace(
-            to_dict=lambda: {"compatible": True, "warnings": []},
-        )
+        mock_fn.return_value = (dict(self._ANSWER), None)
 
         result = registered_tools["check_material_environment"]("petg", "outdoor, UV exposure")
 
         assert result["success"] is True
-        assert result["compatible"] is True
+        assert result["overall_verdict"] == "conditional"
+        assert result["per_category_ratings"] == {"uv_resistance": "moderate"}
+        assert "known" not in result
         mock_fn.assert_called_once_with("petg", "outdoor, UV exposure")
 
-    @patch("kiln.design_intelligence.check_environment_compatibility")
+    @patch("kiln._pro_environment_bridge.check")
     def test_unknown_material(self, mock_fn, registered_tools):
-        mock_fn.return_value = None
+        mock_fn.return_value = ({"known": False}, None)
 
         result = registered_tools["check_material_environment"]("unobtanium", "indoor")
 
         assert result["success"] is False
         assert "unobtanium" in result["error"]
 
-    @patch("kiln.design_intelligence.check_environment_compatibility", side_effect=RuntimeError("boom"))
+    @patch("kiln._pro_environment_bridge.check", side_effect=RuntimeError("boom"))
     def test_exception(self, mock_fn, registered_tools):
         result = registered_tools["check_material_environment"]("pla", "indoor")
 
