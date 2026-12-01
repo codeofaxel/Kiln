@@ -1,7 +1,7 @@
 {
   "version": 1,
   "generated": "2026-12-01T07:11:34.360271+00:00",
-  "tool_count": 411,
+  "tool_count": 409,
   "categories": {
     "product_generators": {
       "label": "Product Generators",
@@ -27519,118 +27519,6 @@
         "kinds": [
           "designs"
         ]
-      }
-    },
-    {
-      "name": "set_speed_percent",
-      "description": "Set printer speed to a custom percentage (Pro feature).",
-      "tier": "pro",
-      "access": "pro",
-      "category": "speed_control",
-      "parameters": {
-        "properties": {
-          "percent": {
-            "title": "Percent",
-            "type": "integer",
-            "description": "Speed percentage (e.g. 115 for 115%)."
-          },
-          "printer_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Printer Name",
-            "description": "Target printer name.  Omit for default printer."
-          }
-        },
-        "required": [
-          "percent"
-        ],
-        "title": "set_speed_percentArguments",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Set print speed percent",
-        "readOnlyHint": false,
-        "destructiveHint": true,
-        "openWorldHint": false
-      },
-      "offline": {
-        "schema_version": 1,
-        "kind": "record"
-      },
-      "local_steps": {
-        "schema_version": 1,
-        "reads_first": [
-          {
-            "kind": "printer_facts",
-            "want": []
-          }
-        ],
-        "acts": true
-      }
-    },
-    {
-      "name": "set_speed_schedule",
-      "description": "Set layer-based speed schedule with automatic adjustments (Pro).",
-      "tier": "pro",
-      "access": "pro",
-      "category": "speed_control",
-      "parameters": {
-        "properties": {
-          "schedule": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "title": "Schedule",
-            "type": "array",
-            "description": "List of segments, each with ``from_layer`` (int), ``to_layer`` (int), ``speed_percent`` (int). Segments must not overlap. Gaps between segments are allowed (speed stays unchanged)."
-          },
-          "printer_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Printer Name",
-            "description": "Target printer name.  Omit for default printer."
-          }
-        },
-        "required": [
-          "schedule"
-        ],
-        "title": "set_speed_scheduleArguments",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Set a speed schedule",
-        "readOnlyHint": false,
-        "destructiveHint": true,
-        "openWorldHint": false
-      },
-      "offline": {
-        "schema_version": 1,
-        "kind": "record"
-      },
-      "local_steps": {
-        "schema_version": 1,
-        "reads_first": [
-          {
-            "kind": "printer_facts",
-            "want": []
-          }
-        ],
-        "acts": true
       }
     },
     {
