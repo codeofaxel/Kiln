@@ -8,7 +8,6 @@ with valid license), the hint is empty.
 
 Covered tools:
   - troubleshoot_print_issue              (TroubleshootingResult.upgrade_hint)
-  - check_environment_compatibility       (EnvironmentReport.upgrade_hint)
   - server.troubleshoot_printer wrapper   (dict["upgrade_hint"])
   - get_post_processing_guide             (its reply's upgrade_hint, which
                                            follows the caller's plan alone)
@@ -33,7 +32,6 @@ from kiln.design_intelligence import (
     _UPGRADE_HINT_TEMPLATES,
     _engineering_overlay_loaded,
     _upgrade_hint,
-    check_environment_compatibility,
     troubleshoot_print_issue,
     unestablished_caution,
 )
@@ -125,11 +123,6 @@ class TestFreeTierHintAttached:
         assert result.upgrade_hint == ""
         assert "pricing" not in str(result.to_dict())
 
-    @patch("kiln.design_intelligence._engineering_overlay_loaded", return_value=False)
-    def test_environment_attaches_hint(self, _mock):
-        result = check_environment_compatibility("pla", "outdoor sunny")
-        assert result is not None, "pla + outdoor query should resolve"
-        assert result.upgrade_hint == _UPGRADE_HINT_ENVIRONMENT
 
 
 # ---------------------------------------------------------------------------
@@ -144,12 +137,6 @@ class TestProTierHintEmpty:
     @patch("kiln.design_intelligence._engineering_overlay_loaded", return_value=True)
     def test_troubleshoot_no_hint(self, _mock):
         result = troubleshoot_print_issue("pla")
-        assert result is not None
-        assert result.upgrade_hint == ""
-
-    @patch("kiln.design_intelligence._engineering_overlay_loaded", return_value=True)
-    def test_environment_no_hint(self, _mock):
-        result = check_environment_compatibility("pla", "outdoor sunny")
         assert result is not None
         assert result.upgrade_hint == ""
 
@@ -172,13 +159,6 @@ class TestToDictIncludesHint:
         d = result.to_dict()
         assert "upgrade_hint" in d
         assert d["upgrade_hint"] == ""
-
-    @patch("kiln.design_intelligence._engineering_overlay_loaded", return_value=False)
-    def test_environment_dict_carries_hint(self, _mock):
-        result = check_environment_compatibility("pla", "outdoor sunny")
-        d = result.to_dict()
-        assert "upgrade_hint" in d
-        assert d["upgrade_hint"] == _UPGRADE_HINT_ENVIRONMENT
 
 
 # ---------------------------------------------------------------------------

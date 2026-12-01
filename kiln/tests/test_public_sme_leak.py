@@ -681,7 +681,6 @@ class TestMatrixDisguises:
         "rel",
         [
             "design_knowledge/materials.json",
-            "design_knowledge/environment_compatibility.json",
             "design_knowledge/skin_contact.json",
             "design_knowledge/design_templates.json",
             "printer_intelligence.json",

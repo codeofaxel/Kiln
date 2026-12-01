@@ -107,6 +107,29 @@ def _load_figure_miss(material: str, miss: Any) -> dict[str, Any]:
     }
 
 
+def _environment_check_miss(miss: Any) -> dict[str, Any]:
+    """The answer when no environment check came back: the part is unchecked
+    for where it will live, and the reason, never a verdict."""
+    from kiln import served_answer
+
+    text = served_answer.sentence(
+        miss,
+        feature="environment check",
+        on_the_line="The environment check says whether this material suits where the part will live",
+        cannot="make that check",
+        wont="gives no verdict: treat the part as unchecked for that environment, never as recommended",
+        then="ask again",
+    )
+    return {
+        "success": False,
+        "checked": False,
+        "code": "ENVIRONMENT_CHECK_UNAVAILABLE",
+        "error": text,
+        "retryable": miss.no_answer,
+        **served_answer.fields(miss),
+    }
+
+
 class _DesignToolsPlugin:
     """Design intelligence tools — knowledge, constraints, recommendations.
 
@@ -735,6 +758,18 @@ class _DesignToolsPlugin:
             """Check whether a material is compatible with an environment, and
             optionally whether it meets the rules the part must meet.
 
+            Kiln answers for the one material and the sentence given: a
+            rating for each thing the sentence names (sunlight, water,
+            vibration, wear, heat and cold, chemicals), the warnings that go
+            with them and ``overall_verdict``.  Every caller gets every
+            warning.  A verdict that a chemical is fine is part of Kiln
+            Business (https://kiln3d.com/pricing); without it the chemical's
+            rating says no warning is on file, ``warnings`` says so once and
+            ``overall_verdict`` is never ``recommended`` on that chemical's
+            account.  When the check cannot be made (offline, signed out, no
+            answer) the reply says why, ``checked`` is false and there is no
+            verdict: the part is unchecked for that environment.
+
             Args:
                 material: Material ID from the design knowledge base.
                 environment: Natural language environment description.
@@ -747,35 +782,42 @@ class _DesignToolsPlugin:
                     be made, ``rule_checks.checked`` is false and no
                     requirement is called met.
             """
-            from kiln.design_intelligence import check_environment_compatibility
+            from kiln import _pro_environment_bridge as _environment
 
             try:
-                report = check_environment_compatibility(material, environment)
-                if report is None:
+                answer, miss = _environment.check(material, environment)
+                if miss is not None:
+                    if miss.code == _environment.REFUSED_CODE:
+                        return {"success": False, "code": miss.code, "error": miss.detail}
+                    return _environment_check_miss(miss)
+                if not answer.get("known"):
                     return {
                         "success": False,
                         "error": f"Unknown material: {material}. "
                         "Available: pla, petg, abs, tpu, asa, nylon, polycarbonate.",
                     }
-                result = report.to_dict()
+                result = {key: answer[key] for key in _environment.REPLY_KEYS if key in answer}
                 result["success"] = True
-                # The `chemicals` map in this report is coarse per-class
-                # (fuels/solvents/acids…).  Per-reagent cited verdicts are
-                # served one query at a time by check_chemical_resistance
-                # (kiln-pro, locally or via the hosted API) — this surface
-                # carries only the pointer, never the curated matrix.
-                from kiln.tiers_and_terms import plan_offer
-
-                plan = plan_offer("pro", "A cited verdict for a specific reagent").nudge(
-                    "Safety warnings are free; "
-                    "curated verdicts are part of Kiln Pro: "
-                    "https://kiln3d.com/pricing."
-                )
-                result["cited_chemical_resistance"] = (
+                # One chemical at a time, with its reasons, is another door;
+                # this reply carries only the pointer to it.  The plan a
+                # verdict is part of is said by the answer itself when it
+                # holds one back, so it is said here only when it was not.
+                pointer = (
                     "For a specific reagent (diesel, acetone, bleach, vinegar, "
                     "UV …) with a cited verdict and the as-printed caveat, use "
-                    "check_chemical_resistance." + (f" {plan}" if plan else "")
+                    "check_chemical_resistance."
                 )
+                if "chemical_verdicts_gated" not in result:
+                    from kiln.tiers_and_terms import plan_offer
+
+                    plan = plan_offer("business", "A cited verdict for a specific reagent").nudge(
+                        "Safety warnings are free; "
+                        "curated verdicts are part of Kiln Business: "
+                        "https://kiln3d.com/pricing."
+                    )
+                    if plan:
+                        pointer = f"{pointer} {plan}"
+                result["cited_chemical_resistance"] = pointer
                 if requirements:
                     from kiln._pro_material_rules_bridge import rule_checks
 
