@@ -12842,11 +12842,9 @@ def set_speed_profile(
     was set past the limit at the person's choice.
     When that cannot be checked (Kiln did not send the file, or the
     printer's melt limit is unknown) the speed is set as asked and the
-    answer says it was not checked.  A slow-down is never changed.  Which
-    speeds suit THIS printer is decided by Kiln's served
-    ``set_speed_percent`` and ``set_speed_schedule``, which hand the
-    checked value here.  Use ``printer_status()`` to see the current speed
-    profile in ``printer.speed_profile``.
+    answer says it was not checked.  A slow-down is never changed.  Use
+    ``printer_status()`` to see the current speed profile in
+    ``printer.speed_profile``.
 
     Branch on ``outcome`` — one field, three values, the same shape
     ``start_print`` uses for ``print_start``:
@@ -12959,12 +12957,23 @@ _speed_schedule_runs: dict[str, Any] = {}
 
 @mcp.tool(annotations=destructive("Run a speed schedule"))
 def run_speed_schedule(
-    schedule: list[dict] | None = None,
+    schedule: list[dict] | str | None = None,
     printer_name: str | None = None,
     action: str = "run",
     past_the_melt_limit: bool = False,
 ) -> dict:
     """Run, report or stop a layer-based speed schedule on this computer.
+
+    ``schedule="kiln"`` has Kiln choose it for the print running now: it
+    finds which heights still to print are delicate and prints them gently,
+    then goes back to the sliced speed (never above it).  That choice is
+    part of Kiln Pro (https://kiln3d.com/pricing); a schedule you write
+    yourself is free at every plan.  It works for a print Kiln sliced on
+    this computer and refuses any other in plain words, starting nothing.
+    A live change moves every line of a layer alike, and a printer that
+    takes only presets gets its slowest one, so it is coarser than slicing
+    the speeds in with ``speed_by_height="kiln"``; the answer's
+    ``speed_plan`` says each step, its heights and why.
 
     A schedule is a list of ``{"from_layer", "to_layer", "speed_percent"}``
     segments.  With ``action="run"`` it starts on the printer that is
@@ -12979,13 +12988,13 @@ def run_speed_schedule(
     held to what the running print's file lets the nozzle melt on that
     segment's layers: above that it is lowered (never below the sliced
     speed) and the answer says so; when that cannot be checked the answer
-    says that too.  Which speeds suit this printer is decided by Kiln's
-    served ``set_speed_schedule``, which hands the checked schedule here.
+    says that too.
 
     Args:
         schedule: The segments to run (``action="run"`` only): a list of 1
             to 64 ``{"from_layer": int, "to_layer": int, "speed_percent":
-            int}`` entries, ``speed_percent`` within 10-300.
+            int}`` entries, ``speed_percent`` within 10-300.  Or ``"kiln"``
+            to have Kiln choose the steps for the print running now.
         printer_name: Which printer.  Omit for the default printer.
         action: ``"run"`` (default), ``"status"`` or ``"stop"``.
         past_the_melt_limit: ``True`` (``action="run"`` only) keeps every
@@ -13019,6 +13028,30 @@ def run_speed_schedule(
             _audit("run_speed_schedule", "stopped", details={"printer": target_name})
             return {"success": True, "active": False, **run.to_dict(),
                     "message": "Speed schedule stopped. The printer stays at the last speed set."}
+        chosen: dict[str, Any] | None = None
+        if isinstance(schedule, str):
+            from kiln import _pro_speed_plan_bridge as speed_plan
+
+            if speed_plan.read_ask(schedule) is None:
+                return _error_dict(
+                    'schedule is a list of steps, or "kiln" to have Kiln choose them for the print running now.',
+                    code="VALIDATION_ERROR",
+                )
+            try:
+                chosen = speed_plan.live_schedule(_adapter)
+            except speed_plan.LivePlanRefused as refused:
+                return _error_dict(str(refused), code=refused.code)
+            chosen = {"steps": chosen["steps"], "said": [*chosen["said"], speed_plan.LIVE_COARSER],
+                      "schedule": chosen["schedule"]}
+            schedule = chosen.pop("schedule")
+            if not schedule:
+                return {
+                    "success": True, "active": False, "printer_name": target_name, "speed_plan": chosen,
+                    "message": (
+                        "Kiln found no height left in this print to print gently, so it started no "
+                        "schedule and left the speed as it is."
+                    ),
+                }
         try:
             floored, floor = runner.floor_schedule(
                 _adapter, schedule, past_the_melt_limit=past_the_melt_limit is True,
@@ -13041,8 +13074,10 @@ def run_speed_schedule(
 
         return live_speed_floor.reply({
             "success": True, "active": True, **started.to_dict(),
+            **({"speed_plan": chosen} if chosen is not None else {}),
             "message": (
-                f"A speed schedule is running on {target_name}: {len(started.segments)} step(s), "
+                ("Kiln chose this schedule from the part's shape. " if chosen is not None else "")
+                + f"A speed schedule is running on {target_name}: {len(started.segments)} step(s), "
                 f"the layer checked every {runner.POLL_INTERVAL_S:g}s. It stops on its own when "
                 "the print ends or another print starts; `run_speed_schedule(action=\"stop\")` stops it."
             ),
@@ -23247,7 +23282,7 @@ def _ensure_internal_tool_plugins_registered() -> None:
     )
 
     # Load kiln-pro plugins if kiln-pro is installed (paid users only).
-    # This discovers tools like set_speed_percent, batch_decorate, etc.
+    # This discovers tools like fleet_set_speed, batch_decorate, etc.
     try:
         import kiln_pro  # noqa: F401
 
