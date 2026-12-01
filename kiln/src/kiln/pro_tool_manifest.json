@@ -22599,6 +22599,12 @@
             "title": "Branch Name",
             "type": "string",
             "description": "Branch for the printable version (default ``\"printable\"``).  Used only when ``design_id`` is given."
+          },
+          "separate_parts": {
+            "default": false,
+            "title": "Separate Parts",
+            "type": "boolean",
+            "description": "Set true only after the person says the model's pieces are separate parts to print apart, such as a lid drawn on its box.  Kiln then lays each part out flat on the plate, and ``fixed`` says so.  Pieces that share material stay one part, and a piece held inside another (a ball in a rattle) stays where it is.  Left false, the model prints as drawn."
           }
         },
         "required": [
