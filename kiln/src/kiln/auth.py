@@ -79,9 +79,20 @@ _SCOPE_ALIAS_TO_CANONICAL: dict[str, str] = {
     "memory": "write",
     "learning": "write",
     "printer_control": "write",
+    "control": "write",
     "print_service": "write",
     "publish": "write",
     "revenue": "write",
+    # Design scopes: the ones that only read a design, then the ones that
+    # write a new file.
+    "design:analyze": "read",
+    "design:search": "read",
+    "design:optimize": "read",
+    "design:generate": "write",
+    "design:compose": "write",
+    "design:merge": "write",
+    "design:arrange": "write",
+    "design:decorate": "write",
 }
 
 

@@ -1,6 +1,6 @@
 # Kiln Terms of Use
 
-*Last updated: 2026-11-30 · Version 3.11*
+*Last updated: 2026-11-30 · Version 3.12*
 
 > **Plain-English summary** — These terms govern your use of Kiln,
 > operated by Hadron Labs Inc. Kiln has two sides:
@@ -301,11 +301,9 @@ customer.
 
 ### 5.6 Refunds
 
-- **Monthly subscriptions:** non-refundable except where required by
-  law. Cancel to stop future charges.
-- **Annual subscriptions:** refundable within **14 days of the
-  initial charge** for any reason, pro-rated for the days used.
-  After 14 days, non-refundable.
+- **Monthly and annual subscriptions:** non-refundable except
+  where required by law. Cancel to stop future charges; you keep
+  access through the period you have paid for (§5.3).
 - **SLA service credits.** Where you have a written SLA, refunds and
   service credits for SLA-eligible incidents (for example,
   uptime-commitment misses) are governed by that SLA. Outside of

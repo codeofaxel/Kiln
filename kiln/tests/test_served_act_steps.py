@@ -389,7 +389,7 @@ class TestReadFirst:
 
     def test_a_listed_reading_is_done_before_the_first_call(self, printers):
         done, refused = served_steps.read_first(
-            "set_speed_percent", [{"kind": "printer_facts", "want": []}], printer_name="",
+            "fleet_set_speed", [{"kind": "printer_facts", "want": []}], printer_name="",
         )
         assert refused is None
         assert done["printer_facts"]["data"]["printers"][0]["type"] == "bambu"
