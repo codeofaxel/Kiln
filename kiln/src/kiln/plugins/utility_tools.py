@@ -1299,8 +1299,8 @@ class _UtilityToolsPlugin:
                     "show_every_round": (
                         "Render and SHOW a preview image every time you make or "
                         "change a model — and after EVERY iteration round, "
-                        "automatically, without being asked (visualize_model / "
-                        "render_design_mesh). Mesh-producing tools also open "
+                        "automatically, without being asked (visualize_model, "
+                        "the one tool that pictures a part). Mesh-producing tools also open "
                         "the interactive 3D stage on their own (see "
                         "inline_3d_stage) — the PNG is the floor, not the "
                         "ceiling. For complex or organic asks, tell "
