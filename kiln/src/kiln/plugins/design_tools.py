@@ -763,7 +763,7 @@ class _DesignToolsPlugin:
             vibration, wear, heat and cold, chemicals), the warnings that go
             with them and ``overall_verdict``.  Every caller gets every
             warning.  A verdict that a chemical is fine is part of Kiln
-            Business (https://kiln3d.com/pricing); without it the chemical's
+            Business; without it the chemical's
             rating says no warning is on file, ``warnings`` says so once and
             ``overall_verdict`` is never ``recommended`` on that chemical's
             account.  When the check cannot be made (offline, signed out, no
