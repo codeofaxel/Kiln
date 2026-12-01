@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generated": "2026-12-01T00:34:56.971233+00:00",
-  "tool_count": 411,
+  "generated": "2026-12-01T03:03:57.629561+00:00",
+  "tool_count": 412,
   "categories": {
     "product_generators": {
       "label": "Product Generators",
@@ -1204,7 +1204,8 @@
       "offline": {
         "schema_version": 1,
         "kind": "read"
-      }
+      },
+      "served": false
     },
     {
       "name": "get_manual_revision",
@@ -1400,7 +1401,8 @@
       "offline": {
         "schema_version": 1,
         "kind": "record"
-      }
+      },
+      "served": false
     },
     {
       "name": "retire_manual_revision",
@@ -2569,9 +2571,9 @@
     },
     {
       "name": "cloud_remote_add",
-      "description": "Register a Kiln Cloud remote this machine can push to.\n\nNeeds Kiln Enterprise.",
-      "tier": "enterprise",
-      "access": "enterprise",
+      "description": "Register a Kiln Cloud remote this machine can push to.\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
       "category": "cloud_sync",
       "parameters": {
         "properties": {
@@ -2618,6 +2620,15 @@
         "destructiveHint": false,
         "openWorldHint": true
       },
+      "upgrade_nudge": {
+        "schema_version": 1,
+        "copy_version": "cloud_workspace_v2",
+        "variant": "cloud_workspace",
+        "feature": "Design library on every machine",
+        "headline": "Take every design to every machine you use.",
+        "outcome_preview": "Kiln Pro would keep every design you make in your account, backed up automatically, and on any machine you sign in to.",
+        "free_included": "Your free account keeps a few designs with their full history, pushed and pulled on any machine."
+      },
       "offline": {
         "schema_version": 1,
         "kind": "sync"
@@ -2657,9 +2668,9 @@
     },
     {
       "name": "cloud_remote_remove",
-      "description": "Forget a remote.  Does not delete any data on the remote.\n\nNeeds Kiln Enterprise.",
-      "tier": "enterprise",
-      "access": "enterprise",
+      "description": "Forget a remote.  Does not delete any data on the remote.\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
       "category": "cloud_sync",
       "parameters": {
         "properties": {
@@ -3456,9 +3467,9 @@
     },
     {
       "name": "inspect_design",
-      "description": "Render and analyze a 3D mesh \u2014 shaded previews, cross-section slices, raw measurements (volume, watertightness, dimensions), and, on Kiln Pro, a print-readiness verdict. Channels are opt-in, results land in a manifest.json bundle.",
+      "description": "Render and analyze a 3D mesh \u2014 shaded previews, cross-section slices, raw measurements (volume, watertightness, dimensions), and an optional print-readiness verdict. Channels are opt-in, results land in a manifest.json bundle.\n\nFree accounts get 3 inspections a month; Pro has no monthly limit.",
       "tier": "free",
-      "access": "free",
+      "access": "free_metered",
       "category": "design_inspection",
       "parameters": {
         "properties": {
@@ -3507,6 +3518,12 @@
         "readOnlyHint": false,
         "destructiveHint": false,
         "openWorldHint": false
+      },
+      "quota": {
+        "bucket": "decoration",
+        "limit": 3,
+        "noun": "inspections",
+        "period": "month"
       },
       "offline": {
         "schema_version": 1,
@@ -9678,6 +9695,62 @@
       }
     },
     {
+      "name": "render_design_mesh",
+      "description": "Force a render of a single mesh through the cache.\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
+      "category": "design_versioning",
+      "parameters": {
+        "properties": {
+          "mesh_path": {
+            "title": "Mesh Path",
+            "type": "string",
+            "description": "Path to the STL/3MF file."
+          },
+          "angles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Angles",
+            "description": "List of angle names (default: ``[\"iso\"]``)."
+          },
+          "color": {
+            "default": "",
+            "title": "Color",
+            "type": "string",
+            "description": "Hex color override (e.g. ``\"#6E7E8C\"``)."
+          }
+        },
+        "required": [
+          "mesh_path"
+        ],
+        "title": "render_design_meshArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Render design",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "made"
+      },
+      "inputs": {
+        "mesh": "mesh_path"
+      }
+    },
+    {
       "name": "reopen_comment_thread",
       "description": "Reopen a previously resolved thread.\n\nFree door, tiered answer \u2014 Free: On the designs you keep \u00b7 Pro: \u2713 \u00b7 Business: \u2713 \u00b7 Enterprise: \u2713.",
       "tier": "free",
@@ -10571,9 +10644,9 @@
     },
     {
       "name": "set_operator",
-      "description": "Declare who is working at this workstation, so changes are recorded against a PERSON instead of the computer's login.\n\nNeeds Kiln Enterprise.",
-      "tier": "enterprise",
-      "access": "enterprise",
+      "description": "Declare who is working at this workstation, so changes are recorded against a PERSON instead of the computer's login.\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
       "category": "design_versioning",
       "parameters": {
         "properties": {
@@ -12047,9 +12120,9 @@
     },
     {
       "name": "manage_drawing_intakes",
-      "description": "Housekeep the drawing-intake workspace: list intakes, archive, reclaim disk.\n\nNeeds Kiln Enterprise.",
-      "tier": "enterprise",
-      "access": "enterprise",
+      "description": "Housekeep the drawing-intake workspace: list intakes, archive, reclaim disk.\n\nNeeds Kiln Business.",
+      "tier": "business",
+      "access": "business",
       "category": "drawing_intake",
       "parameters": {
         "properties": {
@@ -12105,6 +12178,15 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "openWorldHint": false
+      },
+      "upgrade_nudge": {
+        "schema_version": 1,
+        "copy_version": "drawing_manufacturability_v2",
+        "variant": "drawing_manufacturability",
+        "feature": "Drawing manufacturability and quoting",
+        "headline": "Turn this customer drawing into a machine-specific quoting decision.",
+        "outcome_preview": "Kiln Business would check every tolerance on this drawing against your machines and material, say which of them can hold it and how many parts will pass, and prepare the quote.",
+        "free_included": "Printability checks on meshes you already have stay available outside this workflow."
       },
       "offline": {
         "schema_version": 1,
@@ -19021,9 +19103,9 @@
     },
     {
       "name": "emit_test_event",
-      "description": "Fire a synthetic event to verify Telegram/Discord/log wiring.\n\nNeeds Kiln Enterprise.",
-      "tier": "enterprise",
-      "access": "enterprise",
+      "description": "Fire a synthetic event to verify Telegram/Discord/log wiring.\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
       "category": "notifications",
       "parameters": {
         "properties": {
@@ -19051,9 +19133,9 @@
     },
     {
       "name": "list_event_subscriptions",
-      "description": "Return the current event-subscription config.\n\nNeeds Kiln Enterprise.",
-      "tier": "enterprise",
-      "access": "enterprise",
+      "description": "Return the current event-subscription config.\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
       "category": "notifications",
       "parameters": {
         "properties": {},
@@ -19074,9 +19156,9 @@
     },
     {
       "name": "list_hooks",
-      "description": "Return the list of configured shell hooks.\n\nNeeds Kiln Enterprise.",
-      "tier": "enterprise",
-      "access": "enterprise",
+      "description": "Return the list of configured shell hooks.\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
       "category": "notifications",
       "parameters": {
         "properties": {},
@@ -19097,9 +19179,9 @@
     },
     {
       "name": "set_event_subscriptions",
-      "description": "Write a new event-subscription config.\n\nNeeds Kiln Enterprise.",
-      "tier": "enterprise",
-      "access": "enterprise",
+      "description": "Write a new event-subscription config.\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
       "category": "notifications",
       "parameters": {
         "properties": {
@@ -19238,9 +19320,9 @@
     },
     {
       "name": "set_hooks",
-      "description": "Replace the hooks.json file with *hooks*.\n\nNeeds Kiln Enterprise.",
-      "tier": "enterprise",
-      "access": "enterprise",
+      "description": "Replace the hooks.json file with *hooks*.\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
       "category": "notifications",
       "parameters": {
         "properties": {
@@ -19274,9 +19356,9 @@
     },
     {
       "name": "summarize_events",
-      "description": "Aggregate counts from the event log over the last *window_hours* \u2014 a cheap dashboard for a single node.\n\nNeeds Kiln Enterprise.",
-      "tier": "enterprise",
-      "access": "enterprise",
+      "description": "Aggregate counts from the event log over the last *window_hours* \u2014 a cheap dashboard for a single node.\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
       "category": "notifications",
       "parameters": {
         "properties": {
@@ -19304,9 +19386,9 @@
     },
     {
       "name": "tail_event_log",
-      "description": "Return the last *limit* events from the local event log.\n\nNeeds Kiln Enterprise.",
-      "tier": "enterprise",
-      "access": "enterprise",
+      "description": "Return the last *limit* events from the local event log.\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
       "category": "notifications",
       "parameters": {
         "properties": {
@@ -28328,7 +28410,7 @@
     },
     {
       "name": "export_audit_log",
-      "description": "Download the history of every change to your designs, presets and features as a JSONL or CSV file.\n\nNeeds Kiln Enterprise.",
+      "description": "Dump the local reflog to JSONL or CSV.\n\nNeeds Kiln Enterprise.",
       "tier": "enterprise",
       "access": "enterprise",
       "category": "teams",
@@ -28409,7 +28491,7 @@
             "default": 100000,
             "title": "Limit",
             "type": "integer",
-            "description": "The most entries to read from the log, newest first, before the time window is applied.  Defaults to ``100000``, which is also the most one export carries."
+            "description": "The most entries to read from the log, newest first, before the time window is applied.  Defaults to ``100000``."
           }
         },
         "title": "export_audit_logArguments",
