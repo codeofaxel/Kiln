@@ -2143,6 +2143,12 @@ _PREFS_WAIT_S = 10.0
 _OFFER_KEY = "auto_push_offered"
 #: The saved version of a design at which the offer is made.
 _OFFER_AT_VERSIONS = 3
+#: What the account says about keeping a design there, when it has something
+#: to say to this person (``account_save_offer`` in the prefs answer): the
+#: words are the servers', carried as sent.
+_SAVE_OFFER_FIELD = "account_save_offer"
+#: Kept here once this computer has said it, so it is said once.
+_SAVE_OFFER_KEY = "account_save_offered"
 #: What an automatic push is, to the push it runs.
 _AUTO_PUSH_TOOL = "cloud_push_branch"
 #: Turning it on asks for the person's second factor, which only the account
@@ -2174,6 +2180,9 @@ def _read_prefs(vault: Any, *, fresh: bool = False) -> tuple[dict[str, Any] | No
         "can_auto_backup": answer.get("can_auto_backup") if isinstance(answer.get("can_auto_backup"), bool) else None,
         "read_at": time.time(),
     }
+    offer = answer.get(_SAVE_OFFER_FIELD)
+    if isinstance(offer, dict) and isinstance(offer.get("line"), str) and offer["line"].strip():
+        prefs["save_offer"] = {"line": offer["line"].strip(), "offered": offer.get("offered")}
     vault.set_setting(_PREFS_KEY, prefs)
     return prefs, None
 
@@ -2182,7 +2191,46 @@ def _pushes(prefs: dict[str, Any] | None) -> bool:
     return bool(prefs and prefs.get("auto_backup") is True and prefs.get("can_auto_backup") is True)
 
 
-def _after_change(changed: dict[str, list[str]], *, offer_due: bool, vault: Any) -> dict[str, Any]:
+def _account_save_offer(
+    design_id: str, prefs: dict[str, Any] | None, vault: Any, branch_id: str | None = None,
+) -> dict[str, Any] | None:
+    """The one-time word that a design saved here can be kept in the person's
+    Kiln account too, or ``None``.
+
+    Said only when the account has it to say and says it was never said
+    (anything else, an account that could not be read included, says
+    nothing), and only once the account has recorded it: a record that did
+    not land means no word, so it is never said twice.  The sentence about
+    the account is the servers'.
+
+    ``said`` is for a person talking to an AI app: it ends by offering to
+    save the design there, and ``if_yes`` names the call that does it, so
+    nobody in a chat is handed a command.  ``said_in_terminal`` is for a
+    person at the terminal, and names the command instead.
+    """
+    offer = (prefs or {}).get("save_offer")
+    if not isinstance(offer, dict) or offer.get("offered") is not False or vault.setting(_SAVE_OFFER_KEY):
+        return None
+    marked = _request(_PREFS_TOOL, "PUT", _PREFS_PATH, {_SAVE_OFFER_KEY: True}, timeout=_PREFS_WAIT_S)
+    if not isinstance(marked, dict) or marked.get("status") != "success":
+        return None
+    vault.set_setting(_SAVE_OFFER_KEY, {"offered_at": time.time()})
+    vault.set_setting(_PREFS_KEY, {**prefs, "save_offer": {**offer, "offered": True}})
+    command = kiln_command("cloud push", design_id)
+    said = f"Saved on this computer. {offer['line']}"
+    out: dict[str, Any] = {
+        "said": f"{said} Want me to save it there?",
+        "said_in_terminal": f"{said} `{command}` saves it there.",
+        "command": command,
+    }
+    if branch_id:
+        out["if_yes"] = {"tool": _AUTO_PUSH_TOOL, "arguments": {"design_id": design_id, "branch_id": branch_id}}
+    return out
+
+
+def _after_change(
+    changed: dict[str, list[str]], *, offer_due: bool, vault: Any, saved_design: str | None = None,
+) -> dict[str, Any]:
     """What a change kept on this computer adds to its answer.
 
     ``auto_push``: each branch in *changed* (design id to branch ids) pushed
@@ -2190,13 +2238,24 @@ def _after_change(changed: dict[str, list[str]], *, offer_due: bool, vault: Any)
     lock and everything else a push honours apply.  ``auto_push_offer``: the
     one-time word that automatic saving exists, when *offer_due*, the
     account allows it and the person has never set it.  Neither is added
-    when there is nothing to say.
+    when there is nothing to say.  ``account_save_offer``: for a version
+    saved here (*saved_design*), the one-time word that the account can keep
+    the design too (:func:`_account_save_offer`).
     """
     offer_due = offer_due and not vault.setting(_OFFER_KEY)
     if not changed and not offer_due:
         return {}
     prefs, miss = _read_prefs(vault)
     out: dict[str, Any] = {}
+    if saved_design and prefs is not None and not _pushes(prefs):
+        try:
+            branches = changed.get(saved_design) or []
+            save_offer = _account_save_offer(saved_design, prefs, vault, branches[0] if branches else None)
+        except Exception:  # noqa: BLE001 -- the version is saved; the word is the extra
+            logger.debug("history: the account-save word was not said", exc_info=True)
+            save_offer = None
+        if save_offer:
+            out[_SAVE_OFFER_FIELD] = save_offer
     if changed and prefs is None and _pushes((miss or {}).get("last")):
         out["auto_push"] = {
             "pushed": False,
@@ -2270,7 +2329,7 @@ def after_local_save(design_id: str, *, vault: Any = None) -> dict[str, Any]:
             branch = v.checked_out(design_id)
             changed = {design_id: [branch["branch_id"]]} if branch else {}
             offer_due = v.version_count(design_id) >= _OFFER_AT_VERSIONS
-            return _after_change(changed, offer_due=offer_due, vault=v)
+            return _after_change(changed, offer_due=offer_due, vault=v, saved_design=design_id)
     except Exception:  # noqa: BLE001 -- the version is saved; this is the extra
         logger.warning("history: the step after saving %s failed", design_id, exc_info=True)
         return {}

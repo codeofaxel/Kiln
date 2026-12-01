@@ -21,6 +21,7 @@ RETIRED: dict[str, str] = {
     "print_status_lite": 'printer_status(detail="lite")',
     "repair_mesh_advanced": "repair_mesh(close_holes=True)",
     "render_model_preview": 'visualize_model(angles=["isometric"])',
+    "render_design_mesh": "visualize_model",
     "recover_texture_detail": "keep_painted_detail",
     # Renamed: they hand back the file from before a mid-print
     # edit and the steps to go back to it, and change nothing themselves.

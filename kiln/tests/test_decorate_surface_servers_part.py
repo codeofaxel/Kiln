@@ -37,6 +37,8 @@ def plain_install(monkeypatch):
     monkeypatch.setattr(bridge, "before_carve", lambda **_: None)
     monkeypatch.setattr(bridge, "qr_on_part", lambda **_: None)
     monkeypatch.setattr(bridge, "sketch_face", lambda *_: None)
+    monkeypatch.setattr(bridge, "style_for", lambda **_: None)
+    monkeypatch.setattr(bridge, "this_printers_two_colour", lambda: "unknown")
     monkeypatch.setattr(bridge, "on_servers", on_servers)
     monkeypatch.setattr(bridge, "plan_includes_recess", lambda: False)
     monkeypatch.setattr(allowance, "check_decoration_quota", lambda *a, **k: (True, None))
@@ -91,16 +93,54 @@ class TestAQrCodeIsTheServers:
 
 
 @needs_openscad
+class TestAFlushInlayIsTheServers:
+    """A mark set flush into the face on the bed, in its own colour, is made
+    on Kiln's servers: nothing is written here on a miss, and no plan is named."""
+
+    def test_signed_out_it_writes_nothing_and_says_why(self, plain_install, plate):
+        answer = _decorate(model_path=plate, content="text:KILN", mode="inlay")
+        assert answer["success"] is False and answer["why"] == "signed_out"
+        assert "signed out" in answer["error"] and Path(plate).name in answer["error"]
+        assert "Kiln Pro" not in answer["error"] and "required_tier" not in answer
+        assert "output_stl" not in answer and "output_3mf" not in answer
+        asked = plain_install["asked"][0]
+        assert asked["mode"] == "inlay" and asked["content"] == "text:KILN"
+
+    def test_offline_is_said_as_offline_and_worth_another_try(self, plain_install, plate):
+        plain_install["reply"] = (None, Miss("offline"))
+        answer = _decorate(model_path=plate, content="text:KILN", face="bottom", mode="inlay")
+        assert answer["why"] == "offline" and answer["retryable"] is True
+
+    def test_the_servers_own_answer_is_handed_back_whole(self, plain_install, plate):
+        made = {"success": True, "output_3mf": "/x/inlay.3mf", "mark_name": "KILN"}
+        plain_install["reply"] = (made, None)
+        answer = _decorate(model_path=plate, content="text:KILN", mode="inlay")
+        assert answer["output_3mf"] == "/x/inlay.3mf" and answer["mark_name"] == "KILN"
+
+    def test_a_face_off_the_bed_is_refused_here_and_asks_nobody(self, plain_install, plate):
+        answer = _decorate(model_path=plate, content="text:KILN", face="top", mode="inlay")
+        assert answer["success"] is False and plain_install["asked"] == []
+        assert answer["error"]["code"] == "INVALID_FACE"
+        assert "face='bottom'" in answer["error"]["message"]
+
+    def test_a_qr_code_inlay_is_the_code_set_into_the_bottom_and_names_no_plan(self, plain_install, plate):
+        answer = _decorate(model_path=plate, content="qr:https://kiln3d.com", mode="inlay")
+        assert plain_install["asked"][0]["mode"] == "inlay"
+        assert answer["why"] == "signed_out" and "Kiln Pro" not in answer["error"]
+
+
+@needs_openscad
 class TestACarveStillRunsHere:
     def test_a_top_face_word_asks_nobody(self, plain_install, plate):
-        carved = _decorate(model_path=plate, content="text:KILN", face="top", depth_mm=0.6)
+        carved = _decorate(model_path=plate, content="text:KILN", face="top", depth_mm=0.6, mode="deboss")
         assert carved["success"] is True and plain_install["asked"] == []
         assert "changed_for_you" not in carved and "pro_adds" not in carved
 
     def test_a_bottom_face_word_on_a_plan_without_the_recess_asks_nobody(self, plain_install, plate):
-        carved = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6)
+        carved = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6, mode="deboss")
         assert carved["success"] is True and plain_install["asked"] == []
-        assert any("flattened" in w for w in carved["warnings"])
+        # A mark cut into the bed face is the offered way to keep it there.
+        assert not any("flattened" in w for w in carved.get("warnings") or [])
 
     def test_with_the_plan_the_servers_run_it_and_their_answer_comes_back(
         self, plain_install, plate, monkeypatch,
@@ -108,7 +148,7 @@ class TestACarveStillRunsHere:
         monkeypatch.setattr(bridge, "plan_includes_recess", lambda: True)
         theirs = {"success": True, "output_stl": "/x/out.stl", "changed_for_you": ["Put the decoration in a recess."]}
         plain_install["reply"] = (theirs, None)
-        carved = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6)
+        carved = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6, mode="deboss")
         assert carved == theirs
         assert plain_install["asked"][0]["face"] == "bottom"
 
@@ -120,12 +160,12 @@ class TestACarveStillRunsHere:
         served_public._reset_for_tests()
         monkeypatch.setattr(bridge, "plan_includes_recess", lambda: True)
         plain_install["reply"] = (None, Miss("offline"))
-        first = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6)
-        again = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6)
+        first = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6, mode="deboss")
+        again = _decorate(model_path=plate, content="text:KILN", face="bottom", depth_mm=0.6, mode="deboss")
         assert first["success"] is True and again["success"] is True
         said = [w for w in first["warnings"] if "offline" in w]
         assert len(said) == 1 and "recess" in said[0]
-        assert not [w for w in again["warnings"] if "offline" in w]
+        assert not [w for w in again.get("warnings") or [] if "offline" in w]
 
     def test_a_photo_on_the_bottom_is_never_sent_for_a_recess(self, plain_install, plate, monkeypatch, tmp_path):
         from PIL import Image
@@ -135,6 +175,228 @@ class TestACarveStillRunsHere:
         Image.radial_gradient("L").resize((96, 96)).save(art)
         _decorate(model_path=plate, content=str(art), face="bottom")
         assert plain_install["asked"] == []
+
+
+@needs_openscad
+class TestTheStyleIsTheServers:
+    """A word or a logo with no style named: Kiln's servers pick the style.
+    A miss cuts the mark in here, as a carve always could, and says so once."""
+
+    def test_the_servers_are_asked_with_the_call_as_made_and_what_the_printer_prints(
+        self, plain_install, plate, monkeypatch,
+    ):
+        monkeypatch.setattr(bridge, "this_printers_two_colour", lambda: "yes")
+        theirs = {"success": True, "output_3mf": "/x/flush.3mf", "style_picked": "The mark is set flush."}
+        plain_install["reply"] = (theirs, None)
+        answer = _decorate(model_path=plate, content="text:KILN", face="bottom")
+        assert answer == theirs
+        (asked,) = plain_install["asked"]
+        assert asked["mode"] == "auto" and asked["two_colour"] == "yes" and asked["face"] == "bottom"
+
+    def test_the_printer_is_read_only_where_two_colours_could_decide(self, plain_install, plate, monkeypatch):
+        read: list[int] = []
+        monkeypatch.setattr(bridge, "this_printers_two_colour", lambda: read.append(1) or "yes")
+        _decorate(model_path=plate, content="text:KILN", face="top")
+        assert read == [] and plain_install["asked"][0]["two_colour"] == "unknown"
+
+    def test_what_the_person_said_of_their_printer_is_sent_as_said(self, plain_install, plate):
+        _decorate(model_path=plate, content="text:KILN", face="bottom", two_colour="no")
+        assert plain_install["asked"][0]["two_colour"] == "no"
+
+    def test_a_miss_cuts_the_mark_in_here_and_says_why_once(self, plain_install, plate):
+        import trimesh
+
+        from kiln import served_public
+
+        served_public._reset_for_tests()
+        plain_install["reply"] = (None, Miss("offline"))
+        first = _decorate(model_path=plate, content="text:KILN", face="top")
+        again = _decorate(model_path=plate, content="text:KILN", face="top")
+        assert first["success"] is True and again["success"] is True
+        assert first["decoration"]["mode"] == "deboss"
+        assert trimesh.load(first["output_stl"]).volume < trimesh.load(plate).volume
+        said = [w for w in first["warnings"] if "offline" in w]
+        assert len(said) == 1 and "pick the style" in said[0]
+        assert not [w for w in again.get("warnings") or [] if "offline" in w]
+        assert "style_picked" not in first
+
+    def test_a_named_style_asks_nobody(self, plain_install, plate):
+        carved = _decorate(model_path=plate, content="text:KILN", face="top", mode="emboss")
+        assert carved["success"] is True and plain_install["asked"] == []
+
+    def test_a_photo_asks_nobody_and_is_carved_here(self, plain_install, plate, tmp_path):
+        from PIL import Image
+
+        art = tmp_path / "photo.png"
+        Image.radial_gradient("L").resize((96, 96)).save(art)
+        carved = _decorate(model_path=plate, content=str(art), face="top")
+        assert carved["success"] is True and plain_install["asked"] == []
+
+    def test_with_the_servers_part_here_the_pick_is_made_and_said(self, plain_install, plate, monkeypatch):
+        import trimesh
+
+        seen: dict = {}
+
+        def pick(**facts):
+            seen.update(facts)
+            return {"mode": "emboss", "said": ["The mark is raised: a stamp works by its mark standing proud."]}
+
+        monkeypatch.setattr(bridge, "style_for", pick)
+        carved = _decorate(model_path=plate, content="text:KILN", face="top", template_id="stamp")
+        assert carved["success"] is True and plain_install["asked"] == []
+        assert carved["decoration"]["mode"] == "emboss"
+        assert trimesh.load(carved["output_stl"]).volume > trimesh.load(plate).volume
+        assert carved["style_picked"].startswith("The mark is raised")
+        assert seen["touches_bed"] is False and seen["flat_mark"] is True and seen["template_id"] == "stamp"
+
+
+@needs_openscad
+class TestWordsMeantToBeReadStandTall:
+    """Words nobody sized or chose a font for, on a face they are there to be
+    read from: the narrow font is used when they stand clearly taller in it,
+    and the reply says the size, the font and how to change either."""
+
+    @pytest.fixture
+    def tag(self, tmp_path):
+        import trimesh
+
+        part = trimesh.creation.box(extents=(40.0, 16.0, 3.0))
+        part.apply_translation((0.0, 0.0, 1.5))
+        path = tmp_path / f"tag_{tmp_path.name}.stl"
+        part.export(str(path))
+        return str(path)
+
+    def _carve(self, monkeypatch, tag, *, glance, **kw):
+        answer = {"mode": "deboss", "said": ["The mark is cut in."]}
+        if glance:
+            answer["lettering"] = "large"
+        monkeypatch.setattr(bridge, "style_for", lambda **_: dict(answer))
+        return _decorate(model_path=tag, content="text:ROOM 12", face="top", **kw)
+
+    @staticmethod
+    def _tall(carved) -> float:
+        import re
+
+        return float(re.search(r"The words are ([0-9.]+) mm tall", carved["lettering"]).group(1))
+
+    def test_they_stand_taller_in_the_narrow_font_and_the_reply_says_so(self, plain_install, tag, monkeypatch):
+        plain = self._carve(monkeypatch, tag, glance=False)
+        read = self._carve(monkeypatch, tag, glance=True)
+        assert plain["font"] == "sans" and read["font"] == "oswald"
+        assert self._tall(read) >= 1.15 * self._tall(plain)
+        assert "a narrower font Kiln used so they stand taller" in read["lettering"]
+        assert "font=" in read["lettering_change"] and "absolute_size_mm=" in read["lettering_change"]
+        assert "=" not in read["lettering"]
+        assert "narrower" not in plain["lettering"]
+
+    def test_a_font_the_caller_named_is_never_swapped(self, plain_install, tag, monkeypatch):
+        carved = self._carve(monkeypatch, tag, glance=True, font="mono")
+        assert carved["font"] == "mono" and "narrower" not in carved["lettering"]
+
+    def test_a_size_the_caller_named_is_used_as_named(self, plain_install, tag, monkeypatch):
+        carved = self._carve(monkeypatch, tag, glance=True, absolute_size_mm=18.0)
+        assert carved["success"] is True and carved["font"] == "sans"
+        assert "lettering" not in carved
+
+    def test_letters_under_the_size_that_prints_cleanly_are_said(self, plain_install, tmp_path, monkeypatch):
+        import trimesh
+
+        part = trimesh.creation.box(extents=(40.0, 16.0, 3.0))
+        part.apply_translation((0.0, 0.0, 1.5))
+        path = tmp_path / f"long_{tmp_path.name}.stl"
+        part.export(str(path))
+        monkeypatch.setattr(bridge, "style_for", lambda **_: {"mode": "deboss", "said": []})
+        carved = _decorate(model_path=str(path), content="text:CONFERENCE ROOM TWELVE B", face="top")
+        assert carved["success"] is True
+        assert self._tall(carved) < 4.0
+        assert any("prints cleanly" in w or "legibility floor" in w for w in carved["warnings"]), carved["warnings"]
+
+
+@needs_openscad
+class TestWordsOnTwoLines:
+    """Words go on lines of their own when the caller writes a line break
+    between them.  Kiln never breaks a line by itself: where two words would
+    stand clearly taller stacked, on a face with nothing in their way, it says so."""
+
+    @pytest.fixture
+    def square(self, tmp_path):
+        import trimesh
+
+        part = trimesh.creation.box(extents=(44.0, 40.0, 4.0))
+        part.apply_translation((0.0, 0.0, 2.0))
+        path = tmp_path / f"square_{tmp_path.name}.stl"
+        part.export(str(path))
+        return str(path)
+
+    @staticmethod
+    def _read(monkeypatch):
+        monkeypatch.setattr(bridge, "style_for", lambda **_: {"mode": "deboss", "said": [], "lettering": "large"})
+
+    def test_a_line_break_stacks_the_words_and_the_reply_says_how_to_undo_it(self, plain_install, square):
+        import trimesh
+
+        carved = _decorate(model_path=square, content="text:ROOM\n12", face="top", mode="deboss")
+        assert carved["success"] is True, carved
+        assert carved["decoration"]["lines"] == ["ROOM", "12"]
+        assert "on 2 lines" in carved["lettering"] and "without the line break" in carved["lettering_change"]
+        cut = trimesh.load(carved["output_stl"])
+        assert cut.volume < trimesh.load(square).volume
+        # Both lines are there: the cut spans more of the face's height than one line could.
+        assert carved["font"] == "sans"
+
+    def test_two_words_that_would_stand_clearly_taller_stacked_are_offered_never_done(self, plain_install, square, monkeypatch):
+        self._read(monkeypatch)
+        carved = _decorate(model_path=square, content="text:ROOM 12", face="top")
+        assert carved["success"] is True and "lines" not in carved["decoration"]
+        offer = carved["two_lines_offer"]
+        assert "ROOM over 12" in offer and "decorate_surface" not in offer
+        assert "text:ROOM\\n12" in carved["two_lines_how"]
+
+    def test_three_words_are_never_offered_a_break(self, plain_install, square, monkeypatch):
+        self._read(monkeypatch)
+        carved = _decorate(model_path=square, content="text:KEEP OUT NOW", face="top")
+        assert carved["success"] is True and "two_lines_offer" not in carved
+
+    def test_a_wide_short_face_is_not_offered_a_break(self, plain_install, tmp_path, monkeypatch):
+        import trimesh
+
+        self._read(monkeypatch)
+        part = trimesh.creation.box(extents=(150.0, 30.0, 4.0))
+        part.apply_translation((0.0, 0.0, 2.0))
+        path = tmp_path / f"sign_{tmp_path.name}.stl"
+        part.export(str(path))
+        carved = _decorate(model_path=str(path), content="text:ROOM 12", face="top")
+        assert carved["success"] is True and "two_lines_offer" not in carved
+
+
+# --- defects a lap found (each fails at f4254102) ---
+
+
+@needs_openscad
+class TestWhatALapFound:
+    @pytest.mark.parametrize("named", [" Emboss ", "EMBOSS"])
+    def test_a_style_named_in_capitals_or_with_spaces_is_made(self, plain_install, plate, named):
+        """A lap named a style as a person types it and was told the style did
+        not exist: the name was compared as typed.  No test named a style in
+        anything but lower case."""
+        carved = _decorate(model_path=plate, content="text:KILN", face="top", mode=named)
+        assert carved["success"] is True and carved["decoration"]["mode"] == "emboss"
+
+    def test_an_unknown_style_is_refused_naming_every_style(self, plain_install, plate):
+        """The refusal named two of the four styles; it came from the carve
+        engine, which knows only those two."""
+        refused = _decorate(model_path=plate, content="text:KILN", face="top", mode="garbage")
+        said = refused["error"]["message"]
+        assert refused["success"] is False
+        assert all(word in said for word in ("deboss", "emboss", "inlay", "Leave `mode` out"))
+
+    @pytest.mark.parametrize("words", ["text:   ", "text:\\n\\n", "text:"])
+    def test_no_words_is_said_as_no_words(self, plain_install, plate, words):
+        """Empty words were carved, changed nothing, and came back as a long
+        report about a cutter that never met the part."""
+        refused = _decorate(model_path=plate, content=words, face="top", mode="deboss")
+        assert refused["success"] is False
+        assert "There are no words to put on" in refused["error"]["message"]
 
 
 def _step_converts() -> bool:

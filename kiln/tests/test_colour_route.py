@@ -167,3 +167,17 @@ def test_no_decoration_sentence_suggests_glue() -> None:
     ]
     assert sentences
     assert not [s for s in sentences if "glue" in s.lower()]
+
+
+def test_a_mark_on_the_bed_face_is_offered_the_flush_inlay_first_then_cut_in_then_the_top() -> None:
+    """Every sentence that offers a way to keep a mark on the face that prints
+    against the bed names the flush colour inlay first, the cut-in mark second
+    and the top face third, and never glue."""
+    for said in (
+        colour_route.RAISED_ON_BED,
+        colour_route.RAISED_ON_BED_NEXT_STEP,
+        colour_route.MARK_NEXT_STEP,
+    ):
+        inlay, cut_in, top = (said.index(w) for w in ("mode='inlay'", "mode='deboss'", "face='top'"))
+        assert inlay < cut_in < top, said
+        assert "glue" not in said.lower()

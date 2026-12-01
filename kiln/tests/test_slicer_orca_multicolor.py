@@ -520,7 +520,7 @@ class TestPrusaAutoSwitch:
         seen: dict = {}
 
         def fake_orca(slicer, input_abs, out_file, *, profile,
-                      extra_args, timeout, multicolor=None, drawn_as=None):
+                      extra_args, timeout, multicolor=None, drawn_as=None, figure=None):
             seen["slicer"] = slicer
             seen["multicolor"] = multicolor
             from kiln.slicer import SliceResult
@@ -791,3 +791,111 @@ class TestRealOrcaMulticolor:
         assert "crashed" not in result.message
         tools, _changes = _count_tools(result.output_path)
         assert len(tools) <= 1
+
+
+# ---------------------------------------------------------------------------
+# A file that opens with a filament other than the first says so as a command
+# ---------------------------------------------------------------------------
+
+
+def _opens_with(note: str | None, later: str | None = "T0", first: str | None = None) -> str:
+    """A sliced body: an optional opening-filament note, an optional
+    selection before the first extrusion, one layer, an optional later
+    selection, a second layer."""
+    out = ["; EXECUTABLE_BLOCK_START", "M190 S65", "M104 S220 T1", "; MACHINE_START_GCODE_END"]
+    if note:
+        out.append(note)
+    out += ["M109 S220 T1", "G90", "M83"]
+    if first:
+        out.append(first)
+    out += ["; CHANGE_LAYER", "; Z_HEIGHT: 0.2", "G1 Z.2", "G1 E.8 F1800", "G1 X10 Y10 E.5"]
+    if later:
+        out.append(later)
+    out += ["; CHANGE_LAYER", "; Z_HEIGHT: 0.4", "G1 Z.4", "G1 X20 Y10 E.5"]
+    out += ["; filament_colour = #FFFFFF;#000000", "; filament_type = PLA;PLA"]
+    return "\n".join(out) + "\n"
+
+
+class TestTheOpeningFilamentIsStated:
+    def test_the_selection_is_written_after_the_note(self, tmp_path):
+        from kiln.gcode import extruded_mm_per_tool, state_first_filament, tool_changes
+
+        path = tmp_path / "plate.gcode"
+        path.write_text(_opens_with(";VT1 H-1"))
+        assert tool_changes(path.read_text()) == (0, 1)
+
+        assert state_first_filament(str(path)) == 1
+
+        lines = path.read_text().splitlines()
+        assert lines[lines.index(";VT1 H-1") + 1] == "T1"
+        assert tool_changes(path.read_text()) == (1, 2)
+        per_tool = extruded_mm_per_tool(path.read_text())
+        assert per_tool[1] > 0 and per_tool[0] > 0
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            _opens_with(";VT1 H-1", first="T1"),
+            _opens_with(None),
+            _opens_with(";VT0 H-1", later="T1"),
+            _opens_with(";VT1 H-1", later=None),
+            _opens_with(";VT255 H-1"),
+        ],
+        ids=["already selects", "no note", "first tray", "never changes", "not a tray"],
+    )
+    def test_any_other_file_is_left_byte_for_byte(self, tmp_path, body):
+        from kiln.gcode import state_first_filament
+
+        path = tmp_path / "plate.gcode"
+        path.write_text(body)
+        assert state_first_filament(str(path)) is None
+        assert path.read_text() == body
+
+    def test_a_missing_file_is_no_error(self, tmp_path):
+        from kiln.gcode import state_first_filament
+
+        assert state_first_filament(str(tmp_path / "gone.gcode")) is None
+
+    def test_the_slice_hands_back_a_file_that_states_it(self, tmp_path):
+        threemf = _painted_3mf(tmp_path)
+
+        def fake_run(cmd, *, timeout, retryable_returncodes,
+                     remove_partial_output, output_is_complete, cwd=None):
+            work_dir = cmd[cmd.index("--outputdir") + 1]
+            Path(work_dir, "plate_1.gcode").write_text(_opens_with(";VT1 H-1"))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with (
+            patch("kiln.slicer.find_slicer", return_value=_orca_info()),
+            patch("kiln.slicer._run_slicer_with_startup_retry", fake_run),
+        ):
+            result = slice_file(
+                threemf,
+                output_dir=str(tmp_path / "out"),
+                profile=_profile_ini(tmp_path),
+            )
+        assert result.success
+        selections = [ln for ln in Path(result.output_path).read_text().splitlines() if ln in ("T0", "T1")]
+        assert selections == ["T1", "T0"]
+
+    def test_the_print_package_loads_the_opening_filament_first(self, tmp_path):
+        """The mark's filament is loaded before the first layer and the
+        part's after it; unstated, the package loads neither."""
+        from kiln.gcode import state_first_filament
+        from kiln.printers.bambu_3mf import KILN_COLOUR_CHANGE_NOTE, _reset_cache, build_bambu_3mf
+
+        def loads(body: str) -> list[str]:
+            _reset_cache()
+            out = tmp_path / "out.3mf"
+            build_bambu_3mf(body, str(out), printer_model="bambu_a1")
+            with zipfile.ZipFile(out) as zf:
+                plate = zf.read("Metadata/plate_1.gcode").decode(errors="replace")
+            _reset_cache()
+            return [ln.split()[1] for ln in plate.splitlines() if KILN_COLOUR_CHANGE_NOTE in ln]
+
+        path = tmp_path / "plate.gcode"
+        path.write_text(_opens_with(";VT1 H-1"))
+        assert loads(path.read_text()) == []
+
+        state_first_filament(str(path))
+        assert loads(path.read_text()) == ["S1A", "S0A"]

@@ -453,6 +453,14 @@ def _print_and_repairs(row_id: int) -> dict:
     }
 
 
+def _with_plastic_said(row: dict) -> dict:
+    """*row* with ``material_used`` (how much plastic the print used, in
+    words: :func:`kiln.material_used.with_material_used`) when its row says."""
+    from kiln.material_used import with_material_used
+
+    return with_material_used(row, row)
+
+
 def _with_ending_said(rows: list[dict]) -> list[dict]:
     """*rows* with ``ending_said`` on each stop (what to call the ending to
     the person in place of "failed") and ``repair_said`` on each bad print
@@ -1610,7 +1618,7 @@ class _LearningToolsPlugin:
                     "success": True,
                     "printer_name": printer_name,
                     "insights": insights,
-                    "recent_outcomes": _with_ending_said(recent),
+                    "recent_outcomes": [_with_plastic_said(row) for row in _with_ending_said(recent)],
                     "unresolved_prints": unresolved,
                     "endings_to_ask_about": (asks := _endings_to_ask_about(printer_name, limit)),
                     # One question at a time: an ending's own question

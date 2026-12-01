@@ -1740,6 +1740,8 @@ def generate_emboss_scad(
     # Where the content touches the face: its whole box, or for a relief
     # only the rows that carve (set in the heightmap branch below).
     carve_footprint: Callable[[float, float], bool] | None = None
+    # The size the words end up at, once fitted and moved clear of openings.
+    final_text_size: tuple[float, float] | None = None
 
     def _material_coverage(content_w: float, content_h: float) -> dict[str, Any]:
         return footprint_material_coverage(
@@ -2114,6 +2116,7 @@ def generate_emboss_scad(
 
         # After the rim guard and the opening fit, so it judges the run
         # that will be cut.
+        final_text_size = (float(text_w_mm), float(text_h_mm))
         _check_content_on_material(text_w_mm, text_h_mm, text_cov)
         _meet_the_surface(text_w_mm, text_h_mm)
         _check_floor_under_cut(text_w_mm, text_h_mm)
@@ -2332,6 +2335,10 @@ def generate_emboss_scad(
         "openscad_command": openscad_cmd,
         "mark": mark,
     }
+    if final_text_size is not None:
+        result["text_size_mm"] = {
+            "width": round(final_text_size[0], 1), "height": round(final_text_size[1], 1),
+        }
     if warnings:
         result["warnings"] = warnings
     return result

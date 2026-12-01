@@ -506,6 +506,55 @@ def _make_scad_wrapper(
     return scad_path
 
 
+#: The tone a mark is drawn in so it can be read in a picture of a part that
+#: prints in one colour.  A shade, not a second filament's colour.
+MARK_HIGHLIGHT = (58, 58, 62)
+#: What the result says when a mark was drawn in that tone.
+MARK_HIGHLIGHT_NOTE = (
+    "The mark is drawn darker in these pictures so it can be read. The part "
+    "itself prints in one colour."
+)
+
+
+def _hex_rgb(color: str) -> tuple[int, int, int]:
+    text = (color or "").strip().lstrip("#")
+    if len(text) == 6:
+        try:
+            return int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16)
+        except ValueError:
+            pass
+    return (170, 170, 170)
+
+
+def _mark_highlighted(file_path: str, color: str) -> Any | None:
+    """The part at *file_path* with its mark's faces in the highlight tone,
+    for a decorated part that carries a current record of which faces the
+    mark made.  ``None`` for any other file.  Never raises."""
+    try:
+        from kiln.decoration_faces import load_decoration_faces, load_mesh_triangles
+        from kiln.threemf_parser import ColoredMesh, ColoredTriangle
+
+        record, _why = load_decoration_faces(file_path)
+        if record is None:
+            return None
+        marked = {int(i) for i in record.get("face_indices") or []}
+        faces = load_mesh_triangles(file_path)
+        if not marked or len(faces) != int(record.get("triangle_count") or -1):
+            return None
+        base = _hex_rgb(color)
+        triangles = [
+            ColoredTriangle(
+                tuple(map(float, face[0])), tuple(map(float, face[1])), tuple(map(float, face[2])),
+                MARK_HIGHLIGHT if index in marked else base,
+            )
+            for index, face in enumerate(faces)
+        ]
+        return ColoredMesh(triangles=triangles, colors_found=True, color_count=2)
+    except Exception:  # noqa: BLE001 -- no highlight is the plain picture
+        logger.debug("mark highlight not drawn for %s", file_path, exc_info=True)
+        return None
+
+
 #: Wall-clock budget for a :func:`visualize_model` call made from inside
 #: an MCP tool call.  The budget covers every backend together, so the call
 #: finishes, or says it timed out, inside the host's tool-call limit.
@@ -684,6 +733,13 @@ def visualize_model(
     # render.
     # ------------------------------------------------------------------
     colored_mesh = None
+    mark_highlighted = False
+    if ext in (".stl", ".obj"):
+        # A part with a mark cut in or raised in its own colour: the mark's
+        # faces are drawn in a darker tone, so words can be read in the
+        # picture.  Drawn by the coloured renderer; the stage draws the file.
+        colored_mesh = _mark_highlighted(file_path, color)
+        mark_highlighted = colored_mesh is not None
     if ext == ".3mf":
         try:
             from kiln.colored_renderer import render_colored_mesh_multi_angle
@@ -1123,6 +1179,8 @@ def visualize_model(
                 + outcome
             ),
         }
+        if mark_highlighted and used_colored:
+            result["mark_highlight"] = MARK_HIGHLIGHT_NOTE
         if successful:
             # A render happened: the floor of the preview ladder, on record
             # for the print gate.  The door writes it, not the caller — which

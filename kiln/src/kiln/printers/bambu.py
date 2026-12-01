@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import posixpath
+import select
 import socket
 import ssl
 import struct
@@ -1219,40 +1220,66 @@ class _ImplicitFTP_TLS(ftplib.FTP_TLS):
         self.welcome = self.getresp()
         return self.welcome
 
+    #: How long to wait for the printer to answer a transfer command before
+    #: starting the data connection's TLS handshake without its answer.
+    REPLY_WINDOW_S = 1.0
+
     def ntransfercmd(self, cmd: str, rest: Any = None) -> Any:
-        """Override to handle passive mode data connections with TLS wrapping."""
+        """Open the passive data connection for *cmd*, TLS-wrapped with the control session.
+
+        The command is sent before the data connection's handshake.  A server
+        that answers first and only then starts TLS on the data connection
+        (vsftpd, which the P2S runs) never answers a handshake sent ahead of
+        the command.  A server that wants the handshake before it answers stays
+        silent instead: after ``REPLY_WINDOW_S`` the handshake starts, and the
+        answer is read after it.  An error answer (``500`` to MLSD) raises
+        before any handshake, so the control connection stays in step.
+        """
         import re as _re
 
-        size = None
-        if self.passiveserver:
-            host, port = self.makepasv()
-            conn = socket.create_connection(
-                (host, port), self.timeout, self.source_address
-            )
-            try:
-                if self._prot_p:  # type: ignore[attr-defined]
-                    conn = self.context.wrap_socket(
-                        conn,
-                        server_hostname=self.host,
-                        session=self.sock.session,  # type: ignore[union-attr]
-                    )
-            except Exception:
-                conn.close()
-                raise
+        if not self.passiveserver:
+            raise ftplib.error_reply("Active mode not supported for Bambu FTPS")
+        host, port = self.makepasv()
+        conn = socket.create_connection((host, port), self.timeout, self.source_address)
+        try:
             if rest is not None:
                 self.sendcmd(f"REST {rest}")
-            resp = self.sendcmd(cmd)
-            if resp[0] == "2":
-                resp = self.getresp()
-            if resp[0] != "1":
-                raise ftplib.error_reply(resp)
-        else:
-            raise ftplib.error_reply("Active mode not supported for Bambu FTPS")
+            self.putcmd(cmd)
+            resp = self._transfer_reply() if self._answer_waiting() else None
+            if self._prot_p:  # type: ignore[attr-defined]
+                conn = self.context.wrap_socket(
+                    conn,
+                    server_hostname=self.host,
+                    session=self.sock.session,  # type: ignore[union-attr]
+                )
+            if resp is None:
+                resp = self._transfer_reply()
+        except BaseException:
+            conn.close()
+            raise
+        size = None
         if resp[:3] == "150":
             m = _re.search(r"\((\d+) bytes\)", resp)
             if m:
                 size = int(m.group(1))
         return conn, size
+
+    def _answer_waiting(self) -> bool:
+        """Whether the control connection holds an answer within ``REPLY_WINDOW_S``."""
+        pending = getattr(self.sock, "pending", None)
+        if pending is not None and pending():
+            return True
+        readable, _, _ = select.select([self.sock], [], [], self.REPLY_WINDOW_S)
+        return bool(readable)
+
+    def _transfer_reply(self) -> str:
+        """The preliminary (1xx) answer to a transfer command; anything else raises."""
+        resp = self.getresp()
+        if resp[0] == "2":
+            resp = self.getresp()
+        if resp[0] != "1":
+            raise ftplib.error_reply(resp)
+        return resp
 
     def storbinary(
         self,
@@ -3046,9 +3073,10 @@ class BambuAdapter(PrinterAdapter):
             try:
                 return self._list_via_mlsd(ftp, storage_path)
             except ftplib.error_perm as exc:
-                if not str(exc).startswith("502"):
+                # vsftpd (the P2S) answers MLSD "500 Unknown command".
+                if str(exc)[:3] not in ("500", "502"):
                     raise
-                logger.info("MLSD not supported (502), falling back to NLST")
+                logger.info("MLSD not supported (%s), falling back to NLST", str(exc)[:3])
 
             # Fallback: NLST (filenames only).
             try:

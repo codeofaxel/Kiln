@@ -20,15 +20,26 @@ from typing import Any
 #: The reply key for the call to make next.
 NEXT_STEP_KEY = "next_step"
 
+#: The ways to keep a mark on the face that prints against the bed, best first.
+BED_FACE_CHOICES = (
+    "set it flush into that face in a second colour (mode='inlay'): one "
+    "print file in two colours, the mark printing first and showing on that "
+    "face, underneath the part or on top of a part printed upside down, like "
+    "a lid; or cut it in, in one colour (mode='deboss'); or raise it on a "
+    "face that does not print on the bed (face='top')"
+)
+
 #: The path for a mark (logo, image, text, engraving) and its colours.
 MARK_NEXT_STEP = (
     "For a logo, image or text on the part, call decorate_surface with the "
     "part and the mark: it cuts the mark in or raises it on the face you "
     "name, and records which faces it made. To print the mark in its own "
     "colour, then call paint_decoration_faces on the decorated part: it "
-    "writes one print file with the mark in a second colour. Kiln's own "
-    "path keeps the colours; a mark drawn into the part's own OpenSCAD "
-    "prints in the same colour as the part."
+    "writes one print file with the mark in a second colour. For a mark on "
+    "the face that prints against the bed, such as the top of a lid printed "
+    f"upside down, {BED_FACE_CHOICES}. Kiln's own path keeps the colours; a "
+    "mark drawn into the part's own OpenSCAD prints in the same colour as "
+    "the part."
 )
 
 #: The path for a part made of differently coloured pieces.
@@ -55,15 +66,45 @@ PAINT_NEXT_STEP = (
 #: A raised mark on the face that prints against the bed.
 RAISED_ON_BED = (
     "The mark is raised on the bottom face, which prints against the bed, so "
-    "the part would stand on the mark instead of on its own base. Cut it in "
-    "instead (mode='deboss'), or put it on a face that does not print on the "
-    "bed (face='top'). A flush colour inlay in the bottom face is not "
-    "available for this mark."
+    "the part would stand on the mark instead of on its own base. Instead, "
+    f"{BED_FACE_CHOICES}."
 )
 
 RAISED_ON_BED_NEXT_STEP = (
-    "Call decorate_surface again on the original part with mode='deboss' to "
-    "cut the mark into the bottom face, or with face='top' to raise it on top."
+    "Call decorate_surface again on the original part with mode='inlay' to "
+    "set the mark flush into the bottom face in a second colour, with "
+    "mode='deboss' to cut it into the bottom face in one colour, or with "
+    "face='top' to raise it on top."
+)
+
+#: How to act on a style Kiln picked, in the tool's own settings.
+STYLE_CHANGE = (
+    "To change the style, call decorate_surface again on the part as it was "
+    "before this mark, with mode='emboss' (raised), mode='deboss' (cut in) "
+    "or mode='inlay' (flush in a second colour, on the face that prints "
+    "against the bed: face='bottom'). If the person's printer prints two "
+    "colours in one print, pass two_colour='yes'; if it prints one, "
+    "two_colour='no'."
+)
+
+#: How to act on the size and font Kiln used for words, in the tool's own settings.
+LETTERING_CHANGE = (
+    "To change the lettering, call decorate_surface again on the part as it "
+    "was, naming a font (font=) or the width of the words in mm (absolute_size_mm=)."
+)
+
+#: An inlay asked on a face that does not print against the bed.
+INLAY_FACE_SENTENCE = (
+    "A flush colour inlay goes in the face that prints against the bed "
+    "(face='bottom'), where it prints first. On a face that does not touch "
+    "the bed, raise the mark (mode='emboss') and print it in its own colour "
+    "with paint_decoration_faces."
+)
+
+#: An inlay asked for a photo, which is carved in depth, not in one layer.
+INLAY_CONTENT_SENTENCE = (
+    "A flush colour inlay takes a logo, text, an SVG or a QR code: a photo is "
+    "carved in depth, so cut it in instead (mode='deboss')."
 )
 
 # A person's words asking for a mark on the part.

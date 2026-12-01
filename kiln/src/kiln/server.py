@@ -17521,7 +17521,7 @@ def check_material_match(
 
 
 @mcp.tool(annotations=read_only("List spools"))
-def list_spools() -> dict:
+def list_spools(days: int = 30) -> dict:
     """List all tracked filament spools in inventory.
 
     ``remaining_grams`` is what Kiln believes is left on each spool, and
@@ -17533,16 +17533,39 @@ def list_spools() -> dict:
     count, never as a measurement.  When the person says the figure is
     wrong, correct it with ``add_spool(spool_id=..., remaining_grams=...)``;
     when they say a spool is used up, ``remove_spool``.
+
+    With one printer and a signed-in Kiln account (any plan), or several
+    printers on Kiln Business, the answer also carries ``spool_tracking``:
+    each spool with what is left on it, when it will run out, and what each
+    part cost in plastic per printer and per material, where a price is on
+    record.  Those figures are estimates from the print records; relay its
+    ``note``.  Otherwise ``spool_tracking_note`` says once what a free
+    account or Kiln Business adds; relay it once and do not repeat it.
+
+    Args:
+        days: How many days of prints set the daily use and the part costs
+            in ``spool_tracking``, from 1 to 3650 (default 30).
     """
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 3650:
+        return _error_dict("`days` must be a whole number of days from 1 to 3650.", code="VALIDATION_ERROR")
     try:
         spools = _get_material_tracker().list_spools()
-        return {
+        answer: dict[str, Any] = {
             "success": True,
             "spools": [s.to_dict() for s in spools],
         }
     except Exception as exc:
         logger.exception("Unexpected error in list_spools")
         return _error_dict(f"Kiln couldn't list the spools: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
+    if not spools:
+        return answer
+    try:
+        from kiln.material_inventory import spool_tracking
+
+        answer.update(spool_tracking(get_db(), days=days, tool="list_spools"))
+    except Exception:  # noqa: BLE001 -- the spools are listed whatever the tracking does
+        logger.debug("spool tracking skipped", exc_info=True)
+    return answer
 
 
 @mcp.tool(annotations=destructive("Add or correct a spool"))
@@ -19084,9 +19107,9 @@ def visualize_model(
     height: int = 600,
     color: str = "",
 ) -> dict:
-    """Still pictures of any 3D file from multiple camera angles — the still door, not the 3D stage.
+    """Still pictures of any 3D file from multiple camera angles — the one tool for a still picture of a part (the still door, not the 3D stage).
 
-    FOR THE PERSON'S LOOK BEFORE A PRINT, OPEN THE STAGE: ``show_on_stage(file_path)`` puts a file that already exists — a mesh, or the sliced print file — on Kiln's interactive 3D stage, which the print gate asks for first (``issue_preview_token(door="stage")``). These renders are for checking a model yourself. When the user is signed in the result also carries a browser stage link (``viewer_url``), the door for a host that draws no panel.
+    FOR THE PERSON'S LOOK BEFORE A PRINT, OPEN THE STAGE: ``show_on_stage(file_path)`` puts a file that already exists — a mesh, or the sliced print file — on Kiln's interactive 3D stage, which the print gate asks for first (``issue_preview_token(door="stage")``). These renders are for checking a model yourself. When the user is signed in the result also carries a browser stage link (``viewer_url``), the door for a host with no stage of its own. In a chat app connected to Kiln's servers, the answer carries the picture itself.
 
     INSPECTION-ONLY UNLESS THE STAGE DREW IT: the result's ``renderer`` says which look these pixels are. ``stage`` (the stage photographed) and ``stage_paint`` (the stage's look painted) are accepted by ``issue_preview_token(door="png")`` for print sign-off; a raw ``openscad`` render is not — it has no plate and none of the stage's lighting, and a person once approved the wrong colours from one. Use it to inspect, and sign off from the stage, the viewer link, or a stage still.
 
@@ -20491,10 +20514,17 @@ def print_history(
     machine recorded — another computer running Kiln keeps its own
     history — and ``scope.local.total_records`` gives the store's full
     matching count when ``limit`` truncated the page.
+
+    A record whose print Kiln started carries ``material_used`` when the
+    file it sent stated a weight: ``said`` is how much plastic it used, in
+    words to say as written ("used 48 g of PETG", with "(estimated)" when
+    the figure is the material's general one), beside ``material_grams``,
+    ``material_basis`` and ``material_label``.
     """
     if err := _check_auth("history"):
         return err
     try:
+        from kiln.material_used import for_prints, with_material_used
         from kiln.store_scope import PRINT_HISTORY, scoped_store_response
 
         capped = min(max(limit, 1), 200)
@@ -20503,6 +20533,8 @@ def print_history(
             status=status,
             limit=capped,
         )
+        used = for_prints(records)
+        records = [with_material_used(r, used.get(r.get("job_id"))) for r in records]
         return scoped_store_response(
             {"success": True, "records": records, "count": len(records)},
             store=PRINT_HISTORY,
@@ -26784,7 +26816,7 @@ def decorate_surface(
     content: str,
     face: str = "auto",
     depth_mm: float = 0.0,
-    mode: str = "deboss",
+    mode: str = "auto",
     scale: float = 0.7,
     material: str = "PLA",
     content_type: str = "auto",
@@ -26797,6 +26829,7 @@ def decorate_surface(
     svg_layer: str = "",
     template_id: str = "",
     font: str = "",
+    two_colour: str = "auto",
 ) -> dict:
     """Put any image, text, or pattern onto a 3D model surface.
 
@@ -26814,11 +26847,22 @@ def decorate_surface(
 
     - **Image file** (PNG/JPG/SVG): ``"/path/to/photo.jpg"``
     - **Text**: ``"text:KILN"`` or ``"text:Hello World"``
-    - **QR code**: ``"qr:https://example.com"`` (Kiln Pro, made on Kiln's
-      servers).  ``output_3mf`` is one print file holding the part and the
-      code in two colours, with ``print_recipe`` saying which goes in which
-      slot.  ``face`` is ``"top"`` (printed last; the default) or
-      ``"bottom"`` (set flush into the face on the bed, reading from below).
+    - **QR code**: ``"qr:https://example.com"`` (made on Kiln's servers).
+      ``output_3mf`` is one print file holding the part and the code in two
+      colours, with ``print_recipe`` saying which goes in which slot.
+      ``face`` is ``"top"`` (raised, printed last; the default; Kiln Pro) or
+      ``"bottom"`` (set flush into the face on the bed, reading from below;
+      on every plan, counted as one decoration).
+
+    **Flush colour inlay** (``mode="inlay"``, made on Kiln's servers): a
+    logo, text, SVG or QR code set flush into the face that prints against
+    the bed, as its own piece in a second colour, printing first.  It shows
+    on that face: underneath the part, or on top of a part printed upside
+    down, like a lid.  ``output_3mf`` is one print file holding the part
+    (slot 1) and the mark (slot 2, named after the mark); ``print_recipe``
+    says the first layer to slice with and which colour goes where.  On
+    every plan, counted as one decoration.  A photo is refused (it is carved
+    in depth), and so is a face that does not print against the bed.
 
     **Image styles** for raster images:
 
@@ -26848,7 +26892,8 @@ def decorate_surface(
     :param model_path: Path to the base model (STL or OBJ).
     :param content: What to put on the surface — file path (PNG/JPG/SVG)
         or ``"text:..."`` for text.
-    :param face: Which face to decorate: ``"auto"`` (largest flat face),
+    :param face: Which face to decorate, named by the way it points in
+        the file: ``"auto"`` (largest flat face),
         ``"top"``, ``"bottom"``, ``"front"``, ``"back"``, ``"left"``,
         ``"right"``, or ``"wall"`` (wraps text, an SVG logo or a line-art
         mark around the upright round wall of a cup, jar, vase or bowl;
@@ -26857,12 +26902,20 @@ def decorate_surface(
         of the wall, *absolute_size_mm* pins it exactly, and
         *offset_x/y_mm* / *placement* do not apply; the response reports
         the size and depth used.  Placement on ``top``/``bottom``/``front``
-        is exact; on ``back`` content may land rotated 180°.
+        is exact; on ``back`` content may land rotated 180°.  A part
+        drawn the way it prints, upside down (a lid with its top on the
+        bed), has its real top at ``"bottom"``.
     :param depth_mm: Emboss/deboss depth in mm.  ``0`` picks a depth for
         *material* and for the content (a photo relief is bounded by how
         much part sits under the face); the response reports the depth
         used.
-    :param mode: ``"deboss"`` (cut into surface) or ``"emboss"`` (raised).
+    :param mode: ``"auto"`` (the default: Kiln picks the style for what
+        the part is for and the printer it prints on, and says which and
+        why in ``style_picked``: show the person that line), ``"deboss"`` (cut into surface),
+        ``"emboss"`` (raised) or ``"inlay"`` (set flush into the face that
+        prints against the bed, in a second colour; see above).  Name a
+        style when the person asked for one.  A raised mark on the bed
+        face is offered the inlay first, then cut in, then the top face.
     :param scale: Fraction of the face to cover (0.1-1.0, default 0.7).
     :param material: Material for depth auto-tuning (default ``"PLA"``).
     :param content_type: Override auto-detection: ``"svg"``, ``"image"``,
@@ -26897,10 +26950,16 @@ def decorate_surface(
         ``mode``, ``scale``, and ``image_style`` from a template's curated
         decoration profile, call ``resolve_template_decoration()`` first
         (kiln-pro) and pass its results explicitly.
+    :param two_colour: Whether the printer this prints on prints two
+        colours in one print: ``"yes"``, ``"no"``, or ``"auto"`` (Kiln
+        reads the printer on this computer when the answer decides the
+        style).  Say ``"yes"`` or ``"no"`` when the person told you.
     :returns: Dict with output STL path, preview info, and metadata.  A
-        text carve also reports the ``font`` it used.  ``changed_for_you``
-        lists anything Kiln adjusted so the decoration prints (a depth
-        raised, a recess added); ``pro_adds`` says what a higher plan would
+        text carve also reports the ``font`` it used.  ``style_picked``
+        says the style Kiln picked and why, when the call named none, and
+        ``style_change`` how to ask for another;
+        ``changed_for_you`` lists anything Kiln adjusted so the decoration
+        prints (a depth raised, a recess added); ``pro_adds`` says what a higher plan would
         add to this carve, when there is something.
     :param absolute_size_mm: Exact letter height (text) or mark width (marks)
         in mm, overriding *scale*; ``0`` leaves *scale* in charge.
@@ -27045,8 +27104,18 @@ def decorate_surface(
         "offset_x_mm": offset_x_mm, "offset_y_mm": offset_y_mm,
         "image_style": image_style, "placement": placement,
         "absolute_size_mm": absolute_size_mm, "font": font,
+        "two_colour": two_colour,
     }
     done: list[str] = []
+    style_said: list[str] = []
+    # Whether the words are there to be read at a glance, the caller named
+    # their font, and the caller named their size.
+    read_at_a_glance = False
+    font_named = bool((font or "").strip())
+    size_named = absolute_size_mm > 0
+    lettering: str | None = None
+    two_lines_offer: str | None = None
+    two_lines_how: str | None = None
     pro_adds: dict[str, Any] | None = None
     bed_next_step: str | None = None
     as_given = model_path
@@ -27054,12 +27123,34 @@ def decorate_surface(
         done.append(cad_note)
 
     try:
+        from kiln import colour_route as _colour_route
+
         # --- Step 1: Detect content type ---
+        # A style nobody named is chosen once the face is known; until
+        # then the mark is treated as cut in, as a wall and a code are.
+        mode = (mode or "").strip().lower()
+        style_named = mode not in ("", "auto")
+        if style_named and mode not in ("deboss", "emboss", "inlay"):
+            _refund_decoration_quota(quota_consumed)
+            return _error_dict(
+                f"Kiln doesn't know the style {mode!r}. Leave `mode` out for Kiln to pick, or use "
+                "`deboss` (cut in), `emboss` (raised) or `inlay` (flush in a second colour).",
+                code="VALIDATION_ERROR",
+            )
+        if not style_named:
+            mode = "deboss"
+        is_inlay = (mode or "").strip().lower() == "inlay"
         ctype = content_type.lower().strip()
         if ctype == "qr" or (ctype == "auto" and content.lower().startswith("qr:")):
             # A QR code is made on Kiln's servers.  Here, with kiln-pro in
             # the process, that is this call; anywhere else the servers are
-            # asked, and a miss writes nothing and says why.
+            # asked, and a miss writes nothing and says why.  An inlay of a
+            # code is the code set flush into the bottom face.
+            if is_inlay:
+                if face.lower().strip() not in ("auto", "bottom"):
+                    _refund_decoration_quota(quota_consumed)
+                    return _error_dict(_colour_route.INLAY_FACE_SENTENCE, code="INVALID_FACE")
+                face = "bottom"
             if face.lower().strip() not in ("auto", "top", "bottom"):
                 _refund_decoration_quota(quota_consumed)
                 return _error_dict(
@@ -27075,13 +27166,22 @@ def decorate_surface(
             if qr_result is None:
                 qr_result, qr_miss = _servers_add.on_servers(asked)
                 if qr_result is None:
-                    qr_result = _servers_add.qr_missed(qr_miss, os.path.basename(model_path))
+                    qr_result = _servers_add.qr_missed(
+                        qr_miss, os.path.basename(model_path), face=face,
+                    )
             if qr_result.get("status") != "success":
                 _refund_decoration_quota(quota_consumed)
                 return qr_result
             if warnings:
                 qr_result["warnings"] = [*(qr_result.get("warnings") or []), *warnings]
             return _finish_decoration_result(qr_result, content=content, before=model_path)
+        if is_inlay:
+            if face.lower().strip() == "wall":
+                _refund_decoration_quota(quota_consumed)
+                return _error_dict(_colour_route.INLAY_FACE_SENTENCE, code="INVALID_FACE")
+            # Carved here as a cut-in mark is; Kiln's servers finish the
+            # inlay (finish_inlay, below).
+            mode = "deboss"
         if ctype == "auto":
             if content.lower().startswith("text:"):
                 ctype = "text"
@@ -27438,18 +27538,82 @@ def decorate_surface(
         # top-facing geometry.  This door used bare largest-flat for years,
         # which picks a tray's UNDERSIDE — its biggest flat face — while
         # every texture tool had already learned better.
+        if is_inlay and face_lower == "auto":
+            face_lower = "bottom"
         face_info = resolve_decoratable_face(model_path, face_lower)
         on_the_bed = (
             face_info.get("face_name") == "bottom"
             and face_info.get("center", (0, 0, 0))[2] < 0.5
         )
+        flat_mark = False
+        if not style_named:
+            # Nobody named a style for a word, a logo or a traced mark:
+            # Kiln's servers pick it for what the part is for.  Here, with
+            # kiln-pro in the process, that is this call; anywhere else the
+            # servers run this call whole.  A miss cuts the mark in on this
+            # computer, as before, and says so once.  A photo is carved in
+            # depth and has its own look chosen for it.
+            flat_mark = ctype in ("text", "svg")
+            if ctype == "image":
+                try:
+                    from kiln.mark_geometry import is_bilevel_image
+
+                    flat_mark = image_style in ("stencil", "logo") or (
+                        image_style == "auto" and is_bilevel_image(content)
+                    )
+                except Exception:  # noqa: BLE001 -- unread: carved as a photo is
+                    flat_mark = image_style in ("stencil", "logo")
+        if not style_named and flat_mark:
+            colours = (two_colour or "").strip().lower()
+            if colours not in ("yes", "no"):
+                colours = _servers_add.this_printers_two_colour() if on_the_bed else "unknown"
+            chosen = _servers_add.style_for(
+                model_path=model_path, face_name=str(face_info.get("face_name") or ""),
+                touches_bed=on_the_bed, flat_mark=flat_mark,
+                template_id=template_id, two_colour=colours,
+            )
+            if chosen is None:
+                served, served_miss = _servers_add.on_servers({**asked, "two_colour": colours})
+                if served is not None:
+                    _refund_decoration_quota(quota_consumed)
+                    return served
+                from kiln import served_public as _served_public
+                from kiln.served_answer import sentence as _miss_sentence
+
+                if _served_public.first_this_session(f"decorate_surface:style:{served_miss.cause}"):
+                    warnings.append(_miss_sentence(
+                        served_miss, feature="servers",
+                        on_the_line="Kiln picks how a mark goes on for what the part is for, on its servers",
+                        cannot="pick the style",
+                        wont="cut the mark in on this computer, the style every printer prints",
+                    ))
+            else:
+                style_said = [str(line) for line in (chosen.get("said") or [])]
+                read_at_a_glance = chosen.get("lettering") == "large"
+                picked = str(chosen.get("mode") or "deboss")
+                is_inlay = picked == "inlay"
+                mode = "deboss" if is_inlay else picked
+        if is_inlay and not on_the_bed:
+            _refund_decoration_quota(quota_consumed)
+            return _error_dict(_colour_route.INLAY_FACE_SENTENCE, code="INVALID_FACE")
         # A recess can go under a decoration cut to one depth everywhere.
         one_depth = mode == "deboss" and ctype in ("text", "svg")
-        prepared = _servers_add.before_carve(
-            model_path=model_path, face_name=str(face_info.get("face_name") or ""),
-            touches_bed=on_the_bed, depth_mm=depth_mm, material=material,
-            uniform_cut=one_depth,
-        )
+        carve_facts: dict[str, Any] = {
+            "model_path": model_path, "face_name": str(face_info.get("face_name") or ""),
+            "touches_bed": on_the_bed, "depth_mm": depth_mm, "material": material,
+            "uniform_cut": one_depth,
+        }
+        if is_inlay:
+            carve_facts["inlay"] = True
+        prepared = _servers_add.before_carve(**carve_facts)
+        if is_inlay and prepared is None:
+            # The inlay is finished on Kiln's servers: they run this call
+            # whole, and count it.  A miss writes nothing and says why.
+            _refund_decoration_quota(quota_consumed)
+            served, served_miss = _servers_add.on_servers(asked)
+            if served is not None:
+                return served
+            return _servers_add.inlay_missed(served_miss, os.path.basename(model_path))
         if prepared is None and on_the_bed and one_depth and _servers_add.plan_includes_recess():
             # This install's plan includes the bottom recess, which Kiln's
             # servers add: they run this call whole.  A miss carves here.
@@ -27547,6 +27711,9 @@ def decorate_surface(
                 except Exception:  # noqa: BLE001 — detector never blocks a decorate
                     effective_style = "auto"
 
+            if is_inlay and effective_style not in ("stencil", "logo"):
+                _refund_decoration_quota(quota_consumed)
+                return _error_dict(_colour_route.INLAY_CONTENT_SENTENCE, code="INVALID_CONTENT")
             if effective_style in ("stencil", "logo"):
                 # Crisp mark path: trace the ink into native polygon()
                 # geometry and carve ONLY the strokes — no tile frame, no
@@ -27556,6 +27723,9 @@ def decorate_surface(
 
                     content_info = prepare_logo_image_for_emboss(content, work_dir)
                 except (ValueError, ImportError):
+                    if is_inlay:
+                        _refund_decoration_quota(quota_consumed)
+                        return _error_dict(_colour_route.INLAY_CONTENT_SENTENCE, code="INVALID_CONTENT")
                     logger.warning(
                         "Mark trace failed for %s — heightmap stencil fallback",
                         content,
@@ -27610,6 +27780,79 @@ def decorate_surface(
             from kiln.image_to_surface import generate_text_image
 
             text_content = content.split(":", 1)[1] if ":" in content else content
+            if not re.sub(r"\\n", "", text_content).strip():
+                _refund_decoration_quota(quota_consumed)
+                return _error_dict(
+                    "There are no words to put on. Give the words after `text:`, as in `text:KILN`.",
+                    code="INVALID_CONTENT",
+                )
+            # Words on lines of their own, where the caller wrote a line
+            # break between them: every line the same size, stacked and
+            # centred on the face.
+            text_lines = [ln.strip() for ln in re.split(r"\r?\n|\\n", text_content) if ln.strip()]
+            if len(text_lines) > 1:
+                from kiln.decoration_helpers import (
+                    DepthBelowLegibilityFloor,
+                    TextDoesNotFitError,
+                    compute_text_line_layout,
+                    emboss_text_lines_on_face,
+                )
+
+                if is_inlay or style_named and (mode or "").lower() not in ("deboss", "emboss"):
+                    _refund_decoration_quota(quota_consumed)
+                    return _error_dict(
+                        "Words on more than one line are cut in or raised. For a flush mark in a "
+                        "second colour, put the words on one line.",
+                        code="INVALID_CONTENT",
+                    )
+                even = [1.0] * len(text_lines)
+                try:
+                    stacked = emboss_text_lines_on_face(
+                        os.path.abspath(model_path), text_lines,
+                        mode=mode, depth_mm=depth_mm if depth_mm > 0 else None,
+                        hierarchy=even, output_dir=work_dir, collect_warnings=warnings,
+                        face=face_info, font=text_font.spec, line_scale=1.0,
+                    )
+                    laid = compute_text_line_layout(
+                        text_lines, face=face_info, hierarchy=even, font=text_font.spec, line_scale=1.0,
+                    )
+                except (TextDoesNotFitError, DepthBelowLegibilityFloor) as exc:
+                    _refund_decoration_quota(quota_consumed)
+                    return _error_dict(_plain_words.sentence(exc), code="TEXT_DOES_NOT_FIT")
+                heights = [round(float(h), 1) for h in laid.get("line_heights_mm") or []]
+                result_dict = {
+                    "success": True,
+                    "message": (
+                        f"Put {len(text_lines)} lines of words on {os.path.basename(as_given)}."
+                    ),
+                    "output_stl": stacked,
+                    "file_size_bytes": os.path.getsize(stacked) if os.path.isfile(stacked) else 0,
+                    "face": {
+                        "name": face_info.get("face_name"),
+                        "area_mm2": round(face_info.get("area_mm2", 0), 1),
+                        "width_mm": round(face_info.get("width_mm", 0), 1),
+                        "height_mm": round(face_info.get("height_mm", 0), 1),
+                    },
+                    "decoration": {
+                        "content_type": "text", "mode": mode, "lines": text_lines,
+                        "scale": scale, "material": material,
+                    },
+                    "font": text_font.id,
+                }
+                if heights:
+                    result_dict["lettering"] = (
+                        f"The words are on {len(text_lines)} lines, {min(heights):g} mm tall, in "
+                        f"{text_font.label}."
+                    )
+                    result_dict["lettering_change"] = "For one line, send the words without the line break."
+                if style_said:
+                    result_dict["style_picked"] = " ".join(style_said)
+                    result_dict["style_change"] = _colour_route.STYLE_CHANGE
+                if warnings:
+                    result_dict["warnings"] = warnings
+                if done:
+                    result_dict["changed_for_you"] = done
+                return _finish_decoration_result(result_dict, content=content, before=as_given)
             # Size the text to the face with MEASURED metrics so it can
             # never run off the edges.  Kiln knows the face parametrically
             # and can measure the exact rendered text width (probe
@@ -27731,6 +27974,89 @@ def decorate_surface(
             svg_layer=svg_layer,
             nozzle_diameter_mm=nozzle_mm,
         )
+        if ctype == "text":
+            # Words nobody sized or chose a font for: where they are there
+            # to be read, or would come out under the size that prints
+            # cleanly, the narrow font is tried, and kept when the same
+            # words stand clearly taller in it on this face.
+            from kiln.decoration_helpers import _FDM_TEXT_LEGIBILITY_FLOOR_MM as _floor
+            from kiln.text_fonts import NARROW_TEXT_FONT
+
+            def _tall(made: dict[str, Any]) -> float:
+                return float((made.get("text_size_mm") or {}).get("height") or 0.0)
+
+            first_tall = _tall(scad_result)
+            plain_font = text_font
+            if (
+                not font_named and not size_named and first_tall > 0
+                and text_font.id != NARROW_TEXT_FONT
+                and (read_at_a_glance or first_tall < _floor)
+            ):
+                try:
+                    narrow = resolve_text_font(NARROW_TEXT_FONT)
+                    n_w, n_h, _, _ = measure_text_block_mm(text_content, narrow.spec)
+                    n_k = n_h / n_w if n_w > 0 else 0.3
+                    if is_round:
+                        n_allowed = (2.0 * (min(fit_w, fit_h) / 2.0 - ample_margin)) / math.sqrt(1.0 + n_k * n_k)
+                    else:
+                        n_allowed = min(fit_w - 2.0 * ample_margin, (fit_h - 2.0 * ample_margin) / n_k)
+                    trial_dir = os.path.join(work_dir, "narrow")
+                    os.makedirs(trial_dir, exist_ok=True)
+                    trial = generate_emboss_scad(
+                        model_path=os.path.abspath(model_path),
+                        content_info=generate_text_image(text_content, trial_dir, font=narrow.spec),
+                        face=face_info, output_dir=trial_dir, depth_mm=carve_depth, mode=mode,
+                        scale=scale, absolute_size_mm=n_allowed, offset_x_mm=offset_x_mm,
+                        offset_y_mm=offset_y_mm, placement=placement, svg_id=svg_id,
+                        svg_layer=svg_layer, nozzle_diameter_mm=nozzle_mm,
+                    ) if n_allowed > 0 else {}
+                    if _tall(trial) >= 1.15 * first_tall:
+                        scad_result, text_font = trial, narrow
+                except Exception:  # noqa: BLE001 -- the first fit stands
+                    logger.debug("decorate_surface: the narrow font was not tried", exc_info=True)
+            tall = _tall(scad_result)
+            if tall > 0 and not size_named:
+                lettering = f"The words are {tall:g} mm tall, in {text_font.label}"
+                if text_font is not plain_font:
+                    lettering += (
+                        f", a narrower font Kiln used so they stand taller than the {first_tall:g} mm "
+                        f"{plain_font.label} gave on this face"
+                    )
+                lettering += "."
+                two = text_content.split()
+                if len(two) == 2 and (read_at_a_glance or tall < _floor) and not is_inlay:
+                    # Two words that would stand clearly taller stacked, on a
+                    # face with nothing in their way: offered, never done.
+                    try:
+                        from kiln.decoration_helpers import compute_text_line_layout
+                        from kiln.emboss_generator import footprint_material_coverage
+
+                        laid = compute_text_line_layout(
+                            two, face=face_info, hierarchy=[1.0, 1.0], font=text_font.spec, line_scale=1.0,
+                        )
+                        line_tall = min(float(h) for h in laid["line_heights_mm"])
+                        block_w = max(float(w) for w in laid["line_widths_mm"])
+                        block_h = abs(float(laid["offsets_mm"][0]) - float(laid["offsets_mm"][-1])) + line_tall
+                        clear = footprint_material_coverage(
+                            os.path.abspath(model_path), face_info, tuple(face_info.get("center", (0, 0, 0))),
+                            block_w, block_h, 0.0, 0.0,
+                        )
+                        if line_tall >= 1.25 * tall and clear.get("checked") and not clear.get("missed"):
+                            two_lines_offer = (
+                                f"On two lines ({two[0]} over {two[1]}) the words would stand about "
+                                f"{line_tall:.1f} mm tall instead of {tall:g} mm."
+                            )
+                            two_lines_how = (
+                                "To put them on two lines, call decorate_surface again on the part as it "
+                                f"was, with content 'text:{two[0]}\\n{two[1]}'."
+                            )
+                    except Exception:  # noqa: BLE001 -- no offer is the safe answer
+                        logger.debug("decorate_surface: two lines were not measured", exc_info=True)
+                if tall < _floor and not any("legibility floor" in w for w in warnings):
+                    warnings.append(
+                        f"The letters are {tall:g} mm tall, under the {_floor:g} mm that prints cleanly. "
+                        "Fewer words, a larger part or a bigger face will read better."
+                    )
         # Collect warnings from emboss generator (e.g. absolute_size_mm clamping)
         if scad_result.get("warnings"):
             warnings.extend(scad_result["warnings"])
@@ -28034,10 +28360,45 @@ def decorate_surface(
             result_dict["upgrade_url"] = pro_adds.get("upgrade_url")
         if sketch_wall:
             result_dict["sketch_face"] = sketch_wall
+        if not is_inlay:
+            # The pictures of this part draw the mark darker so it can be read.
+            from kiln.model_visualizer import MARK_HIGHLIGHT_NOTE
+
+            result_dict["preview_note"] = MARK_HIGHLIGHT_NOTE
+        if lettering:
+            result_dict["lettering"] = lettering
+            result_dict["lettering_change"] = _colour_route.LETTERING_CHANGE
+        if two_lines_offer:
+            result_dict["two_lines_offer"] = two_lines_offer
+            result_dict["two_lines_how"] = two_lines_how
+        if style_said:
+            result_dict["style_picked"] = " ".join(style_said)
+            result_dict["style_change"] = _colour_route.STYLE_CHANGE
         if bed_next_step:
             result_dict["next_step"] = bed_next_step
             # The reply's first line carries the raised mark on the bed face.
             result_dict["message"] = f"{_colour_route.RAISED_ON_BED} {result_dict['message']}"
+        if is_inlay:
+            inlaid = _servers_add.finish_inlay(
+                original_path=os.path.abspath(model_path), carved_path=output_stl,
+                content=content, content_type=ctype, depth_mm=effective_depth,
+            )
+            if not inlaid or inlaid.get("status") != "success":
+                _refund_decoration_quota(quota_consumed)
+                return inlaid or _error_dict(
+                    "The mark was carved, but the inlay could not be finished, so nothing was kept.",
+                    code=_servers_add.NO_INLAY_CODE,
+                )
+            # One print file is the answer: the part as carved and the mark
+            # ride beside it, and nothing is left to paint.
+            for carved_only in ("output_stl", "decoration_faces", "file_size_bytes"):
+                result_dict.pop(carved_only, None)
+            result_dict["decoration"]["mode"] = "inlay"
+            result_dict.update({
+                key: inlaid[key]
+                for key in ("message", "output_3mf", "inlay_stl", "body_stl", "mark_name", "print_recipe")
+                if key in inlaid
+            })
         return _finish_decoration_result(result_dict, content=content, before=as_given)
 
     except FileNotFoundError as exc:
