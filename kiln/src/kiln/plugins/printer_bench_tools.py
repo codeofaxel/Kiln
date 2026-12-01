@@ -1692,6 +1692,9 @@ def _walk_send(session: dict[str, Any], adapter: Any, number: int) -> dict[str, 
     try:
         sent = walk_step(adapter, move, number, plate_clear=True, saw_previous=number > 1)
     except WalkRefused as refused:
+        if refused.code == "WALK_WITHDRAWN":
+            return _walk_ended(session, "stopped", f"{_said(refused)} Use the printer's own controls for this move "
+                               "from here.", refused=refused.code)
         if refused.code == "STEP_OUT_OF_ORDER":
             session.update(step="walk_plate", next_n=1)
             return _reply(session, f"{_said(refused)} Is the plate still empty? When you say yes, Kiln sends the "
@@ -1726,7 +1729,7 @@ def _walk_send(session: dict[str, Any], adapter: Any, number: int) -> dict[str, 
 
 def _advance_walk(session: dict[str, Any], adapter: Any, answer: Any) -> dict[str, Any]:  # noqa: C901 -- one step per branch
     from kiln import plate_state
-    from kiln.printers.motion_walk import walk_went_wrong
+    from kiln.printers.motion_walk import walk_went_right, walk_went_wrong
 
     step = session["step"]
     move = session["move"]
@@ -1781,13 +1784,19 @@ def _advance_walk(session: dict[str, Any], adapter: Any, answer: Any) -> dict[st
             return _reply(session, _walk_confirm_ask(session), options=["yes", "no"])
         if number < total:
             return _walk_send(session, adapter, number + 1)
+        went = walk_went_right(adapter, move, number)
+        if went.get("ended"):
+            return _walk_ended(session, "stopped", f"Thank you. {_said(went.get('message'))} Use the printer's own "
+                               "controls for this move from here.", reported=bool(went.get("withdrawn")))
         bench.note_offer(bench.walk_key(session["unit"], move), answer="done")
         bench.count("finished", WALK)
         bench.count("learned", WALK, "session")
         session["learned"] = [f"{word}: all {total} steps did what Kiln said they would"]
+        unsent = "" if went.get("told") else (" Kiln could not send your answer to its servers just now, so this "
+                                               "walk is not counted yet.")
         return _walk_ended(session, "done", f"That was the last step. Kiln learned the {word} on your "
                            f"{session['model_name']} with you: all {total} steps did what Kiln said they would, and "
-                           "nothing else. Thank you.")
+                           f"nothing else. Thank you.{unsent}", told=bool(went.get("told")))
 
     # ---- a step Kiln could not send ------------------------------------------------
     if step == "walk_retry":

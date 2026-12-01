@@ -1551,18 +1551,19 @@ MOTION_VERBS = ("home", "park", "wipe", "purge")
 
 #: What one call did with it.  ``step_sent`` carries the step number
 #: (``step_sent_3``); ``completed_all_steps`` is the whole walk, in order,
-#: with no step skipped; ``full_run`` is the one-shot run; ``fault`` carries
-#: the printer's code (``fault_0300_0d00_0001_0001``); ``refused`` carries
-#: why the executor said no (``refused_step_mode_only``).
-MOTION_OUTCOMES = ("step_sent", "completed_all_steps", "full_run", "fault", "refused")
+#: with no step skipped; ``confirmed_all_steps`` is a walked move whose
+#: person then said its last step did what it described; ``full_run`` is the
+#: one-shot run; ``fault`` carries the printer's code
+#: (``fault_0300_0d00_0001_0001``); ``refused`` carries why the executor said
+#: no (``refused_step_mode_only``).
+MOTION_OUTCOMES = ("step_sent", "completed_all_steps", "confirmed_all_steps", "full_run", "fault", "refused")
 
-_MOTION_OUTCOME_RE = re.compile(
-    r"^(?:step_sent_[1-9]\d{0,2}|completed_all_steps|full_run|fault_[a-z0-9_]{1,32}|refused(?:_[a-z_]{1,24})?)$"
+_MOTION_OUTCOME_BODY = (
+    r"(?:step_sent_[1-9]\d{0,2}|completed_all_steps|confirmed_all_steps|full_run|fault_[a-z0-9_]{1,32}"
+    r"|refused(?:_[a-z_]{1,24})?)"
 )
-_MOTION_KEY_RE = re.compile(
-    r"^[a-z0-9][a-z0-9_]{0,47}\|(?:home|park|wipe|purge)\|"
-    r"(?:step_sent_[1-9]\d{0,2}|completed_all_steps|full_run|fault_[a-z0-9_]{1,32}|refused(?:_[a-z_]{1,24})?)$"
-)
+_MOTION_OUTCOME_RE = re.compile(rf"^{_MOTION_OUTCOME_BODY}$")
+_MOTION_KEY_RE = re.compile(rf"^[a-z0-9][a-z0-9_]{{0,47}}\|(?:home|park|wipe|purge)\|{_MOTION_OUTCOME_BODY}$")
 
 #: Distinct motion keys kept per day.  A busy install meets a few models,
 #: four verbs and a handful of outcomes; a runaway writer must not grow the
@@ -1641,7 +1642,7 @@ def record_motion_outcome(model: object, verb: str, kind: str, detail: object = 
     )
 
 
-def record_motion_step(model: object, verb: str, step: int, total: int) -> None:
+def record_motion_step(model: object, verb: str, step: int, total: int, *, awaiting_answer: bool = False) -> None:
     """Count one step of a plan sent without a fault, and the whole walk
     when this step completes it.
 
@@ -1653,7 +1654,9 @@ def record_motion_step(model: object, verb: str, step: int, total: int) -> None:
     the walk expects ends it (the person skipped, or started over); a
     fault ends it (see :func:`record_motion_fault`); a walk nobody
     advanced within _MOTION_WALK_TTL_S is over.  A one-step plan completes
-    on its step 1.  Silent by contract.
+    on its step 1.  *awaiting_answer*: a walked move, whose completed walk
+    stays open for the person's answer to its last step
+    (:func:`record_motion_walk_confirmed`).  Silent by contract.
     """
     if isinstance(step, bool) or not isinstance(step, int) or not isinstance(total, int):
         return
@@ -1677,6 +1680,10 @@ def record_motion_step(model: object, verb: str, step: int, total: int) -> None:
             if step == total:
                 completed = in_order
                 walks.pop(walk_key, None)
+                if completed and awaiting_answer:
+                    if len(walks) >= _MOTION_WALKS_MAX:
+                        walks.pop(next(iter(walks)))
+                    walks[walk_key] = {"next": total + 1, "total": total, "at": now}
             elif in_order:
                 if walk_key not in walks and len(walks) >= _MOTION_WALKS_MAX:
                     walks.pop(next(iter(walks)))
@@ -1689,6 +1696,32 @@ def record_motion_step(model: object, verb: str, step: int, total: int) -> None:
         _logger.debug("motion walk bookkeeping failed: %s", exc)
     if completed:
         record_motion_outcome(model, verb, "completed_all_steps")
+
+
+def record_motion_walk_confirmed(model: object, verb: str) -> None:
+    """Count ``confirmed_all_steps``: the person said the last step of a
+    walked move did what it described, after this install sent every step
+    of it in order (an open walk left by :func:`record_motion_step` with
+    ``awaiting_answer``), within _MOTION_WALK_TTL_S of that step.  Ends the
+    walk either way.  Silent by contract."""
+    walk_key = f"{video_model_token(model)}|{verb}"
+    confirmed = False
+    try:
+        with _lock:
+            data = _read()
+            walks = data.get("motion_walks")
+            if isinstance(walks, dict):
+                live = walks.pop(walk_key, None)
+                if isinstance(live, dict):
+                    total = int(live.get("total") or 0)
+                    confirmed = (total > 0 and int(live.get("next") or 0) == total + 1
+                                 and time.time() - float(live.get("at") or 0.0) <= _MOTION_WALK_TTL_S)
+                    data["motion_walks"] = walks
+                    _write(data)
+    except Exception as exc:
+        _logger.debug("motion walk answer bookkeeping failed: %s", exc)
+    if confirmed:
+        record_motion_outcome(model, verb, "confirmed_all_steps")
 
 
 def record_motion_fault(model: object, verb: str, code: object) -> None:

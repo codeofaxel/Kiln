@@ -95,6 +95,8 @@ class _Servers:
         self.refuse: dict | None = None
         self.lines = {1: ["G91", "G0 Z1 F100", "G90"], 2: ["G0 X1 F100"], 3: ["G0 Y1 F100"]}
         self.reported: list[dict] = []
+        self.confirmed: list[dict] = []
+        self.confirm_reply: dict = {"walk": {"confirmed": True}}
         self.review: object = "reviewed"
 
     def __call__(self, tool: str, *, _asked_by_user: bool = True, **request):
@@ -104,6 +106,9 @@ class _Servers:
         if asked["op"] == "report":
             self.reported.append(asked)
             return {"walk": {"reported": True}}
+        if asked["op"] == "confirmed":
+            self.confirmed.append(asked)
+            return dict(self.confirm_reply)
         if self.refuse is not None:
             return dict(self.refuse)
         if asked["op"] == "offer":
@@ -174,7 +179,7 @@ class TestTheWalk:
             assert out["confirm"] == "Did it?" and out["you_should_see"] and "stop" in out["stop"]
             assert printer.sent[-1] == servers.lines[number]
         assert len(printer.sent) == 3 and out["next_step"] is None and "complete" in out["message"]
-        assert [(v, k, d) for v, k, d in outcomes] == [("park", "step_sent", (n, TOTAL)) for n in (1, 2, 3)]
+        assert [(v, k, d) for v, k, d in outcomes] == [("park", "walk_step", (n, TOTAL)) for n in (1, 2, 3)]
 
     @pytest.mark.parametrize("asked,watched", [(None, 10.0), (20, 20.0), (3, 10.0), (9999, 60.0), ("long", 10.0), (True, 10.0)])
     def test_a_step_is_watched_as_long_as_it_asks_within_bounds(self, printer, servers, monkeypatch, asked, watched):
@@ -491,6 +496,118 @@ class TestWhenAStepGoesWrong:
         monkeypatch.setattr(srv, "_pro_api_call", down)
         out = walk.walk_went_wrong(printer, "park", 2)
         assert out["reported"] is False and "could not be told" in out["message"]
+
+
+def _reads(printer, *readings) -> None:
+    """The printer's homed axes, one reading per ask, in order."""
+    queue = list(readings)
+    printer.homed_axes_now = lambda: queue.pop(0)
+
+
+class TestWhatKilnsServersAreTold:
+    """Which axes the printer said were homed just before and just after each
+    step, and the person's answer to every step, the last one included."""
+
+    def test_each_step_carries_the_reading_of_the_one_before(self, printer, servers):
+        _reads(printer, set(), set(), set(), {"x", "y"}, {"x", "y"}, {"x", "y"})
+        for number in (1, 2, 3):
+            _step(printer, number)
+        steps = [a["walk"] for a in servers.asks]
+        assert "reading" not in steps[0]
+        assert steps[1]["reading"] == {"step": 1, "homed_before": [], "homed_after": []}
+        assert steps[2]["reading"] == {"step": 2, "homed_before": [], "homed_after": ["x", "y"]}
+
+    def test_the_last_steps_answer_is_sent_with_its_reading(self, printer, servers, outcomes):
+        _reads(printer, set(), set(), set(), set(), {"y", "x", "Z"}, {"x", "y", "z"})
+        for number in (1, 2, 3):
+            _step(printer, number)
+        assert walk.walk_went_right(printer, "park", 3) == {"told": True, "ended": False, "withdrawn": False, "message": ""}
+        (said,) = servers.confirmed
+        assert said["step"] == 3 and said["firmware"] == FIRMWARE and said["machine_reports"] == MODEL
+        assert said["reading"] == {"step": 3, "homed_before": ["x", "y", "z"], "homed_after": ["x", "y", "z"]}
+        assert printer.sent == [servers.lines[n] for n in (1, 2, 3)], "an answer sends nothing to the printer"
+        assert outcomes[-1] == ("park", "walk_confirmed", None)
+
+    @pytest.mark.parametrize("reader", [
+        None, lambda: None, lambda: (_ for _ in ()).throw(RuntimeError("no answer")), lambda: "xy", lambda: {1, 2},
+    ])
+    def test_a_printer_that_cannot_say_sends_unknown_never_a_guess(self, printer, servers, reader):
+        if reader is not None:
+            printer.homed_axes_now = reader
+        _step(printer, 1)
+        _step(printer, 2)
+        assert servers.asks[1]["walk"]["reading"] == {"step": 1, "homed_before": "unknown", "homed_after": "unknown"}
+
+    def test_a_step_that_needs_the_axes_homed_reads_them_once_before_it(self, printer, servers, monkeypatch):
+        reads: list[int] = []
+
+        def homed():
+            reads.append(1)
+            return {"x", "y"}
+
+        printer.homed_axes_now = homed
+        real = servers.__call__
+
+        def needing(tool, **kw):
+            answer = real(tool, **kw)
+            answer["walk"]["step"]["requires"] = ["homed_xy"]
+            return answer
+
+        import kiln.server as srv
+
+        monkeypatch.setattr(srv, "_pro_api_call", needing)
+        _step(printer, 1)
+        assert len(reads) == 2, "one reading before the step, one after"
+
+    def test_only_the_last_step_is_answered_this_way(self, printer, servers):
+        _step(printer, 1)
+        assert walk.walk_went_right(printer, "park", 1)["told"] is False
+        assert walk.walk_went_right(printer, "wipe", 3)["told"] is False
+        assert servers.confirmed == []
+
+    def test_an_answer_whose_reading_this_process_lost_is_still_sent(self, printer, servers):
+        for number in (1, 2, 3):
+            _step(printer, number)
+        walk._progress.clear()  # Kiln restarted between the last step and the answer
+        assert walk.walk_went_right(printer, "park", 3)["told"] is True
+        assert servers.confirmed[0]["reading"] == {"step": 3, "homed_before": "unknown", "homed_after": "unknown"}
+
+    def test_an_answer_the_servers_do_not_take_is_said(self, printer, servers):
+        for number in (1, 2, 3):
+            _step(printer, number)
+        servers.confirm_reply = {"status": "error", "code": "INVALID_ARGUMENT", "error": "no such ask"}
+        out = walk.walk_went_right(printer, "park", 3)
+        assert out["told"] is False and "could not send your answer" in out["message"]
+
+    def test_the_servers_may_take_the_move_off_offer_on_hearing_it(self, printer, servers):
+        for number in (1, 2, 3):
+            _step(printer, number)
+        servers.confirm_reply = {"walk": {"confirmed": True, "ended": True, "withdrawn": True,
+                                          "message": "Taken off offer."}}
+        assert walk.walk_went_right(printer, "park", 3) == {
+            "told": True, "ended": True, "withdrawn": True, "message": "Taken off offer."}
+
+    def test_a_no_carries_the_reading_of_the_step_it_is_about(self, printer, servers):
+        _reads(printer, set(), set(), set(), {"x"})
+        _step(printer, 1)
+        _step(printer, 2)
+        walk.walk_went_wrong(printer, "park", 2)
+        (report,) = servers.reported
+        assert report["problem"] == {"step": 2, "kind": "person", "code": "person"}
+        assert report["reading"] == {"step": 2, "homed_before": [], "homed_after": ["x"]}
+
+    def test_a_fault_report_carries_the_reading_taken_after_it(self, printer, servers):
+        _reads(printer, {"x", "y"}, set())
+        printer.verdict = False
+        assert _step(printer, 1)["success"] is False
+        assert servers.reported[0]["reading"] == {"step": 1, "homed_before": ["x", "y"], "homed_after": []}
+
+    def test_a_reading_leaves_as_axes_and_nothing_else(self, printer, servers):
+        printer.homed_axes_now = lambda: {"x", "y", "e", "01P00A000000001"}
+        _step(printer, 1)
+        _step(printer, 2)
+        assert servers.asks[1]["walk"]["reading"] == {"step": 1, "homed_before": ["x", "y"], "homed_after": ["x", "y"]}
+        assert "01P00A" not in repr(servers.asks)
 
 
 class TestNothingHoldsThePrinter:

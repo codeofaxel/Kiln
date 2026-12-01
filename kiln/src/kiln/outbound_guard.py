@@ -586,9 +586,10 @@ SENDERS: dict[str, tuple[str, str]] = {
         "cleaned and capped there first; never the model, its source or a folder, "
         "and nothing at all from a signed-out install); and a step of a walked "
         "home or park (kiln/printers/motion_walk.py, cleaned there first: the "
-        "printer's model, the step number, the person's two answers, four "
-        "temperature readings and the firmware version, declared in "
-        "VERSION_FIELDS; never a serial number)",
+        "printer's model, the step number, the person's answers, the last "
+        "step's included, four temperature readings, which axes the printer "
+        "said were homed just before and just after a step, and the firmware "
+        "version, declared in VERSION_FIELDS; never a serial number)",
     ),
     "kiln/terms.py": ("own_schema", "the terms version and when it was accepted"),
     "kiln/community_sync.py": (

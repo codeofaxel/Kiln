@@ -3,6 +3,11 @@
 Each step is sent only to the model it is set up as, idle, cold and with
 an empty plate, carrying only the allowed words, and says what the person
 should see.  The printer's own stop, pause and power switch always work.
+
+What Kiln's servers are told about a step: which axes the printer said were
+homed just before it and just after it (``"unknown"`` when the printer cannot
+say), sent with the next ask, and the person's answer to its question, the
+last step's included (:func:`walk_went_right`, :func:`walk_went_wrong`).
 """
 
 from __future__ import annotations
@@ -10,7 +15,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiln.printers.base import PrinterError, PrinterStatus
 from kiln.printers.command_verdict import CommandVerdict
@@ -19,9 +24,9 @@ from kiln.served_answer import read_refusal
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "COLD_MAX_C", "SENDER", "WALK_LARGEST", "WALK_LARGEST_MOTOR", "WALK_M221_SHAPES", "WALK_MAKER_LINES",
-    "WALK_NEEDS_ONE_OF", "WALK_REQUIRES", "WALK_VERBS", "WALK_WORDS", "WalkRefused",
-    "walk_offer", "walk_step", "walk_went_wrong",
+    "COLD_MAX_C", "HOMED_UNKNOWN", "SENDER", "WALK_LARGEST", "WALK_LARGEST_MOTOR", "WALK_M221_SHAPES",
+    "WALK_MAKER_LINES", "WALK_NEEDS_ONE_OF", "WALK_REQUIRES", "WALK_VERBS", "WALK_WORDS", "WalkRefused",
+    "homed_reading", "walk_offer", "walk_step", "walk_went_right", "walk_went_wrong",
 ]
 
 #: This module's name in :data:`kiln.outbound_guard.VERSION_FIELDS`.
@@ -113,8 +118,26 @@ def _line_is_allowed(line: Any) -> bool:
     return not (words[0] == "M221" and tuple(words[1:]) not in WALK_M221_SHAPES)
 
 
-#: Where each walk stands in this process: ``{(machine, verb): (next step, when)}``.
-_progress: dict[tuple[str, str], tuple[int, float]] = {}
+#: What a walk sends for a homed-axes reading the printer could not give.
+HOMED_UNKNOWN = "unknown"
+#: The axes a homed-axes reading may name, in the order it names them.
+_AXES = ("x", "y", "z")
+
+
+class _Progress(NamedTuple):
+    """Where one walk stands in this process."""
+
+    #: The step the person may ask for next; one past the last once the
+    #: last step was sent and their answer to it is awaited.
+    next_step: int
+    total: int
+    at: float
+    #: The homed-axes reading of the step sent last, sent with the next ask.
+    reading: dict[str, Any]
+
+
+#: Where each walk stands in this process: ``{(machine, verb): _Progress}``.
+_progress: dict[tuple[str, str], _Progress] = {}
 
 
 class WalkRefused(PrinterError):
@@ -183,27 +206,40 @@ def _who_it_is(adapter: Any, *, for_offer: bool = False) -> tuple[str, dict[str,
     raise unproven
 
 
-def _homed_xy(adapter: Any) -> None:
-    """Refuse unless X and Y are homed, read off the printer now."""
+def homed_reading(adapter: Any) -> list[str] | str:
+    """Which axes the printer says are homed, read off it now: the ones it
+    names of ``x``, ``y`` and ``z``, in that order, or :data:`HOMED_UNKNOWN`
+    when it cannot say.  Never a guess; never raises."""
     reader = getattr(adapter, "homed_axes_now", None)
     try:
         axes = reader() if callable(reader) else None
     except Exception:  # noqa: BLE001 -- a reading that fails proves nothing
         logger.debug("walk: homed axes unreadable", exc_info=True)
         axes = None
-    if axes is None:
+    if not isinstance(axes, (set, frozenset, list, tuple)) or not all(isinstance(a, str) for a in axes):
+        return HOMED_UNKNOWN
+    named = {a.strip().lower() for a in axes}
+    return [axis for axis in _AXES if axis in named]
+
+
+def _homed_xy(adapter: Any) -> list[str]:
+    """Refuse unless X and Y are homed, read off the printer now; the
+    reading it took."""
+    axes = homed_reading(adapter)
+    if axes == HOMED_UNKNOWN:
         raise WalkRefused(
             "HOMED_UNKNOWN",
             "Nothing was sent. Kiln could not read whether the printer knows where its head is, and this step "
             "runs only once it does. Check the printer is connected, then try again.",
         )
-    if not {"x", "y"} <= {str(a).lower() for a in axes}:
+    if not {"x", "y"} <= set(axes):
         raise WalkRefused(
             "PRINTER_NOT_HOMED",
             "Nothing was sent. The printer has not found its home position since it was switched on, and this "
             "step runs only once it has. Kiln does not home it for this step, because homing touches the plate: "
             "home it from the printer's own screen with the plate empty, then try again.",
         )
+    return list(axes)
 
 
 def _reading(adapter: Any) -> dict[str, float]:
@@ -283,7 +319,8 @@ def _in_order(adapter: Any, verb: str, step: int, saw_previous: Any) -> None:
     if step == 1:
         return
     key = (_machine(adapter), verb)
-    expected, when = _progress.get(key, (0, 0.0))
+    held = _progress.get(key)
+    expected, when = (held.next_step, held.at) if held is not None else (0, 0.0)
     if expected != step or time.monotonic() - when > WALK_IDLE_S:
         _progress.pop(key, None)
         raise WalkRefused(
@@ -337,11 +374,12 @@ def _refusal_of(answer: Any) -> tuple[str, str] | None:
 
 
 def _report(adapter: Any, verb: str, step: int, kind: str, code: str, reports: str | None, firmware: str | None,
-            proof: dict[str, Any] | None = None) -> bool:
+            proof: dict[str, Any] | None = None, reading: dict[str, Any] | None = None) -> bool:
     try:
         answer = _ask(adapter, verb, {
             "op": "report", "machine_reports": reports or "", "firmware": firmware or "",
             "problem": {"step": int(step), "kind": kind, "code": code},
+            **({"reading": reading} if reading else {}),
             **({"model_proof": proof} if proof else {}),
         }, asked_by_person=True)
     except Exception:  # noqa: BLE001 -- the report is owed; its failure is said, never raised over a fault
@@ -431,10 +469,16 @@ def walk_step(adapter: Any, verb: str, step: int, *, plate_clear: Any = None, sa
     _plate_is_empty(adapter, plate_clear)
     firmware = _firmware(adapter)
     _in_order(adapter, verb, step, saw_previous)
+    key = (_machine(adapter), verb)
+    held = _progress.get(key)
+    # The step before this one: what the printer said about its homed axes
+    # around it, sent with the person's yes to it.
+    previous = held.reading if held is not None and step > 1 and held.reading.get("step") == step - 1 else None
     answer = _ask(adapter, verb, {
         "op": "step", "machine_reports": reports, "firmware": firmware, "step": step,
         "confirmed_previous": saw_previous is True, "plate_record_clear": True,
         "plate_person_clear": plate_clear is True, **reading,
+        **({"reading": previous} if previous else {}),
         **({"model_proof": proof} if proof else {}),
     }, asked_by_person=True)
     refusal = _refusal_of(answer)
@@ -467,9 +511,7 @@ def walk_step(adapter: Any, verb: str, step: int, *, plate_clear: Any = None, sa
             "Nothing was sent. This step needs a check this version of Kiln cannot make. Update Kiln, then try "
             "again.",
         )
-    if "homed_xy" in requires:
-        _homed_xy(adapter)
-    key = (_machine(adapter), verb)
+    before = _homed_xy(adapter) if "homed_xy" in requires else homed_reading(adapter)
     _progress.pop(key, None)
     snapshot = getattr(adapter, "_snapshot_faults", None)
     faults_before = set(snapshot()) if callable(snapshot) else None
@@ -479,10 +521,11 @@ def walk_step(adapter: Any, verb: str, step: int, *, plate_clear: Any = None, sa
     if isinstance(asked, (int, float)) and not isinstance(asked, bool) and asked == asked:
         watch = min(max(float(asked), STEP_WATCH_S), STEP_WATCH_MAX_S)
     fault = None if not verdict.ok else _exec._watch_for_fault(adapter, faults_before, watch)
+    homed = {"step": step, "homed_before": before, "homed_after": homed_reading(adapter)}
     if not verdict.ok or fault is not None:
         code = "rejected" if not verdict.ok else fault[0]
         _exec.note_motion_outcome(adapter, verb, "fault", code)
-        reported = _report(adapter, verb, step, "fault", code, reports, firmware, proof)
+        reported = _report(adapter, verb, step, "fault", code, reports, firmware, proof, homed)
         return {
             "success": False, "step_sent": step, "steps_total": total, "error_code": code,
             "message": (
@@ -503,9 +546,9 @@ def walk_step(adapter: Any, verb: str, step: int, *, plate_clear: Any = None, sa
                 "success": False, "step_sent": step, "steps_total": total, "error_code": "stopped_elsewhere",
                 "message": stop["message"], "reported": stop["withdrawn"], "stop_check": stop,
             }
-    _exec.note_motion_outcome(adapter, verb, "step_sent", (step, total))
-    if step < total:
-        _progress[key] = (step + 1, time.monotonic())
+    _exec.note_motion_outcome(adapter, verb, "walk_step", (step, total))
+    # After the last step, its reading waits for the person's answer.
+    _progress[key] = _Progress(step + 1, total, time.monotonic(), homed)
     nxt = walk.get("next") if isinstance(walk.get("next"), dict) else None
     return {
         "success": True, "step_sent": step, "steps_total": total,
@@ -528,6 +571,70 @@ def walk_step(adapter: Any, verb: str, step: int, *, plate_clear: Any = None, sa
     }
 
 
+def _reading_of(held: _Progress | None, step: int) -> dict[str, Any] | None:
+    """The homed-axes reading *held* keeps for *step*, when it is that step's."""
+    if held is None or held.next_step != step + 1 or held.reading.get("step") != step:
+        return None
+    return held.reading
+
+
+def _who_and_firmware(adapter: Any) -> tuple[str | None, dict[str, Any] | None, str | None]:
+    """The model the printer proves (and the owner's-word proof), and its
+    firmware version, each ``None`` when it cannot be read: an answer the
+    person gave is still sent."""
+    reports: str | None
+    proof: dict[str, Any] | None = None
+    try:
+        reports, proof = _who_it_is(adapter)
+    except Exception:  # noqa: BLE001 -- the answer is still owed
+        reports = None
+    try:
+        firmware: str | None = _firmware(adapter)
+    except Exception:  # noqa: BLE001
+        firmware = None
+    return reports, proof, firmware
+
+
+def walk_went_right(adapter: Any, verb: str, step: int) -> dict[str, Any]:
+    """The person says step *step*, the walk's last, did what it described.
+
+    Tells Kiln's servers, with what the printer said about its homed axes
+    just before and just after that step (``"unknown"`` for a reading this
+    process no longer holds).  Sends nothing to the printer.  Returns
+    ``{"told": bool, "ended": bool, "withdrawn": bool, "message"}`` and never
+    raises: ``ended`` when Kiln's servers answered that the walk ends here,
+    with *message* saying why in their words, and ``withdrawn`` when they
+    also took the move off offer.
+    """
+    from kiln.printers import motion_plan as _exec
+
+    key = (_machine(adapter), verb)
+    number = step if isinstance(step, int) and not isinstance(step, bool) and step > 0 else 0
+    held = _progress.get(key)
+    if verb not in WALK_VERBS or number == 0 or (held is not None and held.total != number):
+        return {"told": False, "ended": False, "withdrawn": False,
+                "message": "Only the walk's last step is answered this way; nothing was sent."}
+    _progress.pop(key, None)
+    homed = _reading_of(held, number) or {"step": number, "homed_before": HOMED_UNKNOWN, "homed_after": HOMED_UNKNOWN}
+    reports, proof, firmware = _who_and_firmware(adapter)
+    _exec.note_motion_outcome(adapter, verb, "walk_confirmed")
+    try:
+        answer = _ask(adapter, verb, {
+            "op": "confirmed", "machine_reports": reports or "", "firmware": firmware or "", "step": number,
+            "reading": homed, **({"model_proof": proof} if proof else {}),
+        }, asked_by_person=True)
+    except Exception:  # noqa: BLE001 -- the answer is extra to a move that ended; its failure is said
+        logger.warning("walk: the answer could not be sent", exc_info=True)
+        answer = None
+    heard = answer.get("walk") if isinstance(answer, dict) and isinstance(answer.get("walk"), dict) else None
+    if heard is None or heard.get("confirmed") is not True:
+        return {"told": False, "ended": False, "withdrawn": False,
+                "message": "Kiln could not send your answer to its servers just now."}
+    ended = heard.get("ended") is True
+    return {"told": True, "ended": ended, "withdrawn": ended and heard.get("withdrawn") is True,
+            "message": str(heard.get("message") or "") if ended else ""}
+
+
 def walk_went_wrong(adapter: Any, verb: str, step: int) -> dict[str, Any]:
     """The person says step *step* did not do what it described.
 
@@ -536,22 +643,13 @@ def walk_went_wrong(adapter: Any, verb: str, step: int) -> dict[str, Any]:
     """
     from kiln.printers import motion_plan as _exec
 
-    _progress.pop((_machine(adapter), verb), None)
+    number = step if isinstance(step, int) and not isinstance(step, bool) and step > 0 else 0
+    homed = _reading_of(_progress.pop((_machine(adapter), verb), None), number)
     if verb not in WALK_VERBS:
         return {"reported": False, "message": f"A walk is for one of: {', '.join(WALK_VERBS)}."}
-    proof: dict[str, Any] | None = None
-    try:
-        reports: str | None
-        reports, proof = _who_it_is(adapter)
-    except Exception:  # noqa: BLE001 -- a report is still owed
-        reports = None
-    try:
-        firmware: str | None = _firmware(adapter)
-    except Exception:  # noqa: BLE001
-        firmware = None
-    number = step if isinstance(step, int) and not isinstance(step, bool) and step > 0 else 0
+    reports, proof, firmware = _who_and_firmware(adapter)
     _exec.note_motion_outcome(adapter, verb, "fault", "person")
-    reported = _report(adapter, verb, number, "person", "person", reports, firmware, proof)
+    reported = _report(adapter, verb, number, "person", "person", reports, firmware, proof, homed)
     return {
         "reported": reported,
         "message": (

@@ -116,9 +116,12 @@ def note_motion_outcome(adapter: Any, verb: str, kind: str, detail: Any = None) 
         from kiln import daily_stats
 
         model = getattr(adapter, "_printer_model", None)
-        if kind == "step_sent":
+        if kind in ("step_sent", "walk_step"):
             step, total = detail
-            daily_stats.record_motion_step(model, verb, int(step), int(total))
+            # A walked step's last one waits for the person's answer to it.
+            daily_stats.record_motion_step(model, verb, int(step), int(total), awaiting_answer=kind == "walk_step")
+        elif kind == "walk_confirmed":
+            daily_stats.record_motion_walk_confirmed(model, verb)
         elif kind == "fault":
             daily_stats.record_motion_fault(model, verb, detail)
         else:

@@ -204,6 +204,76 @@ class TestTheWalk:
         assert len(_walks()) == 2 and "m1|home" not in _walks()
 
 
+class TestTheLastAnswer:
+    """``confirmed_all_steps``: a walked move whose person then said its last
+    step did what it described.  The last step sent is not an answer."""
+
+    @staticmethod
+    def _walked(total: int = 3) -> None:
+        for step in range(1, total + 1):
+            daily_stats.record_motion_step("bambu_p1s", "park", step, total, awaiting_answer=True)
+
+    def test_the_answer_counts_the_walk_confirmed(self):
+        self._walked()
+        assert _outcomes()["bambu_p1s|park|completed_all_steps"] == 1
+        assert "bambu_p1s|park|confirmed_all_steps" not in _outcomes(), "the last step sent is not an answer"
+        daily_stats.record_motion_walk_confirmed("bambu_p1s", "park")
+        assert _outcomes()["bambu_p1s|park|confirmed_all_steps"] == 1 and _walks() == {}
+
+    def test_an_answer_that_never_comes_is_never_counted(self, monkeypatch):
+        self._walked()
+        later = time.time() + daily_stats._MOTION_WALK_TTL_S + 1
+        monkeypatch.setattr(time, "time", lambda: later)
+        daily_stats.record_motion_walk_confirmed("bambu_p1s", "park")
+        assert "bambu_p1s|park|confirmed_all_steps" not in _outcomes()
+
+    def test_an_answer_without_every_step_in_order_is_not_counted(self):
+        daily_stats.record_motion_step("bambu_p1s", "park", 1, 3, awaiting_answer=True)
+        daily_stats.record_motion_step("bambu_p1s", "park", 3, 3, awaiting_answer=True)  # step 2 skipped
+        daily_stats.record_motion_walk_confirmed("bambu_p1s", "park")
+        daily_stats.record_motion_walk_confirmed("bambu_a1", "home")  # never walked here
+        assert not any(key.endswith("confirmed_all_steps") for key in _outcomes())
+
+    def test_a_no_ends_the_wait(self):
+        self._walked()
+        daily_stats.record_motion_fault("bambu_p1s", "park", "person")
+        daily_stats.record_motion_walk_confirmed("bambu_p1s", "park")
+        assert "bambu_p1s|park|confirmed_all_steps" not in _outcomes()
+
+    def test_a_plan_walked_step_by_step_waits_for_no_answer(self):
+        for step in (1, 2):
+            daily_stats.record_motion_step("bambu_a1", "wipe", step, 2)
+        assert _walks() == {}
+        daily_stats.record_motion_walk_confirmed("bambu_a1", "wipe")
+        assert "bambu_a1|wipe|confirmed_all_steps" not in _outcomes()
+
+    def test_one_answer_counts_once(self):
+        self._walked()
+        daily_stats.record_motion_walk_confirmed("bambu_p1s", "park")
+        daily_stats.record_motion_walk_confirmed("bambu_p1s", "park")
+        assert _outcomes()["bambu_p1s|park|confirmed_all_steps"] == 1
+
+    def test_through_the_walk_itself_only_the_persons_last_yes_counts(self, monkeypatch):
+        import kiln.server as srv
+        from kiln import plate_state
+        from kiln.printers import motion_walk as walk
+
+        from .test_motion_walk import TOTAL, _Printer, _Servers
+
+        monkeypatch.setattr(walk, "STEP_WATCH_S", 0.0)
+        monkeypatch.setattr("kiln.outbound_guard._own_printer_values", lambda: [])
+        walk._progress.clear()
+        printer, servers = _Printer(), _Servers()
+        plate_state.mark_clear(printer, "human")
+        monkeypatch.setattr(srv, "_pro_api_call", servers)
+        for number in range(1, TOTAL + 1):
+            walk.walk_step(printer, "park", number, plate_clear=True, saw_previous=number > 1)
+        assert _outcomes()["bambu_p1s|park|completed_all_steps"] == 1
+        assert "bambu_p1s|park|confirmed_all_steps" not in _outcomes()
+        assert walk.walk_went_right(printer, "park", TOTAL)["told"] is True
+        assert _outcomes()["bambu_p1s|park|confirmed_all_steps"] == 1
+
+
 class TestTheDoors:
     """Every executor door records; a detour and a plan-only call do not."""
 

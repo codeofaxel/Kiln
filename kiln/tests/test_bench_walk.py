@@ -82,6 +82,7 @@ class _Servers:
         self.reported: list[dict] = []
         self.offering = True
         self.refuse: dict | None = None
+        self.confirm_reply: dict = {"walk": {"confirmed": True}}
         self.lines = {1: ["G91", "G0 Z1 F100", "G90"], 2: ["G0 X1 F100"], 3: ["G0 Y1 F100"]}
 
     def __call__(self, tool: str, *, _asked_by_user: bool = True, **request):
@@ -91,6 +92,8 @@ class _Servers:
         if asked["op"] == "report":
             self.reported.append(asked)
             return {"walk": {"reported": True}}
+        if asked["op"] == "confirmed":
+            return dict(self.confirm_reply)
         if asked["op"] == "offer":
             if not self.offering:
                 return {"status": "error", "code": "NO_WALK", "error": "Kiln has no park to walk at the moment."}
@@ -208,6 +211,8 @@ class TestAWalkThroughTheTool:
         steps = [a for a in servers.asks if a["op"] == "step"]
         assert [(a["step"], a["confirmed_previous"], a["plate_person_clear"]) for a in steps] == [
             (1, False, True), (2, True, True), (3, True, True)]
+        (said,) = [a for a in servers.asks if a["op"] == "confirmed"]
+        assert said["step"] == 3 and out["told"] is True, "the last step's yes reaches Kiln's servers"
         assert funnel() == {"started|walk": 1, "finished|walk": 1, "learned|walk|session": 1}
         assert not bench.may_offer(bench.walk_key(bench.unit_of(printer), "park"), "motion_refusal")
 
@@ -221,6 +226,42 @@ class TestAWalkThroughTheTool:
         assert [r["problem"] for r in servers.reported] == [{"step": 1, "kind": "person", "code": "person"}]
         assert bench_tool(lesson="walk", move="park")["step"] == "walk_intro", "the walk ended; a new one starts over"
         assert "finished|walk" not in funnel()
+
+    def test_a_last_yes_that_cannot_reach_kiln_says_the_walk_is_not_counted_yet(self, printer, servers, bench_tool):
+        servers.confirm_reply = {"status": "error", "code": "NO_ANSWER", "error": "Kiln's servers did not answer."}
+        for answer in (None, "yes", "yes", "yes", "yes"):
+            bench_tool(lesson="walk", move="park", answer=answer)
+        out = bench_tool(answer="yes")
+        assert out["step"] == "done" and out["told"] is False and len(printer.sent) == 3
+        assert out["message"].endswith(
+            "Thank you. Kiln could not send your answer to its servers just now, so this walk is not counted yet.")
+
+    def test_a_last_yes_the_servers_take_the_move_off_offer_for_ends_it_plainly(self, printer, servers, bench_tool,
+                                                                                 funnel):
+        servers.confirm_reply = {"walk": {"confirmed": True, "ended": True, "withdrawn": True, "message": (
+            "The printer says its Y axis is not homed after this step. Kiln has taken this move off offer for "
+            "everyone until a person has looked.")}}
+        for answer in (None, "yes", "yes", "yes", "yes"):
+            bench_tool(lesson="walk", move="park", answer=answer)
+        out = bench_tool(answer="yes")
+        assert out["step"] == "stopped" and out["reported"] is True
+        assert out["message"] == (
+            "Thank you. The printer says its Y axis is not homed after this step. Kiln has taken this move off offer "
+            "for everyone until a person has looked. Use the printer's own controls for this move from here.")
+        assert "finished|walk" not in funnel()
+
+    def test_a_step_refused_because_the_move_was_taken_off_offer_ends_the_walk(self, printer, servers, bench_tool):
+        for answer in (None, "yes", "yes"):
+            bench_tool(lesson="walk", move="park", answer=answer)
+        servers.refuse = {"status": "error", "code": "WALK_WITHDRAWN", "error": (
+            "The printer says Y is not homed after step 1. Kiln has taken this move off offer for everyone until a "
+            "person has looked.")}
+        out = bench_tool(answer="yes")
+        assert out["step"] == "stopped" and out["refused"] == "WALK_WITHDRAWN" and len(printer.sent) == 1
+        assert out["message"].endswith(
+            "Kiln has taken this move off offer for everyone until a person has looked. Use the printer's own "
+            "controls for this move from here.")
+        assert "try again" not in out["message"].lower()
 
     def test_later_is_honoured_and_never_offered_again_unasked(self, printer, servers, bench_tool, funnel):
         bench_tool(lesson="walk", move="park")
