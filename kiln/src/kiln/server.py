@@ -12967,7 +12967,7 @@ def run_speed_schedule(
     ``schedule="kiln"`` has Kiln choose it for the print running now: it
     finds which heights still to print are delicate and prints them gently,
     then goes back to the sliced speed (never above it).  That choice is
-    part of Kiln Pro (https://kiln3d.com/pricing); a schedule you write
+    part of Kiln Pro; a schedule you write
     yourself is free at every plan.  It works for a print Kiln sliced on
     this computer and refuses any other in plain words, starting nothing.
     A live change moves every line of a layer alike, and a printer that
