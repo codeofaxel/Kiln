@@ -19,8 +19,16 @@ wish's own form, each with its sentence, and nothing else.
 
 A miss (this computer offline, Kiln signed out, the servers silent or
 saying no) refuses the slice in the four causes' words: speeds Kiln did not
-choose are never sliced in as if it had.  Nothing here raises anything but
-:class:`kiln.speed_by_height.SpeedByHeightError`.
+choose are never sliced in as if it had.  The slicing half raises nothing
+but :class:`kiln.speed_by_height.SpeedByHeightError`.
+
+The same ask can be made of a print that is already running
+(:func:`live_schedule`, reached through ``run_speed_schedule`` asked with
+``"kiln"``).  The same things are measured, from the model and the sliced
+file Kiln has on record for the running print, and the answer is a speed for
+each stretch of height not printed yet, which this module lays onto the
+file's own layers.  A print Kiln cannot measure that way is refused in plain
+words (:class:`LivePlanRefused`): nothing is guessed and no schedule starts.
 """
 
 from __future__ import annotations
@@ -47,6 +55,20 @@ LOCAL_MODULE = "kiln_pro.speed_plan.engine"
 SIGN_IN_NAME = "the speeds Kiln chooses by height"
 #: The door's code for a plan that did not arrive.
 NO_PLAN = "SPEED_BY_HEIGHT_NO_PLAN"
+#: The live door's codes: a running print Kiln cannot plan for, and a plan
+#: that did not arrive.
+LIVE_NOT_PLANNABLE = "LIVE_SPEED_PLAN_NOT_POSSIBLE"
+LIVE_NO_PLAN = "LIVE_SPEED_PLAN_NO_PLAN"
+#: What every plan can do instead, said beside every live refusal.
+LIVE_OWN_ROUTE = (
+    "Your own speeds still work: give `run_speed_schedule` a list of steps, or set one speed with "
+    "`set_speed_profile`."
+)
+#: Said beside every live plan.
+LIVE_COARSER = (
+    "A live change moves every line of a layer by the same share, so this is coarser than slicing the "
+    'speeds in (`speed_by_height="kiln"` on the next slice).'
+)
 
 _NOT_HERE = object()
 
@@ -255,4 +277,263 @@ def _served(fields: dict[str, Any], several: bool = False) -> tuple[dict[str, An
     return _read(answer)
 
 
-__all__ = ["ASK", "FLEET_WIRE_TOOL", "LOCAL_MODULE", "NO_PLAN", "WIRE_TOOL", "planner", "read_ask", "sliced_facts", "with_context"]
+# ---------------------------------------------------------------------------
+# A print that is already running
+# ---------------------------------------------------------------------------
+
+
+class LivePlanRefused(Exception):
+    """Kiln chose no live speeds for the running print; the message says why
+    in plain words and what still works."""
+
+    def __init__(self, message: str, *, code: str = LIVE_NOT_PLANNABLE) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+#: Why a running print cannot be planned for, each said with what was not done.
+_LIVE_WHY = {
+    "idle": "Nothing is printing on this printer, so there is no print to choose speeds for.",
+    "not_sliced_here": (
+        "Kiln can choose live speeds only for a print it sliced itself on this computer, because it reads the "
+        "part's shape from the model it sliced. It has no such record for the print running now, so it chose "
+        "no speeds and left the printer as it is."
+    ),
+    "edited": (
+        "This print carried on from a file changed after it started, so the model Kiln sliced is no longer "
+        "what is printing. Kiln chose no speeds and left the printer as it is."
+    ),
+    "no_layer": (
+        "This printer does not report which layer it is on, so Kiln cannot tell which heights are still to "
+        "print. It chose no speeds and left the printer as it is."
+    ),
+    "layers_unread": (
+        "Kiln could not match this print's layers to their heights in its file, so it chose no speeds and "
+        "left the printer as it is."
+    ),
+    "not_this_model": (
+        "The file printing is {printed:g} mm tall and the model Kiln has for it is {model:g} mm, so the "
+        "model's shape cannot be read against the print. Kiln chose no speeds and left the printer as it is."
+    ),
+    "no_material": (
+        "The print's file does not say which material it was sliced for, so Kiln chose no speeds and left "
+        "the printer as it is."
+    ),
+    "shape_unread": (
+        "Kiln could not read this part's shape, so it chose no speeds and left the printer as it is: {why}."
+    ),
+    "at_the_end": "This print is on its last layer, so there is no height left to choose speeds for.",
+}
+#: Reasons on a print's record that mean the file running is not the one sliced.
+_NOT_THE_SLICED_FILE = frozenset({"edited", "resumed", "start_file_edited"})
+_SLICER_NAMES = (("bambu", "bambu_studio"), ("orca", "orcaslicer"), ("prusa", "prusaslicer"))
+
+
+def _live_refused(key: str, **fields: Any) -> LivePlanRefused:
+    return LivePlanRefused(f"{_LIVE_WHY[key].format(**fields)} {LIVE_OWN_ROUTE}")
+
+
+def _carried_on(adapter: Any) -> bool:
+    """Whether the running print's record says it carried on from a file
+    other than the one it was sliced as."""
+    kinds: set[str] = set()
+    try:
+        from kiln import ran_as_sliced
+
+        kinds |= {kind for kind, _seen_by in ran_as_sliced._noted(adapter)}
+        from kiln.learned_print_time import _machine
+        from kiln.persistence import get_db
+        from kiln.printers.base import outcome_printer_name
+
+        printer = outcome_printer_name(adapter)
+        row = get_db().running_print_estimate(*_machine(printer)) if printer else None
+        kinds |= {reason["kind"] for reason in ran_as_sliced.reasons_of(row) or []}
+    except Exception:  # noqa: BLE001 -- a record that cannot be read names no reason
+        logger.debug("the running print's record was not read", exc_info=True)
+    return bool(kinds & _NOT_THE_SLICED_FILE)
+
+
+def _printed_files(names: list[str]) -> tuple[str, str] | None:
+    """``(gcode, model)`` Kiln has on record for the print going by one of
+    *names*: the G-code it sliced and the model that was sliced."""
+    from kiln.monitor_twin import printed_files_for
+
+    for name in names:
+        files = printed_files_for(name)
+        if not files:
+            continue
+        model = next((m for m in files.get("models") or [] if not str(m).lower().endswith(".gcode.3mf")), None)
+        if files.get("gcode") and model:
+            return str(files["gcode"]), str(model)
+    return None
+
+
+def _file_says(gcode: str, plain: Any) -> tuple[str, str | None]:
+    """The slicer that wrote *gcode* and the material it was sliced for, as
+    the file says them."""
+    from kiln.gcode import slicer_filament_types, slicer_made_by
+    from kiln.speed_by_height import BAMBU, PRUSA, SPEED_KEYS
+
+    with open(gcode, encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    made_by = slicer_made_by(text)
+    name = (made_by.name if made_by else "").lower()
+    slicer = next((known for word, known in _SLICER_NAMES if word in name), None)
+    if slicer is None:
+        # An unsigned file is named by the way it spells its speeds, as a
+        # slice of it would be.
+        only_bambu = set(SPEED_KEYS[BAMBU]) - set(SPEED_KEYS[PRUSA])
+        slicer = "orcaslicer" if any(key in plain.settings for key in only_bambu) else "prusaslicer"
+    material = next((slot for slot in slicer_filament_types(text) if slot), None)
+    return slicer, material
+
+
+def layer_steps(tops: list[float], after_layer: int, steps: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """*steps* (a speed for a stretch of height) as the layers of a file
+    whose layers end at *tops*, for the layers after *after_layer* only.
+    A layer belongs to the stretch its middle is in.  Layers between two
+    stretches, and after the last, go back to the sliced speed; layers
+    before the first are left as they are."""
+    out: list[dict[str, Any]] = []
+    for number in range(after_layer + 1, len(tops) + 1):
+        low = tops[number - 2] if number >= 2 else 0.0
+        middle = (low + tops[number - 1]) / 2.0
+        found = next(
+            (
+                step for step in steps
+                if float(step["from_mm"]) <= middle and (step.get("to_mm") is None or middle < float(step["to_mm"]))
+            ),
+            None,
+        )
+        if found is None and not out:
+            continue
+        percent = int(found["speed_percent"]) if found is not None else 100
+        if not 10 <= percent <= 100:
+            raise ValueError("a live step outside what a gentle stretch may ask")
+        why = str(found.get("why") or "") if found is not None else ""
+        last = out[-1] if out else None
+        if last is not None and last["speed_percent"] == percent and last.get("why", "") == why:
+            last["to_layer"] = number
+            continue
+        one: dict[str, Any] = {"from_layer": number, "to_layer": number, "speed_percent": percent}
+        if why:
+            one["why"] = why
+        out.append(one)
+    return out
+
+
+def live_schedule(adapter: Any) -> dict[str, Any]:
+    """Kiln's speeds for the heights the print running on *adapter* has not
+    printed yet, as a schedule ``run_speed_schedule`` runs.
+
+    ``{"schedule": [...], "steps": [...], "said": [...]}``: *schedule* is
+    ``from_layer`` / ``to_layer`` / ``speed_percent`` segments (empty when
+    no height left wants a different speed), *steps* the same segments with
+    their heights and the sentence that says each, *said* the lines that
+    hold for the whole print.  No step is above the sliced speed.  Raises
+    :class:`LivePlanRefused` for a print it cannot plan for and for a plan
+    that did not arrive.
+    """
+    from kiln.live_speed_floor import flow_of_file, running_print_names
+    from kiln.part_outlines import PartOutlinesError, outlines_by_height
+    from kiln.printers.base import upload_scan_target
+    from kiln.speed_by_height import read_gcode
+    from kiln.speed_schedule_runner import takes_presets
+    from kiln.step_import import resolve_mesh_input
+
+    names, _record, job, why_not = running_print_names(adapter)
+    if why_not:
+        raise _live_refused("idle")
+    files = _printed_files(names)
+    if files is None:
+        raise _live_refused("not_sliced_here")
+    if _carried_on(adapter):
+        raise _live_refused("edited")
+    layer = getattr(job, "current_layer", None)
+    if isinstance(layer, bool) or not isinstance(layer, int) or layer < 0:
+        raise _live_refused("no_layer")
+    gcode, model = files
+    plain = read_gcode(gcode)
+    flow = flow_of_file(gcode)
+    tops = [one.z for one in plain.layers]
+    # The printer counts the file's layer marks; the heights are read apart
+    # from them.  A file where the two do not agree is not planned for.
+    if not tops or flow is None or len(flow.layers) != len(tops):
+        raise _live_refused("layers_unread")
+    after = max(1, layer)
+    if after >= len(tops):
+        raise _live_refused("at_the_end")
+    try:
+        mesh_path, _conversion, refused = resolve_mesh_input(model)
+        if refused:
+            raise PartOutlinesError(str(refused.get("error") or refused.get("message") or "no converter"))
+        part = outlines_by_height(mesh_path)
+    except PartOutlinesError as exc:
+        raise _live_refused("shape_unread", why=_plain_words.said(exc)) from exc
+    of_the_part = [one for one in plain.layers if one.moves]
+    printed = of_the_part[-1].z if of_the_part else tops[-1]
+    tall = float(part.get("height_mm") or 0.0)
+    usual = max((one.height for one in of_the_part), default=0.0)
+    if abs(tall - printed) > max(2.0 * usual, 0.02 * printed):
+        raise _live_refused("not_this_model", printed=round(printed, 1), model=round(tall, 1))
+    slicer, material = _file_says(gcode, plain)
+    if not material:
+        raise _live_refused("no_material")
+    facts = sliced_facts(part, plain)
+    nozzle = facts.pop("nozzle_mm", None)
+    printer: dict[str, Any] = {
+        "printer": str(upload_scan_target(adapter) or ""), "material": material, "slicer": slicer, "sliced": facts,
+    }
+    if nozzle:
+        printer["nozzle_mm"] = nozzle
+    fields: dict[str, Any] = {
+        "part": part, "printers": [printer],
+        "live": {"from_mm": round(tops[after - 1], 3), "presets_only": bool(takes_presets(adapter))},
+    }
+    answer, miss = _ask(fields)
+    if miss is not None:
+        raise LivePlanRefused(_live_refusal(miss), code=LIVE_NO_PLAN)
+    live = answer["plans"][0].get("live")
+    steps = live.get("steps") if isinstance(live, dict) else None
+    unread = LivePlanRefused(
+        _live_refusal(Miss("unanswered", detail="an answer with no live plan Kiln could read in it")),
+        code=LIVE_NO_PLAN,
+    )
+    if not isinstance(steps, list):
+        raise unread
+    try:
+        laid = layer_steps(tops, after, steps)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        logger.debug("a live speed plan that could not be read", exc_info=True)
+        raise unread from None
+    for one in laid:
+        one["from_mm"] = round(tops[one["from_layer"] - 2], 2) if one["from_layer"] >= 2 else 0.0
+        one["to_mm"] = round(tops[one["to_layer"] - 1], 2)
+    changed = any(one["speed_percent"] != 100 for one in laid)
+    return {
+        "schedule": [
+            {key: one[key] for key in ("from_layer", "to_layer", "speed_percent")} for one in laid
+        ] if changed else [],
+        "steps": laid if changed else [],
+        "said": [str(line) for line in live.get("said") or [] if line],
+    }
+
+
+def _live_refusal(miss: Miss) -> str:
+    from kiln import served_answer
+
+    return served_answer.sentence(
+        miss, feature="servers",
+        on_the_line="Kiln chooses these speeds from the part's shape on its servers",
+        cannot="choose them", wont="started no schedule and left the printer as it is",
+        safe_remedy="Give `run_speed_schedule` your own steps",
+        # No note that a free account is enough: this answer is part of a paid plan.
+        then="ask again",
+    )
+
+
+__all__ = [
+    "ASK", "FLEET_WIRE_TOOL", "LIVE_COARSER", "LIVE_NOT_PLANNABLE", "LIVE_NO_PLAN", "LOCAL_MODULE",
+    "LivePlanRefused", "NO_PLAN", "WIRE_TOOL", "layer_steps", "live_schedule", "planner", "read_ask",
+    "sliced_facts", "with_context",
+]
