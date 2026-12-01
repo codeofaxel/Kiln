@@ -467,7 +467,7 @@ def apply_material_needs(
     quotes them literally, and left as it was it would heat the printer for
     the old material before the first layer asked for the new one.
     """
-    from kiln.slicer_profiles import start_floor
+    from kiln.slicer_profiles import split_file_checks, start_floor, with_file_checks
 
     if not needs.needs:
         return unknown_material_report(needs.label)
@@ -485,7 +485,8 @@ def apply_material_needs(
         needs = replace(needs, needs=silent)
 
     floor = start_floor(settings)
-    floor_is_kilns = floor is not None and settings.get("start_gcode") == floor
+    file_checks, own_start = split_file_checks(settings.get("start_gcode"))
+    floor_is_kilns = floor is not None and own_start == floor
     changed: list[tuple[str, str, str, str]] = []
     kept: list[tuple[str, str]] = []
     applied: list[Need] = []
@@ -505,7 +506,9 @@ def apply_material_needs(
             _fan_floor_under_ceiling(settings, changed, need.source)
 
     if floor_is_kilns and any(k in CONCEPT_KEYS["nozzle"] + CONCEPT_KEYS["bed"] for k, *_ in changed):
-        settings["start_gcode"] = start_floor(settings) or settings["start_gcode"]
+        refloored = start_floor(settings)
+        if refloored is not None:
+            settings["start_gcode"] = with_file_checks(file_checks, refloored)
 
     note = _applied_sentence(needs, applied, kept)
     if native:
