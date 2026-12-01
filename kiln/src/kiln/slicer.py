@@ -51,6 +51,7 @@ from kiln.openscad_runner import present_signals
 from kiln.output_paths import kiln_output_dir
 from kiln.slicer_creality import PROJECT_REFUSAL as CREALITY_PROJECT_REFUSAL
 from kiln.slicer_creality import PROJECT_REFUSED_SAID as CREALITY_PROJECT_REFUSED_SAID
+from kiln.slicer_creality import as_project as creality_as_project
 from kiln.slicer_creality import (
     build_object_count,
     is_creality_print,
@@ -61,6 +62,7 @@ from kiln.slicer_creality import (
     version_banner,
 )
 from kiln.slicer_creality import command_for as creality_command
+from kiln.slicer_creality import project_version as creality_project_version
 from kiln.slicer_creality import settle_accelerations as settle_creality_accelerations
 from kiln.slicer_filament import LOADED_OBSERVED, SOURCE_PROFILE, SliceFilament, ensure_profile_filament
 from kiln.slicer_layer import SliceLayer, ensure_profile_layer, for_the_slicer
@@ -1260,6 +1262,15 @@ def _printer_id_of(profile: str | None) -> str | None:
     return origin.printer_id or origin.standing_in_for
 
 
+def _preset_name_for(profile: str) -> str:
+    """The name one slice's presets go by: the printer Kiln built *profile*
+    for, never the temporary file it was written to, since the slicer records
+    the name among the settings and the same settings must read the same in
+    every slice.  A profile that is the caller's own goes by its file's name."""
+    printer_id = _printer_id_of(profile)
+    return (f"kiln_{printer_id}" if printer_id else Path(profile).stem)[:48] or "kiln"
+
+
 def _printer_name_of(profile: str | None) -> str | None:
     """The name of the printer whose bundled profile Kiln built *profile*
     from, or ``None`` for a profile that is the caller's own."""
@@ -1915,7 +1926,7 @@ def _slice_with_orca(
             profile = resolve_slicer_profile("default")
 
         settings = ini_to_settings(profile)
-        preset_name = Path(profile).stem[:48] or "kiln"
+        preset_name = _preset_name_for(profile)
         slots = int((multicolor or {}).get("filament_slots_needed", 0))
         if slots >= 2 and any(stated := _file_slot_types(input_abs, slots)):
             # Each filament is loaded as the type the file states for it, in
@@ -1985,25 +1996,45 @@ def _slice_with_orca(
         kept_together = True
         creality = is_creality_print(slicer)
         if creality:
-            # Creality Print arranges every plate it is handed, so a plate of
-            # several objects goes to it joined into one, and where it lands
-            # is read back after the slice.
-            cmd = creality_command(cmd)
+            # Creality Print moves and turns every plate that is not a
+            # project, and slices a project with the settings inside it.  So a
+            # plate goes to it rebuilt as Kiln's own (its parts, their
+            # filaments and painting, its pictures and the pauses placed in
+            # it, nothing else the file says of itself), then as a project
+            # carrying Kiln's settings, which it slices where the parts were
+            # placed.  Where the plate lands is read back after the slice.
+            as_project = False
             if input_abs.lower().endswith(".3mf"):
                 from kiln.multicolor_3mf import one_object_copy
                 from kiln.printers.bed_fit import compute_3mf_geometry_bbox
+                from kiln.project_plates import saved_purge_settings
 
                 plate_expected = compute_3mf_geometry_bbox(input_abs)
                 joined = os.path.join(work_dir, "kiln_joined_plate.3mf")
-                # A project goes over as Kiln's own plate, so Kiln's settings
-                # for this printer are the ones it slices with.
-                project = is_project_3mf(input_abs)
-                if one_object_copy(input_abs, joined, as_kiln_plate=project):
-                    sliced_input = joined
-                elif project:
-                    raise SlicerError(CREALITY_PROJECT_REFUSED_SAID)
+                version = creality_project_version(slicer)
+                as_kilns_project = os.path.join(work_dir, "kiln_plate_project.3mf")
+                if (
+                    version
+                    and one_object_copy(input_abs, joined, as_kiln_plate=True)
+                    and creality_as_project(
+                        joined, as_kilns_project, machine_path=presets.machine_path,
+                        process_path=presets.process_path, filament_paths=presets.filament_paths,
+                        version=version, purge=saved_purge_settings(input_abs),
+                    )
+                ):
+                    sliced_input, as_project = as_kilns_project, True
                 else:
-                    kept_together = (build_object_count(input_abs) or 0) <= 1
+                    # Its version unread, or a plate Kiln cannot rebuild: the
+                    # plate goes as a plain plate, which Creality Print may
+                    # move, and a project another slicer saved as Kiln's own.
+                    project = is_project_3mf(input_abs)
+                    if one_object_copy(input_abs, joined, as_kiln_plate=project):
+                        sliced_input = joined
+                    elif project:
+                        raise SlicerError(CREALITY_PROJECT_REFUSED_SAID)
+                    else:
+                        kept_together = (build_object_count(input_abs) or 0) <= 1
+            cmd = creality_command(cmd, project=as_project)
         cmd.append(sliced_input)
 
         logger.info("Slicing (Orca dialect): %s", " ".join(cmd))

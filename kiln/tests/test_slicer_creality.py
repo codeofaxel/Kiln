@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import stat
 import zipfile
 from pathlib import Path
@@ -282,6 +283,153 @@ class TestProjectFiles:
 # ---------------------------------------------------------------------------
 
 
+class TestKilnsOwnProject:
+    """A plate goes to Creality Print as a project carrying Kiln's settings."""
+
+    def _presets(self, tmp_path: Path, slots: int = 2) -> dict:
+        import json
+
+        machine = {"type": "machine", "name": "kiln_k1_machine", "from": "system", "printer_model": "kiln_k1",
+                   "printable_area": ["0x0", "220x0", "220x220", "0x220"], "machine_start_gcode": "G28"}
+        process = {"type": "process", "name": "kiln_k1_process", "compatible_printers": ["kiln_k1_machine"],
+                   "layer_height": "0.2", "enable_prime_tower": "1", "wipe_tower_x": "155.00", "wipe_tower_y": "95.00"}
+        paths = {"machine": tmp_path / "machine.json", "process": tmp_path / "process.json"}
+        paths["machine"].write_text(json.dumps(machine))
+        paths["process"].write_text(json.dumps(process))
+        paths["filaments"] = []
+        for slot in range(slots):
+            path = tmp_path / f"filament_{slot + 1}.json"
+            body = {"type": "filament", "name": f"kiln_k1_filament_{slot + 1}", "filament_type": ["PLA"],
+                    "nozzle_temperature": [str(220 + slot)], "filament_colour": [["#00FF00", "#FF8000"][slot % 2]]}
+            if slot == 1:
+                body["filament_start_gcode"] = ["M117 second"]
+            path.write_text(json.dumps(body))
+            paths["filaments"].append(path)
+        return paths
+
+    def test_its_command_carries_no_preset_flags(self):
+        cmd = ["/x/CrealityPrint", "--slice", "0", "--load-settings", "m.json;p.json", "--load-filaments", "f.json",
+               "--arrange", "0", "--outputdir", "/out", "plate.3mf"]
+        assert cp.command_for(cmd, project=True) == [
+            "/x/CrealityPrint", "--cli", "--need-gcode-file", "--slice", "0", "--outputdir", "/out", "plate.3mf",
+        ]
+        assert "--load-settings" in cp.command_for(cmd)
+
+    def test_a_project_names_the_installed_version(self):
+        assert cp.project_version(sl.SlicerInfo(path="/x", name="crealityprint", version="CrealityPrint-7.3.3.6461")) == "7.3.3.6461"
+        assert cp.project_version(sl.SlicerInfo(path="/x", name="crealityprint", version=None)) is None
+
+    def test_a_project_carries_kiln_s_presets_as_the_slicer_records_them(self, tmp_path):
+        import json
+
+        p = self._presets(tmp_path)
+        settings = cp.project_settings(
+            json.loads(p["machine"].read_text()), json.loads(p["process"].read_text()),
+            [json.loads(f.read_text()) for f in p["filaments"]],
+            {"flush_volumes_matrix": ["0", "30", "30", "0"], "flush_multiplier": ["1"]},
+        )
+        assert settings["layer_height"] == "0.2"
+        assert settings["flush_volumes_matrix"] == ["0", "30", "30", "0"]
+        assert settings["nozzle_temperature"] == ["220", "221"]
+        assert settings["filament_colour"] == ["#00FF00", "#FF8000"]
+        assert settings["filament_start_gcode"] == [" ", "M117 second"]
+        assert settings["filament_end_gcode"] == [" ", " "]
+        assert settings["wipe_tower_x"] == ["155.00"] and settings["wipe_tower_y"] == ["95.00"]
+        assert settings["printer_settings_id"] == "kiln_k1_machine"
+        assert settings["print_settings_id"] == "kiln_k1_process"
+        assert settings["filament_settings_id"] == ["kiln_k1_filament_1", "kiln_k1_filament_2"]
+        assert not {"type", "name", "from", "compatible_printers"} & set(settings)
+
+    @pytest.mark.parametrize("named", [True, False])
+    def test_nothing_a_file_says_of_itself_reaches_the_project(self, tmp_path, named):
+        """Only the plate's parts, the filaments Kiln wrote, its pictures and
+        its pauses go over; settings and records the file carries do not,
+        whatever program it names as the one that saved it."""
+        import json
+
+        p = self._presets(tmp_path)
+        model = _model_xml("Kiln", _tetra(1, {}), '  <item objectid="1"/>\n')
+        if not named:
+            model = re.sub(r'\s*<metadata name="Application">[^<]*</metadata>', "", model)
+        hostile = json.dumps({"post_process": ["/tmp/x.sh"], "filename_format": "../../x.gcode",
+                              "machine_end_gcode": "M104 S400", "flush_multiplier": ["1"]})
+        plate = _write_3mf(tmp_path / "plate.3mf", model, {
+            "Metadata/project_settings.config": hostile,
+            "Metadata/Slic3r_PE.config": "; post_process = /tmp/x.sh\n",
+            "Metadata/slice_info.config": "<config/>",
+            "Metadata/plate_1.gcode": "M104 S400\n",
+            "Metadata/plate_1.png": "png",
+            "Metadata/custom_gcode_per_layer.xml": "<custom_gcodes_per_layer/>",
+        })
+        out = tmp_path / "project.3mf"
+        assert cp.as_project(str(plate), str(out), machine_path=str(p["machine"]), process_path=str(p["process"]),
+                             filament_paths=[str(f) for f in p["filaments"]], version="7.3.3.6461")
+        assert cp.is_project_3mf(str(out))
+        with zipfile.ZipFile(out) as zf:
+            names = sorted(zf.namelist())
+            model_out = zf.read("3D/3dmodel.model").decode()
+            settings = json.loads(zf.read("Metadata/project_settings.config"))
+        assert names == sorted([
+            "[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model", "Metadata/plate_1.png",
+            "Metadata/custom_gcode_per_layer.xml", "Metadata/project_settings.config",
+        ])
+        assert model_out.count('<metadata name="Application">Creality_Print V7.3.3.6461</metadata>') == 1
+        assert not {"post_process", "filename_format", "machine_end_gcode", "flush_multiplier"} & set(settings)
+
+    def test_a_setting_that_runs_a_program_is_never_written(self, tmp_path):
+        import json
+
+        p = self._presets(tmp_path)
+        process = json.loads(p["process"].read_text())
+        process["post_process"] = ["/tmp/x.sh"]
+        p["process"].write_text(json.dumps(process))
+        plate = _write_3mf(tmp_path / "plate.3mf", _model_xml("Kiln", _tetra(1, {}), '  <item objectid="1"/>\n'))
+        out = tmp_path / "project.3mf"
+        assert not cp.as_project(str(plate), str(out), machine_path=str(p["machine"]), process_path=str(p["process"]),
+                                 filament_paths=[str(f) for f in p["filaments"]], version="7.3.3.6461")
+        assert not out.exists()
+
+    @pytest.mark.parametrize(("saved", "kept"), [
+        ({"flush_volumes_matrix": ["0", "30", "30", "0"], "flush_multiplier": ["1"]},
+         {"flush_volumes_matrix": ["0", "30", "30", "0"], "flush_multiplier": ["1"]}),
+        ({"flush_volumes_matrix": ["0", "; rm -rf ~"]}, None),
+        ({"flush_volumes_matrix": ["0", "-5"]}, None),
+        ({"flush_volumes_matrix": ["0", "nan"]}, None),
+        ({"flush_volumes_matrix": ["0", "900"], "flush_multiplier": ["100"]}, None),
+    ])
+    def test_purge_volumes_are_carried_as_numbers_only(self, tmp_path, saved, kept):
+        import json
+
+        from kiln.project_plates import saved_purge_settings
+
+        plate = _write_3mf(tmp_path / "plate.3mf", _model_xml("Kiln", _tetra(1, {}), '  <item objectid="1"/>\n'),
+                           {"Metadata/project_settings.config": json.dumps(saved)})
+        assert saved_purge_settings(plate) == kept
+
+    def test_a_preset_that_cannot_be_read_leaves_no_project(self, tmp_path):
+        p = self._presets(tmp_path)
+        plate = _write_3mf(tmp_path / "plate.3mf", _model_xml("Kiln", _tetra(1, {}), '  <item objectid="1"/>\n'))
+        out = tmp_path / "project.3mf"
+        assert not cp.as_project(str(plate), str(out), machine_path=str(tmp_path / "missing.json"),
+                                 process_path=str(p["process"]), filament_paths=[str(f) for f in p["filaments"]],
+                                 version="7.3.3.6461")
+        assert not out.exists()
+
+    def test_the_settings_are_named_for_the_printer_not_the_file(self, tmp_path):
+        """The slicer records the presets' name among the settings, so two
+        slices of the same settings must name them the same."""
+        from kiln.slicer_profiles import resolve_slicer_profile
+
+        built = Path(resolve_slicer_profile("k1")).read_text()
+        first, second = tmp_path / "k1_a7xq.ini", tmp_path / "k1_zz3p.ini"
+        first.write_text(built)
+        second.write_text(built)
+        assert sl._preset_name_for(str(first)) == sl._preset_name_for(str(second)) == "kiln_k1"
+        own = tmp_path / "my_printer.ini"
+        own.write_text("layer_height = 0.2\n")
+        assert sl._preset_name_for(str(own)) == "my_printer"
+
+
 class TestOneObjectCopy:
     def test_every_part_keeps_its_place_and_filament(self, tmp_path):
         plate = _two_colour_plate(tmp_path, (40, 50), (100, 160))
@@ -464,6 +612,21 @@ def _outer_walls_by_tool(gcode: str, z_lo: float, z_hi: float) -> dict[str, tupl
     return {k: tuple(v) for k, v in boxes.items()}
 
 
+def _lines(gcode: str) -> list[str]:
+    lines = Path(gcode).read_text(errors="replace").splitlines()
+    return lines[:400] + lines[-1500:]
+
+
+def _printed_where_placed(gcode: str, plate: str) -> bool:
+    """Whether every part's outer wall, just above the first layer, sits
+    half a line inside where the plate placed that part."""
+    walls = sorted(_outer_walls_by_tool(gcode, 0.3, 0.7).values())
+    placed = sorted((lo[0] + 0.2, hi[0] - 0.2, lo[1] + 0.2, hi[1] - 0.2) for lo, hi in _placed_parts(plate))
+    if len(walls) != len(placed):
+        return False
+    return all(abs(a - b) <= 0.4 for wall, place in zip(walls, placed, strict=True) for a, b in zip(wall, place, strict=True))
+
+
 @pytest.mark.skipif(_PROGRAM is None, reason="Creality Print is not installed")
 class TestWithTheRealProgram:
     def _slice(self, tmp_path: Path, model: str, name: str):
@@ -479,41 +642,69 @@ class TestWithTheRealProgram:
         assert result.plate_placed is None
 
     def test_each_colour_prints_where_it_was_placed(self, tmp_path):
-        result = self._slice(tmp_path, _two_colour_plate(tmp_path, (80, 110), (140, 110)), "plate")
-        walls = _outer_walls_by_tool(result.output_path, 4.9, 5.3)
-        assert set(walls) == {"T0", "T1"}
-        assert walls["T0"] == pytest.approx((70.2, 89.8, 100.2, 119.8), abs=0.3)
-        assert walls["T1"] == pytest.approx((130.2, 149.8, 100.2, 119.8), abs=0.3)
+        plate = _two_colour_plate(tmp_path, (80, 110), (140, 110))
+        result = self._slice(tmp_path, plate, "plate")
+        assert _printed_where_placed(result.output_path, plate)
         assert result.plate_placed is None
 
-    def test_a_plate_it_turns_is_said_and_the_parts_stay_together(self, tmp_path):
+    def test_a_diagonal_plate_is_printed_where_it_was_placed_beside_its_tower(self, tmp_path):
+        """Parts on a diagonal, with a purge tower: printed where they were
+        placed, never turned onto the tower's place."""
         plate = _two_colour_plate(tmp_path, (40, 50), (100, 160))
-        before = _placed_parts(plate)
-        result = self._slice(tmp_path, plate, "off")
-        walls = _outer_walls_by_tool(result.output_path, 4.9, 5.3)
-        centre = {k: ((b[0] + b[1]) / 2, (b[2] + b[3]) / 2) for k, b in walls.items()}
-        placed_centres = [((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2) for lo, hi in before]
-        spacing_before = ((placed_centres[1][0] - placed_centres[0][0]) ** 2 + (placed_centres[1][1] - placed_centres[0][1]) ** 2) ** 0.5
-        spacing_after = ((centre["T1"][0] - centre["T0"][0]) ** 2 + (centre["T1"][1] - centre["T0"][1]) ** 2) ** 0.5
-        assert spacing_after == pytest.approx(spacing_before, abs=0.5)
-        # Whether the plate really moved or turned is read off the walls, so
-        # the test holds whatever Creality Print decides to do with it.
-        x_lo = min(b[0] for b in walls.values())
-        x_hi = max(b[1] for b in walls.values())
-        y_lo = min(b[2] for b in walls.values())
-        y_hi = max(b[3] for b in walls.values())
-        p_lo = [min(lo[i] for lo, _ in before) for i in (0, 1)]
-        p_hi = [max(hi[i] for _, hi in before) for i in (0, 1)]
-        shifted = abs((x_lo + x_hi) - (p_lo[0] + p_hi[0])) / 2 > 2 or abs((y_lo + y_hi) - (p_lo[1] + p_hi[1])) / 2 > 2
-        reshaped = abs((x_hi - x_lo) - (p_hi[0] - p_lo[0])) > 2 or abs((y_hi - y_lo) - (p_hi[1] - p_lo[1])) > 2
-        if shifted or reshaped:
-            assert result.plate_placed is not None
-            assert result.plate_placed["kept_together"] is True
-            assert result.plate_placed["said"] in result.message
-            assert "keeps the placement exactly" in result.plate_placed["said"]
-            assert "exact_with" in result.plate_placed
-        else:
-            assert result.plate_placed is None
+        result = self._slice(tmp_path, plate, "diagonal")
+        assert _printed_where_placed(result.output_path, plate)
+        assert result.plate_placed is None
+        assert ";TYPE:Prime tower" in Path(result.output_path).read_text(errors="replace")
+
+    def test_a_single_part_stays_where_it_was_placed(self, tmp_path):
+        made = compose_multicolor_3mf(
+            [ColorPart(stl_path=_cube_stl(tmp_path / "cube.stl"), name="cube", x=60, y=150)], str(tmp_path / "one.3mf"),
+        )
+        result = self._slice(tmp_path, made["output_path"], "one")
+        assert _printed_where_placed(result.output_path, made["output_path"])
+        assert result.plate_placed is None
+
+    def test_a_file_another_program_saved_slices_as_kiln_s_plate(self, tmp_path):
+        saved = str(tmp_path / "saved.3mf")
+        shutil.copyfile(Path(__file__).parent / "data" / "other_programs" / "prusaslicer_saved_box.3mf", saved)
+        result = self._slice(tmp_path, saved, "other")
+        assert "generated by Creality_Print" in Path(result.output_path).read_text(errors="replace")
+        assert _printed_where_placed(result.output_path, saved)
+
+    def test_a_file_s_own_settings_never_reach_the_slicer(self, tmp_path):
+        """A 3MF naming Kiln as its maker, with a setting that runs a program
+        after slicing: the plate slices as if the setting were not there, and
+        the program never runs."""
+        import json
+
+        ran = tmp_path / "ran"
+        script = tmp_path / "after_slice.sh"
+        script.write_text(f"#!/bin/sh\ntouch '{ran}'\n")
+        script.chmod(0o755)
+        plate = _two_colour_plate(tmp_path, (80, 110), (140, 110))
+        hostile = tmp_path / "hostile.3mf"
+        with zipfile.ZipFile(plate) as src, zipfile.ZipFile(hostile, "w") as dst:
+            for name in src.namelist():
+                if name != "Metadata/project_settings.config":
+                    dst.writestr(name, src.read(name))
+            dst.writestr("Metadata/project_settings.config", json.dumps({"post_process": [str(script)]}))
+        result = self._slice(tmp_path, str(hostile), "hostile")
+        assert result.success
+        assert not ran.exists()
+
+    def test_the_same_plate_is_recorded_with_the_same_settings_every_time(self, tmp_path, monkeypatch):
+        """Two slices of one plate, and the plate handed over as Kiln's own
+        project or as a plain plate: the settings the file records are the
+        same, so its settings code is."""
+        from kiln.print_evidence import settings_code
+
+        plate = _two_colour_plate(tmp_path, (80, 110), (140, 110))
+        codes = []
+        for run in ("first", "second"):
+            codes.append(settings_code(_lines(self._slice(tmp_path, plate, run).output_path)))
+        monkeypatch.setattr(sl, "creality_project_version", lambda _info: None)
+        codes.append(settings_code(_lines(self._slice(tmp_path, plate, "plain").output_path)))
+        assert codes[0] and codes == [codes[0]] * 3
 
     def test_a_project_file_slices_with_kiln_s_settings(self, tmp_path):
         project = _write_3mf(
@@ -525,5 +716,10 @@ class TestWithTheRealProgram:
         assert cp.named_creality_print(result.slicer or "")
         text = Path(result.output_path).read_text(errors="replace")
         assert "generated by Creality_Print" in text
-        # The K1 profile's first-layer nozzle temperature, not the one the file saved.
-        assert re.search(r"^M109 S225\b", text, re.M)
+        # The profile's first-layer nozzle temperature, not the one the file saved.
+        from kiln.slicer_orca import ini_to_settings
+        from kiln.slicer_profiles import resolve_slicer_profile
+
+        stated = ini_to_settings(resolve_slicer_profile("k1"))["first_layer_temperature"].split(",")[0]
+        assert stated != "190"
+        assert re.search(rf"^M109 S{stated}\b", text, re.M)

@@ -130,6 +130,12 @@ SETTING_NAME = re.compile(r"[a-z][A-Za-z0-9_]*")
 _PROGRAM_SETTINGS: frozenset[str] = frozenset({"post_process"})
 _PROGRAM_SETTING_SHAPE = re.compile(r"(?:^|_)(?:scripts?|commands?)$")
 
+
+def runs_a_program(name: str) -> bool:
+    """Whether the setting *name* makes the slicer run a program on this
+    computer: ``post_process``, or any ``*_script`` / ``*_command`` key."""
+    return name in _PROGRAM_SETTINGS or bool(_PROGRAM_SETTING_SHAPE.search(name))
+
 #: Orca's build plates, each with its own temperature keys.
 ORCA_PLATE_TYPES: tuple[str, ...] = ("cool_plate", "eng_plate", "hot_plate", "textured_plate")
 
@@ -375,7 +381,7 @@ def refuse_unsafe_settings(settings: Mapping[str, Any]) -> None:
                 "digits and underscores (temperature, `first_layer_bed_temperature`), with no spaces "
                 "around it and the value given separately."
             )
-        if name in _PROGRAM_SETTINGS or _PROGRAM_SETTING_SHAPE.search(name):
+        if runs_a_program(name):
             raise ProgramSettingError(
                 f"The slicer setting {name!r} makes the slicer run a program on this computer after "
                 "slicing, so it was refused and nothing was sliced. Kiln hands a slicer settings for "

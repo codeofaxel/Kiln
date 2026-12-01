@@ -489,14 +489,11 @@ def printed_parts_only(path: str, *, out_dir: str | None = None) -> tuple[str, d
 _MOST_PURGE_MM3 = 5000.0
 
 
-def saved_purge_mm3(path: str) -> float | None:
-    """The most plastic one change of filament purges, by the purge volumes
-    the project at *path* saved, mm^3; ``None`` when it saved none Kiln can
-    read.  Never raises.
-
-    A slicer that purges into the prime tower sizes the tower by this, so a
-    tower placed without it is placed for a size it does not have.
-    """
+def saved_purge_settings(path: str) -> dict[str, list[str]] | None:
+    """The purge volumes the project at *path* saved, as numbers and nothing
+    else: ``{"flush_volumes_matrix": [...], "flush_multiplier": [...]}``.
+    ``None`` when it saved none Kiln can read, or volumes that are not finite,
+    below zero, or past :data:`_MOST_PURGE_MM3` for one change.  Never raises."""
     from kiln.untrusted_zip import UntrustedArchiveError, open_untrusted_zip
 
     if not str(path).lower().endswith(".3mf"):
@@ -510,7 +507,28 @@ def saved_purge_mm3(path: str) -> float | None:
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError,
             zipfile.BadZipFile, UntrustedArchiveError):
         return None
-    most = max(volumes, default=0.0) * multiplier
+    if not volumes or not all(math.isfinite(v) and v >= 0.0 for v in volumes):
+        return None
+    if not (math.isfinite(multiplier) and multiplier > 0.0) or max(volumes) * multiplier > _MOST_PURGE_MM3:
+        return None
+    return {
+        "flush_volumes_matrix": [format(v, "g") for v in volumes],
+        "flush_multiplier": [format(multiplier, "g")],
+    }
+
+
+def saved_purge_mm3(path: str) -> float | None:
+    """The most plastic one change of filament purges, by the purge volumes
+    the project at *path* saved (:func:`saved_purge_settings`), mm^3;
+    ``None`` when it saved none Kiln can read.  Never raises.
+
+    A slicer that purges into the prime tower sizes the tower by this, so a
+    tower placed without it is placed for a size it does not have.
+    """
+    saved = saved_purge_settings(path)
+    if saved is None:
+        return None
+    most = max(float(v) for v in saved["flush_volumes_matrix"]) * float(saved["flush_multiplier"][0])
     return most if 0.0 < most <= _MOST_PURGE_MM3 else None
 
 
