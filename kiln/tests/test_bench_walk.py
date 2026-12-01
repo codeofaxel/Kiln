@@ -176,6 +176,20 @@ def _name() -> str:
     return bench._display_name(MODEL)
 
 
+class TestDefectsALapFound:
+    # --- defects a lap found (each fails at d8957375) ---
+
+    def test_an_answer_that_did_not_reach_kiln_claims_nothing_about_the_count(
+            self, printer, servers, bench_tool, funnel):
+        """When the last step's yes cannot reach Kiln's servers, the owner is
+        told that, and nothing about whether the walk is counted: the
+        install's own daily report may still count it."""
+        servers.confirm_reply = {"status": "error", "code": "NO_ANSWER", "error": "Kiln's servers did not answer."}
+        for answer in (None, "yes", "yes", "yes", "yes", "yes"):
+            out = bench_tool(lesson="walk", move="park", answer=answer)
+        assert out["step"] == "done" and "counted" not in out["message"]
+
+
 class TestAWalkThroughTheTool:
     def test_each_step_is_sent_only_on_the_persons_yes_and_the_end_says_what_was_learned(
             self, printer, servers, bench_tool, funnel):
@@ -227,14 +241,13 @@ class TestAWalkThroughTheTool:
         assert bench_tool(lesson="walk", move="park")["step"] == "walk_intro", "the walk ended; a new one starts over"
         assert "finished|walk" not in funnel()
 
-    def test_a_last_yes_that_cannot_reach_kiln_says_the_walk_is_not_counted_yet(self, printer, servers, bench_tool):
+    def test_a_last_yes_that_cannot_reach_kiln_is_said_as_that_and_nothing_more(self, printer, servers, bench_tool):
         servers.confirm_reply = {"status": "error", "code": "NO_ANSWER", "error": "Kiln's servers did not answer."}
         for answer in (None, "yes", "yes", "yes", "yes"):
             bench_tool(lesson="walk", move="park", answer=answer)
         out = bench_tool(answer="yes")
         assert out["step"] == "done" and out["told"] is False and len(printer.sent) == 3
-        assert out["message"].endswith(
-            "Thank you. Kiln could not send your answer to its servers just now, so this walk is not counted yet.")
+        assert out["message"].endswith("Thank you. Kiln could not send your answer to its servers just now.")
 
     def test_a_last_yes_the_servers_take_the_move_off_offer_for_ends_it_plainly(self, printer, servers, bench_tool,
                                                                                  funnel):

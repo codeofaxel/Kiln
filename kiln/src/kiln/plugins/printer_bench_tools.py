@@ -1792,8 +1792,7 @@ def _advance_walk(session: dict[str, Any], adapter: Any, answer: Any) -> dict[st
         bench.count("finished", WALK)
         bench.count("learned", WALK, "session")
         session["learned"] = [f"{word}: all {total} steps did what Kiln said they would"]
-        unsent = "" if went.get("told") else (" Kiln could not send your answer to its servers just now, so this "
-                                               "walk is not counted yet.")
+        unsent = "" if went.get("told") else " Kiln could not send your answer to its servers just now."
         return _walk_ended(session, "done", f"That was the last step. Kiln learned the {word} on your "
                            f"{session['model_name']} with you: all {total} steps did what Kiln said they would, and "
                            f"nothing else. Thank you.{unsent}", told=bool(went.get("told")))
