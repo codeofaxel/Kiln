@@ -25,10 +25,12 @@ are returned unchanged.  Never raises.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
 import re
+import stat
 import struct
 import tempfile
 import zlib
@@ -290,19 +292,41 @@ def without_hidden_details_file(path: str | os.PathLike[str]) -> Path:
     clean = without_hidden_details(data)
     if clean is data:
         return original
-    from kiln.output_paths import kiln_temp_dir
-
-    folder = Path(kiln_temp_dir() or tempfile.gettempdir()) / "pictures"
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = _own_folder()
     # The suffix exactly as the person's file has it: a stored copy is found
     # again by the name it was kept under, and a case-sensitive disk tells
     # ``.JPG`` from ``.jpg``.
     copy = folder / f"{hashlib.sha256(clean).hexdigest()[:24]}{original.suffix}"
-    if not copy.is_file():
-        tmp = copy.with_name(f"{copy.name}.{os.getpid()}.part")
-        tmp.write_bytes(clean)
+    # Always written, never trusted because a file of that name is there:
+    # a new file only this user can read, then moved over the name.
+    handle, tmp = tempfile.mkstemp(dir=folder, suffix=".part")
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(clean)
         os.replace(tmp, copy)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
     return copy
+
+
+def _own_folder() -> Path:
+    """A folder only this user can write: Kiln's pictures folder when it is
+    this user's own and no link, else a new private one."""
+    from kiln.output_paths import kiln_output_dir
+
+    folder = Path(kiln_output_dir("pictures"))
+    try:
+        st = os.lstat(folder)
+        private = (
+            stat.S_ISDIR(st.st_mode)
+            and not (st.st_mode & 0o022)
+            and (not hasattr(os, "getuid") or st.st_uid == os.getuid())
+        )
+    except OSError:
+        private = False
+    return folder if private else Path(tempfile.mkdtemp(prefix="kiln-pictures-"))
 
 
 __all__ = ["PICTURE_KINDS", "without_hidden_details", "without_hidden_details_file"]

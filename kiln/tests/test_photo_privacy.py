@@ -10,6 +10,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import struct
 import zlib
 from pathlib import Path
@@ -178,3 +179,26 @@ def test_a_picture_a_plain_install_sends_leaves_without_where_it_was_taken(tmp_p
     token, _said = served_makes._upload("/api/images/upload", Path(photo), None, "image_token")
     assert token == "t" * 32
     assert sent["name"] == "dog.jpg" and _details(sent["bytes"])["gps"] == {}
+
+
+def test_a_file_already_at_the_copys_name_is_never_sent_in_its_place(tmp_path, monkeypatch):
+    """Another program may have put a file where the cleaned copy goes; the
+    copy is written fresh every time, so what leaves is this photo's."""
+    from kiln import output_paths
+
+    monkeypatch.setattr(output_paths, "kiln_temp_dir", lambda: str(tmp_path))
+    photo = tmp_path / "dog.jpg"
+    photo.write_bytes(_phone_photo())
+    first = photo_privacy.without_hidden_details_file(photo)
+    first.write_bytes(b"someone else's picture")
+    again = photo_privacy.without_hidden_details_file(photo)
+    assert again == first and _details(again.read_bytes())["size"] == (40, 20)
+    assert oct(os.stat(first.parent).st_mode & 0o777) == "0o700"
+
+
+def test_a_picture_too_large_to_keep_is_never_read_whole(tmp_path, monkeypatch):
+    big = tmp_path / "huge.png"
+    big.write_bytes(_phone_photo("PNG") + b"\0" * (carved_picture.MAX_PICTURE_BYTES + 1))
+    monkeypatch.setattr(carved_picture, "_kept_bytes", mock.Mock(side_effect=AssertionError("read whole")))
+    known = carved_picture.identity(str(big))
+    assert known["sha256"] == hashlib.sha256(big.read_bytes()).hexdigest()

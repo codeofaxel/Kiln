@@ -63,6 +63,9 @@ def identity(picture_path: Any) -> dict[str, Any] | None:
         path = str(picture_path or "")
         if os.path.splitext(path)[1].lower() not in PICTURE_KINDS or not os.path.isfile(path):
             return None
+        if os.path.getsize(path) > MAX_PICTURE_BYTES:
+            # Never kept, so never read whole: its fingerprint as it is.
+            return {"sha256": _sha256_file(path), "name": os.path.basename(path)}
         return {"sha256": hashlib.sha256(_kept_bytes(path)).hexdigest(), "name": os.path.basename(path)}
     except OSError:
         return None
