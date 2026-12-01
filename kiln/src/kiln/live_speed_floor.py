@@ -446,21 +446,21 @@ def _label(percent: int, preset: str | None) -> str:
     return f"{preset} ({percent}%)" if preset else f"{percent}%"
 
 
-def _running_file(adapter: Any) -> tuple[str | None, str | None, Any, int | None]:
-    """``(path, why_not, job, plate)`` for the print running now on
-    *adapter*: the file Kiln sent for it and the plate its start recorded
-    (``None`` when no start of this file recorded one)."""
+def running_print_names(adapter: Any) -> tuple[list[str], dict[str, Any] | None, Any, str | None]:
+    """``(names, record, job, why_not)`` for the print running now on
+    *adapter*: every name its file goes by (as the printer reports it, and
+    as the start Kiln recorded names it), that start's record, and the
+    printer's job.  *why_not* is set, with no names, when nothing is
+    printing."""
     from kiln.printers.base import PrinterStatus
 
     state = adapter.get_state()
     status = getattr(state, "effective_state", None) or getattr(state, "state", None)
     if status not in (PrinterStatus.PRINTING, PrinterStatus.PAUSED):
-        return None, NOTHING_PRINTING, None, None
+        return [], None, None, NOTHING_PRINTING
     job = None
     with contextlib.suppress(Exception):
         job = adapter.get_job()
-    from kiln.learned_print_time import sent_file_path
-
     names = [getattr(job, "file_name", None)]
     running: dict[str, Any] | None = None
     with contextlib.suppress(Exception):
@@ -473,9 +473,21 @@ def _running_file(adapter: Any) -> tuple[str | None, str | None, Any, int | None
             running = get_db().running_print(*_machine(printer))
             if running:
                 names.append(running.get("file_name"))
+    return [str(name) for name in names if name], running, job, None
+
+
+def _running_file(adapter: Any) -> tuple[str | None, str | None, Any, int | None]:
+    """``(path, why_not, job, plate)`` for the print running now on
+    *adapter*: the file Kiln sent for it and the plate its start recorded
+    (``None`` when no start of this file recorded one)."""
+    from kiln.learned_print_time import sent_file_path
+
+    names, running, job, why_not = running_print_names(adapter)
+    if why_not:
+        return None, why_not, None, None
     recorded = sent_file_path(running.get("file_name")) if running and running.get("file_name") else None
     for name in names:
-        path = sent_file_path(name) if name else None
+        path = sent_file_path(name)
         if path and os.path.isfile(path):
             plate = running.get("plate_number") if running and recorded == path else None
             return path, None, job, plate if isinstance(plate, int) else None
