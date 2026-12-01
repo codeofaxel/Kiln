@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generated": "2026-12-01T03:03:57.629561+00:00",
-  "tool_count": 412,
+  "generated": "2026-12-01T03:25:08.058715+00:00",
+  "tool_count": 411,
   "categories": {
     "product_generators": {
       "label": "Product Generators",
@@ -9692,62 +9692,6 @@
         "kinds": [
           "features"
         ]
-      }
-    },
-    {
-      "name": "render_design_mesh",
-      "description": "Force a render of a single mesh through the cache.\n\nNeeds Kiln Pro.",
-      "tier": "pro",
-      "access": "pro",
-      "category": "design_versioning",
-      "parameters": {
-        "properties": {
-          "mesh_path": {
-            "title": "Mesh Path",
-            "type": "string",
-            "description": "Path to the STL/3MF file."
-          },
-          "angles": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Angles",
-            "description": "List of angle names (default: ``[\"iso\"]``)."
-          },
-          "color": {
-            "default": "",
-            "title": "Color",
-            "type": "string",
-            "description": "Hex color override (e.g. ``\"#6E7E8C\"``)."
-          }
-        },
-        "required": [
-          "mesh_path"
-        ],
-        "title": "render_design_meshArguments",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Render design",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "openWorldHint": false
-      },
-      "offline": {
-        "schema_version": 1,
-        "kind": "made"
-      },
-      "inputs": {
-        "mesh": "mesh_path"
       }
     },
     {
