@@ -28132,6 +28132,13 @@ def decorate_surface(
             "image_style": image_style,
             "face": face_info.get("face_name"),
         }
+        # Which picture was put on the part, when the content is a picture
+        # file: its fingerprint and name ride in the carve's own record.
+        from kiln import carved_picture
+
+        _picture = carved_picture.identity(content) if ctype == "image" else None
+        if _picture:
+            _face_meta["picture"] = _picture
         compile_result = compile_embossed_model(
             scad_result["scad_path"],
             scad_result["output_stl_path"],
@@ -28319,6 +28326,10 @@ def decorate_surface(
                 "the relief was designed; a layer height you state is kept, and the slice says how "
                 "many of the relief's levels print at it."
             ) if _note_path else None
+
+        # The picture goes with the part it was put on.
+        if _picture:
+            carved_picture.keep_beside(output_stl, content)
 
         result_dict = {
             "success": True,

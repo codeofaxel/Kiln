@@ -43,6 +43,8 @@ _COMPANION_SUFFIXES = (
     ".joints.json",
     ".mechanism.json",
     ".assembly.json",
+    # The picture a carve put on the part (``kiln.carved_picture``).
+    ".picture.json",
 )
 
 
