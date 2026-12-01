@@ -1359,6 +1359,10 @@ def _flush_matrix_for(filaments: list[str], check: dict[str, Any] | None = None)
 #: Sidecar config naming each part's type and extruder (Bambu family).
 _BAMBU_CONFIG = "metadata/model_settings.config"
 _PRUSA_CONFIG = "metadata/slic3r_pe_model.config"
+#: The pauses and color changes a person placed at layer heights in an
+#: Orca-family project: part of what they made, so a copy keeps them
+#: (:func:`_layer_stops_only`), and none of the G-code such a list can carry.
+_PER_LAYER_GCODE = "metadata/custom_gcode_per_layer.xml"
 
 
 #: A sidecar the hardened reader turned away: present, but not to be read.
@@ -1621,10 +1625,10 @@ def _write_prusa_multipart_copy(input_path: str, out_path: str) -> bool:
 def one_object_copy(input_path: str, out_path: str, *, as_kiln_plate: bool = False) -> bool:
     """Write *out_path*: *input_path* with every build object joined into ONE
     object of parts, each keeping its place on the bed, filament and painting.
-    *as_kiln_plate* also writes a single-object plate and keeps only the
-    source's pictures, none of another slicer's settings or records.  ``False``,
-    nothing written, with fewer than two objects (and not *as_kiln_plate*) or
-    parts it cannot read (:func:`_plate_build_objects`); slice the original."""
+    *as_kiln_plate* also writes a single-object plate keeping only the
+    source's pictures and the stops placed at layer heights, none of another
+    slicer's settings.  ``False``, nothing written, with fewer than two objects
+    (and not *as_kiln_plate*) or parts it cannot read; slice the original."""
     try:
         return _write_one_object_copy(input_path, out_path, as_kiln_plate=as_kiln_plate)
     except Exception:  # noqa: BLE001 — the caller slices the original instead
@@ -1729,10 +1733,81 @@ def _write_one_object_copy(input_path: str, out_path: str, *, as_kiln_plate: boo
                 low = member.lower()
                 if low in dropped or low.endswith((".model", ".model.rels")) or member.endswith("/"):
                     continue
+                if as_kiln_plate and low == _PER_LAYER_GCODE:
+                    stops = _layer_stops_only(zf.read(member))
+                    if stops:
+                        out.writestr(member, stops)
+                    continue
                 if as_kiln_plate and not low.endswith((".png", ".jpg", ".jpeg")):
                     continue
                 out.writestr(member, zf.read(member))
     return True
+
+
+#: What a per-layer list holds, read as text: no XML reader is handed the
+#: file's own bytes.
+_PLATE_BLOCK = re.compile(r"<plate>(.*?)</plate>", re.S)
+_PLATE_ID = re.compile(r'<plate_info\s+id="(\d{1,3})"\s*/>')
+_LAYER_ENTRY = re.compile(r"<layer\s+([^<>]*?)/>")
+_ENTRY_FIELD = re.compile(r'([a-z_]+)="([^"<>&]*)"')
+_LAYER_MODE = re.compile(r'<mode\s+value="(SingleExtruder|MultiAsSingle|MultiExtruder)"\s*/>')
+#: The entries a copy keeps, by the slicers' own numbering: a color change,
+#: a pause, a change of tool.  An entry that carries G-code of the file's own
+#: is not one of them.
+_STOP_ENTRY_TYPES = frozenset({"0", "1", "2"})
+_STOP_NOTE = re.compile(r"[A-Za-z0-9 .,'()#:+-]{0,40}")
+_STOP_COLOR = re.compile(r"(?:#[0-9A-Fa-f]{6,8})?")
+#: The most stops one copy keeps, over every plate, and the most plates read.
+_MOST_STOPS = 200
+_MOST_STOP_PLATES = 64
+
+
+def _layer_stops_only(data: bytes) -> str | None:
+    """The per-layer list in *data* rewritten to hold only the pauses, color
+    changes and tool changes placed at layer heights: each entry's height,
+    kind, extruder, color and a short plain note, in Kiln's own writing.
+    G-code an entry carries, and an entry of any other kind, is left out.
+    ``None`` when nothing is kept."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    plates: list[str] = []
+    kept = 0
+    for block in _PLATE_BLOCK.findall(text)[:_MOST_STOP_PLATES]:
+        if kept >= _MOST_STOPS:
+            break
+        plate_id = _PLATE_ID.search(block)
+        entries: list[str] = []
+        for raw in _LAYER_ENTRY.findall(block):
+            fields = dict(_ENTRY_FIELD.findall(raw))
+            try:
+                top_z = float(fields.get("top_z", ""))
+                extruder = int(fields.get("extruder", "1"))
+            except ValueError:
+                continue
+            if fields.get("type") not in _STOP_ENTRY_TYPES or not 0.0 < top_z < 2000.0 or not 1 <= extruder <= 64:
+                continue
+            color = fields.get("color", "")
+            note = fields.get("extra", "")
+            entries.append(
+                f'<layer top_z="{top_z:g}" type="{fields["type"]}" extruder="{extruder}" '
+                f'color="{color if _STOP_COLOR.fullmatch(color) else ""}" '
+                f'extra="{note if _STOP_NOTE.fullmatch(note) else ""}" gcode=""/>'
+            )
+            kept += 1
+            if kept >= _MOST_STOPS:
+                break
+        if not entries:
+            continue
+        mode = _LAYER_MODE.search(block)
+        plates.append("\n".join([
+            "<plate>", f'<plate_info id="{plate_id.group(1) if plate_id else 1}"/>', *entries,
+            f'<mode value="{mode.group(1) if mode else "SingleExtruder"}"/>', "</plate>",
+        ]))
+    if not plates:
+        return None
+    return "\n".join(['<?xml version="1.0" encoding="utf-8"?>', "<custom_gcodes_per_layer>", *plates, "</custom_gcodes_per_layer>", ""])
 
 
 # ---------------------------------------------------------------------------
