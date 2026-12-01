@@ -1034,8 +1034,13 @@ def _upload(
         if on_miss is not None:
             on_miss(Miss("signed_out", "KILN_ACCOUNT_NOT_PAIRED"))
         return None, signed_out_message()
+    # A picture leaves this computer without the details hidden in its file
+    # (where it was taken, the camera): kiln.photo_privacy.
+    from kiln.photo_privacy import without_hidden_details_file
+
+    sent = without_hidden_details_file(path)
     try:
-        with path.open("rb") as fh:
+        with sent.open("rb") as fh:
             resp = httpx.post(
                 f"{_api_base()}{route}",
                 headers=client_headers({"Authorization": f"Bearer {bearer}"}),

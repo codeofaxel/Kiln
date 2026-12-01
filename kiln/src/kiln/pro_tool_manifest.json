@@ -9278,6 +9278,19 @@
             "default": null,
             "title": "Signed By",
             "description": "Optional signer identity; server-verified."
+          },
+          "picture": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Picture",
+            "description": "For a move into a decoration, the person's answer to which picture it keeps: a name from the reply's ``pictures``, or ``\"none\"`` to make it without a picture. Omit it and Kiln uses the one picture it can be sure of."
           }
         },
         "required": [
