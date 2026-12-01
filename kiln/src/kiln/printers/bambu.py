@@ -787,6 +787,12 @@ _BAMBU_FTP_URL_MODELS: frozenset[str] = frozenset({"bambu_p2s", "p2s"})
 # The directory that form points into
 _BAMBU_FTP_URL_DIR = "cache"
 
+#: The storage path naming the file server's own top folder, used when it holds no named job folder.
+_ROOT_STORAGE = ""
+
+#: Families that keep jobs in the SD-card layout; on these a missing folder never makes the top folder storage.
+_SD_CARD_FAMILIES: frozenset[str] = frozenset({"a1", "a1_mini", "a2l", "p1p", "p1s", "x1c", "x1e"})
+
 _BAMBU_MODEL_FAMILIES: dict[str, str] = {
     "BBL-A1M": "a1_mini",
     "BBL-A1": "a1",
@@ -3196,7 +3202,11 @@ class BambuAdapter(PrinterAdapter):
     # ------------------------------------------------------------------
 
     def _detect_storage_path(self, ftp: ftplib.FTP_TLS) -> str:
-        """Detect the correct FTPS storage path for this printer."""
+        """The folder on the printer's file server that holds print jobs, remembered for the next start.
+
+        The first named job folder that answers; when none does, the server's
+        top folder (:data:`_ROOT_STORAGE`), except on an SD-card family.
+        """
         cache = f"/{_BAMBU_FTP_URL_DIR}"
         if self._printer_model in _BAMBU_FTP_URL_MODELS:
             candidates = (cache, "/model", "/sdcard")
@@ -3208,7 +3218,19 @@ class BambuAdapter(PrinterAdapter):
             except ftplib.error_perm:
                 continue
             logger.debug("Detected Bambu storage path: %s", path)
+            self._last_storage_path = path
             return path
+        if not self._keeps_jobs_on_sd_card():
+            try:
+                ftp.cwd("/")
+            except ftplib.error_perm:
+                pass
+            else:
+                logger.info(
+                    "No Bambu job folder (tried %s); storing in the file server's top folder.", ", ".join(candidates)
+                )
+                self._last_storage_path = _ROOT_STORAGE
+                return _ROOT_STORAGE
         # Nothing answered
         logger.warning(
             "No Bambu storage directory answered CWD (tried %s); falling "
@@ -3217,6 +3239,12 @@ class BambuAdapter(PrinterAdapter):
             ", ".join(candidates),
         )
         return "/sdcard"
+
+    def _keeps_jobs_on_sd_card(self) -> bool:
+        """Whether the declared model, the serial or the firmware names an SD-card family (:data:`_SD_CARD_FAMILIES`)."""
+        serial_family, mqtt_family, _ = self._identity_families()
+        declared = self._printer_model.removeprefix("bambu_")
+        return any(family in _SD_CARD_FAMILIES for family in (declared, serial_family, mqtt_family) if family)
 
     def upload_file(self, file_path: str) -> UploadResult:
         """Upload a file to the printer via FTPS."""
@@ -3237,6 +3265,7 @@ class BambuAdapter(PrinterAdapter):
         except PrinterError:
             raise
 
+        storage_path: str | None = None
         try:
             storage_path = self._detect_storage_path(ftp)
             self._last_storage_path = storage_path
@@ -3254,7 +3283,12 @@ class BambuAdapter(PrinterAdapter):
             ) from exc
         except Exception as exc:
             exc_lower = str(exc).lower()
-            if "550" in exc_lower or "no such file" in exc_lower:
+            if storage_path == _ROOT_STORAGE and "553" in exc_lower:
+                words = (
+                    "The printer would not store the file. On a printer whose file connection reaches only "
+                    "a USB stick, that means no stick is inserted, or it is full or read-only: check the stick.\n"
+                )
+            elif "550" in exc_lower or "no such file" in exc_lower:
                 words = (
                     f"The printer's storage folder may be missing ({_plain_words.said(exc)}).\n"
                     "Try reformatting the SD card on the printer's touchscreen.\n"
@@ -3678,7 +3712,9 @@ class BambuAdapter(PrinterAdapter):
         return issues
 
     def _build_print_url(self, basename: str) -> str:
-        """Build the job URL for the MQTT print command."""
+        """Build the job URL for the MQTT print command: a file in the server's top folder is ``ftp://<name>``."""
+        if self._last_storage_path == _ROOT_STORAGE:
+            return f"ftp://{basename}"
         if self._printer_model in _BAMBU_FTP_URL_MODELS:
             return f"ftp://{_BAMBU_FTP_URL_DIR}/{basename}"
         if self._last_storage_path == f"/{_BAMBU_FTP_URL_DIR}":
@@ -3878,6 +3914,16 @@ class BambuAdapter(PrinterAdapter):
                 if not (path.startswith("/sdcard/") or path.startswith("/cache/")):
                     raise PrinterError(f"File path must be under /sdcard/ or /cache/, got: {file_name!r}")
             else:
+                if self._last_storage_path == _ROOT_STORAGE:
+                    return PrintResult(
+                        success=False,
+                        message=(
+                            f"Kiln can't start {fence(basename)} as bare G-code from this printer's top storage "
+                            "folder, because it does not know the path the printer reads it from. Wrap it with "
+                            "`wrap_gcode_as_3mf`, upload the .gcode.3mf, then start that."
+                        ),
+                        refused_before_send=True,
+                    )
                 if self._last_storage_path == f"/{_BAMBU_FTP_URL_DIR}":
                     # P2S — jobs live in cache/, which is where the upload just went
                     path = f"/{_BAMBU_FTP_URL_DIR}/{basename}"
@@ -5385,10 +5431,16 @@ class BambuAdapter(PrinterAdapter):
     def _storage_file_path(self, ftp: ftplib.FTP_TLS, file_name: str) -> str:
         """*file_name* as a full path on the printer's storage."""
         name = str(file_name or "").strip()
+        storage: str | None = None
         if not name.startswith("/"):
-            name = f"{self._detect_storage_path(ftp)}/{posixpath.basename(name)}"
+            storage = self._detect_storage_path(ftp)
+            name = f"{storage}/{posixpath.basename(name)}"
         safe_path = posixpath.normpath(name)
-        if not any(safe_path.startswith(d + "/") for d in self._STORAGE_DIRS):
+        if any(safe_path.startswith(d + "/") for d in self._STORAGE_DIRS):
+            return safe_path
+        # A file directly in the top folder, on a printer whose storage that folder is.
+        top_level = posixpath.dirname(safe_path) == "/" and bool(posixpath.basename(safe_path))
+        if not top_level or (storage if storage is not None else self._detect_storage_path(ftp)) != _ROOT_STORAGE:
             raise PrinterError(
                 f"File path must be inside the printer storage ({', '.join(self._STORAGE_DIRS)}), "
                 f"got: {file_name!r}"
