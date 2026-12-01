@@ -12842,11 +12842,9 @@ def set_speed_profile(
     was set past the limit at the person's choice.
     When that cannot be checked (Kiln did not send the file, or the
     printer's melt limit is unknown) the speed is set as asked and the
-    answer says it was not checked.  A slow-down is never changed.  Which
-    speeds suit THIS printer is decided by Kiln's served
-    ``set_speed_percent`` and ``set_speed_schedule``, which hand the
-    checked value here.  Use ``printer_status()`` to see the current speed
-    profile in ``printer.speed_profile``.
+    answer says it was not checked.  A slow-down is never changed.  Use
+    ``printer_status()`` to see the current speed profile in
+    ``printer.speed_profile``.
 
     Branch on ``outcome`` — one field, three values, the same shape
     ``start_print`` uses for ``print_start``:
@@ -12979,8 +12977,7 @@ def run_speed_schedule(
     held to what the running print's file lets the nozzle melt on that
     segment's layers: above that it is lowered (never below the sliced
     speed) and the answer says so; when that cannot be checked the answer
-    says that too.  Which speeds suit this printer is decided by Kiln's
-    served ``set_speed_schedule``, which hands the checked schedule here.
+    says that too.
 
     Args:
         schedule: The segments to run (``action="run"`` only): a list of 1
@@ -23247,7 +23244,7 @@ def _ensure_internal_tool_plugins_registered() -> None:
     )
 
     # Load kiln-pro plugins if kiln-pro is installed (paid users only).
-    # This discovers tools like set_speed_percent, batch_decorate, etc.
+    # This discovers tools like fleet_set_speed, batch_decorate, etc.
     try:
         import kiln_pro  # noqa: F401
 
