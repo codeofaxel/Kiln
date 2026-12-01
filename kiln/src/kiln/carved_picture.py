@@ -6,7 +6,8 @@ over under, and its bytes.  The note names the part's own bytes
 (``mesh_sha256``), so it describes only the part it sits beside, and it
 travels wherever the part is kept (:data:`kiln.asset_store._COMPANION_SUFFIXES`).
 The original file can then be moved or deleted: the part still has its
-picture.
+picture.  What is kept is the picture without the details hidden in its file
+(where it was taken, the camera): :mod:`kiln.photo_privacy`.
 
 Best effort throughout: a picture that could not be kept never costs a
 carve that already succeeded.
@@ -46,14 +47,23 @@ def _sha256_file(path: str) -> str:
     return digest.hexdigest()
 
 
+def _kept_bytes(path: str) -> bytes:
+    """The picture's bytes as they are kept: without the details hidden in
+    the file (where it was taken, the camera), :mod:`kiln.photo_privacy`."""
+    from kiln.photo_privacy import without_hidden_details
+
+    with open(path, "rb") as handle:
+        return without_hidden_details(handle.read())
+
+
 def identity(picture_path: Any) -> dict[str, Any] | None:
-    """``{"sha256", "name"}`` for a picture file, or ``None`` when
-    *picture_path* is not a readable picture file."""
+    """``{"sha256", "name"}`` for a picture file as it is kept, or ``None``
+    when *picture_path* is not a readable picture file."""
     try:
         path = str(picture_path or "")
         if os.path.splitext(path)[1].lower() not in PICTURE_KINDS or not os.path.isfile(path):
             return None
-        return {"sha256": _sha256_file(path), "name": os.path.basename(path)}
+        return {"sha256": hashlib.sha256(_kept_bytes(path)).hexdigest(), "name": os.path.basename(path)}
     except OSError:
         return None
 
@@ -72,8 +82,7 @@ def keep_beside(part_path: str, picture_path: Any) -> dict[str, Any] | None:
         path = str(picture_path)
         if os.path.getsize(path) > MAX_PICTURE_BYTES:
             return None
-        with open(path, "rb") as handle:
-            data = handle.read()
+        data = _kept_bytes(path)
         note = {
             "_meta": {"schema": SCHEMA, "version": 1},
             "mesh_sha256": _sha256_file(part_path),
