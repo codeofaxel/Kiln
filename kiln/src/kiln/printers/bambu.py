@@ -1227,13 +1227,9 @@ class _ImplicitFTP_TLS(ftplib.FTP_TLS):
     def ntransfercmd(self, cmd: str, rest: Any = None) -> Any:
         """Open the passive data connection for *cmd*, TLS-wrapped with the control session.
 
-        The command is sent before the data connection's handshake.  A server
-        that answers first and only then starts TLS on the data connection
-        (vsftpd, which the P2S runs) never answers a handshake sent ahead of
-        the command.  A server that wants the handshake before it answers stays
-        silent instead: after ``REPLY_WINDOW_S`` the handshake starts, and the
-        answer is read after it.  An error answer (``500`` to MLSD) raises
-        before any handshake, so the control connection stays in step.
+        The command goes out before the handshake, which a server that answers first (vsftpd) needs;
+        a server that wants the handshake first stays silent, and after ``REPLY_WINDOW_S`` the
+        handshake starts.  An error answer (``500`` to MLSD) raises before any handshake.
         """
         import re as _re
 
