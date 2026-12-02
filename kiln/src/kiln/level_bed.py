@@ -30,11 +30,11 @@ __all__ = [
     "signin_fields",
 ]
 
-#: New bed measurements read back after the probe.
+#: The printer's own bed map shows the bed was leveled.
 LEVELED = "leveled"
 #: The printer answered, and its answer shows the bed is not leveled.
 NOT_LEVELED = "not_leveled"
-#: The command went out; nothing Kiln can read says what the printer did.
+#: The command was sent, and the printer gave no answer that says how it went.
 UNCONFIRMED = "unconfirmed"
 
 #: What a command-line run ends with: 0 leveled, 1 not leveled, 2 sent but
