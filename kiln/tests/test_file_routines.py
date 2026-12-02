@@ -7,6 +7,9 @@ says so and what adds the printer's own.  A start somebody stated is theirs,
 a plate of several filaments keeps Kiln's start, and the routines read the
 print's temperatures from the settings the slicer is handed, so a declared
 material is the one the printer heats for.
+
+A record can name the routine the print ends with the same way: the file
+then ends with the printer's own too, and an ending somebody chose is kept.
 """
 
 from __future__ import annotations
@@ -49,6 +52,19 @@ _ONE = {
             "preset": "Invented Three {nozzle} nozzle",
             FILE_KEYS: ["start_gcode"],
         },
+    },
+}
+
+#: The ending the invented bundle states for the invented printer.
+_MAKERS_END = "BASE END"
+
+#: The same machine, its record also naming the routine its maker's slicer
+#: ends a print with.
+_ONE_WITH_END = {
+    **_ONE,
+    "maker_slicer": {
+        **_ONE["maker_slicer"],
+        "routines": {**_ONE["maker_slicer"]["routines"], FILE_KEYS: ["start_gcode", "end_gcode"]},
     },
 }
 
@@ -124,6 +140,56 @@ class TestTheSettingsFile:
     def test_a_start_that_is_not_kilns_is_kept_whoever_wrote_it(self, tmp_path):
         profile = _profile(tmp_path, settings={"start_gcode": "PRINT_START BED=60 EXTRUDER=220"})
         assert with_file_routines(profile, {"start_gcode": _MAKERS_START}) == profile
+
+
+class TestTheEnding:
+    def test_the_printers_own_ending_is_read_beside_its_start(self, tmp_path):
+        profile = _profile(tmp_path, _ONE_WITH_END)
+        with patch("kiln.maker_slicer._vendor_files", return_value=[_bundle(tmp_path / "app")]):
+            read = slicer_for_file_routines(_ONE_WITH_END, _prusa(), profile=profile)
+        assert read.routines == {"start_gcode": _MAKERS_START, "end_gcode": _MAKERS_END}
+
+    def test_the_makers_slicer_making_it_ends_the_file_with_the_printers_own(self, tmp_path, notes):  # noqa: F811
+        seen: dict = {}
+        result = _slice(tmp_path, seen=seen, profile=_profile(tmp_path, _ONE_WITH_END))
+        assert seen["settings"]["start_gcode"] == _MAKERS_START
+        assert seen["settings"]["end_gcode"] == _MAKERS_END
+        assert result.start_routine["in_file"] is True
+
+    def test_a_declared_material_keeps_the_printers_own_ending(self, tmp_path, notes):  # noqa: F811
+        seen: dict = {}
+        _slice(tmp_path, seen=seen, profile=_profile(tmp_path, _ONE_WITH_END), material="PETG")
+        assert seen["settings"]["end_gcode"] == _MAKERS_END
+        assert seen["settings"]["temperature"] != _SETTINGS["temperature"]
+
+    def test_an_ending_the_caller_stated_is_the_one_sliced(self, tmp_path, notes):  # noqa: F811
+        seen: dict = {}
+        profile = _profile(tmp_path, _ONE_WITH_END, settings={"end_gcode": "MY END"}, stated=["end_gcode"])
+        result = _slice(tmp_path, seen=seen, profile=profile)
+        assert seen["settings"]["end_gcode"] == "MY END"
+        assert result.start_routine is None
+
+    def test_an_ending_the_settings_already_carry_is_kept_whoever_wrote_it(self, tmp_path):
+        profile = _profile(tmp_path, _ONE_WITH_END, settings={"end_gcode": "END_PRINT"})
+        assert ini_to_settings(profile)["start_gcode"] == start_floor(_SETTINGS)
+        routines = {"start_gcode": _MAKERS_START, "end_gcode": _MAKERS_END}
+        assert with_file_routines(profile, routines) == profile
+
+    def test_an_ending_emptied_on_purpose_is_kept(self, tmp_path):
+        profile = _profile(tmp_path, _ONE_WITH_END, settings={"end_gcode": ""})
+        assert with_file_routines(profile, {"start_gcode": _MAKERS_START, "end_gcode": _MAKERS_END}) == profile
+
+    def test_another_slicer_making_it_is_handed_no_ending_of_the_printers(self, tmp_path, notes):  # noqa: F811
+        seen: dict = {}
+        result = _slice(tmp_path, slicer=_orca(), found=_prusa(), seen=seen, profile=_profile(tmp_path, _ONE_WITH_END))
+        assert _MAKERS_END not in str(seen["machine"].get("machine_end_gcode"))
+        assert result.start_routine["in_file"] is False
+
+    def test_a_plate_of_several_filaments_is_handed_no_ending_of_the_printers(self, tmp_path, notes):  # noqa: F811
+        seen: dict = {}
+        result = _slice(tmp_path, seen=seen, filaments=2, profile=_profile(tmp_path, _ONE_WITH_END))
+        assert seen["settings"].get("end_gcode") != _MAKERS_END
+        assert result.start_routine is None
 
 
 class TestTheSlice:

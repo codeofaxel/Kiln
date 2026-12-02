@@ -436,12 +436,13 @@ def slicer_for_file_routines(
     """The routines a slice for one nozzle and one filament carries when the
     slicer making it writes the whole file, read from the maker's slicer.
 
-    The record's :data:`FILE_KEYS` name them.  They are read only when
+    The record's :data:`FILE_KEYS` name them: the routine the print opens
+    with, the routine it ends with, or both.  They are read only when
     *current*, the slicer making the slice, is the maker's: Kiln never
     changes slicer for them, and a slice any other slicer makes keeps the
-    start Kiln writes (:func:`kiln.slicer_profiles.start_floor`).  Returns
-    what :func:`slicer_for_layer_routines` does; ``None`` when the record
-    names no such routines.  Never raises.
+    start Kiln writes (:func:`kiln.slicer_profiles.start_floor`) and that
+    slicer's own ending.  Returns what :func:`slicer_for_layer_routines`
+    does; ``None`` when the record names no such routines.  Never raises.
     """
     return _one_nozzle_routines(nozzles, current, profile, FILE_KEYS)
 
@@ -451,9 +452,10 @@ def with_file_routines(profile: str | None, routines: Mapping[str, str]) -> str 
     from :func:`slicer_for_file_routines`) in place of Kiln's.
 
     *profile* is returned as it was when a routine among them is one the
-    caller stated, or when its start is anything but the start Kiln writes:
-    a start somebody chose is theirs.  Each routine reads the print's
-    temperatures and filament from the settings the slicer is handed.
+    caller stated, or one the settings already carry: a routine somebody
+    chose is theirs.  The one routine that gives way is the start Kiln
+    writes.  Each routine reads the print's temperatures, filament and
+    height from the settings the slicer is handed.
     """
     from kiln.slicer import ini_to_settings
     from kiln.slicer_profiles import profile_origin, profile_with_overrides, split_file_checks, start_floor
@@ -466,8 +468,12 @@ def with_file_routines(profile: str | None, routines: Mapping[str, str]) -> str 
         return profile
     if set(routines) & set(profile_origin(profile).stated):
         return profile
-    start = settings.get("start_gcode")
-    if "start_gcode" in routines and start is not None and split_file_checks(start)[1] != start_floor(settings):
+    for key in routines:
+        carried = settings.get(key)
+        if carried is None:
+            continue
+        if key == "start_gcode" and split_file_checks(carried)[1] == start_floor(settings):
+            continue
         return profile
     return profile_with_overrides(profile, dict(routines), prefix=f"{Path(profile).stem}_", stated=False)
 

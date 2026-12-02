@@ -2778,9 +2778,9 @@ def _slice_file(
     except MaterialRefused as exc:
         raise MaterialNotPrintableError(_plain_words.sentence(exc), code=exc.code, verdict=exc.verdict) from exc
     # A slice for one nozzle and one filament whose whole file the slicer
-    # writes opens with the printer's own routines its record names, when
-    # the slicer making it is the printer's maker's; made by any other it
-    # keeps the start Kiln writes, and the reply says what adds them.
+    # writes opens and ends with the printer's own routines its record
+    # names, when the slicer making it is the printer's maker's; made by any
+    # other it keeps the start Kiln writes, and the reply says what adds them.
     file_routines = None
     without_file_routines = None
     if several is None and instead is None and slots_needed < 2:
