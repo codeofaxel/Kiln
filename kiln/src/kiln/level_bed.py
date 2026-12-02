@@ -152,8 +152,8 @@ def _plate_occupied(adapter: Any) -> str | None:
 
 
 def _stores_a_map(command: str) -> bool:
-    words = command.upper().split()
-    return bool(words) and words[0] == "G29" and any(word.startswith("S") for word in words[1:])
+    words = command.upper().split(";")[0].split()
+    return bool(words) and words[0] == "G29" and "S" in "".join(words[1:])
 
 
 def _listed(sent: list[str]) -> str:
@@ -181,6 +181,8 @@ def _carry_out(adapter: Any, step: dict[str, Any], *, printer_id: str | None, se
     refused = leveling_command_refusal(command, printer_id)
     if refused is None and _stores_a_map(command):
         refused = "Kiln never saves over a bed map stored on the printer."
+    if refused is None and do == "ask" and not command.upper().startswith("M"):
+        refused = "a question to the printer never moves it."
     if refused is not None:
         raise _Stopped(command, refused)
     if do == "ask":
