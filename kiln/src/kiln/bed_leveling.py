@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 import threading
 import time
 from dataclasses import asdict, dataclass
@@ -18,6 +19,38 @@ from kiln import plain_words as _plain_words
 from kiln.events import EventType
 
 logger = logging.getLogger(__name__)
+
+
+#: A G-code word (``G29``), or a firmware macro called by name with
+#: ``KEY=VALUE`` parameters (``BED_MESH_CALIBRATE PROFILE=default``).
+_GCODE_WORD_RE = re.compile(r"^[GMT]\d", re.IGNORECASE)
+_MACRO_CALL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S+)*$")
+
+
+def leveling_command_refusal(command: Any) -> str | None:
+    """Why *command* cannot be a leveling command, or ``None`` when it can.
+
+    The owner's leveling command is saved once and sent later with nobody
+    reading it, so it is held to what any command sent to a printer is: one
+    line, nothing that starts a print, nothing Kiln refuses to send.  A
+    firmware's own leveling macro, called by name, is taken.
+    """
+    from kiln.gcode import validate_commands
+
+    text = command.strip() if isinstance(command, str) else ""
+    if not text or "\n" in text or "\r" in text:
+        return "A leveling command is one line of G-code, such as `G29`."
+    if not _GCODE_WORD_RE.match(text) and not _MACRO_CALL_RE.match(text):
+        return "A leveling command is one line of G-code, such as `G29`."
+    verdict = validate_commands([text], macros=True)
+    if verdict.valid and len(verdict.commands) == 1:
+        return None
+    if verdict.blocked_commands:
+        return (
+            f"Kiln will not send `{text}` as a leveling command: it does more than "
+            "level the bed, and a saved leveling command runs with nobody reading it."
+        )
+    return "A leveling command is one line of G-code, such as `G29`."
 
 
 # ---------------------------------------------------------------------------
@@ -297,6 +330,12 @@ class BedLevelManager:
 
         policy = self.get_policy(printer_name)
         command = policy.gcode_command
+        # A command saved before this check existed is still read here.
+        if (refused := leveling_command_refusal(command)) is not None:
+            return {
+                "success": False,
+                "message": f"{refused} Nothing was sent to the printer. Set a leveling command with `set_leveling_policy`.",
+            }
 
         started_at = time.time()
 
