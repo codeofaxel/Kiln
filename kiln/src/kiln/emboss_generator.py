@@ -1775,7 +1775,7 @@ def generate_emboss_scad(
             f"{placed} crosses an opening — "
             f"{cov['coverage'] * 100:.0f}% of it has material beneath, so "
             f"the rest carves nothing (furthest unsupported point "
-            f"{where[0]:+.1f}, {where[1]:+.1f}mm from the content centre). "
+            f"{where[0]:+.1f}, {where[1]:+.1f}mm from the content center). "
             f"Expected on a vented or perforated part; on a solid one it "
             f"means the content is over a hole."
         )

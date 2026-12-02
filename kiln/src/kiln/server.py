@@ -27351,7 +27351,7 @@ def decorate_surface(
             _refund_decoration_quota(quota_consumed)
             return _error_dict(
                 f"Kiln doesn't know the style {mode!r}. Leave `mode` out for Kiln to pick, or use "
-                "`deboss` (cut in), `emboss` (raised) or `inlay` (flush in a second colour).",
+                "`deboss` (cut in), `emboss` (raised) or `inlay` (flush in a second color).",
                 code="VALIDATION_ERROR",
             )
         printed_by = (printed_by or "").strip().lower().replace(" ", "_").replace("-", "_") or "auto"
@@ -27383,7 +27383,7 @@ def decorate_surface(
                 _refund_decoration_quota(quota_consumed)
                 return _error_dict(
                     f"A QR code goes on the top or the bottom face, not {face!r}: "
-                    "it is printed flat, in a second colour. Use face='top' "
+                    "it is printed flat, in a second color. Use face='top' "
                     "or face='bottom'.",
                     code="INVALID_CONTENT",
                 )
@@ -27446,7 +27446,7 @@ def decorate_surface(
                 _refund_decoration_quota(quota_consumed)
                 return _error_dict(
                     "`face='wall'` takes text ('text:...'), an SVG logo, or a "
-                    "two-colour picture. For repeating patterns on curved "
+                    "two-color picture. For repeating patterns on curved "
                     "walls use `apply_image_texture` or `apply_procedural_texture`.",
                     code="INVALID_CONTENT",
                 )
@@ -27529,7 +27529,7 @@ def decorate_surface(
             if offset_x_mm or offset_y_mm or placement != "center":
                 warnings.append(
                     "offset_x_mm / offset_y_mm / placement don't apply on "
-                    "the wall yet — content wraps centred on the front of "
+                    "the wall yet — content wraps centered on the front of "
                     "the wall at mid-band."
                 )
             _no_round_wall = getattr(wall_engine, "NoRoundWallError", ValueError)
@@ -28050,7 +28050,7 @@ def decorate_surface(
                     _refund_decoration_quota(quota_consumed)
                     return _error_dict(
                         "Words on more than one line are cut in or raised. For a flush mark in a "
-                        "second colour, put the words on one line.",
+                        "second color, put the words on one line.",
                         code="INVALID_CONTENT",
                     )
                 even = [1.0] * len(text_lines)

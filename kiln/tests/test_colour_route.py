@@ -95,7 +95,7 @@ def test_a_two_colour_source_is_told_it_prints_in_one_colour() -> None:
     reply = _tool("compile_scad")(scad_code=TWO_COLOURS)
     assert reply["success"] is True
     said = " ".join(reply.get("warnings") or [])
-    assert "prints in one colour" in said
+    assert "prints in one color" in said
     assert "compose_multicolor_3mf" in reply["next_step"]
     assert "paint_decoration_faces" in reply["next_step"]
 
@@ -104,7 +104,7 @@ def test_a_two_colour_source_is_told_it_prints_in_one_colour() -> None:
 def test_a_one_colour_source_is_told_nothing_about_colours() -> None:
     reply = _tool("compile_scad")(scad_code=ONE_COLOUR)
     assert reply["success"] is True
-    assert "prints in one colour" not in " ".join(reply.get("warnings") or [])
+    assert "prints in one color" not in " ".join(reply.get("warnings") or [])
     assert "next_step" not in reply
 
 

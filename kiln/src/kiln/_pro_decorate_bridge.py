@@ -295,7 +295,7 @@ def inlay_missed(miss: Any, model_name: str) -> dict[str, Any]:
     """The answer for a flush colour inlay the servers did not make, in words."""
     return _missed(
         miss, model_name,
-        on_the_line="Kiln sets a mark flush into a part, in its own colour, on its servers",
+        on_the_line="Kiln sets a mark flush into a part, in its own color, on its servers",
         cannot=f"set the mark into {model_name}",
         code=NO_INLAY_CODE,
     )

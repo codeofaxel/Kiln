@@ -512,7 +512,7 @@ MARK_HIGHLIGHT = (58, 58, 62)
 #: What the result says when a mark was drawn in that tone.
 MARK_HIGHLIGHT_NOTE = (
     "The mark is drawn darker in these pictures so it can be read. The part "
-    "itself prints in one colour."
+    "itself prints in one color."
 )
 
 

@@ -79,4 +79,4 @@ def test_the_picture_and_the_reply_both_say_the_dark_tone_is_not_a_second_colour
     pictures = viz.visualize_model(made["output_stl"], angles=["top"], allow_stage=False, share_link=False)
     assert pictures["success"] is True and pictures["renderer"] == "colored_mesh"
     assert pictures["mark_highlight"] == viz.MARK_HIGHLIGHT_NOTE
-    assert "one colour" in pictures["mark_highlight"]
+    assert "one color" in pictures["mark_highlight"]

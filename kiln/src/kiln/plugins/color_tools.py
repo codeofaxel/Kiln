@@ -1941,7 +1941,7 @@ class _ColorToolsPlugin:
                     return {
                         "success": False,
                         "error": (
-                            "`step_colors` colours whole decoration steps, so it "
+                            "`step_colors` colors whole decoration steps, so it "
                             "can't be combined with a floors or walls target."
                         ),
                     }
@@ -1969,7 +1969,7 @@ class _ColorToolsPlugin:
                         return {
                             "success": False,
                             "error": (
-                                f"Step {idx_key} in `step_colors` needs a colour written "
+                                f"Step {idx_key} in `step_colors` needs a color written "
                                 f"like #FF8800, not {raw_val!r}."
                             ),
                         }

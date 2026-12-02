@@ -29,10 +29,10 @@ COLOR_WORDS_LIMIT = 40
 
 #: The ways to keep a mark on the face that prints against the bed, best first.
 BED_FACE_CHOICES = (
-    "set it flush into that face in a second colour (mode='inlay'): one "
-    "print file in two colours, the mark printing first and showing on that "
+    "set it flush into that face in a second color (mode='inlay'): one "
+    "print file in two colors, the mark printing first and showing on that "
     "face, underneath the part or on top of a part printed upside down, like "
-    "a lid; or cut it in, in one colour (mode='deboss'); or raise it on a "
+    "a lid; or cut it in, in one color (mode='deboss'); or raise it on a "
     "face that does not print on the bed (face='top')"
 )
 
@@ -41,17 +41,17 @@ MARK_NEXT_STEP = (
     "For a logo, image or text on the part, call decorate_surface with the "
     "part and the mark: it cuts the mark in or raises it on the face you "
     "name, and records which faces it made. To print the mark in its own "
-    "colour, then call paint_decoration_faces on the decorated part: it "
-    "writes one print file with the mark in a second colour. For a mark on "
+    "color, then call paint_decoration_faces on the decorated part: it "
+    "writes one print file with the mark in a second color. For a mark on "
     "the face that prints against the bed, such as the top of a lid printed "
-    f"upside down, {BED_FACE_CHOICES}. Kiln's own path keeps the colours; a "
-    "mark drawn into the part's own OpenSCAD prints in the same colour as "
+    f"upside down, {BED_FACE_CHOICES}. Kiln's own path keeps the colors; a "
+    "mark drawn into the part's own OpenSCAD prints in the same color as "
     "the part."
 )
 
 #: The path for a part made of differently coloured pieces.
 COLOUR_NEXT_STEP = (
-    "To keep the colours, make each colour its own part, in the same "
+    "To keep the colors, make each color its own part, in the same "
     "position, and put them in one print file with compose_multicolor_3mf. "
     "For a logo, image or text, call decorate_surface, then "
     "paint_decoration_faces on the decorated part."
@@ -59,15 +59,15 @@ COLOUR_NEXT_STEP = (
 
 #: Said when a compiled source names more than one colour.
 ONE_COLOUR_SENTENCE = (
-    "This OpenSCAD names {n} colours, but the file Kiln made from it is one "
-    "solid, so it prints in one colour, in whatever filament is loaded."
+    "This OpenSCAD names {n} colors, but the file Kiln made from it is one "
+    "solid, so it prints in one color, in whatever filament is loaded."
 )
 
 #: After a carve that recorded its faces.
 PAINT_NEXT_STEP = (
-    "To print the mark in its own colour, call paint_decoration_faces with "
+    "To print the mark in its own color, call paint_decoration_faces with "
     "model_path set to this result's output_stl: it writes one print file "
-    "with the mark in a second colour."
+    "with the mark in a second color."
 )
 
 #: A raised mark on the face that prints against the bed.
@@ -79,8 +79,8 @@ RAISED_ON_BED = (
 
 RAISED_ON_BED_NEXT_STEP = (
     "Call decorate_surface again on the original part with mode='inlay' to "
-    "set the mark flush into the bottom face in a second colour, with "
-    "mode='deboss' to cut it into the bottom face in one colour, or with "
+    "set the mark flush into the bottom face in a second color, with "
+    "mode='deboss' to cut it into the bottom face in one color, or with "
     "face='top' to raise it on top."
 )
 
@@ -88,9 +88,9 @@ RAISED_ON_BED_NEXT_STEP = (
 STYLE_CHANGE = (
     "To change the style, call decorate_surface again on the part as it was "
     "before this mark, with mode='emboss' (raised), mode='deboss' (cut in) "
-    "or mode='inlay' (flush in a second colour, on the face that prints "
+    "or mode='inlay' (flush in a second color, on the face that prints "
     "against the bed: face='bottom'). If the person's printer prints two "
-    "colours in one print, pass two_colour='yes'; if it prints one, "
+    "colors in one print, pass two_colour='yes'; if it prints one, "
     "two_colour='no'. Pass the colors they named as mark_color and "
     "part_color, and printed_by when they said how it will be printed."
 )
@@ -103,15 +103,15 @@ LETTERING_CHANGE = (
 
 #: An inlay asked on a face that does not print against the bed.
 INLAY_FACE_SENTENCE = (
-    "A flush colour inlay goes in the face that prints against the bed "
+    "A flush color inlay goes in the face that prints against the bed "
     "(face='bottom'), where it prints first. On a face that does not touch "
-    "the bed, raise the mark (mode='emboss') and print it in its own colour "
+    "the bed, raise the mark (mode='emboss') and print it in its own color "
     "with paint_decoration_faces."
 )
 
 #: An inlay asked for a photo, which is carved in depth, not in one layer.
 INLAY_CONTENT_SENTENCE = (
-    "A flush colour inlay takes a logo, text, an SVG or a QR code: a photo is "
+    "A flush color inlay takes a logo, text, an SVG or a QR code: a photo is "
     "carved in depth, so cut it in instead (mode='deboss')."
 )
 
