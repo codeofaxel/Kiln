@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -271,6 +271,18 @@ class TestBedLevelManagerEvents:
 # ---------------------------------------------------------------------------
 
 class TestBedLevelManagerTrigger:
+    @pytest.fixture(autouse=True)
+    def _servers_confirm(self):
+        """Kiln's servers ask for the owner's command, then say the bed was leveled."""
+
+        def served(*, adapter_kind, owner_command, home_first, steps):
+            if not steps:
+                return {"next": {"do": "send", "command": owner_command or "G29"}, "if_lost": ""}, None
+            return {"verdict": "leveled", "message": "Bed leveled.", "mesh_data": {"probed_matrix": [[0.1, 0.2]]}}, None
+
+        with patch("kiln._pro_leveling_bridge.next_step", side_effect=served):
+            yield
+
     def test_trigger_success(self, mgr, mock_adapter):
         result = mgr.trigger_level("p1", mock_adapter)
         assert result["success"] is True
@@ -295,8 +307,7 @@ class TestBedLevelManagerTrigger:
 
     def test_trigger_gets_mesh_data(self, mgr, mock_adapter):
         result = mgr.trigger_level("p1", mock_adapter)
-        mock_adapter.get_bed_mesh.assert_called_once()
-        assert result.get("mesh_data") is not None
+        assert result["mesh_data"] == {"probed_matrix": [[0.1, 0.2]]}
 
     def test_trigger_failure(self, mgr):
         adapter = MagicMock()
@@ -369,7 +380,8 @@ class TestTriggerRefusesMidPrint:
 
         adapter = self._adapter_in(PrinterStatus.IDLE)
         result = mgr.trigger_level("p1", adapter)
-        assert result["success"] is True
+        # Sent; with no answer from Kiln's servers it is not called leveled.
+        assert result["verdict"] == "unconfirmed"
         adapter.send_gcode.assert_called_once()
 
     def test_unreachable_state_fails_open(self, mgr):
@@ -378,5 +390,5 @@ class TestTriggerRefusesMidPrint:
         adapter.send_gcode.return_value = True
         adapter.get_bed_mesh.return_value = None
         result = mgr.trigger_level("p1", adapter)
-        assert result["success"] is True
+        assert result["verdict"] == "unconfirmed"
         adapter.send_gcode.assert_called_once()

@@ -610,7 +610,7 @@ class TestLevel:
 
     def test_level_trigger(self, runner, mock_adapter, config_file):
         mock_mgr = MagicMock()
-        mock_mgr.trigger_level.return_value = {"message": "Bed leveling triggered"}
+        mock_mgr.trigger_level.return_value = {"success": True, "verdict": "leveled", "message": "Bed leveled."}
         p1, p2, p3 = _patch_adapter(mock_adapter, config_file)
         with p1, p2, p3, \
              patch("kiln.bed_leveling.BedLevelManager", return_value=mock_mgr), \

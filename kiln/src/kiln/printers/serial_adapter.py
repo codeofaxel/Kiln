@@ -903,15 +903,17 @@ class SerialPrinterAdapter(PrinterAdapter):
                 ),
             )
 
-        self._send_command("G28")
-        self._send_command("G29")
-        return PrintResult(
-            success=True,
-            message=(
-                "Bed leveling started (G28 + G29 sent). "
-                "The printer will home and probe the bed."
-            ),
-        )
+        from kiln.level_bed import level_bed
+
+        outcome = level_bed(self, home_first=True)
+        return PrintResult(success=outcome.leveled, message=outcome.message, verdict=outcome.verdict)
+
+    def ask_printer(self, command: str) -> str | None:
+        """The printer's reply to one command."""
+        try:
+            return self._send_command(command)
+        except UnsupportedCommand:
+            return ""
 
     # ------------------------------------------------------------------
     # PrinterAdapter -- printer identity self-report (optional)

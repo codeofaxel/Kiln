@@ -892,6 +892,7 @@ HOSTED_DOORS: dict[str, tuple[str, str]] = {
     "kiln._pro_file_weight_bridge": ("served_answer", "the filament weight of a G-code file from another slicer, free with an account; a miss leaves the weight out, sends the file anyway and says why in one line"),
     "kiln._pro_substitution_bridge": ("served_answer", "which filaments can stand in for one material, ranked with their trade-offs, free on every plan for a signed-in account and kept nowhere; a miss lists the same family from the bundled catalogue, unranked and with no score, trade-off or price, names no best, and says why in one line"),
     "kiln._pro_fault_bridge": ("served_answer", "what one printer fault code means and how to clear it; a miss keeps the code's family line and says why once"),
+    "kiln._pro_leveling_bridge": ("served_answer", "the next step of a bed leveling and its verdict, free on every plan for a signed-in account and kept nowhere; a miss sends the one plain leveling command, answers unconfirmed and says why, never leveled"),
     "kiln._pro_ams_bridge": ("served_answer", "the check an AMS dryer START passes before it is sent; a miss sends nothing, and a stop never needs it"),
     "kiln.start_narrative": ("served_answer", "what one Bambu model's print start looks like; a miss keeps the generic line and says why instead of pointing at a sign-in the install already has"),
     "kiln._pro_guide_bridge": ("served_answer", "one step of the maker's repair guide; a miss points at the maker's own pages and never claims the maker has no guide"),

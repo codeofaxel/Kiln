@@ -1158,6 +1158,7 @@ def validate_gcode(
     dialect: GCodeDialect = GCodeDialect.GENERIC,
     *,
     ceilings: dict[str, tuple[float, str]] | None = None,
+    macros: bool = False,
 ) -> GCodeValidationResult:
     """Parse and validate G-code commands for safety.
 
@@ -1173,6 +1174,8 @@ def validate_gcode(
         ceilings: The heat limits to judge against; the generic limits
             when omitted.  Commands Kiln is asked to send to a printer go
             through :func:`validate_commands`, which names the right ones.
+        macros: Also take a line that calls a firmware macro by name, judged
+            for the print it would start and the heat it asks for.
 
     Returns:
         A :class:`GCodeValidationResult` summarising which commands are
@@ -1208,6 +1211,7 @@ def validate_gcode(
             result.errors,
             result.blocked_commands,
             dialect=dialect,
+            macros=macros,
             ceilings=ceilings,
         )
         if cleaned is not None:
@@ -1241,6 +1245,8 @@ def validate_commands(
     commands: str | list[str],
     printer_id: str | None = None,
     dialect: GCodeDialect = GCodeDialect.GENERIC,
+    *,
+    macros: bool = False,
 ) -> GCodeValidationResult:
     """Judge G-code a person or an agent asks Kiln to SEND to a printer.
 
@@ -1255,8 +1261,8 @@ def validate_commands(
     in hand.
     """
     if printer_id:
-        return validate_gcode_for_printer(commands, printer_id, dialect=dialect)
-    return validate_gcode(commands, dialect=dialect, ceilings=_unidentified_printer_ceilings())
+        return validate_gcode_for_printer(commands, printer_id, dialect=dialect, macros=macros)
+    return validate_gcode(commands, dialect=dialect, ceilings=_unidentified_printer_ceilings(), macros=macros)
 
 
 def _bed_for_bounds(profile: Any, printer_id: str | None) -> tuple[float, float, float] | None:
@@ -1299,6 +1305,8 @@ def validate_gcode_for_printer(
     commands: str | list[str],
     printer_id: str,
     dialect: GCodeDialect = GCodeDialect.GENERIC,
+    *,
+    macros: bool = False,
 ) -> GCodeValidationResult:
     """Validate G-code using printer-specific safety limits.
 
@@ -1350,6 +1358,7 @@ def validate_gcode_for_printer(
             profile,
             dialect=dialect,
             build_volume=bed,
+            macros=macros,
             rules=rules,
         )
         if cleaned is not None:

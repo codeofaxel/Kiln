@@ -11625,7 +11625,11 @@ def run_calibration(options: list[str] | None = None) -> dict:
     - ``"flow"``: Extrusion flow / first-layer inspection calibration
     - ``"all"``: Run all available calibration routines
 
-    When no options specified, defaults to bed leveling only.
+    When no options specified, defaults to bed leveling only.  On OctoPrint
+    and USB-serial printers bed leveling answers a ``verdict``: ``leveled``,
+    ``not_leveled`` or ``unconfirmed`` (the command went out and Kiln could
+    not confirm what the printer did); ``success`` is true only for
+    ``leveled`` and ``message`` says what to do next.
 
     Bambu printers support all options.  OctoPrint/Moonraker support
     ``bed_leveling`` and ``vibration``.  Other printers may not support
@@ -11641,8 +11645,12 @@ def run_calibration(options: list[str] | None = None) -> dict:
     try:
         adapter = _get_adapter()
         result = adapter.run_calibration(options=options)
-        _audit("run_calibration", "executed", extra={"options": options})
-        return result.to_dict()
+        _audit("run_calibration", "executed", details={"options": options})
+        from kiln.level_bed import signin_fields
+
+        reply = result.to_dict()
+        reply.update(signin_fields(reply.get("message")))
+        return reply
     except (PrinterError, RuntimeError) as exc:
         return _error_dict(f"Kiln couldn't run the calibration: {_plain_words.said(exc)}. Check that the printer is idle.")
     except Exception as exc:
@@ -17734,12 +17742,26 @@ def bed_level_status(printer_name: str | None = None) -> dict:
         return _error_dict(f"Kiln couldn't read the bed leveling status: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
 
 
+def _leveling_printer_model(printer_name: str | None) -> str | None:
+    """The model whose own command rules a leveling command is read against."""
+    try:
+        return _resolve_printer_model_live(printer_name) or _PRINTER_MODEL or None
+    except Exception:  # noqa: BLE001 -- an unknown model is held to the floor, never skipped
+        return None
+
+
 @mcp.tool(annotations=destructive("Level the bed"))
 def trigger_bed_level(printer_name: str | None = None) -> dict:
-    """Trigger a bed leveling / mesh probe on the printer.
+    """Level the bed (probe it) on the printer.
 
-    Sends the configured G-code command (G29 or BED_MESH_CALIBRATE)
-    to the printer.
+    Sends the leveling command set in ``set_leveling_policy``, or the
+    commands the printer's own leveling setup needs.  A bed map stored on
+    the printer is never saved over.
+
+    ``verdict`` is ``leveled``, ``not_leveled`` or ``unconfirmed`` (the
+    command went out and Kiln could not confirm what the printer did);
+    ``success`` is true only for ``leveled`` and ``message`` says what to
+    do next.
 
     Args:
         printer_name: Target printer.  Omit for the default printer.
@@ -17754,7 +17776,9 @@ def trigger_bed_level(printer_name: str | None = None) -> dict:
             adapter = _get_adapter()
             name = "default"
 
-        result = _get_bed_level_mgr().trigger_level(name, adapter, triggered_by="manual")
+        result = _get_bed_level_mgr().trigger_level(
+            name, adapter, triggered_by="manual", printer_id=_leveling_printer_model(printer_name),
+        )
         return {"success": result["success"], **result}
     except PrinterNotFoundError:
         return _error_dict(f"Printer {printer_name!r} not found.", code="NOT_FOUND")
@@ -17785,6 +17809,10 @@ def set_leveling_policy(
     if err := _check_auth("calibrate"):
         return err
     try:
+        from kiln.bed_leveling import leveling_command_refusal
+
+        if (refused := leveling_command_refusal(gcode_command, _leveling_printer_model(printer_name))) is not None:
+            return _error_dict(f"{refused} The leveling rule was not changed.", code="VALIDATION_ERROR")
         name = printer_name or "default"
         policy = LevelingPolicy(
             enabled=enabled,
@@ -21849,6 +21877,11 @@ def run_calibrate(
     steps (homing, auto bed leveling) and returns printer-specific calibration
     guidance from the intelligence database.
 
+    ``verdict`` is ``leveled``, ``not_leveled`` or ``unconfirmed`` (the
+    command went out and Kiln could not confirm what the printer did);
+    ``success`` is true only for ``leveled``, and the ``bed_level`` step
+    says what to do next.
+
     Args:
         printer_name: Registered printer name.
         printer_id: Printer model ID for calibration guidance.
@@ -21860,7 +21893,14 @@ def run_calibrate(
             printer_name=printer_name,
             printer_id=printer_id,
         )
-        return {"success": result.success, **result.to_dict()}
+        reply = {"success": result.success, **result.to_dict()}
+        for step in result.steps:
+            if step.name == "bed_level" and step.data.get("verdict"):
+                from kiln.level_bed import signin_fields
+
+                reply["verdict"] = step.data["verdict"]
+                reply.update(signin_fields(step.message))
+        return reply
     except Exception as exc:
         logger.exception("Unexpected error in run_calibrate")
         return _error_dict(f"Kiln couldn't run the calibration: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")

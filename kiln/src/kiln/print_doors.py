@@ -51,6 +51,7 @@ _MODULE_GLOBS = (
     "scheduler.py",
     "job_splitter.py",
     "bed_leveling.py",
+    "level_bed.py",
     "emergency.py",
     "plugins/*.py",
     "cli/*.py",
@@ -59,7 +60,7 @@ _MODULE_GLOBS = (
 #: A call by one of these names is a door.
 _START_CALLS = frozenset({"start_print"})
 _QUEUE_CALLS = frozenset({"submit", "submit_result", "submit_job_result", "save_job"})
-_RAW_CALLS = frozenset({"send_gcode"})
+_RAW_CALLS = frozenset({"send_gcode", "ask_printer"})
 
 #: A raw send is cleared by the validator that refuses print-start words.
 RAW_GATE_HELPERS = frozenset({
@@ -67,6 +68,7 @@ RAW_GATE_HELPERS = frozenset({
     "validate_gcode",
     "validate_gcode_for_printer",
     "_validate_gcode_impl",
+    "leveling_command_refusal",
 })
 
 #: The words the validator refuses; a fixed literal send is judged against
@@ -99,9 +101,6 @@ EXEMPT: dict[tuple[str, str], str] = {
     ),
     ("server.py", "set_temperature"): (
         "raw send of the heater-off setpoints it builds itself (M104 S0, M140 S0)"
-    ),
-    ("bed_leveling.py", "trigger_level"): (
-        "raw send of the one leveling command chosen from a fixed table"
     ),
     ("emergency.py", "_send_emergency_gcode"): (
         "raw send of the emergency stop sequence; nothing here starts a print"
