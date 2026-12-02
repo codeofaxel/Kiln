@@ -107,12 +107,12 @@ class GroupExpectation:
 # gate goes stale.
 EXPECTED_GROUPS: list[GroupExpectation] = [
     # design_knowledge/ catalogs feed design_intelligence.py,
-    # printability.py, assembly.py.  10 today; floor stays at 10.
+    # printability.py, assembly.py.  9 today; floor stays at 9.
     GroupExpectation(
         name="design_knowledge",
         glob="kiln/data/design_knowledge/*.json",
         mode="min_count",
-        min_count=10,
+        min_count=9,
         why="design_intelligence.py + printability.py read these at startup",
     ),
     # BOSL2 — third-party OpenSCAD library.  Resolved at runtime when

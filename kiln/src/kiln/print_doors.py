@@ -67,6 +67,7 @@ RAW_GATE_HELPERS = frozenset({
     "validate_gcode",
     "validate_gcode_for_printer",
     "_validate_gcode_impl",
+    "leveling_command_refusal",
 })
 
 #: The words the validator refuses; a fixed literal send is judged against
@@ -99,9 +100,6 @@ EXEMPT: dict[tuple[str, str], str] = {
     ),
     ("server.py", "set_temperature"): (
         "raw send of the heater-off setpoints it builds itself (M104 S0, M140 S0)"
-    ),
-    ("bed_leveling.py", "trigger_level"): (
-        "raw send of the one leveling command chosen from a fixed table"
     ),
     ("emergency.py", "_send_emergency_gcode"): (
         "raw send of the emergency stop sequence; nothing here starts a print"

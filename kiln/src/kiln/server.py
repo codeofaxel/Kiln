@@ -17734,6 +17734,14 @@ def bed_level_status(printer_name: str | None = None) -> dict:
         return _error_dict(f"Kiln couldn't read the bed leveling status: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
 
 
+def _leveling_printer_model(printer_name: str | None) -> str | None:
+    """The model whose own command rules a leveling command is read against."""
+    try:
+        return _resolve_printer_model_live(printer_name) or _PRINTER_MODEL or None
+    except Exception:  # noqa: BLE001 -- an unknown model is held to the floor, never skipped
+        return None
+
+
 @mcp.tool(annotations=destructive("Level the bed"))
 def trigger_bed_level(printer_name: str | None = None) -> dict:
     """Trigger a bed leveling / mesh probe on the printer.
@@ -17754,7 +17762,9 @@ def trigger_bed_level(printer_name: str | None = None) -> dict:
             adapter = _get_adapter()
             name = "default"
 
-        result = _get_bed_level_mgr().trigger_level(name, adapter, triggered_by="manual")
+        result = _get_bed_level_mgr().trigger_level(
+            name, adapter, triggered_by="manual", printer_id=_leveling_printer_model(printer_name),
+        )
         return {"success": result["success"], **result}
     except PrinterNotFoundError:
         return _error_dict(f"Printer {printer_name!r} not found.", code="NOT_FOUND")
@@ -17785,6 +17795,10 @@ def set_leveling_policy(
     if err := _check_auth("calibrate"):
         return err
     try:
+        from kiln.bed_leveling import leveling_command_refusal
+
+        if (refused := leveling_command_refusal(gcode_command, _leveling_printer_model(printer_name))) is not None:
+            return _error_dict(f"{refused} The leveling rule was not changed.", code="VALIDATION_ERROR")
         name = printer_name or "default"
         policy = LevelingPolicy(
             enabled=enabled,
