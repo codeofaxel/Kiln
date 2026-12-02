@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from kiln.slicer_profiles import (
+    _NOZZLES_MARK,
     FILE_CHECKS_KEY,
     _apply_profile_invariants,
     file_checks,
@@ -81,9 +82,12 @@ def test_a_real_slice_opens_with_the_check_and_keeps_it_when_the_material_change
     box.apply_translation((0, 0, 2))
     stl = tmp_path / "box.stl"
     box.export(str(stl))
+    # The start Kiln writes: a profile that states no start and names no
+    # routine of the printer's maker's slicer, whatever the printer's record
+    # carries where this runs.
     lines = [
         line for line in Path(resolve_slicer_profile("prusa_mk4")).read_text().splitlines()
-        if not line.startswith("start_gcode")
+        if not line.startswith(("start_gcode", _NOZZLES_MARK))
     ]
     ini = tmp_path / "checked.ini"
     ini.write_text("\n".join([*lines, f"{FILE_CHECKS_KEY} = {_CHECK}", ""]))
