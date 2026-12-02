@@ -5,10 +5,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+- **Repair asks instead of guessing when your file's pieces could print as one part or several.** Answer once, and Kiln lays them out to print apart or joins them into one.
+- **A sealed hollow that would trap support is pointed out before you print.**
+
 ### Fixed
 - **Fewer false alarms on hinged and print-in-place parts.**
 - **Pictures of your part now show up in ChatGPT and Claude.**
 - **Bambu Studio and OrcaSlicer slices now use the maker's bed temperature for the plate.** When a plastic doesn't suit the plate, Kiln says so plainly instead of slicing it anyway.
+- **Pictures of a model Kiln just made now work in every chat app.**
 
 ## [1.6.0] - 2026-11-24
 
