@@ -310,7 +310,9 @@ class TestWhatASignedOutPersonIsTold:
 
 
 class TestWhatTheServersCannotOverride:
-    @pytest.mark.parametrize("command", ["M24", "M23 part.gcode", "M500", "G29 S1", "G29 S", "SAVE_CONFIG", "G1 Z-5"])
+    @pytest.mark.parametrize("command", [
+        "M24", "M23 part.gcode", "M500", "G29 S1", "G29 S", "g29 s1", "G29 P1S1", "G29 T S0", "SAVE_CONFIG", "G1 Z-5",
+    ])
     @pytest.mark.parametrize("do", ["send", "ask"])
     def test_a_command_kiln_refuses_is_never_sent(self, do, command, printer, manager):
         with _serve(Served(script=[{"do": do, "command": command}])):
@@ -319,6 +321,14 @@ class TestWhatTheServersCannotOverride:
         assert printer.posted == [] and printer.asked == []
         assert reply["verdict"] == "not_leveled"
         assert "Nothing was sent" in reply["message"]
+
+    @pytest.mark.parametrize("command", ["G28", "G29", "G80"])
+    def test_a_question_never_moves_the_printer(self, command, printer, manager):
+        with _serve(Served(script=[{"do": "ask", "command": command}])):
+            reply = manager.trigger_level("p1", printer)
+
+        assert printer.posted == [] and printer.asked == []
+        assert reply["verdict"] == "not_leveled"
 
     def test_endless_sends_stop_at_the_cap(self, printer, manager):
         with _serve(Served(endless={"do": "send", "command": "G29"})):
