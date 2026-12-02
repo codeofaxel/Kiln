@@ -21,36 +21,48 @@ from kiln.events import EventType
 logger = logging.getLogger(__name__)
 
 
-#: A G-code word (``G29``), or a firmware macro called by name with
-#: ``KEY=VALUE`` parameters (``BED_MESH_CALIBRATE PROFILE=default``).
-_GCODE_WORD_RE = re.compile(r"^[GMT]\d", re.IGNORECASE)
-_MACRO_CALL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S+)*$")
+#: The commands a leveling command may be: the leveling and homing words,
+#: and the leveling macros a firmware ships.  A fixed table, because the
+#: command is saved once and sent later with nobody reading it; anything
+#: else, a person sends through the raw command door, where it is read.
+LEVELING_WORDS = frozenset({"G28", "G29", "G32", "G33", "G34", "G80", "M420"})
+LEVELING_MACROS = frozenset({"BED_MESH_CALIBRATE", "Z_TILT_ADJUST", "QUAD_GANTRY_LEVEL", "SCREWS_TILT_CALCULATE"})
+_MACRO_CALL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\s+[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.+-]+)*$")
+_NOT_A_LEVELING_COMMAND = (
+    "A leveling command is one line that levels the bed, such as `G29` or "
+    "`BED_MESH_CALIBRATE`."
+)
 
 
-def leveling_command_refusal(command: Any) -> str | None:
+def leveling_command_refusal(command: Any, printer_id: str | None = None) -> str | None:
     """Why *command* cannot be a leveling command, or ``None`` when it can.
 
-    The owner's leveling command is saved once and sent later with nobody
-    reading it, so it is held to what any command sent to a printer is: one
-    line, nothing that starts a print, nothing Kiln refuses to send.  A
-    firmware's own leveling macro, called by name, is taken.
+    It must start with a word from the fixed table, and the whole line must
+    pass the check every command sent to a printer passes, against
+    *printer_id*'s own rules when the printer's model is known.
     """
     from kiln.gcode import validate_commands
 
     text = command.strip() if isinstance(command, str) else ""
     if not text or "\n" in text or "\r" in text:
-        return "A leveling command is one line of G-code, such as `G29`."
-    if not _GCODE_WORD_RE.match(text) and not _MACRO_CALL_RE.match(text):
-        return "A leveling command is one line of G-code, such as `G29`."
-    verdict = validate_commands([text], macros=True)
+        return _NOT_A_LEVELING_COMMAND
+    first = text.split()[0].upper()
+    if first in LEVELING_MACROS:
+        if not _MACRO_CALL_RE.match(text):
+            return _NOT_A_LEVELING_COMMAND
+    elif first not in LEVELING_WORDS:
+        return (
+            f"Kiln will not save or send `{text}` as a leveling command: a leveling "
+            "command runs with nobody reading it, so it can only be one that levels "
+            "the bed, such as `G29` or `BED_MESH_CALIBRATE`."
+        )
+    verdict = validate_commands([text], printer_id or None, macros=True)
     if verdict.valid and len(verdict.commands) == 1:
         return None
-    if verdict.blocked_commands:
-        return (
-            f"Kiln will not send `{text}` as a leveling command: it does more than "
-            "level the bed, and a saved leveling command runs with nobody reading it."
-        )
-    return "A leveling command is one line of G-code, such as `G29`."
+    return (
+        f"Kiln will not send `{text}` as a leveling command: it does more than "
+        "level the bed, and a saved leveling command runs with nobody reading it."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -277,6 +289,7 @@ class BedLevelManager:
         printer_name: str,
         adapter: Any,
         triggered_by: str = "manual",
+        printer_id: str | None = None,
     ) -> dict[str, Any]:
         """Send a bed leveling command to the printer.
 
@@ -284,6 +297,8 @@ class BedLevelManager:
             printer_name: Target printer name.
             adapter: The :class:`~kiln.printers.base.PrinterAdapter` instance.
             triggered_by: Source of the trigger (manual, auto_prints, etc.).
+            printer_id: The printer's model, when known, so its own command
+                rules are applied to the leveling command.
 
         Returns:
             Dict with ``success``, ``message``, and timing info.
@@ -331,7 +346,7 @@ class BedLevelManager:
         policy = self.get_policy(printer_name)
         command = policy.gcode_command
         # A command saved before this check existed is still read here.
-        if (refused := leveling_command_refusal(command)) is not None:
+        if (refused := leveling_command_refusal(command, printer_id)) is not None:
             return {
                 "success": False,
                 "message": f"{refused} Nothing was sent to the printer. Set a leveling command with `set_leveling_policy`.",
