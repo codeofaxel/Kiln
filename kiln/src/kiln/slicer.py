@@ -2265,7 +2265,28 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
     from kiln.speed_by_height import SpeedByHeightError
 
     try:
-        return _slice_file(input_path, **kwargs)
+        result = _slice_file(input_path, **kwargs)
+        if result.success and result.output_path:
+            # A look made only of color says so in the G-code too, so the
+            # print step can see it (kiln.color_only); a filament change the
+            # file carries is written at its layer (kiln.filament_change).
+            from kiln.color_only import carry_into_gcode
+            from kiln.filament_change import apply_to_gcode, not_written
+
+            carry_into_gcode(input_path, result.output_path)
+            written = apply_to_gcode(input_path, result.output_path)
+            if written:
+                result.message = (
+                    f"{result.message.rstrip('.')}. The print stops once, before layer {written['layer']} "
+                    f"(Z {written['z_mm']:g} mm), for the filament change."
+                ).lstrip(". ")
+            elif not_written(input_path, result.output_path):
+                result.message = (
+                    f"{result.message.rstrip('.')}. This file asks for one filament change, and it is not "
+                    "in the sliced file, so the print runs in one filament from start to end: add the "
+                    "change in your slicer, or make the part again."
+                ).lstrip(". ")
+        return result
     except SpeedByHeightError:
         raise
     except (
@@ -4080,7 +4101,7 @@ def slice_multicolor_copies(
             copies.append(ColorPart(copy_stl, extruder=placed + 1, name=f"copy {placed + 1}"))
 
         plate = os.path.join(work_dir, f"{stem}_copies.3mf")
-        composed = compose_multicolor_3mf(copies, output_path=plate, printer_id=printer_id)
+        composed = compose_multicolor_3mf(copies, output_path=plate, printer_id=printer_id, color_only=False)
         if not composed.get("success"):
             raise SlicerError(
                 f"Kiln couldn't put the {count} copies on one plate: "

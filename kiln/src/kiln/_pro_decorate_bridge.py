@@ -8,7 +8,9 @@ code is put on the part as one print file in two colours (raised on top:
 Kiln Pro); and a mark is set flush into the face that sits on the bed, in
 its own colour (``mode="inlay"``, on every plan, counted as a decoration).
 When a call names no style, the servers pick one for the part
-(:func:`style_for`), on every plan.
+(:func:`style_for`), on every plan, and say which colors the mark prints in
+for how the part will really be printed, from what the person's own printers
+have loaded (:func:`printers_colors`).
 
 With kiln-pro installed here (Kiln's servers) those run in this process's
 care.  On an install without it, a call that needs one of them is sent to
@@ -43,11 +45,13 @@ __all__ = [
     "NO_QR_CODE",
     "WIRE_TOOL",
     "before_carve",
+    "distinct_colors",
     "finish_carve",
     "finish_inlay",
     "inlay_missed",
     "on_servers",
     "plan_includes_recess",
+    "printers_colors",
     "qr_missed",
     "qr_on_part",
     "sketch_face",
@@ -94,41 +98,148 @@ def finish_inlay(**asked: Any) -> dict[str, Any] | None:
         from kiln_pro.decoration.one_door import finish_inlay as finish
     except ImportError:
         return None
-    return finish(**asked)
+    return finish(**_taken_by(finish, asked))
+
+
+def _taken_by(fn: Any, facts: dict[str, Any]) -> dict[str, Any]:
+    """*facts* cut to the arguments *fn* takes: the half of Kiln it lives in
+    may be older than this one, and then what it does not know is left out."""
+    import inspect
+
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return facts
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return facts
+    return {key: value for key, value in facts.items() if key in params}
 
 
 def style_for(**facts: Any) -> dict[str, Any] | None:
-    """How a mark goes on when the call named no style: ``mode`` and what to
-    say (``said``), or ``None`` on an install where that part is not here
-    (the caller then asks the servers, :func:`on_servers`)."""
+    """How a mark goes on and in which colors: ``mode``, what to say
+    (``said``) and the colors it prints in (``colors``), or ``None`` on an
+    install where that part is not here (the caller then asks the servers,
+    :func:`on_servers`).  The printers the call is about are read here when
+    the facts do not carry them (:func:`printers_colors`)."""
     try:
         from kiln_pro.decoration.one_door import style_for as choose
     except ImportError:
         return None
-    return choose(**facts)
+    if "printers" not in facts:
+        asked = [c for c in (facts.get("mark_color"), facts.get("part_color")) if c]
+        facts["printers"] = printers_colors(asked, facts.get("material"))
+    return choose(**_taken_by(choose, facts))
+
+
+def printers_colors(colors: list[str] | None = None, material: str | None = None) -> list[dict[str, Any]] | None:
+    """The printers this call is about, each as read: what multi-material
+    unit it has and the color in each loaded slot, and for *colors*
+    whether each is loaded there, a spool on record, or neither
+    (:func:`kiln.colour_availability.colour_availability`).
+
+    On Kiln's servers these are what the caller's own install read and
+    sent with the call (:mod:`kiln.callers_printers`); anywhere else this
+    computer's own printers, read the same way (:mod:`kiln.served_steps`).
+    ``None`` when there is no printer to read.  Never raises.  Each::
+
+        {"name": ..., "model": ..., "default": bool, "read": bool,
+         "unit": "ams" | "none" | ..., "driven": bool,
+         "loaded": [{"slot": "A1", "color": "#RRGGBB" | None, "material": "PLA"}],
+         "availability": {...} | None}
+    """
+    try:
+        from kiln import callers_printers
+
+        if callers_printers.known():
+            facts = {"printers": callers_printers.printers()}
+        else:
+            from kiln.runtime_env import is_hosted_multitenant
+
+            if is_hosted_multitenant():
+                return None
+            from kiln import served_steps
+
+            asked = {"colours": list(colors or []), "material": material}
+            read, refusal = served_steps.read_first(
+                WIRE_TOOL,
+                [{"kind": "printer_facts", "want": ["every_loaded_spools"],
+                  "colours_from": "colours", "material_from": "material"}],
+                printer_name="",
+                call=asked,
+            )
+            if refusal is not None:
+                return None
+            facts = (read.get("printer_facts") or {}).get("data") or {}
+        out = [_printer_colors(p) for p in facts.get("printers") or [] if isinstance(p, dict)]
+        out = [p for p in out if p is not None]
+        return out or None
+    except Exception:  # noqa: BLE001 -- no reading is "not known", never a no
+        return None
+
+
+def _printer_colors(fact: dict[str, Any]) -> dict[str, Any] | None:
+    """One printer's fact as :func:`printers_colors` gives it."""
+    if fact.get("same_machine_as"):
+        return None
+    from kiln.multi_material import status_from_dict
+
+    status = status_from_dict(fact.get("loaded_spools"))
+    loaded = []
+    for slot in (status.slots if status is not None else ()):
+        loaded.append({
+            "slot": slot.where,
+            "color": f"#{slot.hex6}" if slot.hex6 else None,
+            "material": None if slot.material in ("", "UNKNOWN") else slot.material,
+        })
+    availability = fact.get("colour_availability")
+    return {
+        "name": str(fact.get("name") or ""),
+        "model": str(fact.get("model") or ""),
+        "default": bool(fact.get("is_default")),
+        "read": status is not None and status.kind != "unknown",
+        "unit": status.kind if status is not None else "unknown",
+        "driven": bool(status is not None and status.driven_by_kiln),
+        "loaded": loaded,
+        "availability": availability if isinstance(availability, dict) else None,
+    }
 
 
 def this_printers_two_colour() -> str:
-    """Whether the printer on this computer prints two colours in one print:
-    ``"yes"``, ``"no"``, or ``"unknown"`` when there is no one printer to
-    ask or it did not say.  Never raises."""
+    """Whether the printer this call is about prints two colors in one
+    print, from what is loaded on it: ``"yes"`` with two different colors
+    loaded, ``"no"`` with no unit or fewer than two, ``"unknown"`` when it
+    could not be read or a loaded slot did not say its color.  A unit
+    attached with one spool in it prints one color.  Never raises."""
     try:
-        from kiln import callers_printers
-        from kiln import server as _server
-        from kiln.multi_material import multi_material_status
-
-        if callers_printers.known():
+        printers = printers_colors() or []
+        chosen = [p for p in printers if p["default"]] or (printers if len(printers) == 1 else [])
+        if len(chosen) != 1 or not chosen[0]["read"]:
             return "unknown"
-        name = _server._resolve_effective_printer_name(None)
-        adapter = _server._get_registry().get(name) if name else None
-        if adapter is None:
-            return "unknown"
-        status = multi_material_status(adapter)
-        if getattr(status, "kind", "") == "unknown":
-            return "unknown"
-        return "yes" if status.detected else "no"
+        printer = chosen[0]
+        if printer["unit"] == "none":
+            return "no"
+        codes = [s["color"] for s in printer["loaded"]]
+        distinct = distinct_colors([c for c in codes if c])
+        if len(distinct) >= 2:
+            return "yes"
+        return "unknown" if any(c is None for c in codes) else "no"
     except Exception:  # noqa: BLE001 -- a printer that did not say is not a no
         return "unknown"
+
+
+def distinct_colors(codes: list[str]) -> list[str]:
+    """*codes* with colors the print gate would treat as one
+    (:data:`kiln.ams_routing.MATCH_DELTA_E` apart or closer) kept once, in
+    order."""
+    from kiln.ams_routing import MATCH_DELTA_E
+    from kiln.colour_distance import delta_e_76, hex_to_lab, normalize_hex
+
+    kept: list[str] = []
+    for raw in codes:
+        hex6 = normalize_hex(raw)
+        if hex6 and all(delta_e_76(hex_to_lab(hex6), hex_to_lab(k)) > MATCH_DELTA_E for k in kept):
+            kept.append(hex6)
+    return [f"#{k}" for k in kept]
 
 
 def sketch_face(model_path: str, face: str) -> dict[str, Any] | None:

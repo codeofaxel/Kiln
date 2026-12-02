@@ -886,6 +886,53 @@ def record_paint_event(
         return None
 
 
+def painted_print_file(
+    decorated_mesh_path: str,
+    *,
+    color: str,
+    base_color: str | None = None,
+    output_path: str | None = None,
+    printer_id: str | None = None,
+) -> dict[str, Any]:
+    """The decorated part as one print file in two colors: every face its
+    carve made (the face record) in *color*, every other face in
+    *base_color*.  The same file ``paint_decoration_faces`` writes for
+    ``target="all"``, and recorded on the face record the same way.
+
+    :returns: ``output_3mf``, or ``error`` in words.  Never raises.
+    """
+    try:
+        record, err = load_decoration_faces(decorated_mesh_path)
+        if record is None:
+            return {"error": err or "the part carries no record of its mark"}
+        triangles = load_mesh_triangles(decorated_mesh_path)
+        if len(triangles) != record.get("triangle_count"):
+            return {"error": "the part changed since its mark was recorded"}
+        colors: list[str | None] = [base_color] * len(triangles)
+        for index in record["face_indices"]:
+            colors[index] = color
+        from kiln.multicolor_3mf import compose_painted_3mf
+
+        out = output_path or os.path.join(
+            os.path.dirname(os.path.abspath(decorated_mesh_path)),
+            os.path.splitext(os.path.basename(decorated_mesh_path))[0] + "_colors.3mf",
+        )
+        composed = compose_painted_3mf(
+            [tuple(map(tuple, t)) for t in triangles], colors,
+            output_path=out, name=os.path.splitext(os.path.basename(decorated_mesh_path))[0],
+            printer_id=printer_id,
+            color_only=False,
+        )
+        if not composed.get("success", True) and composed.get("error"):
+            return {"error": str(composed["error"])}
+        made = composed.get("output_path", out)
+        record_paint_event(decorated_mesh_path, color=color, target="all", output_path=made)
+        return {"output_3mf": made}
+    except Exception as exc:  # noqa: BLE001 -- the carve stands without it
+        logger.debug("painted print file not written for %s", decorated_mesh_path, exc_info=True)
+        return {"error": f"the two-color print file could not be written ({_plain_words.said(exc)})"}
+
+
 def load_decoration_faces(
     decorated_mesh_path: str,
 ) -> tuple[dict[str, Any] | None, str | None]:

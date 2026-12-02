@@ -522,9 +522,10 @@ def _spool_step(
 
     said = list(decision.get("warnings") or [])
     data: dict[str, Any] = {"ams_plan": decision.get("plan"), "ams_warnings": said}
+    if decision.get("code"):
+        data["code"] = decision.get("code")
     if decision.get("options"):
         here = {"model_path": model_path, **({"printer_name": printer_name} if printer_name else {})}
-        data["code"] = decision.get("code")
         data["options"] = _spool_calls(
             decision["options"],
             print_from=lambda o: {"tool": "run_reslice_and_print", "arguments": {

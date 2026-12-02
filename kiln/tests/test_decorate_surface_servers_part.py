@@ -182,22 +182,24 @@ class TestTheStyleIsTheServers:
     """A word or a logo with no style named: Kiln's servers pick the style.
     A miss cuts the mark in here, as a carve always could, and says so once."""
 
-    def test_the_servers_are_asked_with_the_call_as_made_and_what_the_printer_prints(
-        self, plain_install, plate, monkeypatch,
-    ):
+    def test_the_servers_are_asked_with_the_call_as_made(self, plain_install, plate, monkeypatch):
+        """What the printer has loaded goes with the call as this computer's
+        own reading (the manifest's spool read, through the outbound
+        guard), never as ``two_colour``, which is the person's word."""
         monkeypatch.setattr(bridge, "this_printers_two_colour", lambda: "yes")
         theirs = {"success": True, "output_3mf": "/x/flush.3mf", "style_picked": "The mark is set flush."}
         plain_install["reply"] = (theirs, None)
         answer = _decorate(model_path=plate, content="text:KILN", face="bottom")
         assert answer == theirs
         (asked,) = plain_install["asked"]
-        assert asked["mode"] == "auto" and asked["two_colour"] == "yes" and asked["face"] == "bottom"
+        assert asked["mode"] == "auto" and asked["two_colour"] == "auto" and asked["face"] == "bottom"
 
-    def test_the_printer_is_read_only_where_two_colours_could_decide(self, plain_install, plate, monkeypatch):
+    def test_the_printer_is_never_read_here_for_the_servers(self, plain_install, plate, monkeypatch):
         read: list[int] = []
         monkeypatch.setattr(bridge, "this_printers_two_colour", lambda: read.append(1) or "yes")
+        monkeypatch.setattr(bridge, "printers_colors", lambda *a, **k: read.append(2) or [])
         _decorate(model_path=plate, content="text:KILN", face="top")
-        assert read == [] and plain_install["asked"][0]["two_colour"] == "unknown"
+        assert read == [] and plain_install["asked"][0]["two_colour"] == "auto"
 
     def test_what_the_person_said_of_their_printer_is_sent_as_said(self, plain_install, plate):
         _decorate(model_path=plate, content="text:KILN", face="bottom", two_colour="no")
@@ -219,6 +221,19 @@ class TestTheStyleIsTheServers:
         assert len(said) == 1 and "pick the style" in said[0]
         assert not [w for w in again.get("warnings") or [] if "offline" in w]
         assert "style_picked" not in first
+
+    def test_a_named_color_the_servers_missed_is_said_even_after_a_style_miss(self, plain_install, plate):
+        """The style's miss was already said this session; the colors the
+        person then names are still never dropped unsaid."""
+        from kiln import served_public
+
+        served_public._reset_for_tests()
+        plain_install["reply"] = (None, Miss("offline"))
+        _decorate(model_path=plate, content="text:KILN", face="top")
+        named = _decorate(model_path=plate, content="text:KILN", face="top", mark_color="orange", part_color="green")
+        assert named["success"] is True
+        said = [w for w in named.get("warnings") or [] if "offline" in w]
+        assert len(said) == 1 and "plan the mark's colors" in said[0]
 
     def test_a_named_style_asks_nobody(self, plain_install, plate):
         carved = _decorate(model_path=plate, content="text:KILN", face="top", mode="emboss")

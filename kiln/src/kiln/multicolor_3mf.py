@@ -1031,8 +1031,14 @@ def compose_multicolor_3mf(
     plate_width: float = 256.0,
     plate_depth: float = 256.0,
     printer_id: str | None = None,
+    color_only: bool = False,
 ) -> dict[str, Any]:
-    """Compose a multi-color / multi-material .3mf from multiple STL files."""
+    """Compose a multi-color / multi-material .3mf from multiple STL files.
+
+    *color_only* is the caller's word that the parts' colors ARE the look
+    (a mark set flush, a color picture split into pieces, color bands):
+    the file then says so (:mod:`kiln.color_only`), with extruder 1 as the
+    part, and a print that would put it in one filament is held."""
     if not parts:
         return {"success": False, "error": "No parts provided — need at least one ColorPart."}
 
@@ -1284,8 +1290,29 @@ def compose_multicolor_3mf(
         + safety_note
         + next_step
     )
-
+    if color_only:
+        _say_color_only(result, [
+            {"name": part.name or f"color {part.extruder}", "filament": part.extruder} for part in parts
+        ])
     return result
+
+
+def _say_color_only(result: dict[str, Any], pieces: list[dict[str, Any]] | None) -> None:
+    """Write into *result*'s file that its look is made only of color
+    (:func:`kiln.color_only.mark_look`); a file that cannot take the note
+    says so in *result*'s warnings."""
+    from kiln.color_only import mark_look
+
+    path = result.get("output_path")
+    if not path or not result.get("success", True):
+        return
+    if mark_look(str(path), pieces):
+        result["color_only"] = True
+    else:
+        result.setdefault("warnings", []).append(
+            "The file could not record that its look is made only of color, so a printer with one "
+            "filament is not held from printing it."
+        )
 
 
 _NAME_NUMBERING_RE = re.compile(r"(?:[ ._-]*\d+|\s*\(\d+\))$")
@@ -1863,8 +1890,13 @@ def compose_painted_3mf(
     plate_width: float = 256.0,
     plate_depth: float = 256.0,
     printer_id: str | None = None,
+    color_only: bool = False,
 ) -> dict[str, Any]:
-    """Compose a 3MF of ONE object whose colors vary per triangle."""
+    """Compose a 3MF of ONE object whose colors vary per triangle.
+
+    *color_only* is the caller's word that the colors ARE the look (a
+    picture or regions painted on, not a carved mark's faces): the file then
+    says so (:mod:`kiln.color_only`), its first color as the part."""
     if not triangles:
         return {"success": False, "error": "No triangles to compose"}
     if len(triangle_colors) != len(triangles):
@@ -2081,6 +2113,9 @@ def compose_painted_3mf(
             f"the {PAINTED_STATE_MAX}-filament native painting limit; they "
             "keep their spec colors but slicers will not auto-paint them."
         )
+    if color_only:
+        # Numbered as the print step reads the file's colors.
+        _say_color_only(result, None)
     return result
 
 

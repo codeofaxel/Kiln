@@ -1046,6 +1046,8 @@ def _try_compose_3mf(
     try:
         result = compose_multicolor_3mf(
             parts, output_path=out_3mf, printer_id=printer_id or None,
+            # The zones' colors are the look: in one filament it is gone.
+            color_only=True,
         )
         return result.get("output_path", out_3mf), None
     except (ImportError, OSError, ValueError, TypeError) as exc:
@@ -1086,6 +1088,7 @@ def _try_compose_painted_3mf(
         output_path=out_3mf,
         name=base_name,
         printer_id=printer_id or None,
+        color_only=True,
     )
     if not result.get("success"):
         return None, str(result.get("error"))
@@ -2044,6 +2047,8 @@ class _ColorToolsPlugin:
                 output_path=out_path,
                 name=Path(model_path).stem,
                 printer_id=printer_id or None,
+                # The carve's faces: the mark shows in one color by its shape.
+                color_only=False,
             )
             if not composed.get("success", True) and composed.get("error"):
                 return {"success": False, "error": composed["error"]}

@@ -20,6 +20,13 @@ from typing import Any
 #: The reply key for the call to make next.
 NEXT_STEP_KEY = "next_step"
 
+#: How a part will be printed, as ``decorate_surface``'s ``printed_by``
+#: takes it: ``auto`` reads the person's own printers.
+PRINTED_BY = ("auto", "my_printer", "print_service", "shared_file", "cad_file")
+
+#: The longest color a person names for a mark or a part that is kept.
+COLOR_WORDS_LIMIT = 40
+
 #: The ways to keep a mark on the face that prints against the bed, best first.
 BED_FACE_CHOICES = (
     "set it flush into that face in a second colour (mode='inlay'): one "
@@ -84,7 +91,8 @@ STYLE_CHANGE = (
     "or mode='inlay' (flush in a second colour, on the face that prints "
     "against the bed: face='bottom'). If the person's printer prints two "
     "colours in one print, pass two_colour='yes'; if it prints one, "
-    "two_colour='no'."
+    "two_colour='no'. Pass the colors they named as mark_color and "
+    "part_color, and printed_by when they said how it will be printed."
 )
 
 #: How to act on the size and font Kiln used for words, in the tool's own settings.

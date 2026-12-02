@@ -1546,6 +1546,12 @@ def read_first(
         ):
             if isinstance(named, str) and isinstance(call, dict) and call.get(named) is not None:
                 step[field] = call.get(named)
+            elif field == "colours" and isinstance(named, list) and isinstance(call, dict):
+                # Several of the call's arguments name a color each (a mark's
+                # and its part's): every one given is asked about.
+                said = [call.get(n) for n in named if isinstance(n, str) and isinstance(call.get(n), str)]
+                if any(c.strip() for c in said):
+                    step[field] = [c for c in said if c.strip()]
         facts, refusal = do(tool, step)
         if refusal is not None or facts is None:
             return {}, refusal

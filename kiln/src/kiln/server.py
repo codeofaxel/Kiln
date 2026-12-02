@@ -2888,7 +2888,7 @@ def _consent_filament_line(
             # The print gate will refuse this file; the dialog says what to
             # load in the refusal's own words.  No question here: a dialog
             # cannot answer one, and the refusal that follows carries it.
-            line += ". " + _unsuppliable_colour_words(
+            line += ". " + _unsuppliable_color_words(
                 plan, wanted, trays, adapter=adapter, printer_name=printer_name, offer=False,
             )
         return line
@@ -9658,7 +9658,7 @@ def _ams_tray_rows(ams_result: dict[str, Any]) -> list[tuple[int, str, dict[str,
     return rows
 
 
-def _unsuppliable_colour_words(
+def _unsuppliable_color_words(
     plan: Any,
     wanted: list[Any],
     trays: list[Any],
@@ -9816,7 +9816,7 @@ def _undriven_multi_material_decision(
             warnings_out.extend(plan.warnings)
         elif len(wanted) >= 2:
             out["blocked"] = True
-            load = _unsuppliable_colour_words(plan, list(wanted), list(mm.slots), adapter=adapter)
+            load = _unsuppliable_color_words(plan, list(wanted), list(mm.slots), adapter=adapter)
             warnings_out.append(
                 f"This file needs {len(wanted)} filaments and the {mm.label}'s "
                 f"loaded slots cannot supply them all: {plan.summary}. {load} "
@@ -10147,6 +10147,126 @@ def _door_spools(
 
 
 def _resolve_use_ams(
+    use_ams: str | bool,
+    ams_mapping: list[int] | None,
+    adapter: PrinterAdapter,
+    material: str | None = None,
+    *,
+    file_path: str | None = None,
+    wanted: list[Any] | None = None,
+    goal: dict[str, Any] | None = None,
+    sliced: bool = True,
+    noun: str = "part",
+    reslice: bool = True,
+) -> dict[str, Any]:
+    """The spool decision every print door makes (:func:`_resolve_spools`),
+    held when the file's look is made only of color and this print would
+    put it in the same filament as the rest of the part
+    (:mod:`kiln.color_only`).  A ``use_ams`` the caller set to true or
+    false is their choice of feed and is not second-guessed."""
+    decision = _resolve_spools(
+        use_ams, ams_mapping, adapter, material,
+        file_path=file_path, wanted=wanted, goal=goal, sliced=sliced, noun=noun, reslice=reslice,
+    )
+    if isinstance(use_ams, bool) or str(use_ams).lower().strip() not in ("auto", ""):
+        return _color_only_said(decision, use_ams, file_path)
+    return _color_only_hold(decision, file_path, wanted, ams_mapping, adapter)
+
+
+def _color_only_said(decision: dict[str, Any], use_ams: str | bool, file_path: str | None) -> dict[str, Any]:
+    """*decision* for a caller who chose one feed themselves, saying once
+    that the file's color-only look will not show: the print goes ahead as
+    they chose, and never unsaid.  Never raises."""
+    try:
+        if decision.get("use_ams") or decision.get("blocked"):
+            return decision
+        if not (use_ams is False or str(use_ams).lower().strip() in ("false", "no", "off", "0")):
+            return decision
+        from kiln import color_only
+
+        note = color_only.read_note(file_path)
+        if note is None:
+            return decision
+        sentence = color_only.said(note, color_only.HOLD)
+        if sentence in (decision.get("warnings") or []):
+            return decision
+        return {**decision, "warnings": [*(decision.get("warnings") or []), sentence]}
+    except Exception:  # noqa: BLE001 -- the spool decision stands on its own
+        logger.debug("color-only line not said", exc_info=True)
+        return decision
+
+
+def _feed_of(decision: dict[str, Any], adapter: Any) -> str | None:
+    """``"single"`` for a printer that feeds one filament, ``"unit_empty"``
+    for a unit with nothing loaded, else ``None``: read from the decision's
+    own reading, else the printer's (asked only for a color-only file)."""
+    if decision.get("use_ams"):
+        return None
+    reading = decision.get("multi_material")
+    if not isinstance(reading, dict) and adapter is not None:
+        from kiln.multi_material import multi_material_status
+
+        reading = multi_material_status(adapter).to_dict()
+    if not isinstance(reading, dict):
+        return None
+    if reading.get("kind") == "none":
+        return "single"
+    if reading.get("detected") and not reading.get("loaded_slots"):
+        return "unit_empty"
+    return None
+
+
+def _color_only_hold(
+    decision: dict[str, Any], file_path: str | None, wanted: list[Any] | None,
+    ams_mapping: list[int] | None = None, adapter: Any = None,
+) -> dict[str, Any]:
+    """*decision*, held (or warned) when the file's color-only look would
+    print in one filament here.  Never raises."""
+    try:
+        from kiln import color_only
+
+        note = color_only.read_note(file_path)
+        if note is None or decision.get("blocked"):
+            return decision
+        if wanted is None:
+            from kiln.ams_routing import read_file_filaments
+
+            wanted = read_file_filaments(file_path).filaments
+        plan = decision.get("plan") if isinstance(decision.get("plan"), dict) else {}
+        unit = decision.get("multi_material") if isinstance(decision.get("multi_material"), dict) else {}
+        mapping = (list(ams_mapping) if ams_mapping else plan.get("mapping")) if decision.get("use_ams") else None
+        if not mapping and plan.get("ok") and plan.get("matches"):
+            # A unit Kiln reads but does not drive: the slot each filament
+            # matched is where it comes from.
+            slots = [m.get("slot") for m in plan["matches"]]
+            mapping = slots if all(s is not None for s in slots) else None
+        feed = _feed_of(decision, adapter)
+        verdict = color_only.one_feed_verdict(
+            note,
+            filaments_in_file=len(wanted or []),
+            mapping=mapping,
+            single_feed=feed in ("single", "unit_empty"),
+            unread=unit.get("kind") == "unknown" or bool(decision.get("ambiguous")),
+        )
+        if verdict is None:
+            return decision
+        sentence = color_only.said(note, verdict, feed=feed)
+        held = dict(decision)
+        if verdict == color_only.HOLD:
+            # One sentence: what would happen and the two ways on.
+            held.update({
+                "blocked": True, "code": "COLOR_LOOK_WOULD_NOT_SHOW", "color_only": note,
+                "warnings": [sentence], "options": None,
+            })
+        else:
+            held["warnings"] = [*(decision.get("warnings") or []), sentence]
+        return held
+    except Exception:  # noqa: BLE001 -- the spool decision stands on its own
+        logger.debug("color-only check not made", exc_info=True)
+        return decision
+
+
+def _resolve_spools(
     use_ams: str | bool,
     ams_mapping: list[int] | None,
     adapter: PrinterAdapter,
@@ -25506,6 +25626,7 @@ def multi_material_print(
                     _os.remove(recipe_path)
                 compose_result = compose_multicolor_3mf(
                     positioned, output_path=output_3mf, printer_id=plate_printer or None,
+                    color_only=False,
                 )
                 if compose_result.get("success"):
                     # What this plate was built from, for the call that prints it.
@@ -26087,6 +26208,7 @@ def multi_color_copies(
             # the copies were arranged for, never the bare 256 default.
             compose_result = compose_multicolor_3mf(
                 positioned, output_path=output_3mf, printer_id=printer_id or None,
+                color_only=False,
             )
         except Exception as exc:
             return _error_dict(
@@ -26905,6 +27027,9 @@ def decorate_surface(
     template_id: str = "",
     font: str = "",
     two_colour: str = "auto",
+    mark_color: str = "",
+    part_color: str = "",
+    printed_by: str = "auto",
 ) -> dict:
     """Put any image, text, or pattern onto a 3D model surface.
 
@@ -27027,12 +27152,26 @@ def decorate_surface(
         (kiln-pro) and pass its results explicitly.
     :param two_colour: Whether the printer this prints on prints two
         colours in one print: ``"yes"``, ``"no"``, or ``"auto"`` (Kiln
-        reads the printer on this computer when the answer decides the
-        style).  Say ``"yes"`` or ``"no"`` when the person told you.
+        reads what is loaded on the person's printer).  Say ``"yes"`` or
+        ``"no"`` only when the person told you.
+    :param mark_color: The color the person asked for the mark in
+        ("orange", "#FF8000"), when they named one.  Kiln keeps it, or says
+        once why it cannot and the nearest way to get it.
+    :param part_color: The color the person asked for the part in, when
+        they named one; else the color the part was made in, if any.
+    :param printed_by: How the part will be printed, when the person said:
+        ``"my_printer"``, ``"print_service"`` (ordered from a print
+        service), ``"shared_file"`` (shared or sold as a file),
+        ``"cad_file"`` (a file for someone else's CAD tool), or ``"auto"``
+        (the default: Kiln reads the person's printers).  A mark is never
+        made in a way the part, printed like that, would hide.
     :returns: Dict with output STL path, preview info, and metadata.  A
         text carve also reports the ``font`` it used.  ``style_picked``
         says the style Kiln picked and why, when the call named none, and
         ``style_change`` how to ask for another;
+        ``mark_colors`` says, in one line under ``say``, which colors the
+        mark and the part print in and how (show the person that line),
+        with ``output_3mf`` the print file that keeps them when there is one;
         ``changed_for_you`` lists anything Kiln adjusted so the decoration
         prints (a depth raised, a recess added); ``pro_adds`` says what a higher plan would
         add to this carve, when there is something.
@@ -27179,10 +27318,13 @@ def decorate_surface(
         "offset_x_mm": offset_x_mm, "offset_y_mm": offset_y_mm,
         "image_style": image_style, "placement": placement,
         "absolute_size_mm": absolute_size_mm, "font": font,
-        "two_colour": two_colour,
+        "two_colour": two_colour, "mark_color": mark_color,
+        "part_color": part_color, "printed_by": printed_by,
     }
     done: list[str] = []
     style_said: list[str] = []
+    # Which colors the mark and the part print in, and how (Kiln's servers).
+    color_plan: dict[str, Any] | None = None
     # Whether the words are there to be read at a glance, the caller named
     # their font, and the caller named their size.
     read_at_a_glance = False
@@ -27212,6 +27354,17 @@ def decorate_surface(
                 "`deboss` (cut in), `emboss` (raised) or `inlay` (flush in a second colour).",
                 code="VALIDATION_ERROR",
             )
+        printed_by = (printed_by or "").strip().lower().replace(" ", "_").replace("-", "_") or "auto"
+        if printed_by not in _colour_route.PRINTED_BY:
+            _refund_decoration_quota(quota_consumed)
+            return _error_dict(
+                "Kiln doesn't know that way of printing the part. For `printed_by`, use "
+                f"{_plain_words.listed(_colour_route.PRINTED_BY)}.",
+                code="VALIDATION_ERROR",
+            )
+        mark_color = " ".join(str(mark_color or "").split())[:_colour_route.COLOR_WORDS_LIMIT]
+        part_color = " ".join(str(part_color or "").split())[:_colour_route.COLOR_WORDS_LIMIT]
+        asked.update({"printed_by": printed_by, "mark_color": mark_color, "part_color": part_color})
         if not style_named:
             mode = "deboss"
         is_inlay = (mode or "").strip().lower() == "inlay"
@@ -27620,54 +27773,74 @@ def decorate_surface(
             face_info.get("face_name") == "bottom"
             and face_info.get("center", (0, 0, 0))[2] < 0.5
         )
-        flat_mark = False
-        if not style_named:
-            # Nobody named a style for a word, a logo or a traced mark:
-            # Kiln's servers pick it for what the part is for.  Here, with
-            # kiln-pro in the process, that is this call; anywhere else the
-            # servers run this call whole.  A miss cuts the mark in on this
-            # computer, as before, and says so once.  A photo is carved in
-            # depth and has its own look chosen for it.
-            flat_mark = ctype in ("text", "svg")
-            if ctype == "image":
-                try:
-                    from kiln.mark_geometry import is_bilevel_image
+        # A word, a logo or a traced mark is flat: it can be raised, cut in
+        # or set flush in its own color.  A photo is carved in depth and
+        # has its own look chosen for it.
+        flat_mark = ctype in ("text", "svg")
+        if ctype == "image":
+            try:
+                from kiln.mark_geometry import is_bilevel_image
 
-                    flat_mark = image_style in ("stencil", "logo") or (
-                        image_style == "auto" and is_bilevel_image(content)
-                    )
-                except Exception:  # noqa: BLE001 -- unread: carved as a photo is
-                    flat_mark = image_style in ("stencil", "logo")
-        if not style_named and flat_mark:
-            colours = (two_colour or "").strip().lower()
-            if colours not in ("yes", "no"):
-                colours = _servers_add.this_printers_two_colour() if on_the_bed else "unknown"
+                flat_mark = image_style in ("stencil", "logo") or (
+                    image_style == "auto" and is_bilevel_image(content)
+                )
+            except Exception:  # noqa: BLE001 -- unread: carved as a photo is
+                flat_mark = image_style in ("stencil", "logo")
+        colors_named = bool(mark_color.strip() or part_color.strip())
+        if flat_mark and (not style_named or colors_named or printed_by != "auto"):
+            # Kiln's servers pick the style for what the part is for and the
+            # colors for how it will really be printed.  Here, with kiln-pro
+            # in the process, that is this call; anywhere else the servers
+            # run this call whole.  A miss carves on this computer, as
+            # before, and says so once.
+            stated = (two_colour or "").strip().lower()
+            stated = stated if stated in ("yes", "no") else "unknown"
             chosen = _servers_add.style_for(
                 model_path=model_path, face_name=str(face_info.get("face_name") or ""),
                 touches_bed=on_the_bed, flat_mark=flat_mark,
-                template_id=template_id, two_colour=colours,
+                template_id=template_id, two_colour=stated,
+                asked_style=("inlay" if is_inlay else mode) if style_named else "",
+                mark_color=mark_color, part_color=part_color, printed_by=printed_by,
+                material=material, on_a_wall=face_lower == "wall",
             )
             if chosen is None:
-                served, served_miss = _servers_add.on_servers({**asked, "two_colour": colours})
+                served, served_miss = _servers_add.on_servers(
+                    {**asked, "two_colour": stated if stated != "unknown" else "auto"},
+                )
                 if served is not None:
                     _refund_decoration_quota(quota_consumed)
                     return served
                 from kiln import served_public as _served_public
                 from kiln.served_answer import sentence as _miss_sentence
 
-                if _served_public.first_this_session(f"decorate_surface:style:{served_miss.cause}"):
+                if colors_named or printed_by != "auto":
+                    # Said apart from the style's own miss: a color the
+                    # person named is never dropped unsaid.
+                    missed, line, cannot, wont = (
+                        "colors",
+                        "Kiln works out which colors a mark prints in for how it will be printed, on its servers",
+                        "plan the mark's colors",
+                        "made the mark on this computer in one color",
+                    )
+                else:
+                    missed, line, cannot, wont = (
+                        "style",
+                        "Kiln picks how a mark goes on for what the part is for, on its servers",
+                        "pick the style",
+                        "cut the mark in on this computer, the style every printer prints",
+                    )
+                if _served_public.first_this_session(f"decorate_surface:{missed}:{served_miss.cause}"):
                     warnings.append(_miss_sentence(
-                        served_miss, feature="servers",
-                        on_the_line="Kiln picks how a mark goes on for what the part is for, on its servers",
-                        cannot="pick the style",
-                        wont="cut the mark in on this computer, the style every printer prints",
+                        served_miss, feature="servers", on_the_line=line, cannot=cannot, wont=wont,
                     ))
             else:
-                style_said = [str(line) for line in (chosen.get("said") or [])]
-                read_at_a_glance = chosen.get("lettering") == "large"
-                picked = str(chosen.get("mode") or "deboss")
-                is_inlay = picked == "inlay"
-                mode = "deboss" if is_inlay else picked
+                color_plan = chosen.get("colors") if isinstance(chosen.get("colors"), dict) else None
+                if not style_named:
+                    style_said = [str(line) for line in (chosen.get("said") or [])]
+                    read_at_a_glance = chosen.get("lettering") == "large"
+                    picked = str(chosen.get("mode") or "deboss")
+                    is_inlay = picked == "inlay"
+                    mode = "deboss" if is_inlay else picked
         if is_inlay and not on_the_bed:
             _refund_decoration_quota(quota_consumed)
             return _error_dict(_colour_route.INLAY_FACE_SENTENCE, code="INVALID_FACE")
@@ -28464,10 +28637,28 @@ def decorate_surface(
             result_dict["next_step"] = bed_next_step
             # The reply's first line carries the raised mark on the bed face.
             result_dict["message"] = f"{_colour_route.RAISED_ON_BED} {result_dict['message']}"
+        if color_plan:
+            # Which colors the mark and the part print in, and how: the
+            # servers' line as given, and the print file that keeps them.
+            result_dict["mark_colors"] = {
+                key: color_plan[key] for key in ("say", "mark", "part", "change") if color_plan.get(key)
+            }
+            if not is_inlay:
+                made = _color_print_file(
+                    output_stl, color_plan,
+                    face_z_mm=float((face_info.get("center") or (0.0, 0.0, 0.0))[2]),
+                    depth_mm=float(effective_depth or 0.0),
+                )
+                if made.get("output_3mf"):
+                    result_dict["output_3mf"] = made["output_3mf"]
+                elif made.get("error"):
+                    warnings_out = result_dict.setdefault("warnings", [])
+                    warnings_out.append(f"{made['error'][0].upper()}{made['error'][1:]}; the part is in output_stl.")
         if is_inlay:
             inlaid = _servers_add.finish_inlay(
                 original_path=os.path.abspath(model_path), carved_path=output_stl,
                 content=content, content_type=ctype, depth_mm=effective_depth,
+                **_inlay_colors(color_plan),
             )
             if not inlaid or inlaid.get("status") != "success":
                 _refund_decoration_quota(quota_consumed)
@@ -28500,6 +28691,42 @@ def decorate_surface(
             f"Kiln couldn't decorate the surface: {_plain_words.said(exc)}.",
             code="INTERNAL_ERROR",
         )
+
+
+def _color_print_file(
+    carved_path: str, plan: dict[str, Any], *, face_z_mm: float = 0.0, depth_mm: float = 0.0,
+) -> dict[str, Any]:
+    """The print file a mark's color plan asks for, beside the carved part:
+    the mark's faces in one color and the rest in another, or the part with
+    one filament change.  The change is above the face the mark stands on,
+    or above the floor of a mark cut in (*depth_mm* below the face at
+    *face_z_mm*), by the margin the plan names.  ``{}`` when the plan asks
+    for no file."""
+    how = plan.get("file")
+    mark, part = plan.get("mark"), plan.get("part")
+    if how == "two_color" and mark and part:
+        from kiln.decoration_faces import painted_print_file
+
+        return painted_print_file(carved_path, color=str(mark), base_color=str(part))
+    margin = plan.get("change_margin_mm")
+    if how == "change" and isinstance(margin, (int, float)) and plan.get("change_above") in ("face", "floor"):
+        from kiln.filament_change import part_with_change
+
+        base = face_z_mm - (depth_mm if plan["change_above"] == "floor" else 0.0)
+        return part_with_change(
+            carved_path, after_mm=round(base + float(margin), 3),
+            first=str(plan.get("first") or part or ""), then=str(plan.get("then") or mark or ""),
+            lines=list(plan.get("change_lines") or []), color_words=str(plan.get("then_words") or ""),
+        )
+    return {}
+
+
+def _inlay_colors(plan: dict[str, Any] | None) -> dict[str, Any]:
+    """The colors a flush inlay's print file is written in, when the
+    servers' plan names them; else nothing (the file's own defaults)."""
+    if not plan:
+        return {}
+    return {f"{key}_color": str(plan[key]) for key in ("mark", "part") if isinstance(plan.get(key), str)}
 
 
 # The tool plugins load here, at import, so every process that imports this
