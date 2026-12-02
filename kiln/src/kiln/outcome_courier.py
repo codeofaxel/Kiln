@@ -414,13 +414,20 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
         state = db.account_push_state(row)
         payload.append(note_change(account_row(row, sync_id), row.get("account_pushed_state"), state))
         states.append((row["id"], state))
-    answer = _request(TOOL, "POST", PUSH_PATH, {"rows": scrub(payload, version_keys=VERSION_FIELDS[SENDER])}, timeout=wait)
+    from kiln import after_print_question
+
+    # The body also says this computer can show the question a print that
+    # came out owes the person; the account's answer carries one when it
+    # does (kiln.after_print_question).
+    body = {"rows": scrub(payload, version_keys=VERSION_FIELDS[SENDER]), after_print_question.REQUEST_KEY: True}
+    answer = _request(TOOL, "POST", PUSH_PATH, body, timeout=wait)
     if answer.get("success") is False or answer.get("status") == "error":
         return {"sent": 0, "why": "not_taken", "code": answer.get("code"), "owed": len(payload)}
     # Taken, held (a surer answer is already there) and refused (a row the
     # account cannot keep) all mean "the account has seen this state".
     for row_id, state in states:
         db.mark_pushed_to_account(row_id, state)
+    after_print_question.keep(answer, db=db)
     return {
         "sent": len(payload),
         "kept": len(answer.get("kept") or []),
