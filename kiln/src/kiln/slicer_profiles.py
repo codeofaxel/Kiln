@@ -1299,10 +1299,13 @@ def fitted_record(nozzles: Any, positions: Any) -> dict[str, Any] | None:
 
 def _names_layer_routines(record: Mapping[str, Any]) -> bool:
     """Whether the nozzle record *record* names routines of its maker's
-    slicer for a print for one nozzle (``maker_slicer.routines.layer_keys``)."""
+    slicer for a print for one nozzle (``maker_slicer.routines.layer_keys``,
+    or the list :data:`kiln.maker_slicer.FILE_KEYS` names)."""
+    from kiln.maker_slicer import FILE_KEYS
+
     maker = record.get("maker_slicer")
     routines = maker.get("routines") if isinstance(maker, Mapping) else None
-    return isinstance(routines, Mapping) and isinstance(routines.get("layer_keys"), list)
+    return isinstance(routines, Mapping) and any(isinstance(routines.get(k), list) for k in ("layer_keys", FILE_KEYS))
 
 
 def fitted_size_mm(nozzles: Any) -> float | None:

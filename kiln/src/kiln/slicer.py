@@ -356,6 +356,14 @@ class SliceResult:
     #: ``maker_slicer`` (:func:`kiln.maker_slicer_notes.after_layer_routines`).
     #: ``None`` for any other slice.
     time_lapse: dict[str, Any] | None = None
+    #: A slice for one nozzle and one filament of a printer whose record
+    #: names its maker's own routines for the whole file: ``in_file`` says
+    #: whether the file carries them; with them, the maker's slicer and the
+    #: settings bundle they were read from; without, ``maker_slicer`` when
+    #: the reply says what adds them
+    #: (:func:`kiln.maker_slicer_notes.after_file_routines`).  ``None`` for
+    #: any other slice.
+    start_routine: dict[str, Any] | None = None
     #: A print Kiln would slice for more than one nozzle, sliced for one
     #: because the printer's maker's slicer is missing or too old here:
     #: ``filament_swaps``, read from the sliced file, and when the reply names
@@ -411,6 +419,8 @@ class SliceResult:
             d["one_nozzle"] = self.one_nozzle
         if self.time_lapse is not None:
             d["time_lapse"] = self.time_lapse
+        if self.start_routine is not None:
+            d["start_routine"] = self.start_routine
         if self.soft_nozzle is not None:
             d["soft_nozzle"] = self.soft_nozzle
         if self.experimental is not None:
@@ -2767,6 +2777,23 @@ def _slice_file(
         )
     except MaterialRefused as exc:
         raise MaterialNotPrintableError(_plain_words.sentence(exc), code=exc.code, verdict=exc.verdict) from exc
+    # A slice for one nozzle and one filament whose whole file the slicer
+    # writes opens with the printer's own routines its record names, when
+    # the slicer making it is the printer's maker's; made by any other it
+    # keeps the start Kiln writes, and the reply says what adds them.
+    file_routines = None
+    without_file_routines = None
+    if several is None and instead is None and slots_needed < 2:
+        from kiln.maker_slicer import Miss as _RoutineMiss
+        from kiln.maker_slicer import slicer_for_file_routines, with_file_routines
+
+        named = slicer_for_file_routines(nozzle_record_of(profile), slicer, profile=slicer_profile)
+        if isinstance(named, _RoutineMiss):
+            without_file_routines = named
+        elif named is not None and slicer_cli_family(slicer) == _CLI_PRUSA:
+            carrying = with_file_routines(slicer_profile, named.routines)
+            if carrying != slicer_profile:
+                slicer_profile, file_routines = carrying, named
     # Supports, decided at the same place: a caller's statement (a stated
     # support_material, or their own profile) is read and kept.
     # A project keeps the supports its person saved in it.
@@ -3028,6 +3055,12 @@ def _slice_file(
         if without_routines is not None:
             maker_slicer_notes.after_layer_routines(
                 result, printer=routines_printer, miss=without_routines, made_with=slicer,
+            )
+        if file_routines is not None:
+            result.start_routine = {"in_file": True, **file_routines.sliced_with}
+        elif without_file_routines is not None:
+            maker_slicer_notes.after_file_routines(
+                result, printer=_printer_id_of(profile), miss=without_file_routines, made_with=slicer,
             )
         return maker_slicer_notes.after_slice(
             result, printer=printer, miss=instead.miss if instead else None, nozzles=would_use,

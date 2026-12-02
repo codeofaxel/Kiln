@@ -263,9 +263,52 @@ def after_layer_routines(result: Any, *, printer: str | None, miss: Any, made_wi
     return result
 
 
+#: Said of a print whose file opens with the start Kiln writes.
+PLAIN_START = "This print warms up and homes, without the printer's own start routine"
+
+
+def after_file_routines(result: Any, *, printer: str | None, miss: Any, made_with: Any = None) -> Any:
+    """*result*, a slice for one nozzle and one filament made without the
+    printer's own routines for the reason *miss* names
+    (:func:`kiln.maker_slicer.slicer_for_file_routines`); *made_with* is the
+    slicer that made it.
+
+    ``start_routine`` says the file does not carry them.  The message says
+    so, with what adds them, the first time on a printer (*printer*, its
+    id; ``None`` says it every time) and again when what adds them changes.
+    On Kiln's shared server nothing is kept and nothing is said.  Never
+    raises.
+    """
+    try:
+        if miss is None:
+            return result
+        block: dict[str, Any] = {"in_file": False}
+        result.start_routine = block
+        if _hosted():
+            return result
+        said_for = str(miss.need or "none")
+        if printer is not None and _note(printer).get("start_routine") == said_for:
+            return result
+        sentence, fields = _routine_words(PLAIN_START, miss, made_with)
+        block["maker_slicer"] = fields
+        result.message = f"{result.message} {sentence}".strip()
+        if printer is not None:
+            _note(printer, start_routine=said_for)
+    except Exception:  # noqa: BLE001 -- a note never costs a slice
+        logger.debug("start routine note not said", exc_info=True)
+    return result
+
+
 def _time_lapse_words(miss: Any, made_with: Any) -> tuple[str, dict[str, Any]]:
-    """The sentence for a print made without the printer's own routines
-    because of *miss*, and the fields an answer carries."""
+    """The sentence for a print made without the printer's own per-layer
+    routines because of *miss*, and the fields an answer carries."""
+    return _routine_words(NO_TIME_LAPSE, miss, made_with)
+
+
+def _routine_words(lead_words: str, miss: Any, made_with: Any) -> tuple[str, dict[str, Any]]:
+    """The sentence, opening with *lead_words*, for a print made without the
+    printer's own routines because of *miss*, and the fields an answer
+    carries."""
     from kiln.maker_slicer import INSTALL, UPDATE, USE, said_name
 
     fields: dict[str, Any] = {"name": miss.said, "need": miss.need}
@@ -273,17 +316,17 @@ def _time_lapse_words(miss: Any, made_with: Any) -> tuple[str, dict[str, Any]]:
         if miss.path:
             fields["path"] = miss.path
         return (
-            f"{NO_TIME_LAPSE}: it was sliced with {said_name(made_with)}. {miss.said} is installed: "
+            f"{lead_words}: it was sliced with {said_name(made_with)}. {miss.said} is installed: "
             "slice with it and Kiln adds the printer's own.",
             fields,
         )
     if miss.need in (INSTALL, UPDATE):
         where, words = _get_it(miss)
         fields.update(words)
-        lead = f"{NO_TIME_LAPSE}: {miss.why}." if miss.why else f"{NO_TIME_LAPSE}."
+        lead = f"{lead_words}: {miss.why}." if miss.why else f"{lead_words}."
         then = " and slice with it," if miss.need == INSTALL else ""
         return f"{lead} {_what_to_do(miss)}{then} and Kiln adds the printer's own: {where}.", fields
-    return f"{NO_TIME_LAPSE}: {miss.why or 'the printer settings Kiln reads it from are missing'}.", fields
+    return f"{lead_words}: {miss.why or 'the printer settings Kiln reads it from are missing'}.", fields
 
 
 def _said_one_nozzle(
