@@ -1097,16 +1097,20 @@ class OctoPrintAdapter(PrinterAdapter):
                 ),
             )
 
-        self._post(
-            "/api/printer/command",
-            json={"commands": ["G28", "G29"]},
-        )
-        return PrintResult(
-            success=True,
-            message=(
-                "Bed leveling started (G28 + G29 sent). "
-                "The printer will home and probe the bed."
-            ),
+        from kiln.level_bed import level_bed
+
+        outcome = level_bed(self, home_first=True)
+        return PrintResult(success=outcome.leveled, message=outcome.message, verdict=outcome.verdict)
+
+    def ask_printer(self, command: str) -> str | None:
+        """The printer's reply to one command, or ``None`` when it cannot be read."""
+        from kiln.printers.octoprint_terminal import ask_printer
+
+        return ask_printer(
+            host=self._host,
+            post=self._post,
+            command=command,
+            verify_ssl=bool(self._session.verify),
         )
 
     # ------------------------------------------------------------------

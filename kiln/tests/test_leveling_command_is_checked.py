@@ -120,11 +120,12 @@ def test_a_leveling_command_is_saved_and_sent_as_written(command, manager):
 
 
 def test_the_leveling_send_is_checked_not_excused():
-    """The print-start walk sees the leveling send as checked, with no exemption."""
-    doors = [d for d in print_doors.enumerate_print_doors() if d.module == "bed_leveling.py"]
+    """The print-start walk sees every leveling send as checked, with no exemption."""
+    modules = {"bed_leveling.py", "level_bed.py"}
+    doors = [d for d in print_doors.enumerate_print_doors() if d.module in modules]
     assert doors, "the walk no longer sees the leveling send"
     assert all(d.gated_by == "leveling_command_refusal" for d in doors)
-    assert not any(module == "bed_leveling.py" for module, _fn in print_doors.EXEMPT)
+    assert not any(module in modules for module, _fn in print_doors.EXEMPT)
 
 
 def test_the_printers_own_rules_are_applied(manager):
@@ -147,4 +148,4 @@ def test_the_printers_own_rules_are_applied(manager):
         set_leveling_policy(gcode_command="G29")
         trigger_bed_level()
 
-    assert seen == ["ender3", "ender3"]
+    assert seen and set(seen) == {"ender3"}

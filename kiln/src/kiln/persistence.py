@@ -2120,10 +2120,14 @@ class KilnDB:
             self._conn.commit()
             return cur.lastrowid  # type: ignore[return-value]
 
-    def last_leveling(self, printer_name: str) -> dict[str, Any] | None:
-        """Return the most recent leveling record for a printer."""
+    def last_leveling(self, printer_name: str, *, leveled_only: bool = False) -> dict[str, Any] | None:
+        """Return the most recent leveling record for a printer.
+
+        ``leveled_only`` skips the runs that did not level the bed.
+        """
+        only = " AND success = 1" if leveled_only else ""
         row = self._conn.execute(
-            "SELECT * FROM leveling_history WHERE printer_name = ? ORDER BY started_at DESC LIMIT 1",
+            f"SELECT * FROM leveling_history WHERE printer_name = ?{only} ORDER BY started_at DESC LIMIT 1",  # noqa: S608 -- fixed text
             (printer_name,),
         ).fetchone()
         if row is None:

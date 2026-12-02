@@ -1762,13 +1762,18 @@ def calibrate(
 
     # Step 3: Auto bed level
     step_start = time.time()
+    leveled = False
     try:
-        adapter.send_gcode(["G29"])
+        from kiln.level_bed import level_bed
+
+        outcome = level_bed(adapter, printer_id=printer_id)
+        leveled = outcome.leveled
         steps.append(
             PipelineStep(
                 name="bed_level",
-                success=True,
-                message="Auto bed leveling complete (G29)",
+                success=leveled,
+                message=outcome.message,
+                data={"verdict": outcome.verdict, "commands_sent": list(outcome.commands_sent)},
                 duration_seconds=time.time() - step_start,
             )
         )
@@ -1776,11 +1781,12 @@ def calibrate(
         steps.append(
             PipelineStep(
                 name="bed_level",
-                success=True,  # Non-fatal — not all printers support G29.
+                success=False,
                 message=f"Automatic bed leveling isn't available or didn't finish: {_plain_words.said(exc)}.",
                 duration_seconds=time.time() - step_start,
             )
         )
+    level_said = steps[-1].message
 
     # Step 4: Gather calibration guidance
     guidance: dict[str, str] = {}
@@ -1812,8 +1818,12 @@ def calibrate(
 
     return PipelineResult(
         pipeline="calibrate",
-        success=True,
-        message="Calibration sequence complete. Review guidance for next steps.",
+        success=leveled,
+        message=(
+            "Calibration sequence complete. Review guidance for next steps."
+            if leveled
+            else f"Calibration ran, but the bed is not confirmed leveled. {level_said}"
+        ),
         steps=steps,
         total_duration_seconds=time.time() - start,
     )
