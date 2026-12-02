@@ -17785,6 +17785,10 @@ def set_leveling_policy(
     if err := _check_auth("calibrate"):
         return err
     try:
+        from kiln.bed_leveling import leveling_command_refusal
+
+        if (refused := leveling_command_refusal(gcode_command)) is not None:
+            return _error_dict(f"{refused} The leveling rule was not changed.", code="VALIDATION_ERROR")
         name = printer_name or "default"
         policy = LevelingPolicy(
             enabled=enabled,

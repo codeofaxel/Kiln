@@ -77,7 +77,6 @@ def test_the_exemptions_are_the_named_few():
     assert exempt == {
         "server.py::_persist_event",
         "server.py::set_temperature",
-        "bed_leveling.py::trigger_level",
         "emergency.py::_send_emergency_gcode",
         "server.py::_queue_fill_rest",
         "scheduler.py::_queue_rest",
