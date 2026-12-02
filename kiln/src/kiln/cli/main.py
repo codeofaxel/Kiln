@@ -9638,7 +9638,9 @@ def level(
 
         if trigger:
             adapter = _get_adapter_from_ctx(ctx)
-            result = mgr.trigger_level(printer_name, adapter)
+            result = mgr.trigger_level(
+                printer_name, adapter, printer_id=_saved_printer_model(ctx.obj.get("printer")),
+            )
             if json_mode:
                 click.echo(_json.dumps({"status": "success", "data": result}, indent=2))
             else:
