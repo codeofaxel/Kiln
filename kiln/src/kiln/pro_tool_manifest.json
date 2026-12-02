@@ -22605,6 +22605,12 @@
             "title": "Separate Parts",
             "type": "boolean",
             "description": "Set true only after the person says the model's pieces are separate parts to print apart, such as a lid drawn on its box.  Kiln then lays each part out flat on the plate, and ``fixed`` says so.  Pieces that share material stay one part, and a piece held inside another (a ball in a rattle) stays where it is.  Left false, the model prints as drawn."
+          },
+          "keep_pieces_together": {
+            "default": false,
+            "title": "Keep Pieces Together",
+            "type": "boolean",
+            "description": "Set true only after the person says pieces that rest on each other and close a hollow belong together, such as a box meant to come out sealed.  Kiln then joins them into one part with the hollow inside, and ``fixed`` says so.  Pieces that do not touch are not joined.  Never set together with ``separate_parts``."
           }
         },
         "required": [
