@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-02T06:33:57.987330+00:00",
+  "generated": "2026-12-02T08:56:36.314031+00:00",
   "tool_count": 409,
   "categories": {
     "product_generators": {
@@ -24904,9 +24904,9 @@
     },
     {
       "name": "verify_mesh_fit",
-      "description": "Prove that separate parts can PHYSICALLY assemble, and that a hinged part can turn \u2014 the ONE fit check, exact shared-material math, not a picture.",
+      "description": "Prove that separate parts can PHYSICALLY assemble, and that a hinged part can turn \u2014 the ONE fit check, exact shared-material math, not a picture.\n\nFree door, tiered answer \u2014 Free: Play and drag; where parts bind or meet; whether a hinge stays put in PLA \u00b7 Pro: + Your own filaments, holding advice, and how close parts run through a cycle \u00b7 Business: Everything in Pro \u00b7 Enterprise: Everything in Pro.",
       "tier": "free",
-      "access": "free",
+      "access": "free_banded",
       "category": "print_intelligence",
       "parameters": {
         "properties": {
@@ -24978,6 +24978,13 @@
         "readOnlyHint": true,
         "destructiveHint": false,
         "openWorldHint": false
+      },
+      "band": {
+        "domain": "joints",
+        "free": "Play and drag; where parts bind or meet; whether a hinge stays put in PLA",
+        "pro": "+ Your own filaments, holding advice, and how close parts run through a cycle",
+        "business": "Everything in Pro",
+        "enterprise": "Everything in Pro"
       },
       "offline": {
         "schema_version": 1,
