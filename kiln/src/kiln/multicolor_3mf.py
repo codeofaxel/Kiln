@@ -1746,7 +1746,6 @@ def _write_one_object_copy(input_path: str, out_path: str, *, as_kiln_plate: boo
 
 #: What a per-layer list holds, read as text: no XML reader is handed the
 #: file's own bytes.
-_PLATE_BLOCK = re.compile(r"<plate>(.*?)</plate>", re.S)
 _PLATE_ID = re.compile(r'<plate_info\s+id="(\d{1,3})"\s*/>')
 _LAYER_ENTRY = re.compile(r"<layer\s+([^<>]*?)/>")
 _ENTRY_FIELD = re.compile(r'([a-z_]+)="([^"<>&]*)"')
@@ -1760,6 +1759,25 @@ _STOP_COLOR = re.compile(r"(?:#[0-9A-Fa-f]{6,8})?")
 #: The most stops one copy keeps, over every plate, and the most plates read.
 _MOST_STOPS = 200
 _MOST_STOP_PLATES = 64
+#: The largest per-layer list read; a longer one is not copied.
+_MOST_STOP_LIST_BYTES = 256 * 1024
+
+
+def _plate_blocks(text: str) -> list[str]:
+    """What sits between each plate's opening and closing tag in *text*, in
+    order, read in one pass; at most :data:`_MOST_STOP_PLATES`."""
+    blocks: list[str] = []
+    at = 0
+    while len(blocks) < _MOST_STOP_PLATES:
+        start = text.find("<plate>", at)
+        if start < 0:
+            break
+        end = text.find("</plate>", start)
+        if end < 0:
+            break
+        blocks.append(text[start + len("<plate>"):end])
+        at = end + len("</plate>")
+    return blocks
 
 
 def _layer_stops_only(data: bytes) -> str | None:
@@ -1768,13 +1786,15 @@ def _layer_stops_only(data: bytes) -> str | None:
     kind, extruder, color and a short plain note, in Kiln's own writing.
     G-code an entry carries, and an entry of any other kind, is left out.
     ``None`` when nothing is kept."""
+    if len(data) > _MOST_STOP_LIST_BYTES:
+        return None
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return None
     plates: list[str] = []
     kept = 0
-    for block in _PLATE_BLOCK.findall(text)[:_MOST_STOP_PLATES]:
+    for block in _plate_blocks(text):
         if kept >= _MOST_STOPS:
             break
         plate_id = _PLATE_ID.search(block)

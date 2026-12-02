@@ -423,6 +423,14 @@ def _printer_question(printer_name: str) -> dict | None:
     return listed(printer_name)
 
 
+def _after_print_questions(printer_name: str) -> list[dict]:
+    """The questions prints that came out on *printer_name* owe the person
+    (:mod:`kiln.after_print_question`), each given once."""
+    from kiln.after_print_question import listed
+
+    return listed(printer_name)
+
+
 def _repair_windows() -> dict:
     """This computer's needs-repair windows, or none when they cannot be read."""
     try:
@@ -1560,6 +1568,18 @@ class _LearningToolsPlugin:
             answer for them.  The same block rides as ``ask_the_person`` on
             the tool that reports a print's ending.
 
+            **Agent contract for ``after_print_questions``**: what prints
+            that came out owe the person now the part is in their hand, each
+            given once.  A block's ``question``, and each entry of its
+            ``joints`` with its own ``question``, are asked as written;
+            ``record`` maps each thing they can say to the exact call that
+            records it, and ``job_id``, ``printer_id`` and ``material``
+            beside it fill that call.  A block may carry one more under
+            ``then``.  Ask once, when they have the part, and never pick an
+            answer for them; what they do not answer is left alone.  The
+            same block can ride as ``ask_the_person`` on the tool that
+            reports a print's ending.
+
             **Agent contract for ``printer_question``**: one question about
             this printer itself, or ``null``.  ``seen``, ``check`` (when
             present) and ``question`` are sentences to say to the person as
@@ -1624,6 +1644,7 @@ class _LearningToolsPlugin:
                     # One question at a time: an ending's own question
                     # comes first, and the printer's waits for a later read.
                     "printer_question": None if asks else _printer_question(printer_name),
+                    "after_print_questions": _after_print_questions(printer_name),
                     "confidence": confidence,
                     "safety_notice": _LEARNING_SAFETY_NOTICE,
                 }

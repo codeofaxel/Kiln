@@ -17,7 +17,9 @@ question until it is answered or the person has nothing to add
 reads :func:`for_row` or :func:`for_printer`; none words the question itself.
 
 The slot holds one question.  An ending that owes none of its own carries the
-question waiting about its printer
+question its print owes once it came out
+(:func:`kiln.after_print_question.for_the_ending`), when there is one, and
+otherwise the question waiting about its printer
 (:func:`kiln._pro_printer_checkin_bridge.for_the_ending`), when there is one.
 """
 
@@ -197,19 +199,34 @@ def about_the_printer(printer_name: str | None) -> dict[str, Any] | None:
         return None
 
 
+def about_the_print(printer_name: str | None) -> dict[str, Any] | None:
+    """The question the print that just came out on *printer_name* owes the
+    person, as Kiln's servers sent it, or ``None``.  Never raises."""
+    try:
+        from kiln.after_print_question import for_the_ending
+
+        return for_the_ending(_filed_name(printer_name))
+    except Exception:  # noqa: BLE001
+        _logger.debug("after-print question not read", exc_info=True)
+        return None
+
+
 def attach(
     result: dict[str, Any], printer_name: str | None = None, *, cancelling: bool = False,
     ending_can_owe: bool = True,
 ) -> dict[str, Any]:
     """*result* with ``ask_the_person``: the question the ending owes, else
-    the one waiting about its printer.  Never both.  *ending_can_owe* is
-    false for an ending that owes no question of its own (a print that
-    finished), which is still asked about when it was an experiment."""
+    the one its print owes now it came out, else the one waiting about its
+    printer.  Never two.  *ending_can_owe* is false for an ending that owes
+    no question of its own (a print that finished), which is still asked
+    about when it was an experiment."""
     if isinstance(result, dict) and result.get("success") is not False:
         ask = (
             for_printer(printer_name, cancelling=cancelling) if ending_can_owe
             else for_printer(printer_name, experiment_only=True)
         )
+        if not ask:
+            ask = about_the_print(printer_name)
         if not ask:
             ask = about_the_printer(printer_name)
         if ask:

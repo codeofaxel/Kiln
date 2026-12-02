@@ -729,6 +729,13 @@ class KilnDB:
         # (``mark_ending_asked``): the row is not asked about again.
         if "stop_reason_asked" not in columns:
             self._conn.execute("ALTER TABLE print_outcomes ADD COLUMN stop_reason_asked REAL DEFAULT NULL")
+        # The question a print that came out owes the person, as Kiln's
+        # servers sent it with the print record's answer, and when it was
+        # given (``kiln.after_print_question``).
+        if "after_print_ask" not in columns:
+            self._conn.execute("ALTER TABLE print_outcomes ADD COLUMN after_print_ask TEXT DEFAULT NULL")
+        if "after_print_shown" not in columns:
+            self._conn.execute("ALTER TABLE print_outcomes ADD COLUMN after_print_shown REAL DEFAULT NULL")
         # ``local`` for a print kept on this computer only (kiln.print_keeping):
         # nothing about it leaves this computer.  NULL is the account's way.
         if "kept" not in columns:
@@ -4127,6 +4134,38 @@ class KilnDB:
                 "SELECT account_sync_id FROM print_outcomes WHERE id = ?", (row_id,)
             ).fetchone()
             return str(got[0]) if got and got[0] else sync_id
+
+    def keep_after_print_ask(self, sync_id: str, block_json: str) -> bool:
+        """Keep the question the print sent to the account as *sync_id* owes
+        the person (``kiln.after_print_question``).  A row already asked
+        about keeps what it has.  ``True`` when a row took it."""
+        with self._write_lock:
+            cursor = self._conn.execute(
+                "UPDATE print_outcomes SET after_print_ask = ? "
+                "WHERE account_sync_id = ? AND after_print_shown IS NULL",
+                (block_json, sync_id),
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    def mark_after_print_shown(self, row_id: int) -> None:
+        """Record that the question kept on *row_id* was given."""
+        with self._write_lock:
+            self._conn.execute(
+                "UPDATE print_outcomes SET after_print_shown = COALESCE(after_print_shown, ?) WHERE id = ?",
+                (time.time(), row_id),
+            )
+            self._conn.commit()
+
+    def list_after_print_asks(self, printer_name: str, limit: int = 5) -> list[dict[str, Any]]:
+        """The prints on *printer_name* holding a question nobody has been
+        given yet, newest first."""
+        rows = self._conn.execute(
+            "SELECT * FROM print_outcomes WHERE printer_name = ? AND after_print_ask IS NOT NULL "
+            "AND after_print_shown IS NULL ORDER BY created_at DESC LIMIT ?",
+            (printer_name, max(1, int(limit))),
+        ).fetchall()
+        return [self._outcome_row_to_dict(r) for r in rows]
 
     def mark_pushed_to_account(self, row_id: int, state: str) -> None:
         """Record that the account took *row_id* as it stood in *state*."""
