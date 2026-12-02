@@ -193,3 +193,15 @@ def _saved_with_its_own_word(tmp_path: Path, made_by: str) -> str:
                 data = json.dumps(settings).encode()
             dst.writestr(name, data)
     return str(source)
+
+
+def test_a_list_built_to_be_slow_to_read_is_read_quickly_or_left_out():
+    """Thousands of plates that never close, and a list past the size read."""
+    import time
+
+    from kiln.multicolor_3mf import _layer_stops_only
+
+    started = time.monotonic()
+    assert _layer_stops_only(("<plate>" * 30000).encode()) is None
+    assert _layer_stops_only(b"<plate>" + b" " * (300 * 1024) + b"</plate>") is None
+    assert time.monotonic() - started < 1.0
