@@ -1123,13 +1123,15 @@ class PrintResult:
     print_kept: str | None = None
     #: The one line a start says about how it is kept, when it says one.
     print_kept_said: str | None = None
+    #: A bed leveling's answer: ``leveled``, ``not_leveled`` or ``unconfirmed``.
+    verdict: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serialisable dictionary."""
         out = asdict(self)
         if not self.refused_before_send:
             out.pop("refused_before_send", None)
-        for key in ("print_kept", "print_kept_said"):
+        for key in ("print_kept", "print_kept_said", "verdict"):
             if out.get(key) is None:
                 out.pop(key, None)
         return out
@@ -4411,6 +4413,10 @@ class PrinterAdapter(ABC):
 
     def get_bed_mesh(self) -> dict[str, Any] | None:
         """Return the current bed mesh / probe data."""
+        return None
+
+    def ask_printer(self, command: str) -> str | None:
+        """The printer's own reply to one command; ``None`` when this connection cannot read it."""
         return None
 
     # -- filament sensor (optional) ----------------------------------------

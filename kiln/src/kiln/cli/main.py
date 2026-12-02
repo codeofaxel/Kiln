@@ -3907,12 +3907,20 @@ def cancel(ctx: click.Context, json_mode: bool) -> None:
 )
 @click.pass_context
 def calibrate(ctx: click.Context, json_mode: bool, options: tuple[str, ...]) -> None:
-    """Run printer calibration (bed leveling, Z offset, vibration)."""
+    """Run printer calibration (bed leveling, Z offset, vibration).
+
+    Ends with 0 when it worked, 1 when it did not, and 2 when the command
+    went out but Kiln could not confirm what the printer did.
+    """
     try:
         adapter = _get_adapter_from_ctx(ctx)
         opt_list: list[str] | None = list(options) if options else None
         result = adapter.run_calibration(options=opt_list)
         click.echo(format_action("calibrate", result.to_dict(), json_mode=json_mode))
+        from kiln.level_bed import exit_code
+
+        if code := exit_code(result.to_dict()):
+            sys.exit(code)
     except click.ClickException:
         raise
     except PrinterError as exc:
@@ -9641,10 +9649,16 @@ def level(
             result = mgr.trigger_level(
                 printer_name, adapter, printer_id=_saved_printer_model(ctx.obj.get("printer")),
             )
+            from kiln.level_bed import exit_code
+
+            code = exit_code(result)
             if json_mode:
-                click.echo(_json.dumps({"status": "success", "data": result}, indent=2))
+                status = {0: "success", 2: "unconfirmed"}.get(code, "error")
+                click.echo(_json.dumps({"status": status, "data": result}, indent=2))
             else:
                 click.echo(result["message"])
+            if code:
+                sys.exit(code)
             return
 
         status = mgr.check_needed(printer_name)

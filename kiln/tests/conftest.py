@@ -1542,6 +1542,19 @@ def _no_routine_thread_crosses_a_test():
     _settle_routine_threads()
 
 
+@pytest.fixture(autouse=True)
+def _leveling_is_not_answered_by_a_local_kiln_pro(monkeypatch):
+    """A kiln-pro on this computer never answers a test's leveling.
+
+    Without kiln-pro, and signed out, a leveling sends the plain command and
+    answers unconfirmed; a test that wants the servers' answer patches
+    ``kiln._pro_leveling_bridge.next_step`` itself.
+    """
+    from kiln import _pro_leveling_bridge
+
+    monkeypatch.setattr(_pro_leveling_bridge, "_local", lambda _request: _pro_leveling_bridge._NOT_HERE)
+
+
 def _forget_served_misses() -> None:
     """Drop every bridge's memory of why a served answer was missing."""
     import sys

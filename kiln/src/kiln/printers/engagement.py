@@ -101,6 +101,7 @@ GATED_ACTIONS = frozenset(
         "set_tool_temp",
         "set_bed_temp",
         "send_gcode",
+        "ask_printer",
         "publish_print_command",
         "load_filament",
         "unload_filament",

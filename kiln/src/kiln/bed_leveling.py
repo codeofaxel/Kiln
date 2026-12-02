@@ -212,7 +212,7 @@ class BedLevelManager:
         policy = self.get_policy(printer_name)
         last_record = None
         if self._db is not None:
-            last_record = self._db.last_leveling(printer_name)
+            last_record = self._db.last_leveling(printer_name, leveled_only=True)
 
         last_leveled_at = last_record["started_at"] if last_record else None
 
@@ -291,7 +291,9 @@ class BedLevelManager:
         triggered_by: str = "manual",
         printer_id: str | None = None,
     ) -> dict[str, Any]:
-        """Send a bed leveling command to the printer.
+        """Level the bed through :func:`kiln.level_bed.level_bed`.
+
+        ``success`` is true only for a ``leveled`` verdict.
 
         Args:
             printer_name: Target printer name.
@@ -341,6 +343,7 @@ class BedLevelManager:
                     f"the job finishes and the plate is clear."
                 ),
                 "state": live.state.value,
+                "verdict": "not_leveled",
             }
 
         policy = self.get_policy(printer_name)
@@ -350,6 +353,7 @@ class BedLevelManager:
             return {
                 "success": False,
                 "message": f"{refused} Nothing was sent to the printer. Set a leveling command with `set_leveling_policy`.",
+                "verdict": "not_leveled",
             }
 
         started_at = time.time()
@@ -366,15 +370,13 @@ class BedLevelManager:
             )
 
         try:
-            adapter.send_gcode([command])
+            from kiln.level_bed import LEVELED, NOT_LEVELED, level_bed, signin_fields
+
+            outcome = level_bed(adapter, command=command, printer_id=printer_id)
             completed_at = time.time()
+            duration = round(completed_at - started_at, 2)
+            mesh_data = outcome.mesh_data
 
-            # Try to get mesh data after leveling
-            mesh_data = None
-            if hasattr(adapter, "get_bed_mesh"):
-                mesh_data = adapter.get_bed_mesh()
-
-            # Record in DB
             if self._db is not None:
                 self._db.save_leveling(
                     {
@@ -382,31 +384,37 @@ class BedLevelManager:
                         "triggered_by": triggered_by,
                         "started_at": started_at,
                         "completed_at": completed_at,
-                        "success": True,
-                        "mesh_data": mesh_data,
-                        "trigger_reason": triggered_by,
+                        "success": outcome.leveled,
+                        "mesh_data": mesh_data if outcome.leveled else None,
+                        "trigger_reason": triggered_by if outcome.leveled else outcome.verdict,
                     }
                 )
 
-            # Reset counter
-            with self._lock:
-                self._prints_since[printer_name] = 0
+            if outcome.verdict == LEVELED:
+                with self._lock:
+                    self._prints_since[printer_name] = 0
 
-            if self._bus is not None:
+            if self._bus is not None and outcome.verdict == LEVELED:
                 self._bus.publish(
                     EventType.LEVELING_COMPLETED,
-                    data={
-                        "printer_name": printer_name,
-                        "duration_seconds": round(completed_at - started_at, 2),
-                    },
+                    data={"printer_name": printer_name, "duration_seconds": duration},
+                    source=f"printer:{printer_name}",
+                )
+            elif self._bus is not None and outcome.verdict == NOT_LEVELED:
+                self._bus.publish(
+                    EventType.LEVELING_FAILED,
+                    data={"printer_name": printer_name, "error": outcome.message},
                     source=f"printer:{printer_name}",
                 )
 
             return {
-                "success": True,
-                "message": f"Bed leveling completed ({command})",
-                "duration_seconds": round(completed_at - started_at, 2),
+                "success": outcome.leveled,
+                "verdict": outcome.verdict,
+                "message": outcome.message,
+                "commands_sent": list(outcome.commands_sent),
+                "duration_seconds": duration,
                 "mesh_data": mesh_data,
+                **signin_fields(outcome.message),
             }
 
         except Exception as exc:
