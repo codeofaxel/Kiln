@@ -84,6 +84,8 @@ _MACHINE_GCODE: dict[str, str] = {
     "start_gcode": "machine_start_gcode",
     "end_gcode": "machine_end_gcode",
     "layer_gcode": "layer_change_gcode",
+    # The printer's own pause, run where a person placed a pause in their file.
+    "pause_print_gcode": "machine_pause_gcode",
 }
 
 # Machine limits: the same names on both sides except that PrusaSlicer's

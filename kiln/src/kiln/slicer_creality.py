@@ -10,23 +10,29 @@ module holds the five ways it differs, in one place:
 * it writes G-code only when asked with ``--need-gcode-file``
   (:func:`command_for`);
 * it has no ``--arrange``, ``--orient`` or ``--export-3mf`` and refuses a
-  command naming them, and it arranges every plate that is not a project
-  file.  A plate of several objects is therefore handed to it joined into one
-  object (:func:`kiln.multicolor_3mf.one_object_copy`), and where the plate
-  landed is read back from the G-code (:func:`plate_placed`);
-* a project file (one an Orca-family slicer saved, its settings inside) is
-  sliced only with the settings it holds, never with Kiln's
-  (:func:`is_project_3mf`);
+  command naming them, and it moves and turns every plate that is not a
+  project file.  A project is sliced where its parts are placed, with the
+  settings inside it, so a plate goes to it as a project carrying Kiln's
+  settings (:func:`as_project`).  A plate of several objects is joined into
+  one object first (:func:`kiln.multicolor_3mf.one_object_copy`), and where
+  the plate landed is read back from the G-code (:func:`plate_placed`);
+* a project file another slicer saved carries that slicer's settings
+  (:func:`is_project_3mf`), and any 3MF may carry settings of its own, so
+  a plate goes over rebuilt as Kiln's own, carrying none of them;
 * its G-code's accelerations are brought in line with the settings it
   states (:func:`settle_accelerations`).
 """
 
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
 import os
 import re
 import subprocess
+import zipfile
+from collections.abc import Sequence
 from typing import Any
 
 from kiln import run_program
@@ -41,6 +47,45 @@ MARKS = ("crealityprint", "creality print", "creality_print")
 
 #: Flags its command line does not have; each takes one value.
 _NOT_ITS_FLAGS = frozenset({"--arrange", "--orient", "--export-3mf"})
+
+#: Flags it refuses for a project, whose settings are inside it; each takes
+#: one value.
+_PRESET_FLAGS = frozenset({"--load-settings", "--load-filaments"})
+
+#: Where a project keeps its settings.
+_PROJECT_SETTINGS = "Metadata/project_settings.config"
+
+#: Fields that say where a preset came from, not how to print: a project
+#: names its presets under its own keys instead (:func:`as_project`).
+_PRESET_RECORD = frozenset({
+    "type", "name", "from", "instantiation", "inherits", "compatible_printers",
+    "compatible_printers_condition", "version", "setting_id", "filament_id",
+})
+
+#: Routines each filament states for itself.  The slicer records one per
+#: loaded filament, ``" "`` for a filament whose preset states none, so a
+#: project states one per slot the same way.
+_PER_FILAMENT_ROUTINES = ("filament_start_gcode", "filament_end_gcode")
+_UNSTATED_ROUTINE = " "
+
+#: Settings stated once that a project keeps one of per plate.
+_PER_PLATE = ("wipe_tower_x", "wipe_tower_y")
+
+#: The purge volumes a plate may carry into its project, numbers only.
+_PURGE = ("flush_volumes_matrix", "flush_multiplier")
+
+#: The parts of Kiln's plate a project copies, beside the model under ``3D/``
+#: and its pictures: the package's own records, the per-object filaments
+#: Kiln wrote, and the pauses and color changes placed at layer heights.
+_PROJECT_PARTS = frozenset({
+    "[content_types].xml", "_rels/.rels", "metadata/model_settings.config",
+    "metadata/custom_gcode_per_layer.xml",
+})
+_PICTURES = (".png", ".jpg", ".jpeg")
+
+#: The ``Application`` a project Creality Print saves names, before its version.
+_OWN_APPLICATION = "Creality_Print V"
+_MODEL_TAG = re.compile(rb"<model\b[^>]*>")
 
 #: The version line its command-line help opens with: ``Creality-7.3.2.6412:``.
 _HELP_BANNER = re.compile(r"^Creality-(?P<version>\d+(?:\.\d+)+)", re.M)
@@ -110,21 +155,147 @@ def version_banner(path: str) -> str | None:
     return f"CrealityPrint-{found.group('version')}" if found else None
 
 
-def command_for(cmd: list[str]) -> list[str]:
+def command_for(cmd: list[str], *, project: bool = False) -> list[str]:
     """*cmd*, an Orca-dialect slicing command (program first), as Creality
     Print takes it: ``--cli`` and ``--need-gcode-file`` after the program,
-    and every flag it does not have dropped with its value."""
+    and every flag it does not have dropped with its value.  For a *project*
+    (:func:`as_project`) the preset flags go too: its settings are inside it."""
+    dropped = _NOT_ITS_FLAGS | (_PRESET_FLAGS if project else frozenset())
     out = [cmd[0], "--cli", "--need-gcode-file"]
     skip = False
     for word in cmd[1:]:
         if skip:
             skip = False
             continue
-        if word in _NOT_ITS_FLAGS:
+        if word in dropped:
             skip = True
             continue
         out.append(word)
     return out
+
+
+def project_version(info: Any) -> str | None:
+    """The version of the installed Creality Print *info* (a
+    :class:`kiln.slicer.SlicerInfo`), as a project it saves names it
+    (``7.3.3.6461``); ``None`` when its version was not read."""
+    found = re.search(r"\d+(?:\.\d+)+", str(getattr(info, "version", "") or ""))
+    return found.group(0) if found else None
+
+
+def _first(value: Any) -> Any:
+    return value[0] if isinstance(value, list) and value else value
+
+
+def project_settings(
+    machine: dict[str, Any], process: dict[str, Any], filaments: Sequence[dict[str, Any]],
+    purge: dict[str, list[str]] | None = None,
+) -> dict[str, Any]:
+    """The settings a project carries for Kiln's *machine*, *process* and
+    *filaments* presets (one per slot, in slot order), as the slicer records
+    the settings of presets it loads: the machine's and the process's as they
+    are, each filament setting one entry per slot, and each preset named under
+    the key a project names it by.  *purge* is the purge volumes the plate
+    saved, numbers only (:func:`kiln.project_plates.saved_purge_settings`),
+    for the presets that do not state them; nothing else a file says of
+    itself is carried."""
+    settings: dict[str, Any] = {}
+    for preset in (machine, process):
+        settings.update({key: value for key, value in preset.items() if key not in _PRESET_RECORD})
+    stated = set().union(*filaments) - _PRESET_RECORD if filaments else set()
+    for key in sorted(stated):
+        entries: list[Any] = []
+        for preset in filaments:
+            value = preset.get(key, filaments[0].get(key))
+            entries.extend(value if isinstance(value, list) else [value])
+        settings[key] = entries
+    for key in _PER_FILAMENT_ROUTINES:
+        settings[key] = [_first(preset.get(key)) or _UNSTATED_ROUTINE for preset in filaments]
+    for key in _PER_PLATE:
+        if key in settings and not isinstance(settings[key], list):
+            settings[key] = [str(settings[key])]
+    settings["printer_settings_id"] = str(machine.get("name") or "")
+    settings["print_settings_id"] = str(process.get("name") or "")
+    settings["filament_settings_id"] = [str(preset.get("name") or "") for preset in filaments]
+    for key in _PURGE:
+        if purge and key in purge:
+            settings.setdefault(key, list(purge[key]))
+    return settings
+
+
+def as_project(
+    plate_path: str, out_path: str, *, machine_path: str, process_path: str,
+    filament_paths: Sequence[str], version: str, purge: dict[str, list[str]] | None = None,
+) -> bool:
+    """Write *out_path*: the plate at *plate_path*, which Kiln wrote
+    (:func:`kiln.multicolor_3mf.one_object_copy`), as a project Creality
+    Print *version* opens, carrying Kiln's presets and *purge*
+    (:func:`project_settings`).  Creality Print slices a project with the
+    settings inside it and where its parts are placed.  Only the plate's
+    parts, their filaments and painting, its pictures and the pauses placed
+    in it are copied; a setting that runs a program is never written.
+    ``False``, nothing written, when a preset or the plate cannot be read or
+    the settings would run a program."""
+    from kiln.slicer_profiles import runs_a_program
+    from kiln.untrusted_zip import open_untrusted_zip
+
+    try:
+        machine, process = (_read_json(path) for path in (machine_path, process_path))
+        filaments = [_read_json(path) for path in filament_paths]
+        settings = project_settings(machine, process, filaments, purge)
+        if not filaments or any(runs_a_program(str(key)) for key in settings):
+            return False
+        with open_untrusted_zip(plate_path) as src:
+            names = [name for name in src.namelist() if _copied_into_project(name)]
+            model = next((name for name in names if name.lower() == "3d/3dmodel.model"), None)
+            if model is None:
+                return False
+            with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as dst:
+                for name in names:
+                    data = src.read(name)
+                    if name == model:
+                        data = _named_as_own(data, version)
+                        if data is None:
+                            raise ValueError("the plate's model has no model element")
+                    dst.writestr(name, data)
+                dst.writestr(_PROJECT_SETTINGS, json.dumps(settings, indent=1))
+    except Exception as exc:  # noqa: BLE001 -- a plate not written goes as it was
+        logger.debug("Plate %s not written as a project: %s", plate_path, exc)
+        with contextlib.suppress(OSError):
+            os.remove(out_path)
+        return False
+    return True
+
+
+def _copied_into_project(name: str) -> bool:
+    """Whether a part of Kiln's plate goes into the project: the model and its
+    relationships, the per-object filaments Kiln wrote, pictures, and the
+    pauses and color changes placed at layer heights."""
+    low = name.lower()
+    if low in _PROJECT_PARTS or low.startswith("3d/"):
+        return not low.endswith("/")
+    return low.startswith("metadata/") and low.endswith(_PICTURES)
+
+
+def _read_json(path: str) -> dict[str, Any]:
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} is not a preset")
+    return data
+
+
+def _named_as_own(model: bytes, version: str) -> bytes | None:
+    """*model* (a 3MF model part) naming Creality Print *version* as the
+    program that saved it; ``None`` when it has no model element."""
+    tag = f'<metadata name="Application">{_OWN_APPLICATION}{version}</metadata>'.encode()
+    found = _APPLICATION_TAG.search(model)
+    if found is not None:
+        return model[: found.start()] + tag + model[found.end():]
+    opening = _MODEL_TAG.search(model)
+    if opening is None:
+        return None
+    return model[: opening.end()] + b"\n " + tag + model[opening.end():]
+
 
 
 def is_project_3mf(path: str) -> bool:
@@ -150,11 +321,13 @@ def is_project_3mf(path: str) -> bool:
     except Exception as exc:  # noqa: BLE001 -- unreadable is not a project
         logger.debug("3MF %s not read as a project: %s", path, exc)
         return False
+    return (_saved_by(head) or "").startswith(_PROJECT_APPLICATIONS)
+
+
+def _saved_by(head: bytes) -> str | None:
+    """The program a 3MF model part's *head* names as the one that saved it."""
     found = _APPLICATION_TAG.search(head)
-    if found is None:
-        return False
-    application = found.group(1).decode("utf-8", "replace").strip()
-    return application.startswith(_PROJECT_APPLICATIONS)
+    return found.group(1).decode("utf-8", "replace").strip() if found else None
 
 
 def part_footprint(gcode_path: str) -> dict[str, float] | None:
