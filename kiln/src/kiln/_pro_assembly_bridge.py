@@ -78,6 +78,10 @@ JOINT_SWEEP_LOCAL = "kiln_pro.joints.wire"
 JOINT_SWEEP_MAX_GZ_BYTES = 24 * 1024 * 1024
 #: A sweep reads every pose it needs; the check waits this long for one.
 _SWEEP_TIMEOUT_S: float = 120.0
+#: The sweep request's flag saying this install reads each sweep's yes or no
+#: on whether its joint is modelled too close to move once printed
+#: (:data:`kiln.assembly.DRAWN_TOO_CLOSE`).
+CLOSE_VERDICT_ARG = "close_verdict"
 #: The sweep request's flag that also asks which parts print as one piece,
 #: and the key the answer comes back under.
 PIECES_ARG = "pieces"
@@ -598,6 +602,7 @@ def _sweep_request(
         "parts": parts,
         "interfaces": [iface.to_dict() for iface in interfaces],
         "sweep": chosen,
+        CLOSE_VERDICT_ARG: True,
     }
     if pieces:
         request[PIECES_ARG] = True
@@ -646,6 +651,11 @@ def _assembly_answers(
         asked = _moving_indices(interfaces) if sweeps else []
         return {i: (None, request) for i in asked}, None, request if pieces else None, None
     reply, miss = _sent(request, here=here)
+    if miss is None and _refuses_unknown(reply, CLOSE_VERDICT_ARG):
+        # Servers that do not take the flag answer with the gap as modelled,
+        # which the joint check judges itself.
+        request.pop(CLOSE_VERDICT_ARG)
+        reply, miss = _sent(request, here=here)
     if miss is None and pieces and _refuses_unknown(reply, PIECES_ARG):
         # Servers from before the flag: the sweeps are asked again without
         # it, and the pieces are said to be unread.
@@ -716,6 +726,7 @@ def _refuses_unknown(answer: Any, name: str) -> bool:
 
 __all__ = [
     "ADHESIVE_TOOL",
+    "CLOSE_VERDICT_ARG",
     "JOINT_SWEEP_TOOL",
     "PIECES_ARG",
     "RUNNING_CLEARANCE_TOOL",

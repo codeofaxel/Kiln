@@ -55,6 +55,18 @@ _DEFAULT_JOINT_CLEARANCES: dict[str, tuple[float, float]] = {
     "loose": (0.5, 5.0),
 }
 
+#: The key a served sweep says, as yes or no, whether its joint's two parts
+#: are modelled closer than :func:`moving_gap_floor_mm` without touching.
+DRAWN_TOO_CLOSE = "drawn_too_close"
+
+#: Said of a moving joint whose modelled gap nothing judged: the check did
+#: not run, and the joint is not passed on it.
+GAP_NOT_CHECKED = (
+    "Whether its parts are modelled too close to move once printed was not checked: "
+    "measure the gap between them before printing."
+)
+
+
 def moving_gap_floor_mm() -> float:
     """The smallest gap, in mm, two parts that move against each other are
     given with no printer named: the low end of the clearance-fit band.
@@ -1130,9 +1142,10 @@ def validate_joint(
     through its range with the parts' own files: everything joined to its
     moving part moves with it, every other part in *parts* stays (read from
     ``_interfaces``, the assembly's full list; this interface alone when not
-    given), where they meet is an issue, the tightest gap is said, and
-    ``motion_sweep`` carries the numbers.  A joint that could not be swept
-    says why.
+    given), where they meet is an issue, parts modelled too close to move
+    once printed are an issue, and ``motion_sweep`` carries the sweep.  A
+    joint that could not be swept says why, and that its gap was not
+    checked.
 
     A joint whose parts have to move is checked against a gap derived
     for the machine and material rather than a fixed minimum; the
@@ -1458,6 +1471,7 @@ def _validate_joint(
                 ),
                 mat_a,
                 separately=bool(getattr(interface, "prints_separately", False)),
+                recommendations=recommendations,
             )
 
     valid = len(issues) == 0
@@ -1508,19 +1522,45 @@ def _judge_measured_gap(
     running_view: tuple[float, dict[str, Any]] | None,
     material: str,
     separately: bool = False,
+    *,
+    recommendations: list[str] | None = None,
 ) -> None:
-    """The gap the parts are modelled with, judged by the rule the declared
+    """Whether the parts are modelled too close to move once printed, said
+    as an issue.  A record can declare one gap and the geometry hold
+    another; what prints is the geometry.
+
+    The sweep answers it one of two ways.  With the gap as modelled
+    (``printed_gap_mm``), that gap is judged by the rule the declared
     clearance meets: Kiln Pro's gap for this printer and material when it
-    arrived, else the clearance-fit minimum.  A record can declare one gap
-    and the geometry hold another; what prints is the geometry.
+    arrived, else the clearance-fit minimum.  Without it, the sweep's own
+    yes or no (:data:`DRAWN_TOO_CLOSE`) is read: yes is the same issue, said
+    against the clearance-fit minimum with no gap named; no says nothing;
+    a sweep that says it could not judge is said as not checked, never
+    passed.
 
     A rule stated across a joint (a bore's diameter less its pin's) is held
     at half its value against the measured gap between surfaces.  For parts
     printed apart (*separately*) too small a gap is a fit that may not go
     together."""
+    if motion_sweep.get("printed_touching"):
+        return  # already said: modelled as one piece
+    outcome = (
+        "they may not go together, or be too stiff to move." if separately
+        else "they are likely to come off the plate fused, or too stiff to move."
+    )
     gap = motion_sweep.get("printed_gap_mm")
-    if gap is None or motion_sweep.get("printed_touching"):
-        return  # far apart, or already said: modelled as one piece
+    if gap is None:
+        if DRAWN_TOO_CLOSE not in motion_sweep:
+            return  # far apart
+        verdict = motion_sweep[DRAWN_TOO_CLOSE]
+        if verdict is True:
+            issues.append(
+                f"As modelled its parts are closer than the {moving_gap_floor_mm():.2f} mm minimum for "
+                f"parts that move (the joint declares {declared_mm:.2f} mm): {outcome}"
+            )
+        elif verdict is not False:
+            (issues if recommendations is None else recommendations).append(GAP_NOT_CHECKED)
+        return
     if running_view is not None:
         floor_mm = running_view[0]
         quantity = str(running_view[1].get("modeled_quantity") or "")
@@ -1537,10 +1577,6 @@ def _judge_measured_gap(
         floor_mm = moving_gap_floor_mm()
         needed = f"the {floor_mm:.2f} mm minimum for parts that move"
     if gap < floor_mm:
-        outcome = (
-            "they may not go together, or be too stiff to move." if separately
-            else "they are likely to come off the plate fused, or too stiff to move."
-        )
         issues.append(
             f"As modelled its parts are only {gap:.2f} mm apart (the joint declares "
             f"{declared_mm:.2f} mm), under {needed}: {outcome}"
@@ -1576,6 +1612,8 @@ def _sweep_motion(
             f"The {what} was not swept through its range: one check sweeps the "
             f"first {MAX_JOINTS_PER_CHECK} joints that move."
         )
+        if getattr(interface, "joint_type", "") in _MOVING_JOINT_TYPES:
+            recommendations.append(GAP_NOT_CHECKED)
         return None
     swept, why = current().joint_sweep(interface, parts_by_id, interfaces or [interface])
     if swept is None:
@@ -1583,6 +1621,8 @@ def _sweep_motion(
             issues.append(f"The {what} cannot move as declared: {why}.")
         elif why:
             recommendations.append(f"The {what} was not swept through its range: {why}.")
+            if getattr(interface, "joint_type", "") in _MOVING_JOINT_TYPES:
+                recommendations.append(GAP_NOT_CHECKED)
         return None
     faulty = bool(swept.get("binds") or swept.get("printed_touching"))
     said = swept.get("summary")

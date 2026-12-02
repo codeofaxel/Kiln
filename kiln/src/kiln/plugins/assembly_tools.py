@@ -321,8 +321,11 @@ class _AssemblyToolsPlugin:
             A joint whose interface declares a ``motion`` (see
             ``add_assembly_interface``) is swept through its range with its
             parts' own files: if the parts meet at some pose the joint fails,
-            naming that pose and the range it moves freely, and the joint's
-            ``motion_sweep`` carries the numbers (the tightest gap and where).
+            naming that pose and the range it moves freely, and parts
+            modelled too close to move once printed fail it too.  The
+            joint's ``motion_sweep`` carries the sweep; how far apart the
+            parts run, in millimeters, is a Kiln Pro answer
+            (https://kiln3d.com/pricing).
 
             Args:
                 assembly_json: JSON string of the current assembly state.

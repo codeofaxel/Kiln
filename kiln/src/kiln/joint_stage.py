@@ -447,7 +447,7 @@ def _sweep_ok(sweep: Any) -> bool:
     hitting = sweep.get("hitting")
     if hitting is not None and not (_names(hitting) and len(hitting) == 2):
         return False
-    if not _stop_ok(sweep.get("stop")):
+    if not _stop_ok(sweep.get("stop")) or sweep.get("drawn_too_close") not in (None, True, False):
         return False
     if not (_pairs(sweep.get("unread", [])) and _names(sweep.get("moving_parts", []))
             and _names(sweep.get("fixed_parts", []))):
