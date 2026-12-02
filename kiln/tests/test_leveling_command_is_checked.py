@@ -28,6 +28,15 @@ REFUSED = [
     "M104 S999",
     "G29\nM24",
     "hello world!",
+    "RESUME",
+    "SAVE_CONFIG",
+    "FIRMWARE_RESTART",
+    "PRINT_START",
+    "MY_OWN_MACRO",
+    "G1 Z-5",
+    "M190 S60",
+    "BED_MESH_CALIBRATE PROFILE=a;M24",
+    "BED_MESH_CALIBRATE M24",
     "",
     "   ",
     None,
@@ -39,6 +48,9 @@ TAKEN = [
     "BED_MESH_CALIBRATE",
     "BED_MESH_CALIBRATE PROFILE=default METHOD=automatic",
     "Z_TILT_ADJUST",
+    "QUAD_GANTRY_LEVEL",
+    "G80",
+    "M420 S1",
 ]
 
 
@@ -113,3 +125,26 @@ def test_the_leveling_send_is_checked_not_excused():
     assert doors, "the walk no longer sees the leveling send"
     assert all(d.gated_by == "leveling_command_refusal" for d in doors)
     assert not any(module == "bed_leveling.py" for module, _fn in print_doors.EXEMPT)
+
+
+def test_the_printers_own_rules_are_applied(manager):
+    """Each door reads the command against the model it is for."""
+    from kiln import gcode
+    from kiln.server import set_leveling_policy, trigger_bed_level
+
+    seen: list[str | None] = []
+    real = gcode.validate_commands
+
+    def spy(commands, printer_id=None, *args, **kwargs):
+        seen.append(printer_id)
+        return real(commands, printer_id, *args, **kwargs)
+
+    with patch("kiln.gcode.validate_commands", side_effect=spy), \
+         patch("kiln.server._resolve_printer_model_live", return_value="ender3"), \
+         patch("kiln.server._get_bed_level_mgr", return_value=manager), \
+         patch("kiln.server._get_adapter", return_value=_adapter()), \
+         patch("kiln.server._check_auth", return_value=None):
+        set_leveling_policy(gcode_command="G29")
+        trigger_bed_level()
+
+    assert seen == ["ender3", "ender3"]
