@@ -773,6 +773,12 @@ def open_pending_outcome(
         )
         if row_id is not None and identity and identity.get("lineage_id"):
             get_db().set_outcome_part(job_id, identity.get("lineage_id"), identity.get("part_source"))
+        if row_id is not None and identity and identity.get("version_id"):
+            # What this print will owe the person once it comes out, asked
+            # now so it is in hand the moment it finishes.
+            from kiln.after_print_question import ask_at_start
+
+            ask_at_start(row_id, identity.get("version_id"), material_type)
         return job_id if row_id is not None else None
     except Exception as exc:
         _logger.debug("open_pending_outcome failed (non-fatal): %s", exc)

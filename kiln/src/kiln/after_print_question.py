@@ -2,14 +2,20 @@
 
 A print of a kept design that came out can owe the person a question once
 they have the part in hand.  Kiln's servers decide whether one is owed and
-word it; it comes back with the answer to the print record this computer
-already sends to the person's account (:mod:`kiln.outcome_courier`), is kept
-on the print's own row, and is given once, in the slot every door that
-reports an ending uses (:mod:`kiln.ending_question`).
+word it.  It is asked for when the print STARTS (:func:`ask_at_start`), so
+it is on the print's own row by the time the print finishes, and given the
+moment it comes out, in the slot every door that reports an ending uses
+(:mod:`kiln.ending_question`).  A start that could not ask (offline then)
+is covered by the answer to the print record this computer sends to the
+person's account afterwards (:mod:`kiln.outcome_courier`).
 
 Contract
 --------
-* :func:`keep` takes the block out of a push's answer and keeps it on the
+* :func:`ask_at_start` asks Kiln's servers, on a background thread, what a
+  print of the version being started will owe; it sends the version id and
+  the plastic word, and nothing else.  A print that has not come out never
+  shows what was asked for it.
+* :func:`keep` takes the block out of an answer and keeps it on the
   row it names, after :func:`checked` has read it as data: its sentences and
   the calls its answers name, bounded in size and in number, and nothing
   else.  A block that is not as Kiln's servers write it keeps nothing.
@@ -54,6 +60,16 @@ _ID = re.compile(r"[A-Za-z0-9._:\-]{1,128}")
 _CALL = re.compile(r"[a-z_]{3,64}\(")
 #: The key a second block rides under inside the first.
 THEN = "then"
+
+#: Where a print's start asks what the print will owe.
+OWED_PATH = "/api/cloud/outcomes/owed"
+TOOL = "after_print_question"
+SWITCH_ENV = "KILN_AFTER_PRINT_QUESTION"
+TEST_OPT_IN_ENV = "KILN_AFTER_PRINT_QUESTION_IN_TESTS"
+#: The longest the ask at a print's start waits on Kiln's servers (seconds).
+_WAIT_S = 10.0
+#: The endings a question is given at: the print came out.
+_CAME_OUT = frozenset({"success", "completed"})
 
 
 def _sentence(value: Any, limit: int = _SENTENCE_MAX) -> str | None:
@@ -134,10 +150,96 @@ def keep(answer: Any, *, db: Any) -> bool:
         return False
 
 
+def _enabled() -> bool:
+    """Whether this process asks at a print's start: never on Kiln's shared
+    servers, never with the switch at 0, and quiet under a test run or a
+    sandbox unless asked."""
+    import os
+
+    if os.environ.get(SWITCH_ENV, "").strip() == "0":
+        return False
+    if not _local():
+        return False
+    try:
+        from kiln.dev_home_guard import SANDBOX_ENV, _pytest_running
+
+        if (_pytest_running() or os.environ.get(SANDBOX_ENV, "").strip()) and not os.environ.get(
+            TEST_OPT_IN_ENV, ""
+        ).strip():
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
+def ask_at_start(row_id: Any, version_id: Any, material: Any = None, *, db: Any = None) -> None:
+    """Ask, a moment after a print of *version_id* starts, what it will owe
+    once it comes out, on a background thread.  Returns at once; never
+    raises and never holds the start."""
+    try:
+        if not row_id or not isinstance(version_id, str) or not version_id.strip() or not _enabled():
+            return
+        import threading
+
+        threading.Thread(
+            target=_ask_quietly, args=(row_id, version_id.strip(), material, db), daemon=True,
+        ).start()
+    except Exception:  # noqa: BLE001 -- a question is never worth failing the start
+        logger.debug("after-print question not asked at the start", exc_info=True)
+
+
+def _ask_quietly(row_id: Any, version_id: str, material: Any, db: Any) -> None:
+    try:
+        ask_now(row_id, version_id, material, db=db)
+    except Exception:  # noqa: BLE001 -- the print record's answer asks again
+        logger.debug("after-print question not asked at the start", exc_info=True)
+
+
+def ask_now(row_id: Any, version_id: str, material: Any = None, *, db: Any = None,
+            wait: float = _WAIT_S) -> dict[str, Any]:
+    """Ask now what a print of *version_id* will owe, and keep the answer on
+    the print's row (*row_id*).  Returns ``{"asked": bool, "why": ...}``.
+    Nothing is sent from Kiln's shared servers, signed out, or when the
+    person keeps print history on this computer only."""
+    if not _local():
+        return {"asked": False, "why": "local_only"}
+    from kiln.auth_session import resolve_api_bearer
+
+    if not resolve_api_bearer().token:
+        return {"asked": False, "why": "signed_out"}
+    from kiln import print_keeping
+
+    if print_keeping.account_choice() != print_keeping.ACCOUNT:
+        return {"asked": False, "why": "kept_on_this_computer"}
+    store = db
+    if store is None:
+        from kiln.persistence import get_db
+
+        store = get_db()
+    sync_id = store.claim_account_sync_id(int(row_id))
+    from kiln.history_courier import _request
+    from kiln.outbound_guard import scrub
+
+    body: dict[str, Any] = {"version_id": version_id}
+    if isinstance(material, str) and material.strip():
+        body["material"] = material.strip()[:40]
+    answer = _request(TOOL, "POST", OWED_PATH, scrub(body), timeout=wait)
+    if not isinstance(answer, dict) or answer.get("success") is False or answer.get("status") == "error":
+        return {"asked": True, "why": "not_answered"}
+    ask = answer.get(ANSWER_KEY)
+    if not isinstance(ask, dict):
+        return {"asked": True, "why": "nothing_owed"}
+    kept = keep({ANSWER_KEY: {"job": sync_id, **ask}}, db=store)
+    return {"asked": True, "why": "kept" if kept else "not_kept"}
+
+
 def _shown(row: dict[str, Any]) -> dict[str, Any] | None:
-    """The block kept on *row*, with the print's own facts beside it."""
+    """The block kept on *row*, with the print's own facts beside it; only
+    once the print came out."""
     raw = row.get("after_print_ask")
     if not isinstance(raw, str) or not raw or row.get("after_print_shown"):
+        return None
+    if str(row.get("outcome") or "") not in _CAME_OUT:
         return None
     try:
         block = checked(json.loads(raw))
@@ -210,4 +312,7 @@ def listed(printer_name: str | None, *, db: Any = None, limit: int = 5) -> list[
         return []
 
 
-__all__ = ["ANSWER_KEY", "MAX_CHARS", "REQUEST_KEY", "THEN", "checked", "for_the_ending", "keep", "listed"]
+__all__ = [
+    "ANSWER_KEY", "MAX_CHARS", "OWED_PATH", "REQUEST_KEY", "THEN", "ask_at_start", "ask_now", "checked",
+    "for_the_ending", "keep", "listed",
+]

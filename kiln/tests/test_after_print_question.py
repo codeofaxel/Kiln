@@ -29,8 +29,8 @@ CALL = ('ingest_measurement(measurement_kind="joint_fit", payload={"result": "st
 
 def _block(**more) -> dict:
     return {
-        "about": "joints", "version_id": "v-1", "question": "This print has a part that moves.",
-        "joints": [{"joint": "lid", "question": "How does the lid move now that it is printed?",
+        "about": "joints", "version_id": "v-1", "question": "Your print is done.",
+        "joints": [{"joint": "lid", "question": "Try the lid: does it move freely, or is it stiff, stuck or loose?",
                     "record": {"it is stuck": CALL, "it moves freely": CALL.replace("stuck", "moved_freely")}}],
         "rule": RULE, **more,
     }
@@ -114,8 +114,8 @@ def test_the_push_says_it_can_show_one_and_the_block_is_kept_and_given_once(db, 
     assert body[after_print_question.REQUEST_KEY] is True
     out = _ending(db)
     ask = out["ask_the_person"]
-    assert ask["about"] == "joints" and ask["question"] == "This print has a part that moves."
-    assert ask["joints"][0]["question"] == "How does the lid move now that it is printed?"
+    assert ask["about"] == "joints" and ask["question"] == "Your print is done."
+    assert ask["joints"][0]["question"] == "Try the lid: does it move freely, or is it stiff, stuck or loose?"
     assert ask["joints"][0]["record"]["it is stuck"] == CALL, "the call is the servers' own, unchanged"
     # The print's own facts ride beside it, so the call can be filled in.
     assert (ask["job_id"], ask["printer_id"], ask["material"]) == ("start:a1:1", "Shop A1", "PLA")
@@ -134,13 +134,12 @@ def test_a_print_nobody_watched_end_is_asked_about_in_the_printers_insights(db, 
     assert "ask_the_person" not in _ending(db)
 
 
-def test_an_endings_own_question_comes_first(db, signed_in, account):
+def test_a_print_that_did_not_come_out_never_shows_it(db, signed_in, account):
     _print(db, job="start:a1:2", outcome="failed")
     outcome_courier.push_owed(db=db)
     out = ending_question.attach({"success": True, "outcome": "failed"}, "Shop A1")
-    assert out["ask_the_person"]["about"] == "stop", out
-    # The print's question was not spent by the ending's own.
-    assert len(after_print_question.listed("Shop A1", db=db)) == 1
+    assert out["ask_the_person"]["about"] == "stop", "the ending's own question, never the part's"
+    assert after_print_question.listed("Shop A1", db=db) == []
 
 
 def test_only_the_printers_newest_print_rides_the_slot(db, signed_in, account):
@@ -217,3 +216,80 @@ def test_nothing_is_shown_on_kilns_shared_servers(db, signed_in, account, monkey
     monkeypatch.setattr("kiln.runtime_env.is_hosted_multitenant", lambda: True)
     assert after_print_question.for_the_ending("Shop A1", db=db) is None
     assert after_print_question.listed("Shop A1", db=db) == []
+
+
+# --- asked for at the print's start ------------------------------------------
+
+
+@pytest.fixture
+def at_start(monkeypatch):
+    """The account's answer to a print's start: what it will owe."""
+    state: dict = {"calls": [], "ask": _block()}
+
+    def fake_request(tool, method, path, body=None, **kw):
+        state["calls"].append((path, body))
+        if path != after_print_question.OWED_PATH:
+            return {"status": "success", "print_history": "account"}
+        return {"status": "success", "success": True, **({"ask": state["ask"]} if state["ask"] else {})}
+
+    import kiln.history_courier as hc
+
+    monkeypatch.setattr(hc, "_request", fake_request)
+    monkeypatch.setattr("kiln.print_keeping.account_choice", lambda: "account")
+    return state
+
+
+def _started(db, job="start:a1:5", printer="Shop A1"):
+    return db.open_pending_outcome(
+        job_id=job, printer_name=printer, file_name="box.3mf", material_type="PLA",
+        identity={"version_id": "v-1", "design_id": "d-1", "printer_model": "bambu_a1"},
+    )
+
+
+def test_asked_at_the_start_and_given_the_moment_the_print_comes_out(db, signed_in, at_start):
+    row_id = _started(db)
+    got = after_print_question.ask_now(row_id, "v-1", "PLA", db=db)
+    assert got == {"asked": True, "why": "kept"}, got
+    ((path, body),) = [c for c in at_start["calls"] if c[0] == after_print_question.OWED_PATH]
+    assert body == {"version_id": "v-1", "material": "PLA"}, "the version and the plastic word, nothing else"
+    # While it prints, nothing is shown.
+    assert "ask_the_person" not in _ending(db) and after_print_question.listed("Shop A1", db=db) == []
+    # It comes out: the question is already here, with no push and no wait.
+    db.save_print_outcome({"job_id": "start:a1:5", "printer_name": "Shop A1", "outcome": "success",
+                           "determined_by": "observed"})
+    ask = _ending(db)["ask_the_person"]
+    assert ask["joints"][0]["question"] == "Try the lid: does it move freely, or is it stiff, stuck or loose?"
+    assert "ask_the_person" not in _ending(db), "given once"
+
+
+def test_a_print_that_failed_is_never_asked_what_was_fetched_for_it(db, signed_in, at_start):
+    row_id = _started(db, job="start:a1:6")
+    after_print_question.ask_now(row_id, "v-1", "PLA", db=db)
+    db.save_print_outcome({"job_id": "start:a1:6", "printer_name": "Shop A1", "outcome": "failed",
+                           "determined_by": "observed"})
+    assert after_print_question.listed("Shop A1", db=db) == []
+
+
+def test_nothing_is_sent_signed_out_or_with_history_kept_here(db, at_start, monkeypatch):
+    row_id = _started(db, job="start:a1:7")
+    monkeypatch.setattr(auth_session, "resolve_api_bearer",
+                        lambda *a, **k: auth_session.ApiBearer(token="", state="none"))
+    assert after_print_question.ask_now(row_id, "v-1", db=db)["why"] == "signed_out"
+    monkeypatch.setattr(auth_session, "resolve_api_bearer",
+                        lambda *a, **k: auth_session.ApiBearer(token="tok", state="license"))
+    monkeypatch.setattr("kiln.print_keeping.account_choice", lambda: "local")
+    assert after_print_question.ask_now(row_id, "v-1", db=db)["why"] == "kept_on_this_computer"
+    assert [c for c in at_start["calls"] if c[0] == after_print_question.OWED_PATH] == []
+
+
+def test_every_print_start_with_a_kept_version_asks(db, monkeypatch):
+    """The print-start chokepoint asks for every print of a kept version,
+    and never for a file that is no kept design."""
+    from kiln import auto_record_hook
+
+    asked: list = []
+    monkeypatch.setattr(after_print_question, "ask_at_start", lambda *a, **k: asked.append(a))
+    auto_record_hook.open_pending_outcome("Shop A1", "box.3mf", material_type="PLA",
+                                          identity={"version_id": "v-1"})
+    auto_record_hook.open_pending_outcome("Shop A1", "other.gcode", material_type="PLA", identity={})
+    assert [(a[1], a[2]) for a in asked] == [("v-1", "PLA")], asked
