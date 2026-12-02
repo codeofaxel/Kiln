@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-01T07:11:34.360271+00:00",
+  "generated": "2026-12-02T06:33:57.987330+00:00",
   "tool_count": 409,
   "categories": {
     "product_generators": {
@@ -22610,7 +22610,7 @@
             "default": false,
             "title": "Keep Pieces Together",
             "type": "boolean",
-            "description": "Set true only after the person says pieces that rest on each other and close a hollow belong together, such as a box meant to come out sealed.  Kiln then joins them into one part with the hollow inside, and ``fixed`` says so.  Pieces that do not touch are not joined.  Never set together with ``separate_parts``."
+            "description": "Set true only after the person says pieces that rest on each other and close a hollow belong together, such as a box meant to come out sealed.  Kiln then joins them into one part with the hollow inside, and ``fixed`` says so.  Pieces that do not touch are not joined. Never set together with ``separate_parts``."
           }
         },
         "required": [
