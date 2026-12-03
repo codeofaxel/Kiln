@@ -5,6 +5,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+- **On a Mac, Kiln now sets up OpenSCAD for you.** If your Mac has no OpenSCAD, an old one, or one built only for Intel Macs, Kiln downloads the current official build into its own folder the first time it needs it (about 73 MB, once, no admin rights) and carries on with your design. `kiln install-openscad` does the same on request, no Homebrew needed.
+
 ### Changed
 - **Repair asks instead of guessing when your file's pieces could print as one part or several.** Answer once, and Kiln lays them out to print apart or joins them into one.
 - **A sealed hollow that would trap support is pointed out before you print.**
