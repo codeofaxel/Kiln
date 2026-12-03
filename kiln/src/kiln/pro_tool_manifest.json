@@ -3980,7 +3980,7 @@
             ],
             "default": null,
             "title": "Made For Things",
-            "description": "What the part holds, fits or clamps to, as the person named it: a list of ``{thing, count, dressed, size_mm, size_from}``.  ``thing`` is its make and model (\"iPhone 16 Pro Max\", \"DualSense\"); ``dressed`` one of \"bare\", \"thin case\", \"thick case\", \"not said\"; ``size_mm`` (``width``, ``height``, ``thickness``) only with ``size_from`` \"the person measured\" or \"the maker's published specifications\".  Kiln matches the name whole, says back what it took it as, and builds and checks to that size.  Works with every verb; restate it to correct it."
+            "description": "What the part holds, fits or clamps to, as the person named it: a list of ``{thing, count, dressed, size_mm, size_from, mass_g}``.  ``thing`` is its make and model (\"iPhone 16 Pro Max\", \"DualSense\"); ``dressed`` one of \"bare\", \"thin case\", \"thick case\", \"in its case\" or \"not said\"; ``size_mm`` (``width``, ``height``, ``thickness``) only with ``size_from`` \"the person measured\" or \"the maker's published specifications\". For a phone or tablet, use \"in its case\" with the full outside dimensions including the case. With \"thin case\" or \"thick case\", give bare device dimensions and Kiln adds the estimated case allowance. Optional ``mass_g`` is the weight of the object as measured by ``size_mm``. Kiln matches the name whole, says back what it took it as, and builds and checks to that size.  Works with every verb; restate it to correct it."
           },
           "printed_on": {
             "anyOf": [
