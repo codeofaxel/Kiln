@@ -49,7 +49,6 @@ from __future__ import annotations
 import logging
 import math
 import os
-import shutil
 import subprocess
 import tempfile
 from typing import Any
@@ -77,24 +76,19 @@ _logger = logging.getLogger(__name__)
 
 
 def _resolve_openscad_binary() -> str | None:
-    """Locate the OpenSCAD binary on the current host.
+    """The OpenSCAD every make uses (:func:`kiln.openscad_setup.find_openscad`).
 
-    Same resolution order used by :mod:`kiln.generation.visual_verify`
-    and :mod:`kiln.generation.openscad`: prefer ``shutil.which``, fall
-    back to the macOS .app bundle's binary path so this works on
-    developer machines that don't have OpenSCAD on PATH.
+    Looks only: this preview is a supplement, so it never sets OpenSCAD up.
 
     :returns: Absolute path to the OpenSCAD binary, or ``None`` when
-        no binary can be found (caller should skip rendering rather
-        than fail).
+        none will run (caller should skip rendering rather than fail).
     """
-    found = shutil.which("openscad")
-    if found:
-        return found
-    mac_app = "/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD"
-    if os.path.isfile(mac_app):
-        return mac_app
-    return None
+    from kiln.openscad_setup import OpenSCADNotFound, find_openscad
+
+    try:
+        return find_openscad().path
+    except OpenSCADNotFound:
+        return None
 
 
 def _render_post_flip_preview(

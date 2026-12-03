@@ -976,6 +976,29 @@ def _bypass_license_tier(monkeypatch, tmp_path):
         pass  # Licensing not available; stub requires_tier in server.py handles it
 
 
+
+@pytest.fixture(autouse=True)
+def _no_openscad_download(monkeypatch):
+    """No test ever downloads OpenSCAD or reuses another test's verdict.
+
+    Many tests stand in an OpenSCAD that is missing or old; on a Mac each of
+    those would otherwise set up Kiln's own copy from the internet.  The one
+    test of the set-up itself stands in the download.  The finder's memory of
+    each copy's version and of a set-up attempt is per test.
+    """
+    monkeypatch.setenv("KILN_OPENSCAD_AUTO_INSTALL", "0")
+    try:
+        import kiln.openscad_setup as _setup
+    except ImportError:
+        return
+    monkeypatch.setattr(_setup, "_versions", {})
+    monkeypatch.setattr(_setup, "_set_up_result", None)
+    monkeypatch.setattr(_setup, "_set_up_note", None)
+    import kiln.emboss_generator as _emboss
+
+    monkeypatch.setattr(_emboss, "_openscad_version_cache_path", None)
+
+
 @pytest.fixture(autouse=True)
 def _bypass_openscad_runnable_probe(request, monkeypatch):
     """Default the OpenSCAD runnable probe to 'OK' for the whole suite.

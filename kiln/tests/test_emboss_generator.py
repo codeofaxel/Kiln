@@ -317,7 +317,8 @@ class TestGetOpenscadVersionCaching:
             _mod._openscad_version_cache = None
 
             with patch.object(_mod, "_detect_openscad_version", return_value="2024.12.19") as mock_detect, \
-                 patch.object(_mod, "_find_openscad", return_value="/fake/openscad"):
+                 patch("kiln.openscad_setup._candidates", return_value=[__file__]), \
+                 patch("kiln.openscad_setup.os.access", return_value=True):
                 first = get_openscad_version()
                 second = get_openscad_version()
 
@@ -529,7 +530,7 @@ class TestFindOpenscadProbe:
         try:
             with patch.dict(os.environ, {"KILN_OPENSCAD_PATH": bad}), \
                  patch("kiln.emboss_generator.platform.system", return_value="Linux"), \
-                 patch("kiln.emboss_generator.shutil.which", return_value=good), \
+                 patch("kiln.openscad_setup._candidates", return_value=[good]), \
                  patch("kiln.emboss_generator.os.path.isfile", side_effect=lambda p: p in executable), \
                  patch("kiln.emboss_generator.os.access", side_effect=lambda p, _m: p in executable), \
                  patch("kiln.emboss_generator.subprocess.run", side_effect=fake_run):
@@ -561,7 +562,7 @@ class TestFindOpenscadProbe:
         try:
             with patch.dict(os.environ, {"KILN_OPENSCAD_PATH": bad}), \
                  patch("kiln.emboss_generator.platform.system", return_value="Linux"), \
-                 patch("kiln.emboss_generator.shutil.which", return_value=good), \
+                 patch("kiln.openscad_setup._candidates", return_value=[good]), \
                  patch("kiln.emboss_generator.os.path.isfile", side_effect=lambda p: p in executable), \
                  patch("kiln.emboss_generator.os.access", side_effect=lambda p, _m: p in executable), \
                  patch("kiln.emboss_generator.subprocess.run", side_effect=fake_run):
@@ -580,7 +581,7 @@ class TestFindOpenscadProbe:
         try:
             with patch.dict(os.environ, {"KILN_OPENSCAD_PATH": good}), \
                  patch("kiln.emboss_generator.platform.system", return_value="Linux"), \
-                 patch("kiln.emboss_generator.shutil.which", return_value=None), \
+                 patch("kiln.openscad_setup._candidates", return_value=[]), \
                  patch("kiln.emboss_generator.os.path.isfile", side_effect=lambda p: p == good), \
                  patch("kiln.emboss_generator.os.access", side_effect=lambda p, _m: p == good), \
                  patch(
@@ -625,7 +626,7 @@ class TestFindOpenscadProbe:
         try:
             with patch.dict(os.environ, {"KILN_OPENSCAD_PATH": env_path}), \
                  patch("kiln.emboss_generator.platform.system", return_value="Linux"), \
-                 patch("kiln.emboss_generator.shutil.which", return_value=path_path), \
+                 patch("kiln.openscad_setup._candidates", return_value=[path_path]), \
                  patch("kiln.emboss_generator.os.path.isfile", side_effect=lambda p: p in executable), \
                  patch("kiln.emboss_generator.os.access", side_effect=lambda p, _m: p in executable), \
                  patch("kiln.emboss_generator.subprocess.run", side_effect=fake_run), \
@@ -950,7 +951,7 @@ class TestOpenscadVersionWarning:
         from kiln.emboss_generator import _openscad_install_command
 
         with patch("kiln.emboss_generator.platform.system", return_value="Darwin"):
-            assert "openscad@snapshot" in _openscad_install_command()
+            assert "install-openscad" in _openscad_install_command()
         with patch("kiln.emboss_generator.platform.system", return_value="Linux"):
             assert "snap install openscad --edge" in _openscad_install_command()
         with patch("kiln.emboss_generator.platform.system", return_value="Windows"):
@@ -984,7 +985,7 @@ class TestOpenscadVersionWarning:
         assert w is not None
         assert w["version"] == "2021.01"
         assert w["status"] == "outdated"
-        assert "snapshot" in w["install_command"]
+        assert w["install_command"].endswith("install-openscad")
         # The message must NOT hardcode a year — a user on 2022/2023 (also < 2024)
         # must never be told they are on "2021".  The accurate version is its own field.
         assert "2021" not in w["message"]

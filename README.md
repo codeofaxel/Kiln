@@ -213,7 +213,7 @@ Tool tiers auto-match model capability: **essential** (15 tools) for smaller mod
 
 Kiln only needs IP reachability on your LAN. Ethernet-only printers are fully supported.
 
-**Optional tools:** [PrusaSlicer](https://www.prusa3d.com/prusaslicer/) OrcaSlicer, or BambuStudio for slicing STL → G-code (`brew install --cask prusaslicer`); [OpenSCAD](https://openscad.org/downloads#snapshots) for local text-to-3D generation — install the current build (`brew install --cask openscad@snapshot`); set `KILN_GEMINI_API_KEY` to enable Gemini-generated geometry.
+**Optional tools:** [PrusaSlicer](https://www.prusa3d.com/prusaslicer/) OrcaSlicer, or BambuStudio for slicing STL → G-code (`brew install --cask prusaslicer`); [OpenSCAD](https://openscad.org/downloads#snapshots) for local text-to-3D generation — install the current build with `kiln install-openscad` (on a Mac, Kiln also sets it up by itself the first time it needs it); set `KILN_GEMINI_API_KEY` to enable Gemini-generated geometry.
 
 ### Linux / WSL 2
 

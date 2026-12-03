@@ -4942,13 +4942,10 @@ class TestOptimizeTemplateParams:
 class TestGatekeeperDetection:
     """Tests for macOS versioned app bundle detection and Gatekeeper error.
 
-    Covers: versioned path glob, quarantine error message, non-mac skip.
+    Covers: versioned app found, quarantine error message, nothing found.
     """
 
-    @patch("kiln.generation.openscad._MACOS_VERSIONED_PATTERN", "/fake/OpenSCAD-*.app/Contents/MacOS/OpenSCAD")
-    @patch("kiln.generation.openscad._MACOS_APP_PATH", "")
-    @patch("shutil.which", return_value=None)
-    def test_versioned_app_found_and_executable(self, mock_which, tmp_path):
+    def test_versioned_app_found_and_executable(self, tmp_path):
         """When versioned app exists and is executable, return it."""
         from kiln.generation.openscad import _find_openscad
 
@@ -4959,57 +4956,48 @@ class TestGatekeeperDetection:
         fake_binary.chmod(0o755)
 
         with (
-            patch("glob.glob", return_value=[str(fake_binary)]),
-            patch("os.path.isfile", return_value=True),
-            patch("os.access", return_value=True),
+            patch("kiln.openscad_setup._candidates", return_value=[str(fake_binary)]),
             patch("kiln.emboss_generator._probe_openscad_runs", return_value=(True, None)),
         ):
-            result = _find_openscad()
-            assert result == str(fake_binary)
+            assert _find_openscad() == str(fake_binary)
 
-    @patch("kiln.generation.openscad._MACOS_VERSIONED_PATTERN", "/fake/OpenSCAD-*.app/Contents/MacOS/OpenSCAD")
-    @patch("kiln.generation.openscad._MACOS_APP_PATH", "")
-    @patch("shutil.which", return_value=None)
-    def test_versioned_app_quarantined_raises_helpful_error(self, mock_which):
+    def test_versioned_app_quarantined_raises_helpful_error(self):
         """When versioned app exists but isn't executable, raise with xattr hint."""
         from kiln.generation.base import GenerationError
         from kiln.generation.openscad import _find_openscad
 
         fake_path = "/Applications/OpenSCAD-2021.01.app/Contents/MacOS/OpenSCAD"
         with (
-            patch("glob.glob", return_value=[fake_path]),
+            patch("kiln.openscad_setup._candidates", return_value=[fake_path]),
             patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=False),
-            pytest.raises(GenerationError, match="Gatekeeper"),
+            pytest.raises(GenerationError, match="Gatekeeper") as raised,
         ):
             _find_openscad()
+        assert raised.value.code == "OPENSCAD_QUARANTINED"
 
-    @patch("kiln.generation.openscad._MACOS_VERSIONED_PATTERN", "/fake/OpenSCAD-*.app/Contents/MacOS/OpenSCAD")
-    @patch("kiln.generation.openscad._MACOS_APP_PATH", "")
-    @patch("shutil.which", return_value=None)
-    def test_quarantined_error_includes_xattr_command(self, mock_which):
+    def test_quarantined_error_includes_xattr_command(self):
         """Error message should include the xattr fix command."""
         from kiln.generation.base import GenerationError
         from kiln.generation.openscad import _find_openscad
 
         fake_path = "/Applications/OpenSCAD-2021.01.app/Contents/MacOS/OpenSCAD"
         with (
-            patch("glob.glob", return_value=[fake_path]),
+            patch("kiln.openscad_setup._candidates", return_value=[fake_path]),
             patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=False),
             pytest.raises(GenerationError, match="xattr -dr com.apple.quarantine"),
         ):
             _find_openscad()
 
-    @patch("kiln.generation.openscad._MACOS_VERSIONED_PATTERN", "")
-    @patch("kiln.generation.openscad._MACOS_APP_PATH", "")
-    @patch("shutil.which", return_value=None)
-    def test_non_mac_skips_versioned_check(self, mock_which):
-        """On non-macOS, versioned check is skipped entirely."""
+    def test_nothing_found_says_not_found(self):
         from kiln.generation.base import GenerationError
         from kiln.generation.openscad import _find_openscad
 
-        with pytest.raises(GenerationError, match="OpenSCAD not found"):
+        with (
+            patch("kiln.openscad_setup._candidates", return_value=["/nowhere/openscad"]),
+            pytest.raises(GenerationError, match="not found"),
+        ):
             _find_openscad()
 
 

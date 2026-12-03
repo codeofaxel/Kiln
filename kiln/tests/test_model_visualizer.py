@@ -70,15 +70,21 @@ def tmp_scad(tmp_path: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def test_find_openscad_on_path():
-    """Should find openscad if it's on PATH."""
-    with patch("shutil.which", side_effect=lambda p: "/usr/bin/openscad" if p == "openscad" else None):
-        assert _find_openscad() == "openscad"
+def test_find_openscad_on_path(tmp_path):
+    """Previews use the same OpenSCAD as every make: the shared finder's pick."""
+    program = tmp_path / "openscad"
+    program.write_text("#!/bin/sh\n")
+    program.chmod(0o755)
+    with patch("kiln.openscad_setup._candidates", return_value=[str(program)]):
+        assert _find_openscad() == str(program)
 
 
 def test_find_openscad_not_found():
     """Should raise FileNotFoundError when no openscad binary exists."""
-    with patch("shutil.which", return_value=None), pytest.raises(FileNotFoundError, match="OpenSCAD not found"):
+    with (
+        patch("kiln.openscad_setup._candidates", return_value=["/nowhere/openscad"]),
+        pytest.raises(FileNotFoundError, match="OpenSCAD not found"),
+    ):
         _find_openscad()
 
 

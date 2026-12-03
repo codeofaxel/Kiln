@@ -6,7 +6,8 @@ build silently breaks SVG/text booleans (an SVG logo in ``difference()`` yields
 no geometry) and lacks the fast Manifold backend.
 
 This command detects the OS and installs the snapshot non-interactively where it
-can (Homebrew cask on macOS, snap edge on Linux), and prints the one manual step
+can (Kiln's own signed copy on macOS, see ``kiln.openscad_setup``; snap edge on
+Linux), and prints the one manual step
 where it can't — a GUI installer (Windows), a missing package manager, or a
 package manager that needs a password with no human present.  It never pretends
 to succeed: after any attempt it re-probes the live binary's version and tells
@@ -26,31 +27,23 @@ from kiln import run_program
 _SNAPSHOTS_URL = "https://openscad.org/downloads#snapshots"
 
 
-def _current_openscad() -> tuple[str | None, str, int]:
-    """Return ``(path, version, year)`` for an OpenSCAD on PATH (or the macOS
-    ``.app``), or ``(None, "", 0)`` if none is found.
+def _current_openscad() -> tuple[str | None, str, int, str]:
+    """``(path, version, year, problem)`` for the OpenSCAD every make uses, or
+    ``(None, "", 0, "")`` when none will run.  ``problem`` says why it won't
+    do (an old build, or one that needs Rosetta), else ``""``.
 
-    Uses ``emboss_generator``'s NON-cached probe (``_detect_openscad_version``)
-    deliberately: this command installs OpenSCAD and then re-checks, so the
-    cached ``get_openscad_version`` would return the stale pre-install answer.
+    The shared finder looks fresh each time (its version memory is per copy),
+    so the re-check after an install sees the new copy.
     """
-    path = shutil.which("openscad")
-    if not path and sys.platform == "darwin":
-        mac = "/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD"
-        if os.path.isfile(mac) and os.access(mac, os.X_OK):
-            path = mac
-    if not path:
-        return None, "", 0
     try:
-        from kiln.emboss_generator import (
-            _detect_openscad_version,
-            _openscad_version_year,
-        )
+        from kiln.openscad_setup import OpenSCADNotFound, find_openscad
 
-        ver = _detect_openscad_version(path)
-        return path, ver, _openscad_version_year(ver)
-    except Exception:  # noqa: BLE001 — never crash the installer over a probe
-        return path, "", 0
+        copy = find_openscad()
+    except OpenSCADNotFound:
+        return None, "", 0, ""
+    except Exception:  # noqa: BLE001 - never crash the installer over a probe
+        return None, "", 0, ""
+    return copy.path, copy.version, copy.year, copy.problem()
 
 
 def _min_year() -> int:
@@ -103,21 +96,23 @@ def install_openscad(force: bool, check: bool) -> None:
     step where it can't.
     """
     min_year = _min_year()
-    path, ver, year = _current_openscad()
+    path, ver, year, problem = _current_openscad()
 
     if check:
-        if path and year >= min_year:
+        if path and year >= min_year and not problem:
             click.echo(f"  OpenSCAD is current ({ver}).")
             return
         click.echo("  OpenSCAD is outdated." if path else "  OpenSCAD isn't installed.")
         raise SystemExit(1)
 
-    if path and year >= min_year and not force:
+    if path and year >= min_year and not problem and not force:
         click.echo(click.style(f"  OpenSCAD is already current ({ver}).", fg="green"))
         click.echo(f"  {path}")
         return
 
-    if path and year and year < min_year:
+    if problem:
+        click.echo(click.style(f"  {problem}.", fg="yellow"))
+    elif path and year and year < min_year:
         click.echo(
             click.style(
                 f"  Found OpenSCAD {ver} — OUTDATED. Installing the {min_year}+ snapshot…",
@@ -137,18 +132,13 @@ def install_openscad(force: bool, check: bool) -> None:
     note = ""
 
     if plat == "darwin":
-        if shutil.which("brew"):
-            click.echo("  $ brew install --cask openscad@snapshot")
-            ok, note = _run(["brew", "install", "--cask", "openscad@snapshot"])
-        else:
-            click.echo(
-                click.style(
-                    "  Homebrew isn't installed, so I can't auto-install on macOS.",
-                    fg="yellow",
-                )
-            )
-            _manual(min_year)
-            return
+        # Kiln's own copy: no Homebrew, no admin rights, and no clash with an
+        # older OpenSCAD the person already has.
+        from kiln.openscad_setup import PINNED_VERSION, set_up_kilns_copy
+
+        click.echo(f"  Downloading OpenSCAD {PINNED_VERSION} for Kiln (about 73 MB)…")
+        result = set_up_kilns_copy(reason=problem.lower() if problem else "", force=True)
+        ok, note = result.ok, result.message
     elif plat.startswith("linux"):
         if shutil.which("snap"):
             is_root = hasattr(os, "geteuid") and os.geteuid() == 0
@@ -193,8 +183,8 @@ def install_openscad(force: bool, check: bool) -> None:
         return
 
     # Re-probe honestly — did the install actually land a current snapshot?
-    path, ver, year = _current_openscad()
-    if ok and path and year >= min_year:
+    path, ver, year, problem = _current_openscad()
+    if ok and path and year >= min_year and not problem:
         click.echo(click.style(f"  ✓ OpenSCAD {ver} installed and current.", fg="green"))
         click.echo(f"  {path}")
     elif ok and path:

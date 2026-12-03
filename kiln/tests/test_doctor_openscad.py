@@ -32,11 +32,10 @@ def test_missing_openscad_is_honest_not_optional(monkeypatch, tmp_path):
 
 def test_outdated_openscad_is_flagged(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr("kiln.cli.main.sys.platform", "linux")
-    monkeypatch.setattr(
-        "kiln.cli.main.shutil.which",
-        lambda name=None, *a, **k: "/usr/bin/openscad" if name == "openscad" else None,
-    )
+    program = tmp_path / "openscad"
+    program.write_text("#!/bin/sh\n")
+    program.chmod(0o755)
+    monkeypatch.setattr("kiln.openscad_setup._candidates", lambda: [str(program)])
     monkeypatch.setattr(
         "kiln.emboss_generator._detect_openscad_version", lambda *a, **k: "2021.01"
     )
@@ -44,3 +43,4 @@ def test_outdated_openscad_is_flagged(monkeypatch, tmp_path):
     chk = _openscad_check(res.output)
     assert chk.get("warn") is True
     assert "outdated" in chk["detail"].lower()
+    assert "install-openscad" in chk["detail"]

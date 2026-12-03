@@ -17,7 +17,6 @@ import math
 import os
 import platform
 import re
-import shutil
 import subprocess
 import tempfile
 import time
@@ -27,6 +26,7 @@ from typing import Any
 
 from kiln import _vec
 from kiln import plain_words as _plain_words
+from kiln.cli_command import kiln_command
 from kiln.openscad_runner import crashed_on_startup, run_openscad
 from kiln.quoted_text import fence
 
@@ -39,6 +39,9 @@ _logger = logging.getLogger(__name__)
 #: Cached detected OpenSCAD version string, e.g. ``"2024.12.19"``.
 #: ``None`` means not yet checked; ``""`` means check failed / not found.
 _openscad_version_cache: str | None = None
+#: The program ``_openscad_version_cache`` describes, so a copy Kiln sets up
+#: mid-session is never reported with the old copy's version.
+_openscad_version_cache_path: str | None = None
 
 #: Set to True after the first successful Manifold compile so the benchmark
 #: message is only logged once per process lifetime.
@@ -53,7 +56,7 @@ _openscad_probe_cache: dict[str, tuple[bool, str | None]] = {}
 
 _OPENSCAD_MIN_VERSION_YEAR = 2024
 _OPENSCAD_UPGRADE_INSTRUCTIONS = (
-    "  macOS: brew install --cask openscad@snapshot\n"
+    f"  macOS: {kiln_command('install-openscad')}  (Kiln sets up its own copy, no admin rights needed)\n"
     "  Linux: sudo snap install openscad --edge\n"
     "  Windows: Download from https://openscad.org/downloads#snapshots"
 )
@@ -61,7 +64,7 @@ _OPENSCAD_UPGRADE_MSG = (
     "This OpenSCAD build is outdated: it is far slower (no Manifold backend) and "
     "silently fails SVG booleans (an SVG logo in difference() produces no "
     "geometry). Upgrade to a current build: "
-    "brew install --cask openscad@snapshot  (macOS) "
+    f"{kiln_command('install-openscad')}  (macOS) "
     "or https://openscad.org/downloads#snapshots"
 )
 
@@ -154,20 +157,23 @@ def _openscad_sandbox_hint(reasons: list[str]) -> str:
 def get_openscad_version(binary: str | None = None) -> str:
     """Return the cached OpenSCAD version string, detecting it if needed.
 
-    Checks the version once per process lifetime and caches the result.
+    With no *binary*, describes the copy :func:`kiln.openscad_setup.find_openscad`
+    picks (looking only: asking for a version never sets anything up).
     Returns ``""`` if detection fails.
     """
-    global _openscad_version_cache  # noqa: PLW0603
-    if _openscad_version_cache is not None:
-        return _openscad_version_cache
     if binary is None:
+        if _openscad_version_cache is not None:
+            return _openscad_version_cache
+        from kiln.openscad_setup import OpenSCADNotFound, find_openscad
+
         try:
-            binary = _find_openscad()
-        except FileNotFoundError:
-            _openscad_version_cache = ""
+            copy = find_openscad()
+        except OpenSCADNotFound:
             return ""
-    _openscad_version_cache = _detect_openscad_version(binary)
-    return _openscad_version_cache
+        _remember_version(copy.path, copy.version)
+        return copy.version
+    _detect_and_cache_version(binary)
+    return _openscad_version_cache or ""
 
 
 def _openscad_version_year(version: str) -> int:
@@ -2441,103 +2447,51 @@ def _record_mark(scad_path: str, scad_text: str, output_path: str) -> None:
 # ---------------------------------------------------------------------------
 
 def _find_openscad(openscad_path: str | None = None) -> str:
-    """Locate the OpenSCAD binary.
+    """The OpenSCAD this emboss uses: :func:`kiln.openscad_setup.ensure_openscad`.
 
-    Search order:
-    1. *openscad_path* if provided.
-    2. macOS application bundle path.
-    3. ``openscad`` on ``$PATH``.
-    4. Homebrew fallback paths.
+    The one search every door shares, so an emboss never runs a different
+    copy from the make it decorates.  *openscad_path*, when given, is used if
+    it runs and refused if not.  The chosen copy's version is cached so
+    callers can warn about an old build without a second launch.  SVG-based
+    operations call :func:`_find_openscad_for_svg`, which refuses a build
+    older than ``_OPENSCAD_MIN_VERSION_YEAR``.
 
-    Raises :class:`FileNotFoundError` if no executable is found.
-
-    .. note::
-        This function also caches the detected OpenSCAD version so callers
-        can warn about outdated builds without paying the subprocess cost
-        twice.  SVG-based operations should call
-        :func:`_find_openscad_for_svg` instead, which hard-fails on
-        OpenSCAD < 2024.
+    Raises :class:`FileNotFoundError` if no OpenSCAD on this computer will run.
     """
-    attempted: list[tuple[str, str]] = []
-    seen: set[str] = set()
+    from kiln.openscad_setup import OpenSCADNotFound, ensure_openscad
 
-    def _try_candidate(candidate: str) -> str | None:
-        if not candidate or candidate in seen:
-            return None
-        seen.add(candidate)
-        if not os.path.isfile(candidate):
-            attempted.append((candidate, "not found"))
-            return None
-        if not os.access(candidate, os.X_OK):
-            attempted.append((candidate, "not executable"))
-            return None
+    try:
+        copy = ensure_openscad(openscad_path)
+    except OpenSCADNotFound as exc:
+        tried = "\n".join(f"  - {path} -> {why}" for path, why in exc.tried)
+        raise FileNotFoundError(
+            "OpenSCAD not found or not usable on this machine.\n"
+            + (f"Tried OpenSCAD candidates:\n{tried}\n" if tried else "")
+            + _openscad_sandbox_hint([why for _path, why in exc.tried])
+            + "Install it for 3D model generation:\n"
+            + _OPENSCAD_UPGRADE_INSTRUCTIONS
+        ) from exc
+    _remember_version(copy.path, copy.version)
+    _warn_if_outdated()
+    return copy.path
 
-        ok, reason = _probe_openscad_runs(candidate)
-        if not ok:
-            attempted.append((candidate, reason or "openscad --version failed"))
-            return None
 
-        _detect_and_cache_version(candidate)
-        _warn_if_outdated()
-        return candidate
-
-    # Check env var fast path first (CLAUDE.md rule: env vars > config > defaults)
-    if not openscad_path:
-        openscad_path = os.environ.get("KILN_OPENSCAD_PATH")
-
-    if openscad_path:
-        found = _try_candidate(openscad_path)
-        if found:
-            return found
-
-    # macOS bundle — handle versioned app names (e.g. OpenSCAD-2021.01.app)
-    if platform.system() == "Darwin":
-        import glob as _glob
-
-        for pattern in [
-            "/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD",
-            "/Applications/OpenSCAD-*.app/Contents/MacOS/OpenSCAD",
-        ]:
-            for mac_path in sorted(_glob.glob(pattern)):
-                found = _try_candidate(mac_path)
-                if found:
-                    return found
-
-    # $PATH
-    on_path = shutil.which("openscad")
-    if on_path:
-        found = _try_candidate(on_path)
-        if found:
-            return found
-
-    # Homebrew fallback (MCP servers may not inherit full $PATH)
-    for brew_path in ["/opt/homebrew/bin/openscad", "/usr/local/bin/openscad"]:
-        found = _try_candidate(brew_path)
-        if found:
-            return found
-
-    attempted_msg = "\n".join(
-        f"  - {path} -> {reason}"
-        for path, reason in attempted
-    )
-    if attempted_msg:
-        attempted_msg = "Tried OpenSCAD candidates:\n" + attempted_msg + "\n"
-    hint = _openscad_sandbox_hint([reason for _path, reason in attempted])
-
-    raise FileNotFoundError(
-        "OpenSCAD not found or not usable on this machine.\n"
-        + attempted_msg
-        + hint
-        + "Install it for 3D model generation:\n"
-        + _OPENSCAD_UPGRADE_INSTRUCTIONS
-    )
+def _remember_version(binary: str, version: str) -> None:
+    """Cache *version* as the version of *binary*, the copy now in use."""
+    global _openscad_version_cache, _openscad_version_cache_path  # noqa: PLW0603
+    if _openscad_version_cache is None or _openscad_version_cache_path != binary:
+        _openscad_version_cache = version
+        _openscad_version_cache_path = binary
 
 
 def _detect_and_cache_version(binary: str) -> None:
-    """Detect and cache the OpenSCAD version if not already cached."""
-    global _openscad_version_cache  # noqa: PLW0603
-    if _openscad_version_cache is None:
+    """Detect and cache the OpenSCAD version, again when the copy in use changes."""
+    global _openscad_version_cache, _openscad_version_cache_path  # noqa: PLW0603
+    if _openscad_version_cache is None or (
+        _openscad_version_cache_path is not None and _openscad_version_cache_path != binary
+    ):
         _openscad_version_cache = _detect_openscad_version(binary)
+        _openscad_version_cache_path = binary
 
 
 def _warn_if_outdated() -> None:
@@ -2561,7 +2515,7 @@ def _openscad_install_command() -> str:
     """The platform-appropriate command to install the modern OpenSCAD build."""
     system = platform.system()
     if system == "Darwin":
-        return "brew install --cask openscad@snapshot"
+        return kiln_command("install-openscad")
     if system == "Linux":
         return "sudo snap install openscad --edge"
     return "Download the latest from https://openscad.org/downloads#snapshots"

@@ -36,7 +36,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 import uuid
@@ -63,7 +62,6 @@ _GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 _DEFAULT_MODEL = os.environ.get("KILN_GEMINI_MODEL", "").strip() or "gemini-2.5-flash"
 _FALLBACK_MODEL = "gemini-2.5-flash"  # Always available on free tier
 _REQUEST_TIMEOUT = 180  # Thinking models need more time than standard models
-_MACOS_APP_PATH = "/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD" if sys.platform == "darwin" else ""
 
 _MAX_RETRIES = 3
 _RETRY_BACKOFF_BASE = 2.0  # seconds: 2, 4, 8
@@ -307,34 +305,13 @@ _SUPPORTED_IMAGE_TYPES = {
 
 
 def _find_openscad(explicit_path: str | None = None) -> str:
-    """Locate the OpenSCAD binary.
+    """The OpenSCAD every make uses (:func:`kiln.generation.openscad._find_openscad`).
 
-    :param explicit_path: If provided, verify it exists and is executable.
-    :returns: Absolute path to the OpenSCAD binary.
-    :raises GenerationError: If no binary is found.
+    :raises GenerationError: when no OpenSCAD on this computer will run.
     """
-    if explicit_path:
-        if os.path.isfile(explicit_path) and os.access(explicit_path, os.X_OK):
-            return explicit_path
-        raise GenerationError(
-            f"OpenSCAD binary not found at {explicit_path}",
-            code="OPENSCAD_NOT_FOUND",
-        )
+    from kiln.generation.openscad import _find_openscad as find_for_make
 
-    which = shutil.which("openscad")
-    if which:
-        return which
-
-    if _MACOS_APP_PATH and os.path.isfile(_MACOS_APP_PATH) and os.access(_MACOS_APP_PATH, os.X_OK):
-        return _MACOS_APP_PATH
-
-    raise GenerationError(
-        "OpenSCAD not found. Gemini Deep Think requires OpenSCAD to compile generated code.\n"
-        "  Linux/WSL: apt install openscad\n"
-        "  macOS: brew install openscad\n"
-        "  Or download from https://openscad.org",
-        code="OPENSCAD_NOT_FOUND",
-    )
+    return find_for_make(explicit_path)
 
 
 def _extract_openscad_code(text: str) -> str:

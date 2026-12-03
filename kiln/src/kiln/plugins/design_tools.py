@@ -1860,6 +1860,9 @@ class _DesignToolsPlugin:
                 _osw = openscad_version_warning()
                 if _osw:
                     response["openscad_warning"] = _osw
+                from kiln.openscad_setup import attach_set_up_note
+
+                attach_set_up_note(response)
 
                 # DECLARED intent only.  The caller told us which fastener
                 # this part is for; nothing here parses the source looking

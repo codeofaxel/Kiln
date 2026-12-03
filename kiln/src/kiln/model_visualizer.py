@@ -252,26 +252,14 @@ def _adapt_angles_to_bbox(
 
     return angles
 
-# OpenSCAD binary search order
-_OPENSCAD_PATHS = [
-    "openscad",  # PATH
-    "/opt/homebrew/bin/openscad",
-    "/usr/local/bin/openscad",
-    "/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD",
-    "/Applications/OpenSCAD-2021.01.app/Contents/MacOS/OpenSCAD",
-]
-
-
 def _find_openscad() -> str:
-    """Find the OpenSCAD binary."""
-    for path in _OPENSCAD_PATHS:
-        if shutil.which(path):
-            return path
-    raise FileNotFoundError(
-        "OpenSCAD not found. Install the current build: "
-        "`brew install --cask openscad@snapshot` (macOS) "
-        "or https://openscad.org/downloads#snapshots"
-    )
+    """The OpenSCAD previews are drawn with: the copy every make uses.
+
+    Raises :class:`FileNotFoundError` when no OpenSCAD on this computer will run.
+    """
+    from kiln.emboss_generator import _find_openscad as find_for_make
+
+    return find_for_make()
 
 
 def _get_bounding_box(scad_path: str) -> _BoundingBoxInfo:
@@ -1181,6 +1169,9 @@ def visualize_model(
         }
         if mark_highlighted and used_colored:
             result["mark_highlight"] = MARK_HIGHLIGHT_NOTE
+        from kiln.openscad_setup import attach_set_up_note
+
+        attach_set_up_note(result)
         if successful:
             # A render happened: the floor of the preview ladder, on record
             # for the print gate.  The door writes it, not the caller — which

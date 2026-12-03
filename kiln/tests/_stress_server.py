@@ -84,7 +84,7 @@ class TestGetStartedOpenSCAD:
             openscad_guidance = {
                 "installed": False,
                 "message": "Install OpenSCAD...",
-                "install_command": "brew install --cask openscad@snapshot",
+                "install_command": "kiln install-openscad",
                 "required_for": ["compile_scad", "decorate_surface", "visualize_model"],
             }
         elif version_year and version_year < 2024:
@@ -94,7 +94,7 @@ class TestGetStartedOpenSCAD:
                 "version": version,
                 "status": "outdated",
                 "message": f"OpenSCAD {version} is outdated.",
-                "install_command": "brew install --cask openscad@snapshot",
+                "install_command": "kiln install-openscad",
                 "required_for": ["compile_scad", "decorate_surface", "visualize_model"],
             }
         else:

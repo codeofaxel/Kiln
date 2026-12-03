@@ -13081,39 +13081,34 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
     #    "make" path), and it must be the development snapshot: the old stable
     #    build silently breaks SVG/text booleans and lacks the Manifold backend.
     #    Report honestly and version-check it (never label it "optional").
-    openscad_path = shutil.which("openscad")
-    if not openscad_path and sys.platform == "darwin":
-        _mac_scad = "/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD"
-        if os.path.isfile(_mac_scad) and os.access(_mac_scad, os.X_OK):
-            openscad_path = _mac_scad
-    if openscad_path:
-        try:
-            from kiln.emboss_generator import (
-                _OPENSCAD_MIN_VERSION_YEAR,
-                _detect_openscad_version,
-                _openscad_version_year,
-            )
+    #    The copy reported is the one every make uses (kiln.openscad_setup).
+    from kiln.openscad_setup import OpenSCADNotFound, auto_install_allowed, describe, find_openscad, min_year
 
-            _scad_ver = _detect_openscad_version(openscad_path)
-            _scad_year = _openscad_version_year(_scad_ver)
-        except Exception:
-            _scad_ver, _scad_year, _OPENSCAD_MIN_VERSION_YEAR = "", 0, 2024
-        if _scad_year and _scad_year >= _OPENSCAD_MIN_VERSION_YEAR:
+    _scad_later = (
+        "Kiln sets up its own current copy the next time it needs one, or now with: kiln install-openscad"
+        if auto_install_allowed()
+        else "Upgrade: kiln install-openscad"
+    )
+    try:
+        _scad = find_openscad()
+    except OpenSCADNotFound as _scad_missing:
+        _scad = None
+        _scad_tried = "; ".join(f"{path} ({why})" for path, why in _scad_missing.tried)
+    if _scad is not None:
+        _passed = "; ".join(f"{path} ({why})" for path, why in _scad.others if why)
+        _passed = f" Passed over: {_passed}." if _passed else ""
+        if _scad.will_do and _scad.year:
             checks.append({
                 "name": "openscad",
                 "ok": True,
-                "detail": f"{openscad_path} ({_scad_ver}, current)",
+                "detail": f"{describe(_scad)} (current).{_passed}",
             })
-        elif _scad_year:
+        elif not _scad.will_do:
             checks.append({
                 "name": "openscad",
                 "ok": True,
                 "warn": True,
-                "detail": (
-                    f"{openscad_path} ({_scad_ver}) is OUTDATED — Kiln needs the "
-                    f"{_OPENSCAD_MIN_VERSION_YEAR}+ development snapshot (the old "
-                    "build silently breaks SVG/text). Upgrade: kiln install-openscad"
-                ),
+                "detail": f"{_scad.problem()}. {_scad_later}.{_passed}",
             })
         else:
             checks.append({
@@ -13121,8 +13116,7 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
                 "ok": True,
                 "warn": True,
                 "detail": (
-                    f"{openscad_path} (version unverified — make sure it's the "
-                    f"{_OPENSCAD_MIN_VERSION_YEAR}+ development snapshot)"
+                    f"{_scad.path} (version unverified; Kiln needs a {min_year()} or newer build)"
                 ),
             })
     else:
@@ -13131,8 +13125,13 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
             "ok": True,
             "warn": True,
             "detail": (
-                "not found — REQUIRED for designing locally (Kiln's default make "
-                "path). Install the development snapshot: kiln install-openscad"
+                "not found. REQUIRED for designing locally (Kiln's default make path). "
+                + (f"Copies that won't run: {_scad_tried}. " if _scad_tried else "")
+                + (
+                    "Kiln sets up its own copy the first time it designs a part, or now with: kiln install-openscad"
+                    if auto_install_allowed()
+                    else "Install the current build: kiln install-openscad"
+                )
             ),
         })
 
