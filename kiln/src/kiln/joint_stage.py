@@ -119,6 +119,12 @@ GEAR_NOT_PLAYED = (
     "a gear turns together with its mate, and the stage moves one part"
 )
 
+#: Why the stage leaves a joint with no sweep still.  Its ``sweep_why_not``
+#: already says why there is no sweep, so this names the stage's own rule.
+NOT_CHECKED_NOT_PLAYED = (
+    "the stage moves only a joint Kiln has checked, and this one was not"
+)
+
 
 def note_path_for(file_path: str) -> str:
     return f"{file_path}{NOTE_SUFFIX}"
@@ -298,16 +304,21 @@ def block_from_note(raw: bytes, sha256_hex: str) -> dict[str, Any] | None:
 
 
 def _block_of(body: dict[str, Any]) -> dict[str, Any] | None:
-    """The stage's block from a note's body."""
+    """The stage's block from a note's body.  A joint plays only when it
+    carries its sweep; a gear, or a joint with no sweep, is kept and said
+    with ``playable`` false and the reason in ``why_not``."""
     joints = []
     for entry in body["joints"]:
         if not isinstance(entry, dict):
             continue
         joint = dict(entry)
         kind = (joint.get("motion") or {}).get("kind")
-        joint["playable"], joint["why_not"] = (
-            (False, GEAR_NOT_PLAYED) if kind == "gear" else (True, None)
-        )
+        if kind == "gear":
+            joint["playable"], joint["why_not"] = False, GEAR_NOT_PLAYED
+        elif not isinstance(joint.get("sweep"), dict):
+            joint["playable"], joint["why_not"] = False, NOT_CHECKED_NOT_PLAYED
+        else:
+            joint["playable"], joint["why_not"] = True, None
         joints.append(joint)
     if not joints:
         return None
