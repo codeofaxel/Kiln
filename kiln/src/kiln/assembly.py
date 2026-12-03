@@ -1851,14 +1851,28 @@ def _record_mechanism(assembly: Assembly, merged: dict[str, Any], output_path: s
     if playable and note and block.get("check") == "frames":
         # The whole answer replaces the note beside the file when it arrives.
         out["still_checking"] = _keep_whole_answer(assembly, spans, output_path)
+    elif not playable and block.get("check") == "frames" and block.get("unfinished") == _RAN_OUT_OF_TIME:
+        # A quick answer whose check ran out of time plays nothing; the whole
+        # cycle is asked next, and its note is kept only if it plays.
+        out["still_checking"] = _keep_whole_answer(assembly, spans, output_path)
+        if out["still_checking"]:
+            out["says"] = f"{out['says']} {_WHOLE_CYCLE_ASKED}".strip()
     return out
+
+
+#: The mechanism block's ``unfinished`` when its check ran out of time before
+#: it read every pair of parts at every pose: a longer check may finish.
+_RAN_OUT_OF_TIME = "time"
+#: Said after a quick answer that ran out of time, once the whole cycle is asked.
+_WHOLE_CYCLE_ASKED = "Kiln is now checking the whole cycle, and the motion plays only if that check finishes."
 
 
 def _keep_whole_answer(assembly: Assembly, spans: dict[str, tuple[int, int]], output_path: str) -> bool:
     """Ask for the mechanism's whole answer without keeping the caller
     waiting, and write it over the note beside *output_path* when it arrives,
     provided the file is still the one it was asked for.  ``True`` when the
-    ask was started.  A miss leaves the note as it is."""
+    ask was started.  A miss, or a whole answer that does not play (one
+    whose check did not finish plays nothing), leaves the note as it is."""
     import threading
 
     from kiln import mechanism_stage
