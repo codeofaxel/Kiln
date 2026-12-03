@@ -114,3 +114,17 @@ def test_a_broken_adapter_never_breaks_doctor(monkeypatch, tmp_path):
     check = _model_check(_run(monkeypatch, tmp_path, _Angry()).output)
     assert check is not None
     assert check["ok"] is True  # diagnostics never fail the run on their own
+
+
+def test_a_backend_without_a_model_field_takes_the_model_the_config_declares():
+    """Only some backends take a model of their own, so a Moonraker printer
+    whose ``printer_model`` is in config.yaml reached ``kiln doctor`` with
+    nothing declared, and the checkup said "not set and not self-reported"
+    about a machine the user had already named (#216)."""
+    from kiln.cli.main import _make_adapter
+
+    adapter = _make_adapter(
+        {"type": "moonraker", "host": "http://ender5.local:7125", "printer_model": "ender5"}
+    )
+
+    assert adapter.printer_model == "ender5"

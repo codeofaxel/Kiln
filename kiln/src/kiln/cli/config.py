@@ -398,6 +398,10 @@ def load_printer_config(
         )
 
     cfg = dict(printers[name])
+    # The entry's own key is not in its value, so a caller that shows the user
+    # which printer it resolved (``kiln doctor`` does) had nothing to show but
+    # "default", on a machine whose config named it (#216).
+    cfg["name"] = name
     cfg.setdefault("timeout", settings.get("timeout", 30))
     cfg.setdefault("retries", settings.get("retries", 3))
     cfg["type"] = _normalize_printer_type(str(cfg.get("type", "octoprint")))

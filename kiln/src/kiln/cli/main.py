@@ -666,7 +666,23 @@ def _machine_identity_for_save(
 
 
 def _make_bare_adapter(cfg: dict[str, Any]):
-    """The backend half of :func:`_make_adapter`: the adapter, no camera."""
+    """The backend half of :func:`_make_adapter`: the adapter, no camera.
+
+    The model the config declares goes onto the adapter.  Only some backends
+    take a model of their own, so a Moonraker printer whose ``printer_model``
+    is in config.yaml reached ``kiln doctor`` with nothing declared, and the
+    checkup said "not set and not self-reported" about a machine the user had
+    already named (#216).
+    """
+    adapter = _make_backend_adapter(cfg)
+    declared = str(cfg.get("printer_model") or "").strip()
+    if declared and not getattr(adapter, "printer_model", None):
+        adapter.printer_model = declared
+    return adapter
+
+
+def _make_backend_adapter(cfg: dict[str, Any]):
+    """The adapter for the backend the config names, with no model attached."""
     from kiln.printers import (
         BambuAdapter,
         CrealityAdapter,

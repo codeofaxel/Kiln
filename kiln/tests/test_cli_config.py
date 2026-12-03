@@ -87,6 +87,29 @@ class TestSaveAndLoad:
         assert cfg["host"] == "http://octopi.local"
         assert cfg["api_key"] == "abc123"
 
+    def test_load_names_the_printer_it_resolved(self, tmp_path):
+        """The entry's key is not in its value, so a caller that shows the user
+        which printer it resolved had nothing to show but "default", on a
+        machine whose config named it (#216)."""
+        cfg_path = tmp_path / "config.yaml"
+        save_printer("ender5", "moonraker", "ender5.local", config_path=cfg_path)
+        cfg_path.write_text(
+            yaml.safe_dump(
+                {
+                    "printers": {
+                        "ender5": {
+                            "type": "moonraker",
+                            "host": "http://ender5.local:7125",
+                            "printer_model": "ender5",
+                        }
+                    },
+                    "active_printer": "ender5",
+                }
+            )
+        )
+        assert load_printer_config("ender5", config_path=cfg_path)["name"] == "ender5"
+        assert load_printer_config(config_path=cfg_path)["name"] == "ender5", "the active printer is named"
+
     def test_save_and_load_moonraker(self, tmp_path):
         cfg_path = tmp_path / "config.yaml"
         save_printer(
