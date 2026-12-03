@@ -324,8 +324,7 @@ class _AssemblyToolsPlugin:
             naming that pose and the range it moves freely, and parts
             modelled too close to move once printed fail it too.  The
             joint's ``motion_sweep`` carries the sweep; how far apart the
-            parts run, in millimeters, is a Kiln Pro answer
-            (https://kiln3d.com/pricing).
+            parts run, in millimeters, is a Kiln Pro answer.
 
             Args:
                 assembly_json: JSON string of the current assembly state.
