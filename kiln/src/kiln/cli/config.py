@@ -334,7 +334,9 @@ def load_printer_config(
         2. Otherwise look up *printer_name* (or the active printer) in
            the config file.
 
-    Returns a dict with at minimum ``type`` and ``host`` keys.
+    Returns a dict with at minimum ``type`` and ``host`` keys.  A printer
+    read from the config file also carries ``name``: the saved name the
+    lookup resolved to.
 
     Raises :class:`ValueError` if no usable config is found.
     """
@@ -402,6 +404,7 @@ def load_printer_config(
     cfg.setdefault("retries", settings.get("retries", 3))
     cfg["type"] = _normalize_printer_type(str(cfg.get("type", "octoprint")))
     cfg["host"] = _normalize_host(str(cfg.get("host", "")), str(cfg.get("type", "octoprint")))
+    cfg["name"] = name
     return cfg
 
 

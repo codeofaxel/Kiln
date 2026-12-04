@@ -293,7 +293,13 @@ from kiln.printers import (
     stuck_job_note,
 )
 from kiln.printers import engagement as _engagement
-from kiln.printers.base import CameraStreamError, PrinterEngagementError, PrintResult, read_machine_identity_bounded
+from kiln.printers.base import (
+    CameraStreamError,
+    PrinterEngagementError,
+    PrintResult,
+    apply_declared_model,
+    read_machine_identity_bounded,
+)
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.engagement import refusal_in_flight as engagement_refusal_in_flight
 from kiln.printers.engagement import refusal_words as engagement_refusal_words
@@ -1925,13 +1931,11 @@ def _get_adapter() -> PrinterAdapter:
             f"Supported types are {format_printer_types(conjunction='and')}."
         )
 
-    # Propagate safety profile to adapter for defense-in-depth temp limits.
-    if _PRINTER_MODEL:
-        _adapter.set_safety_profile(_PRINTER_MODEL)
-
-    # The default printer's user-supplied camera, through the same helper
-    # every other adapter builder uses.
+    # The declared model and the user-supplied camera, through the same
+    # helpers every other adapter builder uses.
     from kiln.printers.base import apply_external_camera
+
+    apply_declared_model(_adapter, {"printer_model": _PRINTER_MODEL})
 
     apply_external_camera(
         _adapter,
@@ -2632,10 +2636,9 @@ def _build_adapter_from_config_entry(name: str, entry: dict[str, Any]) -> Printe
             f"Supported types are {format_printer_types(conjunction='and')}."
         )
 
-    if printer_model:
-        adapter.set_safety_profile(printer_model)
     from kiln.printers.base import apply_external_camera
 
+    apply_declared_model(adapter, entry)
     apply_external_camera(adapter, entry)
 
     return adapter
@@ -15783,7 +15786,7 @@ def register_printer(
 
         limits_note: str | None = None
         if live_model:
-            adapter.set_safety_profile(live_model)
+            apply_declared_model(adapter, {"printer_model": live_model})
             from kiln.safety_profiles import pending_limits_nudge
 
             limits_note = pending_limits_nudge()

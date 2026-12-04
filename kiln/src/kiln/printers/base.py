@@ -2057,6 +2057,20 @@ def _wrap_camera_first(cls: type) -> None:
         cls.get_stream_url = _camera_first_stream
 
 
+def apply_declared_model(adapter: PrinterAdapter, entry: Any) -> None:
+    """Read ``printer_model`` off a config entry onto *adapter*, for every backend."""
+    if not isinstance(entry, dict):
+        return
+    model = str(entry.get("printer_model") or "").strip()
+    if not model:
+        return
+    declare = getattr(adapter, "declare_printer_model", None)
+    if callable(declare):
+        declare(model)
+    else:
+        adapter.set_safety_profile(model)
+
+
 def apply_external_camera(adapter: PrinterAdapter, entry: Any) -> None:
     """Read ``camera_snapshot_url`` / ``camera_stream_url`` off a config entry."""
     if not isinstance(entry, dict):
@@ -2219,6 +2233,17 @@ class PrinterAdapter(ABC):
         # ------------------------------------------------------------------
         _wrap_camera_first(cls)
 
+
+    def declare_printer_model(self, model: str) -> None:
+        """Record the ``printer_model`` the person declared: the model moves are
+        planned for, unless the adapter was built with its own, and the safety
+        profile limits are read from."""
+        model = str(model or "").strip()
+        if not model:
+            return
+        if not str(getattr(self, "_printer_model", "") or "").strip():
+            self._printer_model = model
+        self.set_safety_profile(model)
 
     def set_safety_profile(self, profile_id: str) -> None:
         """Bind a printer safety profile for temperature validation."""
