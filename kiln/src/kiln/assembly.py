@@ -1821,9 +1821,10 @@ def compose_assembly(
 
 def _record_mechanism(assembly: Assembly, merged: dict[str, Any], output_path: str) -> dict[str, Any]:
     """Play the mechanism the record declares (Kiln's servers, or kiln-pro
-    on this computer) and keep the block beside the composed file
-    (:mod:`kiln.mechanism_stage`); say in one sentence what it does, or why
-    it was not played."""
+    on this computer) and keep the block beside the composed file when it
+    plays (:mod:`kiln.mechanism_stage`), or take away the note there when
+    it does not; say in one sentence what it does, or why it was not
+    played."""
     from kiln import mechanism_stage
     from kiln._pro_mechanism_bridge import play
 
@@ -1841,7 +1842,9 @@ def _record_mechanism(assembly: Assembly, merged: dict[str, Any], output_path: s
     if block is None:
         return {"playable": False, "says": why or "The mechanism was not played.", "note": None}
     playable = bool(block.get("playable"))
-    note = mechanism_stage.record(output_path, block) if playable else None
+    # The note beside the file is this compose's answer or nothing: a note
+    # an earlier compose kept never plays in place of one that does not.
+    note = mechanism_stage.record(output_path, block) if playable else mechanism_stage.forget(output_path)
     out = {
         "playable": playable,
         "says": (block.get("summary") if playable else block.get("why_not")) or "",
