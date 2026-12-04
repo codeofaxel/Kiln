@@ -765,7 +765,7 @@ def _status_answer(name: str, unit: str, answer: Any) -> dict[str, Any]:
     if not (_is_yes(answer) or _is_no(answer)):
         return _srv._error_dict("Answer yes or no.", code="INVALID_ARGS")
     word = "yes" if _is_yes(answer) else "no"
-    bench.note_offer(bench._offer_key(unit, bench.STATUS), answer="matches" if word == "yes" else "differs")
+    bench.note_status_answer(unit, word == "yes")
     return {"success": True, "step": "done", "lesson": bench.STATUS, "printer_name": name, "ask": "",
             "images": [], "learned": [], "matches": word == "yes",
             "message": bench.served_said(unit, bench.STATUS, word) or "Thanks, noted."}

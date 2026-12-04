@@ -14,7 +14,7 @@ import click
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["say_after_added"]
+__all__ = ["say_after_added", "say_before_print"]
 
 #: How an answer is written in the offers ledger.
 _LEDGER_ANSWER = {"later": "later", "never": "declined"}
@@ -38,36 +38,66 @@ def say_after_added(adapter: Any, printer_name: str, *, state: Any = None, ask: 
             click.echo(f"{indent}{check['reading']}")
             matches = click.confirm(f"{indent}{check['question']}", default=True)
             word = "yes" if matches else "no"
-            bench.note_offer(bench._offer_key(unit, bench.STATUS), answer="matches" if matches else "differs")
+            bench.note_status_answer(unit, matches)
             check["answer"] = word
             said = (check.get("said") or {}).get(word)
             if said:
                 click.echo(f"{indent}{said}")
         learn = blocks.get(LEARN_KEY)
         if learn:
-            said = learn.get("said") if isinstance(learn.get("said"), dict) else {}
-            click.echo()
-            click.echo(f"{indent}{learn['sentence']}")
-            options = [o for o in learn.get("options") or [] if isinstance(o, str)]
-            if not ask or not options:
-                if said.get("yes_here"):
-                    click.echo(f"{indent}{said['yes_here']}")
-                return blocks
-            click.echo(f"{indent}{learn['ask']}")
-            default = learn.get("default") if learn.get("default") in options else None
-            answer = click.prompt(f"{indent}Your answer", type=click.Choice(options, case_sensitive=False),
-                                  default=default).lower()
-            learn["answer"] = answer
-            if answer in _LEDGER_ANSWER:
-                lesson = str(learn.get("lesson") or bench.MOTION)
-                bench.note_offer(bench._offer_key(unit, lesson), answer=_LEDGER_ANSWER[answer])
-                bench.count("later" if answer == "later" else "declined", lesson)
-            reply = said.get("yes_here" if answer == "yes" else answer)
-            if reply:
-                click.echo(f"{indent}{reply}")
+            _say_offer(learn, unit, ask=ask, indent=indent)
         return blocks
     except (click.Abort, KeyboardInterrupt):
         raise
     except Exception:  # noqa: BLE001 -- the printer is saved; an offer never undoes that
         logger.debug("printer added: nothing said in the terminal", exc_info=True)
         return {}
+
+
+def _say_offer(learn: dict[str, Any], unit: str | None, *, ask: bool, indent: str) -> None:
+    """Say one served offer and, with *ask*, take and keep the answer."""
+    from kiln import bench
+
+    said = learn.get("said") if isinstance(learn.get("said"), dict) else {}
+    click.echo()
+    click.echo(f"{indent}{learn['sentence']}")
+    options = [o for o in learn.get("options") or [] if isinstance(o, str)]
+    if not ask or not options:
+        if said.get("yes_here"):
+            click.echo(f"{indent}{said['yes_here']}")
+        return
+    click.echo(f"{indent}{learn['ask']}")
+    default = learn.get("default") if learn.get("default") in options else None
+    answer = click.prompt(f"{indent}Your answer", type=click.Choice(options, case_sensitive=False),
+                          default=default).lower()
+    learn["answer"] = answer
+    if answer in _LEDGER_ANSWER:
+        lesson = str(learn.get("lesson") or bench.MOTION)
+        bench.note_offer(bench._offer_key(unit, lesson), answer=_LEDGER_ANSWER[answer])
+        bench.count("later" if answer == "later" else "declined", lesson)
+    reply = said.get("yes_here" if answer == "yes" else answer)
+    if reply:
+        click.echo(f"{indent}{reply}")
+
+
+def say_before_print(adapter: Any, *, ask: bool = True, indent: str = "") -> None:
+    """After a terminal command starts a print: what Kiln's servers offer now
+    (:func:`kiln.printer_added.ask_before_print`), said here and answered
+    here; with *ask* false (a ``--json`` run), kept for the person's next
+    reply in their AI app instead.  Never raises."""
+    try:
+        from kiln import bench
+        from kiln.printer_added import ask_before_print
+
+        learn = ask_before_print(adapter)
+        if learn is None:
+            return
+        unit = bench.unit_of(adapter)
+        if not ask:
+            bench.keep_for_next_reply(unit, learn)
+            return
+        _say_offer(learn, unit, ask=True, indent=indent)
+    except (click.Abort, KeyboardInterrupt):
+        raise
+    except Exception:  # noqa: BLE001 -- the print has started; an offer never undoes that
+        logger.debug("before print: nothing said in the terminal", exc_info=True)

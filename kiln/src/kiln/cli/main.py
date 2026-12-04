@@ -3835,10 +3835,15 @@ def print_cmd(
             # start's own record carries it either way, so this waits a
             # moment for the answer and says it, or says nothing.
             from kiln._pro_goal_material_bridge import door as _goal_door
+            from kiln.printer_added import terminal_asks
 
-            with _goal_door(via="cli") as goal_ask:
+            with _goal_door(via="cli") as goal_ask, terminal_asks():
                 result = adapter.start_print(file_name, **print_kwargs)
             click.echo(format_action("start", _with_window(result.to_dict(), window), json_mode=json_mode))
+            if getattr(result, "success", False):
+                from kiln.cli.printer_added_terminal import say_before_print
+
+                say_before_print(adapter, ask=not json_mode)
             goal_said = goal_ask.wait(3.0)
             if not json_mode and goal_said and goal_said.get("recorded") and goal_said.get("brief_id"):
                 click.echo(f"Goal {goal_said['brief_id']} now knows this printed in {goal_said.get('material', '')}.")
@@ -5676,7 +5681,10 @@ def slice(
             elif use_ams is not None:
                 print_kwargs["use_ams"] = use_ams
 
-        print_result = adapter.start_print(file_name, **print_kwargs)
+        from kiln.printer_added import terminal_asks
+
+        with terminal_asks():
+            print_result = adapter.start_print(file_name, **print_kwargs)
 
         if json_mode:
             import json as _json
@@ -5703,6 +5711,10 @@ def slice(
             )
         else:
             click.echo(format_action("start", print_result.to_dict(), json_mode=False))
+        if getattr(print_result, "success", False):
+            from kiln.cli.printer_added_terminal import say_before_print
+
+            say_before_print(adapter, ask=not json_mode)
 
     except SlicerNotFoundError as exc:
         click.echo(format_error(str(exc), code="SLICER_NOT_FOUND", json_mode=json_mode))
@@ -7926,6 +7938,11 @@ def ingest_watch_cmd(
                         f"{printer_name}: start failed for {remote_name} ({start_verdict.message or 'unknown'})"
                     )
                     continue
+                # Nobody is at the keyboard: what Kiln's servers offer now is
+                # kept for the person's next reply in their AI app.
+                from kiln.printer_added import print_started as _offer_as_print_starts
+
+                _offer_as_print_starts(adapter, remote_name)
 
                 queue_items.popleft()
                 dispatched.append(
@@ -11487,12 +11504,19 @@ def generate_and_print_cmd(
                 window_id=cleared.window_id, identity=cleared.identity,
             )
             _local = slice_result.output_path
-            adapter.start_print(
-                remote,
-                **({"local_file_path": os.path.abspath(_local)} if str(_local).lower().endswith(".3mf") and os.path.isfile(_local) else {}),
-            )
+            from kiln.printer_added import terminal_asks
+
+            with terminal_asks():
+                started = adapter.start_print(
+                    remote,
+                    **({"local_file_path": os.path.abspath(_local)} if str(_local).lower().endswith(".3mf") and os.path.isfile(_local) else {}),
+                )
             if not json_mode:
                 click.echo(f"Printing started: {remote}")
+            if getattr(started, "success", False):
+                from kiln.cli.printer_added_terminal import say_before_print
+
+                say_before_print(adapter, ask=not json_mode)
 
         if json_mode:
             import json as _json

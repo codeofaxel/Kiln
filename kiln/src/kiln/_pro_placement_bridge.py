@@ -197,7 +197,7 @@ def verdict_for(request: dict[str, Any]) -> dict[str, Any] | None:
     return ask(request)[0]
 
 
-def ask(request: dict[str, Any]) -> tuple[dict[str, Any] | None, served_answer.Miss | None]:
+def ask(request: dict[str, Any], *, timeout: float | None = None) -> tuple[dict[str, Any] | None, served_answer.Miss | None]:
     """``(verdict, None)`` when a source answered, else ``(None, miss)``.
 
     *miss* is the shared voice's :class:`~kiln.served_answer.Miss` -- why
@@ -217,7 +217,7 @@ def ask(request: dict[str, Any]) -> tuple[dict[str, Any] | None, served_answer.M
                     return doc, None
             except Exception:  # noqa: BLE001 -- a local builder fault falls through to the service
                 logger.debug("kiln_pro.placement.bridge.build_verdict raised; asking the service", exc_info=True)
-        return _served(request)
+        return _served(request, timeout=timeout)
     except Exception as exc:  # noqa: BLE001 -- the bridge never raises into a slice door
         return None, served_answer.local_fault(exc, where="the placement check on this computer", code="")
 
@@ -231,7 +231,7 @@ def _call_local(build_verdict: Any, request: dict[str, Any]) -> Any:
         return build_verdict(**request)
 
 
-def _served(request: dict[str, Any]) -> tuple[dict[str, Any] | None, served_answer.Miss | None]:
+def _served(request: dict[str, Any], *, timeout: float | None = None) -> tuple[dict[str, Any] | None, served_answer.Miss | None]:
     """Ask the hosted service; ``(verdict, None)`` or ``(None, miss)``.
 
     Goes through the same door every served tool uses
@@ -247,7 +247,7 @@ def _served(request: dict[str, Any]) -> tuple[dict[str, Any] | None, served_answ
     except Exception:  # noqa: BLE001
         return None, served_answer.Miss(UNANSWERED, detail="the served door is not importable")
     try:
-        answer = srv._pro_api_call(TOOL, _asked_by_user=False, **hosted_form(request))
+        answer = srv._pro_api_call(TOOL, _asked_by_user=False, _timeout=timeout, **hosted_form(request))
     except Exception as exc:  # noqa: BLE001 -- the network is a degrade, never a slice onto a part
         logger.debug("placement_plan request failed", exc_info=True)
         return None, served_answer.classify_transport_error(exc, host=getattr(srv, "_HOSTED_KILN_API_URL", None))

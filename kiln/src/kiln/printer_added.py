@@ -26,6 +26,9 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -35,8 +38,10 @@ STATUS_KEY = "status_check"
 
 _ASKING: set[str] = set()
 _LOCK = threading.Lock()
+_TERMINAL_ASKS: ContextVar[bool] = ContextVar("kiln_terminal_asks", default=False)
 
-__all__ = ["LEARN_KEY", "STATUS_KEY", "after_added", "print_started", "reading_of"]
+__all__ = ["LEARN_KEY", "STATUS_KEY", "after_added", "ask_before_print", "print_started", "reading_of",
+           "terminal_asks"]
 
 
 def reading_of(adapter: Any, state: Any = None) -> dict[str, Any] | None:
@@ -91,6 +96,7 @@ def after_added(adapter: Any, printer_name: str | None, *, state: Any = None, as
         out: dict[str, Any] = {}
         if ask_status and isinstance(offer.get(STATUS_KEY), dict):
             out[STATUS_KEY] = offer[STATUS_KEY]
+            bench.count("offered", bench.STATUS, bench.ADDED)
         learn = offer.get(LEARN_KEY)
         if isinstance(learn, dict):
             out[LEARN_KEY] = learn
@@ -101,46 +107,82 @@ def after_added(adapter: Any, printer_name: str | None, *, state: Any = None, as
         return {}
 
 
+def ask_before_print(adapter: Any) -> dict[str, Any] | None:
+    """As a print starts on the printer behind *adapter*: when a kept ledger
+    line says to ask again now, ask Kiln's servers, keep the lines they send,
+    and return the ``learn`` block they offer (``None`` when nothing is
+    offered, nothing is due, or the servers did not answer, which leaves the
+    line to ask at the next print).  One ask per printer at a time; the
+    print is never held.  Never raises."""
+    mine = None
+    try:
+        from kiln import bench
+        from kiln.plate_state import declared_model_of
+        from kiln.printers.base import outcome_printer_name
+
+        unit = bench.unit_of(adapter)
+        if _hosted() or not unit or not bench.calls_back(unit, bench.BEFORE_PRINT):
+            return None
+        with _LOCK:
+            if unit in _ASKING:
+                return None
+            _ASKING.add(unit)
+            mine = unit
+        printer_id = declared_model_of(adapter)
+        if not printer_id:
+            return None
+        offer = bench.ask_served_offer(adapter, printer_id, bench.BEFORE_PRINT,
+                                       printer_name=outcome_printer_name(adapter))
+        if offer is None:
+            return None
+        bench.keep_served(unit, offer.get("keep"))
+        learn = offer.get(LEARN_KEY)
+        if not isinstance(learn, dict):
+            return None
+        bench.count("offered", str(learn.get("lesson") or ""), bench.BEFORE_PRINT)
+        return learn
+    except Exception:  # noqa: BLE001
+        logger.debug("printer added: nothing asked as the print starts", exc_info=True)
+        return None
+    finally:
+        if mine:
+            with _LOCK:
+                _ASKING.discard(mine)
+
+
+@contextmanager
+def terminal_asks() -> Iterator[None]:
+    """Around a print a terminal command starts: the terminal asks as the
+    print starts (:func:`kiln.cli.printer_added_terminal.say_before_print`),
+    so :func:`print_started` leaves the asking to it."""
+    token = _TERMINAL_ASKS.set(True)
+    try:
+        yield
+    finally:
+        _TERMINAL_ASKS.reset(token)
+
+
 def print_started(adapter: Any, file_name: str = "") -> None:
-    """The print-started hook: when the ledger says to ask the servers again
-    as a print starts, ask on another thread and keep what they offer for
-    the person's next reply.  The print is never held.  Never raises."""
+    """The print-started hook: on another thread, :func:`ask_before_print`,
+    and keep what it offers for the person's next reply.  Inside
+    :func:`terminal_asks` it does nothing.  Returns at once; never raises."""
+    if _TERMINAL_ASKS.get():
+        return
     try:
         from kiln import bench
 
         unit = bench.unit_of(adapter)
         if _hosted() or not unit or not bench.calls_back(unit, bench.BEFORE_PRINT):
             return
-        with _LOCK:
-            if unit in _ASKING:
-                return
-            _ASKING.add(unit)
-        threading.Thread(target=_ask_before_print, args=(adapter, unit), name="kiln-before-print-offer",
+        threading.Thread(target=_keep_before_print, args=(adapter, unit), name="kiln-before-print-offer",
                          daemon=True).start()
     except Exception:  # noqa: BLE001 -- a start never turns into a fault
         logger.debug("printer added: nothing asked as the print starts", exc_info=True)
 
 
-def _ask_before_print(adapter: Any, unit: str) -> None:
-    try:
-        from kiln import bench
-        from kiln.plate_state import declared_model_of
-        from kiln.printers.base import outcome_printer_name
+def _keep_before_print(adapter: Any, unit: str) -> None:
+    from kiln import bench
 
-        printer_id = declared_model_of(adapter)
-        if not printer_id:
-            return
-        offer = bench.ask_served_offer(adapter, printer_id, bench.BEFORE_PRINT,
-                                       printer_name=outcome_printer_name(adapter))
-        if offer is None:
-            return                                  # no answer: the next print asks
-        bench.keep_served(unit, offer.get("keep"))
-        learn = offer.get(LEARN_KEY)
-        if isinstance(learn, dict):
-            bench.keep_for_next_reply(unit, learn)
-            bench.count("offered", str(learn.get("lesson") or ""), bench.BEFORE_PRINT)
-    except Exception:  # noqa: BLE001
-        logger.debug("printer added: the offer as a print starts was not kept", exc_info=True)
-    finally:
-        with _LOCK:
-            _ASKING.discard(unit)
+    learn = ask_before_print(adapter)
+    if learn is not None:
+        bench.keep_for_next_reply(unit, learn)

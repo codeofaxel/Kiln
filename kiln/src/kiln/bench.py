@@ -865,6 +865,8 @@ BEFORE_PRINT = "before_print"
 #: The ledger lines a served offer may write, by the lesson word the servers use.
 STATUS = "status"
 _SERVED_LINES = (MOTION, LIMITS, STATUS)
+#: How long a served offer is waited for: it is a courtesy, never a delay.
+OFFER_WAIT_S = 6.0
 
 
 def kept_for(unit: str | None) -> dict[str, dict[str, Any]]:
@@ -917,6 +919,14 @@ def calls_back(unit: str | None, moment: str) -> bool:
     return False
 
 
+def note_status_answer(unit: str | None, matches: bool) -> None:
+    """Keep the person's yes or no to the question about what Kiln reads from
+    the printer, and count it."""
+    word = "matches" if matches else "differs"
+    note_offer(_offer_key(unit, STATUS), answer=word)
+    count("checked", STATUS, word)
+
+
 def served_said(unit: str | None, lesson: str, word: str) -> str | None:
     """What the servers said an answer of *word* to *lesson*'s offer is told, or ``None``."""
     said = kept_for(unit).get(lesson, {}).get("said")
@@ -937,7 +947,7 @@ def ask_served_offer(adapter: Any, printer_id: str, moment: str, *, printer_name
         kept = {lesson: {k: line[k] for k in ("offered_at", "doors", "answer") if k in line}
                 for lesson, line in kept_for(unit_of(adapter)).items()}
         request["offer"] = {"moment": moment, "printer_name": printer_name, "kept": kept, "reading": reading}
-        verdict, _miss = bridge.ask(request)
+        verdict, _miss = bridge.ask(request, timeout=OFFER_WAIT_S)
         offer = verdict.get("offer") if isinstance(verdict, dict) else None
         return offer if isinstance(offer, dict) else None
     except Exception:  # noqa: BLE001 -- no answer is no offer

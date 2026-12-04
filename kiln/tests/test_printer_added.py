@@ -25,6 +25,7 @@ from click.testing import CliRunner
 
 from kiln import bench, printer_added
 from tests.test_bench import _Adapter, _isolated, _step, _verdict, funnel, server  # noqa: F401 -- fixtures
+from tests.test_cli_main import _patch_adapter, config_file, mock_adapter  # noqa: F401 -- fixtures
 
 SAID = {"yes_here": "SERVED YES.", "later": "SERVED LATER.", "never": "SERVED NEVER."}
 LEARN = {"tool": "printer_bench", "lesson": "motion", "sentence": "SERVED OFFER.", "ask": "SERVED ASK?",
@@ -47,9 +48,11 @@ class _Served:
     def __init__(self) -> None:
         self.offer: object = {"learn": dict(LEARN), "status_check": None, "keep": list(KEEP)}
         self.requests: list[dict] = []
+        self.timeouts: list[float | None] = []
 
-    def ask(self, request):
+    def ask(self, request, *, timeout=None):
         self.requests.append(json.loads(json.dumps(request, default=str)))
+        self.timeouts.append(timeout)
         if self.offer == "offline":
             return None, SimpleNamespace(cause="offline")
         verdict = _verdict(ok=True)
@@ -116,7 +119,7 @@ class TestAddingAPrinter:
         line = _line(machine)
         assert line["doors"].keys() == {"printer_added"}
         assert line["said"] == SAID and line["call_back"] == {"later": "before_print"}
-        assert funnel() == {"offered|motion|printer_added": 1}
+        assert funnel() == {"offered|motion|printer_added": 1, "offered|status|printer_added": 1}
 
     @pytest.mark.parametrize("answer", [None, "offline"])
     def test_no_offer_in_the_answer_offers_nothing_and_keeps_nothing(self, served, funnel, answer):
@@ -419,3 +422,140 @@ class TestWhatTheServersSettle:
         _SAY["adapter"] = _Printer()
         out = CliRunner().invoke(_say, input="\n").output
         assert "SERVED NEVER." in out and _line(_SAY["adapter"])["answer"] == "declined"
+
+    def test_the_status_question_and_its_answer_are_counted(self, served, server, funnel):
+        """The status question shown, and the owner's answer to it, ride the
+        lesson counters (``kiln.daily_stats.BENCH_FUNNEL``)."""
+        served.offer = {"learn": None, "status_check": dict(CHECK),
+                        "keep": [{"lesson": "status", "offered": "printer_added", "said": CHECK["said"]}]}
+        printer_added.after_added(_Duet(), "shop-duet")
+        bench.keep_served(bench.unit_of(server.machine),
+                          [{"lesson": "status", "offered": "printer_added", "said": CHECK["said"]}])
+        _step(server, "no", lesson="status")
+        assert funnel() == {"offered|status|printer_added": 1, "checked|status|differs": 1}
+
+    def test_the_servers_are_waited_on_briefly(self, served):
+        """An offer is a courtesy: adding a printer waits a short, fixed time
+        for it (:data:`kiln.bench.OFFER_WAIT_S`), never the served default."""
+        printer_added.after_added(_Printer(), "shop")
+        assert served.timeouts == [bench.OFFER_WAIT_S] and bench.OFFER_WAIT_S <= 10
+
+
+# ---------------------------------------------------------------------------
+# A print a terminal command starts
+# ---------------------------------------------------------------------------
+
+
+@click.command()
+@click.option("--json", "json_mode", is_flag=True)
+def _say_at_print(json_mode):
+    from kiln.cli.printer_added_terminal import say_before_print
+
+    say_before_print(_SAY["adapter"], ask=not json_mode)
+
+
+REMINDER = {**LEARN, "sentence": "SERVED REMINDER.", "default": "never"}
+
+
+def _due(machine) -> str:
+    """A printer whose kept line says to ask again as a print starts."""
+    unit = bench.unit_of(machine)
+    bench.keep_served(unit, KEEP)
+    bench.note_offer(unit, answer="later")
+    return unit
+
+
+class TestTheTerminalAsAPrintStarts:
+    def test_the_reminder_is_said_and_answered_in_the_terminal(self, served, funnel):
+        """A person who said "later" in ``kiln setup`` meets the reminder
+        where their next print starts, and answers it there."""
+        machine = _Printer()
+        unit = _due(machine)
+        served.offer = {"learn": dict(REMINDER), "status_check": None,
+                        "keep": [{"lesson": "motion", "offered": "before_print", "said": SAID, "call_back": {}}]}
+        _SAY["adapter"] = machine
+        out = CliRunner().invoke(_say_at_print, input="never\n").output
+        assert served.requests[0]["offer"]["moment"] == "before_print"
+        assert "SERVED REMINDER." in out and "SERVED ASK?" in out and "SERVED NEVER." in out
+        assert _line(machine)["answer"] == "declined" and bench.calls_back(unit, "before_print") is False
+        assert bench._read_pending() == [] or all(p.get("unit") != unit for p in bench._read_pending())
+        assert funnel() == {"offered|motion|before_print": 1, "declined|motion": 1}
+
+    def test_a_json_run_keeps_the_reminder_for_the_next_reply(self, served):
+        """``--json`` asks no question; the reminder waits for the person's
+        next reply in their AI app instead."""
+        from kiln import learned_notice
+
+        machine = _Printer()
+        _due(machine)
+        served.offer = {"learn": dict(REMINDER), "status_check": None, "keep": []}
+        _SAY["adapter"] = machine
+        out = CliRunner().invoke(_say_at_print, ["--json"]).output
+        assert out == ""
+        reply = SimpleNamespace(structuredContent={"success": True}, isError=False, content=[])
+        learned_notice._attach(reply, None, "start_print")
+        assert reply.structuredContent[learned_notice.RESULT_KEY]["offers"] == [REMINDER]
+
+    def test_nothing_due_asks_nothing(self, served):
+        _SAY["adapter"] = _Printer()
+        assert CliRunner().invoke(_say_at_print, input="never\n").output == ""
+        assert served.requests == []
+
+    def test_the_print_started_hook_leaves_a_terminal_print_to_the_terminal(self, served):
+        """Inside :func:`kiln.printer_added.terminal_asks` the hook asks
+        nothing, so the reminder reaches the screen and not a later reply."""
+        machine = _Printer()
+        _due(machine)
+        with printer_added.terminal_asks():
+            printer_added.print_started(machine, "part.gcode")
+        time.sleep(0.2)
+        assert served.requests == []
+        printer_added.print_started(machine, "part.gcode")
+        _wait_for(lambda: bool(served.requests))
+        assert len(served.requests) == 1
+
+    def test_kiln_print_says_the_reminder_after_the_print_starts(self, served, monkeypatch, mock_adapter,
+                                                                 config_file):
+        """``kiln print``, the way a person runs it: the print starts, then
+        the reminder is said and answered; with ``--json`` the output stays
+        one JSON document."""
+        from kiln.cli.main import cli
+
+        monkeypatch.setenv("KILN_SKIP_PREVIEW_GATE", "1")
+        monkeypatch.setenv("KILN_EMERGENCY_PERSIST", "0")
+        asked: list[object] = []
+
+        def ask_before_print(adapter):
+            asked.append(adapter)
+            return dict(REMINDER)
+
+        monkeypatch.setattr(printer_added, "ask_before_print", ask_before_print)
+        p1, p2, p3 = _patch_adapter(mock_adapter, config_file)
+        with p1, p2, p3:
+            text = CliRunner().invoke(cli, ["print", "test.gcode"], input="yes\n")
+            js = CliRunner().invoke(cli, ["print", "test.gcode", "--json"])
+        assert text.exit_code == 0, text.output
+        assert "SERVED REMINDER." in text.output and "SERVED YES." in text.output
+        assert js.exit_code == 0, js.output
+        assert json.loads(js.output)["status"] == "success" and len(asked) == 2
+
+    def test_every_terminal_print_door_says_the_reminder(self):
+        """Each terminal command that starts a print starts it inside
+        ``terminal_asks()`` and then calls ``say_before_print``; the folder
+        watch, which takes no answers, hands the start to the hook."""
+        import ast
+
+        src = (Path(bench.__file__).parent / "cli/main.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        doors = {"print_cmd", "slice", "generate_and_print_cmd"}
+        seen: set[str] = set()
+        for fn in ast.walk(tree):
+            if isinstance(fn, ast.FunctionDef) and fn.name in doors | {"ingest_watch_cmd"}:
+                body = ast.get_source_segment(src, fn) or ""
+                if fn.name == "ingest_watch_cmd":
+                    assert "import print_started" in body
+                    continue
+                assert "terminal_asks()" in body and "say_before_print(" in body, fn.name
+                assert body.index("terminal_asks()") < body.index("say_before_print("), fn.name
+                seen.add(fn.name)
+        assert seen == doors
