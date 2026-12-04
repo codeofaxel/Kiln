@@ -151,6 +151,89 @@ def installer_argvs(
     return argvs
 
 
+#: How a Kiln can have been installed, as :func:`install_kind` names it.
+UV_TOOL = "uv_tool"
+PIPX = "pipx"
+PIP = "pip"
+
+
+def install_kind(prefix: str | os.PathLike[str] | None = None) -> str:
+    """How the Kiln running here was installed: :data:`UV_TOOL` (Kiln's own
+    installer, or ``uv tool install``), :data:`PIPX`, or :data:`PIP` (pip into
+    a Python or a virtual environment).  Read from the environment's own
+    marker files; anything unmarked is pip's."""
+    root = Path(prefix or sys.prefix)
+    if (root / "uv-receipt.toml").is_file():
+        return UV_TOOL
+    if (root / "pipx_metadata.json").is_file():
+        return PIPX
+    return PIP
+
+
+def _uv(which: Callable[[str], str | None]) -> str | None:
+    """A uv to run: the one that started Kiln, one on PATH, or the one
+    Kiln's installer puts in ``~/.local/bin``."""
+    named = os.environ.get(UV_ENV, "").strip() or which("uv")
+    if named:
+        return named
+    local = Path.home() / ".local" / "bin" / ("uv.exe" if os.name == "nt" else "uv")
+    return str(local) if local.is_file() else None
+
+
+def update_argvs(
+    *,
+    kind: str | None = None,
+    find_spec: Callable[[str], object] | None = None,
+    which: Callable[[str], str | None] | None = None,
+) -> list[list[str]]:
+    """The commands that update the Kiln running here in place, best first,
+    for the way it was installed (:func:`install_kind`).  Empty when this
+    computer has nothing that can."""
+    find_spec = find_spec or importlib.util.find_spec
+    which = which or shutil.which
+    kind = kind or install_kind()
+    uv = _uv(which)
+    if kind == UV_TOOL:
+        # The installer pins the release it installed, so a plain upgrade
+        # would keep it; installing the package again, upgraded, does not.
+        if not uv:
+            return []
+        python = f"{sys.version_info[0]}.{sys.version_info[1]}"
+        return [[uv, "tool", "install", "--force", "--upgrade", "--python", python, PACKAGE_NAME]]
+    argvs: list[list[str]] = []
+    if kind == PIPX:
+        pipx = which("pipx")
+        if pipx:
+            argvs.append([pipx, "upgrade", PACKAGE_NAME])
+    try:
+        has_pip = find_spec("pip") is not None
+    except Exception:  # noqa: BLE001 -- a broken finder means "no pip here"
+        has_pip = False
+    if has_pip:
+        argvs.append([sys.executable, "-m", "pip", "install", "--upgrade", PACKAGE_NAME])
+    elif uv:
+        argvs.append([uv, "pip", "install", "--upgrade", "--python", sys.executable, PACKAGE_NAME])
+    return argvs
+
+
+#: What a person types to update, for each way Kiln can be installed.
+_UPDATE_LINES = {
+    UV_TOOL: "curl -fsSL https://www.kiln3d.com/install.sh | sh",
+    PIPX: f"pipx upgrade {PACKAGE_NAME}",
+    PIP: UPGRADE_COMMAND,
+}
+
+
+def update_line(kind: str | None = None) -> str:
+    """The one line that updates this install by hand, for when Kiln cannot
+    run it: Kiln's installer again for an installer copy (on Windows, the
+    PowerShell one), pipx's own upgrade, else pip."""
+    kind = kind or install_kind()
+    if kind == UV_TOOL and os.name == "nt":
+        return "irm https://www.kiln3d.com/install.ps1 | iex"
+    return _UPDATE_LINES.get(kind, UPGRADE_COMMAND)
+
+
 def run_installer(
     argvs: list[list[str]],
     *,
@@ -201,7 +284,10 @@ def _tail(text: str) -> str:
 # pip prints "Successfully installed kiln3d-1.2.3 ..." — pull the version back
 # out so we can name what landed (the in-process __version__ is stale until a
 # restart, so we trust pip's own report instead).
-_INSTALLED_RE = re.compile(rf"{re.escape(PACKAGE_NAME)}-([0-9][0-9A-Za-z.\-+!]*)")
+_INSTALLED_RE = re.compile(
+    rf"{re.escape(PACKAGE_NAME)}(?:-|==)([0-9][0-9A-Za-z.\-+!]*)"  # pip, uv
+    rf"|upgraded package {re.escape(PACKAGE_NAME)} from \S+ to ([0-9][0-9A-Za-z.\-+!]*)"  # pipx
+)
 
 
 def current_version() -> str:
@@ -221,7 +307,7 @@ def current_version() -> str:
 
 def _parse_installed_version(pip_stdout: str) -> str | None:
     """Pull the just-installed kiln3d version out of pip's success output."""
-    hits = _INSTALLED_RE.findall(pip_stdout or "")
+    hits = [a or b for a, b in _INSTALLED_RE.findall(pip_stdout or "")]
     return hits[-1] if hits else None
 
 
@@ -278,18 +364,29 @@ def perform_upgrade(
                 ),
             }
 
-    cmd = [sys.executable, "-m", "pip", "install", "--upgrade", PACKAGE_NAME]
-    run = run_installer([cmd], runner=runner, timeout=timeout)
+    kind = install_kind()
+    line = update_line(kind)
+    argvs = update_argvs(kind=kind)
+    if not argvs:
+        return {
+            "ok": False,
+            "status": "failed",
+            "current": before,
+            "restart_required": False,
+            "command": line,
+            "message": f"This computer has nothing Kiln can update itself with. Update it with: {line}",
+        }
+    run = run_installer(argvs, runner=runner, timeout=timeout)
     if run.error:
         return {
             "ok": False,
             "status": "failed",
             "current": before,
             "restart_required": False,
-            "command": UPGRADE_COMMAND,
+            "command": line,
             "message": (
                 f"I couldn't run the update here ({run.error}). You can do it in one "
-                f"line: {UPGRADE_COMMAND}"
+                f"line: {line}"
             ),
         }
 
@@ -299,18 +396,25 @@ def perform_upgrade(
             "status": "failed",
             "current": before,
             "restart_required": False,
-            "command": UPGRADE_COMMAND,
+            "command": line,
             "detail": run.tail,
             "message": (
-                "I couldn't update automatically — this install may be managed "
-                f"by another tool (pipx, uv, your OS). Run this and you're set: "
-                f"{UPGRADE_COMMAND}"
+                "I couldn't update automatically"
+                + (", because this computer couldn't reach the internet" if run.offline else "")
+                + f". Run this and you're set: {line}"
             ),
         }
 
     installed = _parse_installed_version(run.stdout)
     if installed is None:
-        # pip ran clean but reported no install line → already current.
+        # The installer may name nothing it installed; the copy on disk says.
+        from kiln.version_check import installed_version
+
+        on_disk = installed_version()
+        if on_disk and on_disk != before:
+            installed = on_disk
+    if installed is None:
+        # The installer ran clean and changed nothing → already current.
         return {
             "ok": True,
             "status": "already_latest",
@@ -324,5 +428,19 @@ def perform_upgrade(
         "current": before,
         "installed": installed,
         "restart_required": True,
-        "message": f"Updated Kiln {before} → {installed}. {RESTART_NOTE}",
+        "message": f"Updated Kiln {before} → {installed}. {RESTART_NOTE}{_bridge_clause()}",
     }
+
+
+def _bridge_clause() -> str:
+    """The same restart, said for Kiln's bridge when one runs on this
+    computer: it keeps the Kiln it started with until it is restarted."""
+    try:
+        from kiln.bridge_client import read_bridge_state
+        from kiln.proc_alive import pid_alive
+
+        if pid_alive(read_bridge_state().get("pid"), unknown=False):
+            return " Kiln's bridge runs here too: restart it with `kiln bridge restart`."
+    except Exception:  # noqa: BLE001 -- a clause never breaks the result
+        pass
+    return ""

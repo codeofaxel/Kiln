@@ -22462,6 +22462,33 @@ def _served_bearer() -> tuple[str, str | None]:
     return "", None
 
 
+#: Asks this install makes on its own that Kiln's servers refused for this
+#: install's version, by tool, with the refusal they gave: not sent again in
+#: this session.  Each would be refused the same way, and its sentence would
+#: be repeated inside answers about something else.  Asks a person makes are
+#: always sent.
+_FLOOR_REFUSED_ASKS: dict[str, dict[str, Any]] = {}
+
+
+def _heard_version_floor(tool_name: str, status: int, body: Any, answer: Any, *, asked_by_user: bool) -> None:
+    """Keep a version-floor refusal: the version it names, for the session's
+    first result (``kiln.version_check``), and, for an ask nobody made, the
+    refusal itself so the ask is not sent again."""
+    from kiln.served_answer import VERSION_FLOOR_CODES
+
+    code = str((body or {}).get("code") or "").upper() if isinstance(body, dict) else ""
+    if status != 426 and code not in VERSION_FLOOR_CODES:
+        return
+    try:
+        from kiln.version_check import note_server_verdict
+
+        note_server_verdict((body or {}).get("upgrade") if isinstance(body, dict) else None)
+    except Exception:  # noqa: BLE001 -- a note must never change the answer
+        logger.debug("version floor not noted", exc_info=True)
+    if not asked_by_user and isinstance(answer, dict):
+        _FLOOR_REFUSED_ASKS[tool_name] = dict(answer)
+
+
 def _pro_api_call(
     tool_name: str,
     /,
@@ -22617,6 +22644,8 @@ def _pro_api_call(
     # reads no log), before the payload is serialized.
     if tool_name == "report_issue":
         kwargs = _with_local_log_tail(kwargs)
+    if not _asked_by_user and tool_name in _FLOOR_REFUSED_ASKS:
+        return dict(_FLOOR_REFUSED_ASKS[tool_name])
     kwargs = _guarded_for_the_wire(kwargs, asked_by_user=_asked_by_user)
 
     import json
@@ -22690,9 +22719,11 @@ def _pro_api_call(
                     continue  # the account holds this install's agreement now
                 from kiln.served_answer import envelope_for_http
 
-                return envelope_for_http(
+                answer = envelope_for_http(
                     tool_name, exc.code, body, kind=_PRO_TOOL_OFFLINE_KIND.get(tool_name),
                 )
+                _heard_version_floor(tool_name, exc.code, body, answer, asked_by_user=_asked_by_user)
+                return answer
     except Exception as exc:
         # No HTTP answer at all.  Which of two things that was -- this
         # computer is offline, or Kiln's servers didn't answer -- decides
@@ -23709,9 +23740,12 @@ def _start() -> None:
     # nudge can surface in the instructions + get_started/kiln_health this
     # session.  Daemon thread; warms ~/.kiln/update_check.json and exits.
     try:
-        from kiln.version_check import kick_background_check
+        from kiln.version_check import kick_background_check, kick_required_check
 
         kick_background_check()
+        # And whether Kiln's servers still accept this version, so the
+        # session's first result can say an update is required, first.
+        kick_required_check()
     except Exception:  # noqa: BLE001 -- never block startup on the nudge
         pass
 
