@@ -22474,6 +22474,7 @@ def _heard_version_floor(tool_name: str, status: int, body: Any, answer: Any, *,
     """Keep a version-floor refusal: the version it names, for the session's
     first result (``kiln.version_check``), and, for an ask nobody made, the
     refusal itself so the ask is not sent again."""
+    from kiln.runtime_env import is_hosted_multitenant
     from kiln.served_answer import VERSION_FLOOR_CODES
 
     code = str((body or {}).get("code") or "").upper() if isinstance(body, dict) else ""
@@ -22485,7 +22486,7 @@ def _heard_version_floor(tool_name: str, status: int, body: Any, answer: Any, *,
         note_server_verdict((body or {}).get("upgrade") if isinstance(body, dict) else None)
     except Exception:  # noqa: BLE001 -- a note must never change the answer
         logger.debug("version floor not noted", exc_info=True)
-    if not asked_by_user and isinstance(answer, dict):
+    if not asked_by_user and isinstance(answer, dict) and not is_hosted_multitenant():
         _FLOOR_REFUSED_ASKS[tool_name] = dict(answer)
 
 

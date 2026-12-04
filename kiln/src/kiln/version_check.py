@@ -425,9 +425,14 @@ def note_server_verdict(block: Any) -> None:
     *block* is their ``update`` block (the account check) or ``upgrade``
     block (a refusal): ``blocking``, ``target`` and ``reason``.  A block that
     requires nothing, or none at all, is kept as "nothing required", which
-    ends an earlier requirement.  Never raises.
+    ends an earlier requirement.  Never raises.  Kept nowhere on the shared
+    hosted server, which is not anyone's install.
     """
     try:
+        from kiln.runtime_env import is_hosted_multitenant
+
+        if is_hosted_multitenant():
+            return
         now = time.time()
         target = ""
         if isinstance(block, dict) and block.get("blocking") is True:

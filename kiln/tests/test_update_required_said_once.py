@@ -207,3 +207,15 @@ def test_running_the_required_version_hears_nothing(floor, monkeypatch):
     monkeypatch.setattr(version_check, "_current_version", lambda: "1.6.1")
 
     assert _first_result({"success": True}) is None
+
+
+def test_the_shared_hosted_server_keeps_none_of_it(floor, monkeypatch):
+    import kiln.server as srv
+
+    monkeypatch.setenv("KILN_HOSTED_MULTITENANT", "1")
+
+    _ask(by_user=False)
+    version_check.note_server_verdict(FLOOR_BODY["upgrade"])
+
+    assert version_check._load_required() is None
+    assert srv._FLOOR_REFUSED_ASKS == {}
