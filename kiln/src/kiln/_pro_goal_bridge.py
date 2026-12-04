@@ -333,12 +333,19 @@ def _for_motion(mesh: str, send_file: bool) -> tuple[bool, Any, str]:
 
 
 def _plays_here(mesh: str) -> bool:
-    """Whether a note bound to *mesh*'s own bytes already sits beside it for
-    a stage to play.  Never raises: a note that cannot be read is no note."""
+    """Whether a note bound to *mesh*'s own bytes plays beside it on a stage,
+    as the notes' own readers give it: a mechanism that plays, or a joint
+    that does.  A note whose block does not play is not one.  Never raises:
+    a note that cannot be read is no note."""
     from kiln import joint_stage, mechanism_stage
 
     try:
-        return mechanism_stage.block_for(mesh) is not None or joint_stage.stage_block(mesh) is not None
+        mechanism = mechanism_stage.block_for(mesh)
+        if isinstance(mechanism, dict) and mechanism.get("playable"):
+            return True
+        joints = joint_stage.stage_block(mesh)
+        return isinstance(joints, dict) and any(
+            isinstance(joint, dict) and joint.get("playable") for joint in joints.get("joints") or ())
     except Exception:  # noqa: BLE001
         return False
 
