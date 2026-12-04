@@ -279,9 +279,6 @@ class DeviceType(enum.Enum):
     """Classification of physical fabrication devices."""
 
     FDM_PRINTER = "fdm_printer"
-    SLA_PRINTER = "sla_printer"
-    CNC_ROUTER = "cnc_router"
-    LASER_CUTTER = "laser_cutter"
     GENERIC = "generic"
 
 
@@ -4508,15 +4505,7 @@ class PrinterAdapter(ABC):
         """What multi-material unit this printer carries, read live."""
         return None
 
-    # -- CNC / laser operations (optional) --------------------------------
-
-    def set_spindle_speed(self, rpm: float) -> bool:
-        """Set CNC spindle speed."""
-        raise PrinterError(f"{self.name} does not support spindle control")
-
-    def set_laser_power(self, power_percent: float) -> bool:
-        """Set laser power (0--100 %)."""
-        raise PrinterError(f"{self.name} does not support laser control")
+    # -- tool position (optional) -----------------------------------------
 
     def get_tool_position(self) -> dict[str, float] | None:
         """Return current tool position ``{x, y, z, ...}``."""

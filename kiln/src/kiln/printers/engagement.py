@@ -118,8 +118,6 @@ GATED_ACTIONS = frozenset(
         "firmware_resume_print",
         "update_firmware",
         "rollback_firmware",
-        "set_laser_power",
-        "set_spindle_speed",
     }
 )
 

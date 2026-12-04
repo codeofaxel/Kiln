@@ -91,14 +91,9 @@ RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     # with machine/printer/adapter/support/type, a "supports <class>" claim,
     # or two classes listed together as machines do.
     #
-    # SCOPE, deliberate: this gate reads SERVED text, not source.  The
-    # device-type names and the two non-FDM adapter methods in
-    # printers/base.py are long public and ship in every release; they read
-    # as adapter scaffolding, and removing them would be a dated, visible
-    # retraction that says more than the names do.  Leave
-    # them until the classes actually ship.  What must never happen is the
-    # reverse: a NEW name, or any of it reaching a description, help text, the
-    # manifest, a data note or the marketing site.
+    # SCOPE: this gate reads SERVED text, not source.  What must never happen
+    # is such a name reaching a description, help text, the manifest, a data
+    # note or the marketing site.
     ("unannounced machine class",
      re.compile(r"\b(?:resin|msla|cnc|laser|plasma|wire[ _-]?edm|metal[ _-]?am|"
                 r"bioprint(?:er|ing)?|injection[ _-]?mou?ld(?:er|ing)?|robotic[ _-]?arm)"

@@ -1,7 +1,7 @@
 """Tests for physical-world device generalization.
 
 Covers DeviceType enum, DeviceAdapter alias, extended PrinterCapabilities,
-and optional CNC/laser methods on PrinterAdapter.
+and optional methods on PrinterAdapter.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from kiln.printers.base import (
     JobProgress,
     PrinterAdapter,
     PrinterCapabilities,
-    PrinterError,
     PrinterState,
     PrinterStatus,
     PrintResult,
@@ -31,7 +30,7 @@ class TestDeviceAdapterAlias:
 
     def test_subclass_via_device_adapter(self):
         """A concrete class inheriting DeviceAdapter satisfies isinstance checks."""
-        class FakeCNC(DeviceAdapter):
+        class FakeDevice(DeviceAdapter):
             # Filament handling is part of the adapter contract; these stubs
             # never move filament, so the hooks refuse.
             def _load_filament_impl(self, plan):
@@ -42,9 +41,9 @@ class TestDeviceAdapterAlias:
                 raise NotImplementedError
 
             @property
-            def name(self): return "fake_cnc"
+            def name(self): return "fake_device"
             @property
-            def capabilities(self): return PrinterCapabilities(device_type="cnc_router")
+            def capabilities(self): return PrinterCapabilities(device_type="generic")
             def get_state(self): return PrinterState(connected=True, state=PrinterStatus.IDLE)
             def get_job(self): return JobProgress()
             def list_files(self): return []
@@ -59,30 +58,21 @@ class TestDeviceAdapterAlias:
             def delete_file(self, p): return True
             def emergency_stop(self): return PrintResult(success=True, message="ok")
 
-        cnc = FakeCNC()
-        assert isinstance(cnc, PrinterAdapter)
-        assert isinstance(cnc, DeviceAdapter)
-        assert cnc.capabilities.device_type == "cnc_router"
+        device = FakeDevice()
+        assert isinstance(device, PrinterAdapter)
+        assert isinstance(device, DeviceAdapter)
+        assert device.capabilities.device_type == "generic"
 
 
 class TestDeviceType:
     def test_fdm_printer(self):
         assert DeviceType.FDM_PRINTER.value == "fdm_printer"
 
-    def test_sla_printer(self):
-        assert DeviceType.SLA_PRINTER.value == "sla_printer"
-
-    def test_cnc_router(self):
-        assert DeviceType.CNC_ROUTER.value == "cnc_router"
-
-    def test_laser_cutter(self):
-        assert DeviceType.LASER_CUTTER.value == "laser_cutter"
-
     def test_generic(self):
         assert DeviceType.GENERIC.value == "generic"
 
     def test_all_members(self):
-        assert len(DeviceType) == 5
+        assert [member.value for member in DeviceType] == ["fdm_printer", "generic"]
 
 
 class TestExtendedCapabilities:
@@ -91,8 +81,8 @@ class TestExtendedCapabilities:
         assert caps.device_type == "fdm_printer"
 
     def test_custom_device_type(self):
-        caps = PrinterCapabilities(device_type="cnc_router")
-        assert caps.device_type == "cnc_router"
+        caps = PrinterCapabilities(device_type="generic")
+        assert caps.device_type == "generic"
 
     def test_can_snapshot_default_false(self):
         caps = PrinterCapabilities()
@@ -103,9 +93,9 @@ class TestExtendedCapabilities:
         assert caps.can_snapshot is True
 
     def test_to_dict_includes_new_fields(self):
-        caps = PrinterCapabilities(device_type="laser_cutter", can_snapshot=True)
+        caps = PrinterCapabilities(device_type="generic", can_snapshot=True)
         d = caps.to_dict()
-        assert d["device_type"] == "laser_cutter"
+        assert d["device_type"] == "generic"
         assert d["can_snapshot"] is True
 
     def test_existing_defaults_unchanged(self):
@@ -121,7 +111,7 @@ class TestExtendedCapabilities:
 
 
 class TestOptionalDeviceMethods:
-    """Test that optional CNC/laser methods raise or return None on the base."""
+    """Test that optional methods return None on the base."""
 
     def _make_adapter(self):
         """Create a minimal concrete adapter for testing optional methods."""
@@ -153,16 +143,6 @@ class TestOptionalDeviceMethods:
             def delete_file(self, p): return True
             def emergency_stop(self): return PrintResult(success=True, message="ok")
         return Stub()
-
-    def test_set_spindle_speed_raises(self):
-        adapter = self._make_adapter()
-        with pytest.raises(PrinterError, match="spindle"):
-            adapter.set_spindle_speed(1000)
-
-    def test_set_laser_power_raises(self):
-        adapter = self._make_adapter()
-        with pytest.raises(PrinterError, match="laser"):
-            adapter.set_laser_power(50.0)
 
     def test_get_tool_position_returns_none(self):
         adapter = self._make_adapter()
