@@ -29,7 +29,7 @@ RESULT_KEY = "kiln_learned"
 
 _NOTE = "Tell the person in one line, as written. Nothing to ask and nothing to do."
 _NOTE_OFFER = ("Tell the person what Kiln learned in one line, as written, if there is anything. Then say the offer "
-               "once, as written, and take 'later' as an answer.")
+               "once, as written, with its ask when it has one, and take 'later' as an answer.")
 
 
 def _result_seems_failed(inner: Any, payload: dict | None) -> bool:
@@ -63,6 +63,9 @@ def _attach(inner: Any, ctx: Any, name: str | None) -> None:
         news = bench.take_news()
         offers = []
         for pending in news["offers"]:
+            if isinstance(pending.get("served"), dict):
+                offers.append(pending["served"])
+                continue
             made = bench.offer(
                 pending["unit"], pending["missing"], "first_print",
                 model_name=bench._display_name(pending["printer_id"]) if pending.get("printer_id") else "printer",

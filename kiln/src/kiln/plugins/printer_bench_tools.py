@@ -633,9 +633,11 @@ def printer_bench(
         answer: The person's answer to the previous ask, verbatim.
         restart: Begin again from the first ask.
         lesson: ``"motion"`` (how the printer moves its head),
-            ``"limits"`` (what it can really print) or ``"walk"`` (a home
-            or a park learned with the person, one step at a time).  Omit
-            to start or resume whichever is due.
+            ``"limits"`` (what it can really print), ``"walk"`` (a home
+            or a park learned with the person, one step at a time) or
+            ``"status"`` (the person's yes or no to a question a reply asked
+            about what Kiln reads from the printer).  Omit to start or
+            resume whichever is due.
         gcode_paths: The second lesson's sliced files, one per plate, in
             plate order, when its reply asks for them.
         move: ``"home"`` or ``"park"``: the move a walk learns.
@@ -662,8 +664,11 @@ def printer_bench(
         moving = str(move or "").strip().lower() or None
         if wanted is None and moving is not None:
             wanted = WALK
+        if wanted == bench.STATUS:
+            return _status_answer(target_name, unit, answer)
         if wanted not in (None, MOTION, LIMITS, WALK):
-            return _srv._error_dict("lesson must be 'motion', 'limits' or 'walk', or left out.", code="INVALID_ARGS")
+            return _srv._error_dict("lesson must be 'motion', 'limits', 'walk' or 'status', or left out.",
+                                    code="INVALID_ARGS")
         if wanted == WALK and moving is not None and moving not in _walk_verbs():
             return _srv._error_dict("A walk is for a home or a park: move must be 'home' or 'park'.",
                                     code="INVALID_ARGS")
@@ -748,6 +753,24 @@ def printer_bench(
         return _srv._error_dict(f"The bench session didn't finish: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
 
 
+def _status_answer(name: str, unit: str, answer: Any) -> dict[str, Any]:
+    """Keep the person's yes or no to the question a reply asked about what
+    Kiln reads from the printer, and tell them what Kiln's servers said that
+    answer is told."""
+    import kiln.server as _srv
+
+    if bench.STATUS not in bench.kept_for(unit):
+        return _srv._error_dict(f"Kiln has not asked anything about what it reads from {name}, so there is nothing "
+                                "to answer.", code="INVALID_ARGS")
+    if not (_is_yes(answer) or _is_no(answer)):
+        return _srv._error_dict("Answer yes or no.", code="INVALID_ARGS")
+    word = "yes" if _is_yes(answer) else "no"
+    bench.note_offer(bench._offer_key(unit, bench.STATUS), answer="matches" if word == "yes" else "differs")
+    return {"success": True, "step": "done", "lesson": bench.STATUS, "printer_name": name, "ask": "",
+            "images": [], "learned": [], "matches": word == "yes",
+            "message": bench.served_said(unit, bench.STATUS, word) or "Thanks, noted."}
+
+
 def _advance(session: dict[str, Any], adapter: Any, answer: Any,
              gcode_paths: list[str] | None = None) -> dict[str, Any]:  # noqa: C901 -- one step per branch
     from kiln import plate_state
@@ -768,14 +791,16 @@ def _advance(session: dict[str, Any], adapter: Any, answer: Any,
             bench.count("later", MOTION)
             _end_session(session)
             return {"success": True, "step": "later", "printer_name": name, "ask": "",
-                    "message": "No problem. Call `printer_bench` whenever you have a few minutes; Kiln won't bring it up again on its own."}
+                    "message": bench.served_said(session["unit"], MOTION, "later") or
+                    "No problem. Call `printer_bench` whenever you have a few minutes; Kiln won't bring it up again on its own."}
         if _is_no(answer):
             bench.note_offer(session["unit"], answer="declined")
             bench.count("declined", MOTION)
             _end_session(session)
             return {"success": True, "step": "declined", "printer_name": name, "ask": "",
-                    "message": "Understood. Kiln will keep assuming the worst for this printer and won't ask again."}
-        bench.note_offer(session["unit"])
+                    "message": bench.served_said(session["unit"], MOTION, "never") or
+                    "Understood. Kiln will keep assuming the worst for this printer and won't ask again."}
+        bench.note_offer(session["unit"], answer="started")
         bench.count("started", MOTION)
         _next_step(session)
         answer = None
@@ -1333,15 +1358,17 @@ def _advance_limits(session: dict[str, Any], adapter: Any, answer: Any,  # noqa:
             bench.count("later", LIMITS)
             _end_session(session)
             return {"success": True, "step": "later", "lesson": LIMITS, "printer_name": name, "ask": "",
-                    "message": ("No problem. Call `printer_bench` with `lesson=\"limits\"` whenever you have time for "
-                                "a test print; Kiln won't bring it up again on its own.")}
+                    "message": bench.served_said(session["unit"], LIMITS, "later") or (
+                        "No problem. Call `printer_bench` with `lesson=\"limits\"` whenever you have time for "
+                        "a test print; Kiln won't bring it up again on its own.")}
         if _is_no(answer):
             bench.note_offer(_limits_key(session["unit"]), answer="declined")
             bench.count("declined", LIMITS)
             _end_session(session)
             return {"success": True, "step": "declined", "lesson": LIMITS, "printer_name": name, "ask": "",
-                    "message": "Understood. Kiln won't ask about a test print for this printer again."}
-        bench.note_offer(_limits_key(session["unit"]))
+                    "message": bench.served_said(session["unit"], LIMITS, "never") or
+                    "Understood. Kiln won't ask about a test print for this printer again."}
+        bench.note_offer(_limits_key(session["unit"]), answer="started")
         bench.count("started", LIMITS)
         session["step"] = step = "limits_material"
         answer = None

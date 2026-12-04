@@ -2644,6 +2644,11 @@ def auth(
         nozzles_line = _nozzles_setup_line(printer_model or (prusa_diagnostics or {}).get("profile_id"))
         if nozzles_line:
             data["two_nozzles"] = nozzles_line
+        # What adding this printer offers (kiln.printer_added).  This command takes
+        # no answers, so the status question is left for a door that does.
+        learn_lines: list[str] = []
+        if printer_type != "usb" and not _diagnostics_failed(prusa_diagnostics, creality_diagnostics):
+            learn_lines = _auth_added_offer(name, data)
 
         if printer_type == "prusalink" and prusa_diagnostics is not None and not prusa_diagnostics.get("ok", False):
             checks = prusa_diagnostics.get("checks", [])
@@ -2698,6 +2703,9 @@ def auth(
         click.echo(format_response("success", data=data, json_mode=json_mode))
         if not json_mode and camera_line:
             click.echo(camera_line)
+        if not json_mode:
+            for line in learn_lines:
+                click.echo(line)
         if not json_mode and nozzles_line:
             click.echo(nozzles_line)
         if not json_mode and prusa_diagnostics is not None:
@@ -10288,6 +10296,12 @@ def setup(skip_discovery: bool, discovery_timeout: float) -> None:
         click.echo(click.style(f"  Failed to save config: {_plain_words.said(exc)}", fg="red"))
         sys.exit(1)
 
+    # -- What adding this printer offers and asks (kiln.printer_added) -------------
+    if connected and adapter is not None:
+        from kiln.cli.printer_added_terminal import say_after_added
+
+        say_after_added(adapter, name, state=state)
+
     # -- Auto-print safety preferences -------------------------------------
     click.echo()
     click.echo(click.style("  Print Safety Preferences", bold=True))
@@ -12499,6 +12513,33 @@ def _doctor_homing_how(adapter: Any) -> tuple[str, bool]:
         f"({_short_reason(why_z)}) — home Z from the screen only once you have seen the plate is "
         f"clear; {park}"
     ), True
+
+
+def _diagnostics_failed(*reports: dict[str, Any] | None) -> bool:
+    """Whether any connection report given says the printer did not answer."""
+    return any(r is not None and not r.get("ok", False) for r in reports)
+
+
+def _auth_added_offer(name: str, data: dict[str, Any]) -> list[str]:
+    """``kiln auth``'s side of :func:`kiln.printer_added.after_added`, for a
+    printer that answers: the offer goes into *data* as ``learn``, and comes
+    back as the lines a person reads (the offer, then what a yes is told).
+    Never raises."""
+    try:
+        from kiln.printer_added import LEARN_KEY, after_added
+
+        adapter = _make_adapter(load_printer_config(name))
+        if not getattr(adapter.get_state(), "connected", False):
+            return []
+        learn = after_added(adapter, name, ask_status=False).get(LEARN_KEY)
+        if not learn:
+            return []
+        data[LEARN_KEY] = learn
+        said = learn.get("said") if isinstance(learn.get("said"), dict) else {}
+        return [line for line in (learn.get("sentence"), said.get("yes_here")) if isinstance(line, str) and line]
+    except Exception as exc:  # noqa: BLE001 -- the save succeeded; an offer must not undo it
+        logger.debug("offer after auth skipped: %s", exc)
+        return []
 
 
 def _doctor_learn(adapter: Any, check: dict[str, Any], gaps: tuple[str, ...]) -> dict[str, Any]:

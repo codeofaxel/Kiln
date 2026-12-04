@@ -6610,8 +6610,12 @@ def _install_print_lifecycle_hooks() -> None:
     # What a printer's first print left for its first lesson, offered once
     # on the next reply (kiln.head_moves.print_ended).
     from kiln.head_moves import print_ended as _bench_after_print
+    from kiln.printer_added import print_started as _offer_as_print_starts
 
     register_print_ended_hook(_bench_after_print)
+    # What Kiln's servers asked to be asked again as a print starts
+    # (kiln.printer_added.print_started).
+    register_print_started_hook(_offer_as_print_starts)
     _print_lifecycle_hooks_installed = True
 
 
@@ -15953,6 +15957,13 @@ def register_printer(
         if _nozzles_line:
             result["two_nozzles"] = _nozzles_line
             result["message"] += " " + _nozzles_line
+
+        # The printer answered: what adding it offers and asks
+        # (kiln.printer_added, the one helper every door that adds a printer calls).
+        if url_answered is not False:
+            from kiln.printer_added import after_added
+
+            result.update(after_added(adapter, name))
 
         # Does the camera answer?  Asked once, here, without a frame: the
         # printer's own camera only when the printer's address answered (an

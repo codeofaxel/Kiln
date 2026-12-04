@@ -1,0 +1,73 @@
+"""The terminal's side of :mod:`kiln.printer_added`: say the blocks, take the answers.
+
+``kiln setup`` and the first-printer step of ``kiln bridge enable`` ask and
+keep the answer; ``kiln auth`` takes no answers, so it says the offer and
+what a yes is told.  Every sentence is the one Kiln's servers sent.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import click
+
+logger = logging.getLogger(__name__)
+
+__all__ = ["say_after_added"]
+
+#: How an answer is written in the offers ledger.
+_LEDGER_ANSWER = {"later": "later", "never": "declined"}
+
+
+def say_after_added(adapter: Any, printer_name: str, *, state: Any = None, ask: bool = True,
+                    indent: str = "  ") -> dict[str, Any]:
+    """Say what adding *printer_name* offers and asks
+    (:func:`kiln.printer_added.after_added`) and, with *ask*, take the
+    person's answers.  Returns the blocks, with ``answer`` set on each one
+    answered.  Never raises."""
+    try:
+        from kiln import bench
+        from kiln.printer_added import LEARN_KEY, STATUS_KEY, after_added
+
+        unit = bench.unit_of(adapter)
+        blocks = after_added(adapter, printer_name, state=state, ask_status=ask)
+        check = blocks.get(STATUS_KEY)
+        if check:
+            click.echo()
+            click.echo(f"{indent}{check['reading']}")
+            matches = click.confirm(f"{indent}{check['question']}", default=True)
+            word = "yes" if matches else "no"
+            bench.note_offer(bench._offer_key(unit, bench.STATUS), answer="matches" if matches else "differs")
+            check["answer"] = word
+            said = (check.get("said") or {}).get(word)
+            if said:
+                click.echo(f"{indent}{said}")
+        learn = blocks.get(LEARN_KEY)
+        if learn:
+            said = learn.get("said") if isinstance(learn.get("said"), dict) else {}
+            click.echo()
+            click.echo(f"{indent}{learn['sentence']}")
+            if not ask:
+                if said.get("yes_here"):
+                    click.echo(f"{indent}{said['yes_here']}")
+                return blocks
+            options = [o for o in learn.get("options") or [] if isinstance(o, str)] or ["yes", "never"]
+            click.echo(f"{indent}{learn['ask']}")
+            default = "later" if "later" in options else options[-1]
+            answer = click.prompt(f"{indent}Your answer", type=click.Choice(options, case_sensitive=False),
+                                  default=default).lower()
+            learn["answer"] = answer
+            if answer in _LEDGER_ANSWER:
+                lesson = str(learn.get("lesson") or bench.MOTION)
+                bench.note_offer(bench._offer_key(unit, lesson), answer=_LEDGER_ANSWER[answer])
+                bench.count("later" if answer == "later" else "declined", lesson)
+            reply = said.get("yes_here" if answer == "yes" else answer)
+            if reply:
+                click.echo(f"{indent}{reply}")
+        return blocks
+    except (click.Abort, KeyboardInterrupt):
+        raise
+    except Exception:  # noqa: BLE001 -- the printer is saved; an offer never undoes that
+        logger.debug("printer added: nothing said in the terminal", exc_info=True)
+        return {}

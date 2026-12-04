@@ -91,10 +91,10 @@ LEARN_LINE = (
 
 #: The agent half: when to reach for it, and how to carry it.
 LEARN_WHEN = (
-    "Offer it once per printer, and never before the printer's first print: "
-    "when a reply carries an offer of it, say that offer as written, and offer "
-    "it when the person asks why Kiln cannot do something on their printer or "
-    "wants to teach Kiln their printer. "
+    "When a reply carries an offer of it, say that offer as written, with its "
+    "ask when it has one, and make the call it names for the person's answer. "
+    "Offer it too when the person asks why Kiln cannot do something on their "
+    "printer or wants to teach Kiln their printer. "
     "`printer_bench()` with no answer starts or resumes it, or says there is "
     "nothing to teach; `printer_bench(lesson=\"limits\")` starts the second "
     "lesson on its own, and `printer_bench(lesson=\"walk\", move=...)` starts "
@@ -428,6 +428,20 @@ def refusal_blanks(verdict: Any) -> list[str]:
     return out
 
 
+def session_request(adapter: Any, printer_id: str | None) -> dict[str, Any]:
+    """The placement request a guided session sends for *printer_id*: a probe
+    on a clear plate, with this unit's own settings and observations riding it."""
+    from kiln import _pro_placement_bridge as bridge
+
+    part = {"size_mm": [20.0, 20.0, 2.0], "layer_height_mm": 0.2, "tower_mm": None, "colour_changes_at_mm": [],
+            "skirt_mm": 2.0}
+    request = bridge.request_for(adapter, printer_id, placement="auto", part=part)
+    request["plate"] = {"status": "clear", "job": None, "jobs": [], "fingerprint": "", "since": None}
+    request["occupant_gcode"] = None
+    request["session"] = True
+    return request
+
+
 def blanks_for(adapter: Any, printer_id: str | None) -> tuple[list[str], dict[str, Any] | None]:
     """What a session could still teach about *printer_id*, asked of the
     placement service as a session: a probe request on a clear plate, with
@@ -440,13 +454,7 @@ def blanks_for(adapter: Any, printer_id: str | None) -> tuple[list[str], dict[st
     try:
         from kiln import _pro_placement_bridge as bridge
 
-        part = {"size_mm": [20.0, 20.0, 2.0], "layer_height_mm": 0.2, "tower_mm": None, "colour_changes_at_mm": [],
-                "skirt_mm": 2.0}
-        request = bridge.request_for(adapter, printer_id, placement="auto", part=part)
-        request["plate"] = {"status": "clear", "job": None, "jobs": [], "fingerprint": "", "since": None}
-        request["occupant_gcode"] = None
-        request["session"] = True
-        verdict, _miss = bridge.ask(request)
+        verdict, _miss = bridge.ask(session_request(adapter, printer_id))
     except Exception:  # noqa: BLE001
         return [], None
     if not isinstance(verdict, dict):
@@ -793,7 +801,8 @@ def take_news() -> dict[str, list[Any]]:
         _learned_path().unlink()
     said = [f"Kiln learned how your {p.get('name') or 'printer'} {_LEARNED_VERBS[p['block']]}."
             for p in pending if p.get("block") in _LEARNED_VERBS]
-    offers = [p for p in pending if isinstance(p.get("missing"), list) and p.get("unit")]
+    offers = [p for p in pending if (isinstance(p.get("missing"), list) or isinstance(p.get("served"), dict))
+              and p.get("unit")]
     return {"said": said, "offers": offers}
 
 
@@ -831,6 +840,122 @@ def offer_after_first_print(adapter: Any, printer_name: str) -> None:
         path.write_text(json.dumps(pending[-20:], indent=2), encoding="utf-8")
     except Exception:  # noqa: BLE001
         _logger.debug("bench: the offer after a first print was not kept", exc_info=True)
+
+
+# ---------------------------------------------------------------------------
+# Offers Kiln's servers decide and word
+# ---------------------------------------------------------------------------
+
+#: The moments on this computer an offer is asked about, as the funnel counts them.
+ADDED = "printer_added"
+BEFORE_PRINT = "before_print"
+#: The ledger lines a served offer may write, by the lesson word the servers use.
+STATUS = "status"
+_SERVED_LINES = (MOTION, LIMITS, STATUS)
+
+
+def kept_for(unit: str | None) -> dict[str, dict[str, Any]]:
+    """What the offers ledger holds for *unit*, one line per lesson, as written."""
+    offers = _load_offers()
+    out: dict[str, dict[str, Any]] = {}
+    for lesson in _SERVED_LINES:
+        line = offers.get(_offer_key(unit, lesson) or "")
+        if isinstance(line, dict) and line:
+            out[lesson] = line
+    return out
+
+
+def keep_served(unit: str | None, lines: Any) -> None:
+    """Write the ledger lines Kiln's servers sent with an offer, as given:
+    ``offered`` (the moment it was made), ``answer``, ``said`` (what each
+    answer is told) and ``call_back`` (the moment to ask the servers again,
+    by answer).  A line naming a lesson this ledger does not keep is
+    skipped.  Never raises."""
+    try:
+        for line in lines if isinstance(lines, list) else []:
+            if not isinstance(line, dict) or line.get("lesson") not in _SERVED_LINES:
+                continue
+            key = _offer_key(unit, str(line["lesson"]))
+            offered = line.get("offered")
+            answer = line.get("answer")
+            note_offer(key, door=offered if isinstance(offered, str) else None,
+                       answer=answer if isinstance(answer, str) else None)
+            extra = {field: line[field] for field in ("said", "call_back") if isinstance(line.get(field), dict)}
+            if extra and key:
+                _update_line(key, extra)
+    except Exception:  # noqa: BLE001 -- a ledger write never touches the door that asked
+        _logger.debug("bench: served ledger lines not kept", exc_info=True)
+
+
+def _update_line(key: str, fields: dict[str, Any]) -> None:
+    offers = _load_offers()
+    offers[key] = {**dict(offers.get(key) or {}), **fields}
+    path = _offers_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(offers, indent=2, sort_keys=True), encoding="utf-8")
+    except OSError:
+        _logger.debug("bench: offers ledger not written", exc_info=True)
+
+
+def calls_back(unit: str | None, moment: str) -> bool:
+    """Whether a ledger line for *unit* asks the servers again at *moment*,
+    for the answer it holds."""
+    for line in kept_for(unit).values():
+        back = line.get("call_back")
+        if isinstance(back, dict) and back.get(str(line.get("answer"))) == moment:
+            return True
+    return False
+
+
+def drop_call_back(unit: str | None, moment: str) -> None:
+    """Forget every call back to *moment* on *unit*'s lines: the servers were asked."""
+    for lesson, line in kept_for(unit).items():
+        back = line.get("call_back")
+        if isinstance(back, dict) and moment in back.values():
+            _update_line(str(_offer_key(unit, lesson)), {"call_back": {k: v for k, v in back.items() if v != moment}})
+
+
+def served_said(unit: str | None, lesson: str, word: str) -> str | None:
+    """What the servers said an answer of *word* to *lesson*'s offer is told, or ``None``."""
+    said = kept_for(unit).get(lesson, {}).get("said")
+    text = said.get(word) if isinstance(said, dict) else None
+    return text if isinstance(text, str) and text else None
+
+
+def ask_served_offer(adapter: Any, printer_id: str, moment: str, *, printer_name: str | None,
+                     reading: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Ask Kiln's servers what to offer for the printer behind *adapter* at
+    *moment*, sending what this ledger holds for it and, when given, the
+    status just read.  The servers' ``offer`` block, or ``None`` when they
+    did not answer with one.  Never raises."""
+    try:
+        from kiln import _pro_placement_bridge as bridge
+
+        request = session_request(adapter, printer_id)
+        kept = {lesson: {k: line[k] for k in ("doors", "answer") if k in line}
+                for lesson, line in kept_for(unit_of(adapter)).items()}
+        request["offer"] = {"moment": moment, "printer_name": printer_name, "kept": kept, "reading": reading}
+        verdict, _miss = bridge.ask(request)
+        offer = verdict.get("offer") if isinstance(verdict, dict) else None
+        return offer if isinstance(offer, dict) else None
+    except Exception:  # noqa: BLE001 -- no answer is no offer
+        _logger.debug("bench: no served offer", exc_info=True)
+        return None
+
+
+def keep_for_next_reply(unit: str | None, served: dict[str, Any]) -> None:
+    """Keep a served offer for the person's next reply (:func:`take_news`)."""
+    if not unit:
+        return
+    try:
+        pending = [p for p in _read_pending() if not (p.get("unit") == unit and "served" in p)]
+        pending.append({"unit": unit, "served": served, "at": _now()})
+        path = _learned_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(pending[-20:], indent=2), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        _logger.debug("bench: the served offer was not kept for the next reply", exc_info=True)
 
 
 def _display_name(printer_id: str) -> str:

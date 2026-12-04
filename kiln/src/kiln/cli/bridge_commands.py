@@ -886,16 +886,23 @@ def _offer_first_printer() -> None:
         click.echo(f"  {nozzles_line}")
     # Discovery just heard this printer; now, without a frame, does its
     # camera answer?  One line, and never a reason for enable to fail.
+    saved_adapter = None
     try:
         from kiln.camera_check import camera_setup_line
         from kiln.cli.config import load_printer_config
         from kiln.cli.main import _make_adapter
 
-        _handshake, camera_line = camera_setup_line(_make_adapter(load_printer_config(name)), door="cli")
+        saved_adapter = _make_adapter(load_printer_config(name))
+        _handshake, camera_line = camera_setup_line(saved_adapter, door="cli")
     except Exception:  # noqa: BLE001 — the printer is saved; a camera line must not undo it
         camera_line = ""
     if camera_line:
         click.echo(f"  {camera_line}")
+    # What adding this printer offers and asks (kiln.printer_added).
+    if saved_adapter is not None:
+        from kiln.cli.printer_added_terminal import say_after_added
+
+        say_after_added(saved_adapter, name)
 
 
 def _slicer_note() -> None:
