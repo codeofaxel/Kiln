@@ -13,9 +13,10 @@ Three things it gets right:
   print.  So if a print is active we DEFER, with a friendly "right after this
   finishes," and touch nothing.
 
-* **Honest about the restart.**  We never hot-swap code under a running
-  session (the long-standing safety rule).  The install lands the new version
-  on disk; the one manual step left is a restart, and we say so plainly.
+* **The restart is a restart.**  Code is never swapped under a running
+  session.  The install lands the new version on disk; the MCP door then
+  restarts Kiln and its bridge (:mod:`kiln.update_restart`), and the message
+  here is the one line that finishes it by hand when that cannot happen.
 
 * **Graceful when the environment won't allow it.**  pipx / uv / system-managed
   installs may refuse ``pip install --upgrade`` from inside the process.  We
@@ -41,8 +42,8 @@ UPGRADE_COMMAND = f"pip install --upgrade {PACKAGE_NAME}"
 
 # A successful upgrade rewrites files but does NOT reload the running process.
 RESTART_NOTE = (
-    "Restart Kiln once (or your MCP client) at a safe moment — not mid-print — "
-    "to finish; about ten seconds, and I'll pick up right where we left off."
+    "Restart Kiln once (or your AI app) at a moment nothing is printing to "
+    "finish; it takes about ten seconds, and I'll pick up right where we left off."
 )
 
 _DEFAULT_TIMEOUT_S = 300
@@ -413,6 +414,9 @@ def perform_upgrade(
         on_disk = installed_version()
         if on_disk and on_disk != before:
             installed = on_disk
+    if installed is not None and installed == before:
+        # An installer that reinstalls names the version it put back.
+        installed = None
     if installed is None:
         # The installer ran clean and changed nothing → already current.
         return {
@@ -440,7 +444,9 @@ def _bridge_clause() -> str:
         from kiln.proc_alive import pid_alive
 
         if pid_alive(read_bridge_state().get("pid"), unknown=False):
-            return " Kiln's bridge runs here too: restart it with `kiln bridge restart`."
+            from kiln.cli_command import kiln_command
+
+            return f" Kiln's bridge runs here too: restart it with `{kiln_command('bridge restart')}`."
     except Exception:  # noqa: BLE001 -- a clause never breaks the result
         pass
     return ""

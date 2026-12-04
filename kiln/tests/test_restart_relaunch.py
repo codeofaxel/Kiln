@@ -76,8 +76,11 @@ def test_a_vanished_wrapper_falls_back_and_says_so(tmp_path: Path) -> None:
 
 def test_the_tool_consumes_the_helper_not_a_second_opinion() -> None:
     """Source pins: the exec uses the helper's argv, the result carries the
-    machine verdict, and no hardcoded python exec remains to drift."""
-    src = inspect.getsource(server.restart_server)
+    machine verdict, and no hardcoded python exec remains to drift.  The
+    exec lives in the scheduler the tool and an update's restart share."""
+    tool_src = inspect.getsource(server.restart_server)
+    assert "_schedule_restart(" in tool_src, "restart_server no longer uses the shared restart"
+    src = tool_src + inspect.getsource(server._schedule_restart)
     assert "_restart_exec_target(" in src, (
         "restart_server no longer asks the helper where to exec"
     )

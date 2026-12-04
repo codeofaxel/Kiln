@@ -1158,14 +1158,30 @@ def restart() -> None:
         _report_restart("Bridge started", interrupted=False)
         return
 
+    cycle_running_bridge()
+    _report_restart("Bridge restarted", interrupted=True)
+
+
+def cycle_running_bridge() -> bool:
+    """Restart the running bridge onto the Kiln installed now.
+
+    The restart ``kiln bridge restart`` does for a running bridge, shared with
+    callers that are not a terminal (Kiln finishing its own update).  Returns
+    ``False``, starting nothing, when no bridge is running.  Raises
+    :class:`click.ClickException` when a restarted bridge could not connect
+    (signed out, a package missing), before anything is stopped.
+    """
+    running = _running_pid()
+    if running is None and _running_supervisor_pid() is None:
+        return False
     _preflight()
     if _os_supervises_the_bridge():
         # End the process and let launchd/systemd do what they already do for
         # a bridge that dies.  Deliberately NOT a reinstall of the service:
         # on Linux `systemctl enable --now` only STARTS an inactive unit and
-        # would leave a running one on its old code — the exact failure this
-        # whole command exists to prevent.  The state file is left alone; the
-        # replacement process rewrites it, and clearing it here would race.
+        # would leave a running one on its old code.  The state file is left
+        # alone; the replacement process rewrites it, and clearing it here
+        # would race.
         if running is not None:
             _terminate(running)
     else:
@@ -1176,8 +1192,7 @@ def restart() -> None:
         # genuinely broken install.
         _stop_process()
         _spawn_supervised_bridge()
-
-    _report_restart("Bridge restarted", interrupted=True)
+    return True
 
 
 def _report_restart(headline: str, *, interrupted: bool) -> None:

@@ -8,7 +8,8 @@ again.  Nothing is said unless the servers said it: offline, signed out or
 unanswered, the first result is left as it was.  An ask this install makes
 on its own that the servers refused for its version is not sent again in the
 session.  A Kiln whose copy on disk is already the required version, while
-the one running is not, is told only that a restart finishes it.
+the one running is not, restarts itself onto it, and is told that a restart
+finishes it only when it cannot.
 
 Through the real served door (``kiln.server._pro_api_call``) against a
 loopback server answering the way Kiln's servers do.
@@ -90,9 +91,13 @@ def _session(tmp_path, monkeypatch):
     monkeypatch.setattr(version_check, "installed_version", lambda: "1.6.0")
     monkeypatch.setattr(version_check, "check_for_update", lambda *a, **k: None)
     monkeypatch.setattr("kiln.daily_stats.record_update_nudge", lambda stage: None)
+    from kiln import update_restart
+
     update_nudge._reset_for_tests()
+    update_restart._reset_for_tests()
     yield
     update_nudge._reset_for_tests()
+    update_restart._reset_for_tests()
 
 
 @pytest.fixture
@@ -189,14 +194,34 @@ def test_an_ask_nobody_made_is_not_sent_again_once_refused(floor):
     assert len(floor.hits) == 2
 
 
-def test_updated_but_not_restarted_hears_only_the_restart(floor, monkeypatch):
+def test_updated_but_not_restarted_restarts_itself(floor, monkeypatch):
+    import kiln.server as srv
+    from kiln import update_restart
+
+    restarts: list = []
+    monkeypatch.setattr(srv, "_schedule_restart", lambda **kw: restarts.append(kw) or {})
+    update_restart._reset_for_tests()
+    update_restart.mark_serving()
     _ask()
     monkeypatch.setattr(version_check, "installed_version", lambda: "1.6.1")
 
     block = _first_result({"success": True})
+    update_restart._reset_for_tests()
+
+    assert block and block["restarting"] == "now", block
+    assert block["say"] == "Kiln is restarting now to finish updating to Kiln 1.6.1; it will be back in a few seconds."
+    assert len(restarts) == 1
+
+
+def test_updated_but_unable_to_restart_hears_only_the_restart(floor, monkeypatch):
+    _ask()
+    monkeypatch.setattr(version_check, "installed_version", lambda: "1.6.1")
+
+    block = _first_result({"success": True})  # not the MCP server an AI app started
 
     assert block == {
         "required": True, "restart_only": True, "current": "1.6.0", "latest": "1.6.1",
+        "restarting": False,
         "say": "Restart Kiln once to finish updating to Kiln 1.6.1.",
         "note": update_nudge._RESTART_NOTE,
     }

@@ -37,9 +37,11 @@ When Kiln's servers have said this install is below the version they
 require (:func:`kiln.version_check.required_update`), the first result
 carries that instead, whatever its shape, because the person needs it before
 anything else: "Kiln X is required. Update now?" and one line of why.  Said
-once a day across sessions, so a reconnect does not repeat it, and a Kiln
-already updated on disk but not restarted hears only that a restart finishes
-it.  Nothing is said unless the servers said it.
+once a day across sessions, so a reconnect does not repeat it.  A Kiln whose
+copy on disk is already new enough, while the one running is not, restarts
+itself onto it (:mod:`kiln.update_restart`); only when it cannot is the
+person told that a restart finishes it.  Nothing is said unless the servers
+said it.
 
 Never raises: an upgrade hint that breaks a tool result would be the
 tail wagging the dog.
@@ -77,28 +79,50 @@ _HIGHLIGHTS_NOTE = (
 _REQUIRED_NOTE = (
     "Before anything else in your reply, ask exactly this once: the 'say' "
     "line, then the 'why' line. On yes, call upgrade_kiln (never while a "
-    "print is running) and pass on its restart step. Don't ask again this "
-    "session."
+    "print is running); Kiln restarts itself to finish. Don't ask again "
+    "this session."
 )
+# Kiln is already updated on this computer and restarts onto it by itself.
+_RESTARTING_NOTE = (
+    "Kiln is finishing its update by restarting itself. Say the 'say' line "
+    "once, before anything else; don't offer the update again."
+)
+# The fallback: Kiln could not restart itself.
 _RESTART_NOTE = (
-    "Kiln is already updated on this computer and only needs a restart. "
-    "Say the 'say' line once, before anything else; don't offer the update "
-    "again."
+    "Kiln is already updated on this computer and only needs a restart, "
+    "which it could not do itself. Say the 'say' line once, before anything "
+    "else; don't offer the update again."
 )
 
 
-def _required_block(required: dict) -> dict:
-    """The ``kiln_update`` block for a required update (see the module doc)."""
+def _required_block(required: dict, restart: str = "") -> dict:
+    """The ``kiln_update`` block for a required update (see the module doc).
+
+    *restart* is how a Kiln already updated on disk finishes
+    (:func:`kiln.update_restart.finish_on_disk`): ``"now"``,
+    ``"after_print"``, or empty when only the person can restart it.
+    """
     target = required["target"]
     if required.get("restart_only"):
-        return {
+        block = {
             "required": True,
             "restart_only": True,
             "current": required["current"],
             "latest": target,
+            "restarting": restart or False,
             "say": f"Restart Kiln once to finish updating to Kiln {target}.",
             "note": _RESTART_NOTE,
         }
+        if restart == "now":
+            block["say"] = f"Kiln is restarting now to finish updating to Kiln {target}; it will be back in a few seconds."
+            block["note"] = _RESTARTING_NOTE
+        elif restart == "after_print":
+            block["say"] = (
+                f"Kiln {target} is installed. Kiln will restart onto it after the print it's "
+                "watching finishes, the next time Kiln is used."
+            )
+            block["note"] = _RESTARTING_NOTE
+        return block
     block = {
         "required": True,
         "current": required["current"],
@@ -206,7 +230,12 @@ def _attach_required(inner: Any, required: dict) -> bool:
     sc = dict(sc) if isinstance(sc, dict) else (_result_as_dict(inner) or {})
     if not sc:
         return False  # nothing to ride on; the next result carries it
-    sc[RESULT_KEY] = _required_block(required)
+    restart = ""
+    if required.get("restart_only"):
+        from kiln.update_restart import finish_on_disk
+
+        restart = finish_on_disk(required["target"])
+    sc[RESULT_KEY] = _required_block(required, restart)
     set_result_structured_content(inner, sc)
     from kiln.daily_stats import record_update_nudge
 

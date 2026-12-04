@@ -109,3 +109,14 @@ def test_a_failed_update_names_the_line_for_this_install(monkeypatch, tmp_path):
 
     assert result["status"] == "failed" and result["command"] == "pipx upgrade kiln3d"
     assert "pipx upgrade kiln3d" in result["message"]
+
+
+def test_a_reinstall_of_the_same_version_is_already_current(monkeypatch, tmp_path):
+    """uv's forced reinstall names the version it put back, unchanged."""
+    monkeypatch.setattr(sys, "prefix", str(_env(tmp_path, "uv-receipt.toml")))
+    monkeypatch.setattr("shutil.which", lambda name: "/opt/uv/bin/uv" if name == "uv" else None)
+    _, run = _runner("Installed 49 packages in 98ms\n + kiln3d==1.6.0\nInstalled 2 executables: kiln, kiln3d\n")
+
+    result = self_update.perform_upgrade(runner=run)
+
+    assert result["status"] == "already_latest" and result["restart_required"] is False

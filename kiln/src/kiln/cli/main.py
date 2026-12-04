@@ -2047,9 +2047,10 @@ def self_update(yes: bool, dry_run: bool) -> None:
     """Update the Kiln software to the latest published version.
 
     Runs the update the way this copy was installed (Kiln's installer, pipx
-    or pip).  Kiln never updates itself automatically — this is the explicit path
-    for when you want it done for you.  (To change your subscription
-    tier, use ``kiln upgrade`` instead.)
+    or pip), then restarts Kiln's bridge on this computer onto it unless
+    something is printing.  Kiln never updates itself automatically — this is
+    the explicit path for when you want it done for you.  (To change your
+    subscription tier, use ``kiln upgrade`` instead.)
     """
 
     from kiln import __version__ as current
@@ -2083,7 +2084,34 @@ def self_update(yes: bool, dry_run: bool) -> None:
     if not yes and not click.confirm(f"Run '{printable}'?", default=True):
         click.echo("Cancelled.")
         return
-    raise SystemExit(run_program.call(cmd))
+    code = run_program.call(cmd)
+    if code == 0:
+        _restart_bridge_after_update()
+    raise SystemExit(code)
+
+
+def _restart_bridge_after_update() -> None:
+    """Restart Kiln's bridge on this computer onto the Kiln just installed,
+    unless something is printing, and say what happened."""
+    from kiln import update_restart
+    from kiln.cli_command import kiln_command
+    from kiln.version_check import installed_version
+
+    outcome = update_restart.restart_bridge(installed_version() or "", strict=False)
+    if outcome == update_restart.RESTARTED:
+        click.echo("Kiln's bridge on this computer restarted onto the new version.")
+    elif outcome == update_restart.WAITING:
+        click.echo(
+            "Something is printing, so Kiln's bridge on this computer stays on the older "
+            "version for now. It restarts onto the new one the next time Kiln starts in "
+            f"your AI app with nothing printing, or run `{kiln_command('bridge restart')}` once the "
+            "print is done."
+        )
+    elif outcome == update_restart.FAILED:
+        click.echo(
+            "Kiln's bridge on this computer didn't restart, so it's still on the older "
+            f"version. Restart it once with `{kiln_command('bridge restart')}`."
+        )
 
 
 # ---------------------------------------------------------------------------

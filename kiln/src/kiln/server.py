@@ -798,7 +798,8 @@ def _build_instructions() -> str:
                 f"UPDATE AVAILABLE: {_update_line} "
                 "Offer to handle it for them — ask 'want me to update Kiln for "
                 "you now?' and, on yes, call the upgrade_kiln tool (never while "
-                "a print is active). Don't just tell them to run a command."
+                "a print is active); Kiln restarts itself to finish. Don't just "
+                "tell them to run a command."
             )
     except Exception:  # noqa: BLE001 -- nudge is best-effort, never fatal
         pass
@@ -16529,48 +16530,21 @@ _RESTART_REFUSAL_NOTE = (
 )
 
 
-@mcp.tool(annotations=destructive("Restart the Kiln server"))
-def restart_server(clean_env: bool = True) -> dict:
-    """Restart the Kiln MCP server process.
+def _schedule_restart(
+    clean_env: bool = True, *, on_failure: Callable[[BaseException], object] | None = None,
+) -> dict:
+    """Replace this process with a fresh one about half a second from now.
 
-    Replaces the current process with a fresh instance using
-    ``os.execve``.  The exec keeps the stdio pipe, so the MCP client sees
-    no disconnect and repeats no ``initialize`` handshake; the fresh
-    process takes up the handshake this connection already made, so the
-    client's next call simply works.  The client keeps the tool list it
-    cached when it connected: tools the new code adds reach it when it
-    reconnects.  The result's ``keeps_connection`` says whether the
-    handshake was handed on.
+    The restart :func:`restart_server` performs, shared with Kiln finishing
+    its own update (:mod:`kiln.update_restart`).  Returns at once, so the
+    reply that announces the restart reaches the client first; the exec runs
+    on a daemon thread.  *on_failure* is called with the error when the exec
+    itself fails and this process keeps running.
 
-    WHAT A RESTART REFRESHES depends on how this server was launched,
-    and the result says which happened.  A launcher script that
-    exported ``KILN_SERVE_WRAPPER`` is re-entered whole, so whatever
-    that script does before serving — syncing code, healing installs —
-    runs again.  Without it the restart re-execs ``python -m kiln
-    serve`` in place: a fresh process over however this interpreter
-    resolves ``kiln``, which picks up edits to those files but runs no
-    launcher logic.  (A launcher that syncs code on every start is
-    skipped by an in-place restart: the served code can be stale while
-    the restart reports success, which is why the result says which
-    happened.)
-
-    Use after installing or updating kiln-pro plugins, changing
-    environment variables, or modifying server code — avoids the
-    need to fully restart the MCP client application.
-
-    :param clean_env: When ``True`` (default), strips ``KILN_PRINTER_*``
-        environment variables from the child process if
-        ``~/.kiln/config.yaml`` has a printer configured.  This defeats
-        the "ghost env" footgun where a stale ``KILN_PRINTER_API_KEY``
-        inherited from a past shell session silently shadows config.yaml
-        edits for the lifetime of the MCP parent process.  Without this,
-        every edit to config.yaml looks like it does nothing and the
-        printer rejects MQTT auth with no hint why.  Set to ``False`` to
-        preserve the full env (useful for CI or pure env-driven workflows
-        where config.yaml is absent or deliberately overridden).
-    :returns: Confirmation that the restart is imminent, plus the list
-        of env vars that were stripped (for debugging transparency).
-        The exec happens ~0.5 seconds after this returns.
+    Returns ``relaunch`` and ``relaunch_note`` (from
+    :func:`_restart_exec_target`), ``stripped`` (the ``KILN_PRINTER_*``
+    variables left out, see ``clean_env`` on :func:`restart_server`) and
+    ``keeps_connection``.
     """
     import threading
 
@@ -16628,7 +16602,15 @@ def restart_server(clean_env: bool = True) -> dict:
         # help and exits, the MCP host thinks the child died, and it spawns
         # a fresh one with its own (ghost-laden) environment — defeating
         # ``clean_env`` entirely.
-        os.execve(argv[0], argv, new_env)
+        try:
+            os.execve(argv[0], argv, new_env)
+        except OSError as exc:
+            logger.warning("Kiln could not restart itself: %s", exc)
+            if on_failure is not None:
+                try:
+                    on_failure(exc)
+                except Exception:  # noqa: BLE001 — a report never raises into the thread
+                    logger.debug("restart failure not reported", exc_info=True)
 
     # In the calling thread, before the exec races the log: the server's
     # own record of what this restart costs the sessions it cannot see.
@@ -16642,6 +16624,60 @@ def restart_server(clean_env: bool = True) -> dict:
     except Exception:  # noqa: BLE001 — never fail a restart over the stage
         logger.debug("stage proof not forgotten", exc_info=True)
     threading.Thread(target=_do_restart, daemon=True).start()
+    return {
+        "relaunch": relaunch,
+        "relaunch_note": relaunch_note,
+        "stripped": stripped,
+        "keeps_connection": keeps_connection,
+    }
+
+
+@mcp.tool(annotations=destructive("Restart the Kiln server"))
+def restart_server(clean_env: bool = True) -> dict:
+    """Restart the Kiln MCP server process.
+
+    Replaces the current process with a fresh instance using
+    ``os.execve``.  The exec keeps the stdio pipe, so the MCP client sees
+    no disconnect and repeats no ``initialize`` handshake; the fresh
+    process takes up the handshake this connection already made, so the
+    client's next call simply works.  The client keeps the tool list it
+    cached when it connected: tools the new code adds reach it when it
+    reconnects.  The result's ``keeps_connection`` says whether the
+    handshake was handed on.
+
+    WHAT A RESTART REFRESHES depends on how this server was launched,
+    and the result says which happened.  A launcher script that
+    exported ``KILN_SERVE_WRAPPER`` is re-entered whole, so whatever
+    that script does before serving — syncing code, healing installs —
+    runs again.  Without it the restart re-execs ``python -m kiln
+    serve`` in place: a fresh process over however this interpreter
+    resolves ``kiln``, which picks up edits to those files but runs no
+    launcher logic.  (A launcher that syncs code on every start is
+    skipped by an in-place restart: the served code can be stale while
+    the restart reports success, which is why the result says which
+    happened.)
+
+    Use after installing or updating kiln-pro plugins, changing
+    environment variables, or modifying server code — avoids the
+    need to fully restart the MCP client application.
+
+    :param clean_env: When ``True`` (default), strips ``KILN_PRINTER_*``
+        environment variables from the child process if
+        ``~/.kiln/config.yaml`` has a printer configured.  This defeats
+        the "ghost env" footgun where a stale ``KILN_PRINTER_API_KEY``
+        inherited from a past shell session silently shadows config.yaml
+        edits for the lifetime of the MCP parent process.  Without this,
+        every edit to config.yaml looks like it does nothing and the
+        printer rejects MQTT auth with no hint why.  Set to ``False`` to
+        preserve the full env (useful for CI or pure env-driven workflows
+        where config.yaml is absent or deliberately overridden).
+    :returns: Confirmation that the restart is imminent, plus the list
+        of env vars that were stripped (for debugging transparency).
+        The exec happens ~0.5 seconds after this returns.
+    """
+    planned = _schedule_restart(clean_env=clean_env)
+    relaunch, relaunch_note = planned["relaunch"], planned["relaunch_note"]
+    stripped, keeps_connection = planned["stripped"], planned["keeps_connection"]
     msg = f"Kiln server restarting in ~0.3s — {relaunch_note}."
     if stripped:
         msg += (
@@ -23749,6 +23785,14 @@ def _start() -> None:
         kick_required_check()
     except Exception:  # noqa: BLE001 -- never block startup on the nudge
         pass
+    # A bridge on this computer still on an older Kiln than the one on disk
+    # is restarted onto it, unless something is printing.
+    try:
+        from kiln.update_restart import kick_bridge_catch_up
+
+        kick_bridge_catch_up()
+    except Exception:  # noqa: BLE001 -- never block startup on the bridge
+        pass
 
     # Loud, unmissable banner telling the user which config source the
     # server is actually using.  The scenario we want to rule out: a
@@ -24088,6 +24132,15 @@ def _start() -> None:
     except Exception:
         logger.debug("update nudge not installed", exc_info=True)
 
+    # A restart that finishes an update rides the reply after it is due:
+    # after a watched print ends, or to say that one could not happen.
+    try:
+        from kiln import update_restart
+
+        update_restart.install(mcp)
+    except Exception:
+        logger.debug("update restart not installed", exc_info=True)
+
     # On an install that waits for the person's yes before sharing anything
     # (KILN_TELEMETRY / KILN_COMMUNITY_OPT_IN = ask), the question, once.
     try:
@@ -24221,6 +24274,11 @@ def main() -> None:
     # wolf is worth less than one that says nothing.
     startup_failure.clear()
 
+    # This process is the MCP server an AI app started: the one Kiln that
+    # restarts itself to finish an update (kiln.update_restart).
+    from kiln import update_restart
+
+    update_restart.mark_serving()
     mcp.run()
 
 
