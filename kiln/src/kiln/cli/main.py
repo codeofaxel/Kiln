@@ -607,15 +607,16 @@ class _PrinterTypeChoice(click.Choice):
 
 
 def _make_adapter(cfg: dict[str, Any]):
-    """Create a PrinterAdapter from a config dict, camera included.
+    """Create a PrinterAdapter from a config dict, declared model and camera included.
 
-    Every CLI command builds its adapter here, so a camera the user saved
-    with ``kiln auth --camera-snapshot-url`` reaches ``kiln snapshot`` and
-    ``kiln monitor`` the same way it reaches the MCP tools.
+    Every CLI command builds its adapter here, so the ``printer_model`` and
+    the camera saved for a printer reach every ``kiln`` command the same way
+    they reach the MCP tools, whatever the backend.
     """
-    from kiln.printers.base import apply_external_camera
+    from kiln.printers.base import apply_declared_model, apply_external_camera
 
     adapter = _make_bare_adapter(cfg)
+    apply_declared_model(adapter, cfg)
     apply_external_camera(adapter, cfg)
     return adapter
 
@@ -12843,7 +12844,7 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
     try:
         printer_name = ctx.obj.get("printer")
         printer_cfg = load_printer_config(printer_name)
-        name_label = printer_name or printer_cfg.get("name", "default")
+        name_label = printer_cfg.get("name") or printer_name or "default"
         checks.append(
             {
                 "name": "config",
@@ -12926,7 +12927,7 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
                 from kiln.printer_model_check import statement_line
 
                 conflict = detect_identity_conflict(verify_adapter)
-                settled = statement_line(verify_adapter, str(ctx.obj.get("printer") or printer_cfg.get("name") or ""))
+                settled = statement_line(verify_adapter, str(printer_cfg.get("name") or ctx.obj.get("printer") or ""))
                 if conflict is not None and settled is not None:
                     checks.append({"name": "printer_model", "ok": True, "warn": True, "detail": settled})
                 elif conflict is not None:
@@ -13335,7 +13336,9 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
 
         passed = sum(1 for c in checks if c["ok"])
         total = len(checks)
-        click.echo(f"\n  {passed}/{total} checks passed.")
+        warned = sum(1 for c in checks if c.get("warn"))
+        with_warnings = f", {warned} with a warning" if warned else ""
+        click.echo(f"\n  {passed}/{total} checks passed{with_warnings}.")
 
         if report is not None:
             copied, opened = doctor_report.hand_over(report)

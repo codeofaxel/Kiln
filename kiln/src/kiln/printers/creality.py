@@ -770,7 +770,7 @@ class CrealityAdapter(PrinterAdapter):
         )
         delegate_outcome_lifecycle(self._backend)
         if self._model:
-            self.set_safety_profile(self._model)
+            self.declare_printer_model(self._model)
 
     @property
     def moonraker_url(self) -> str:
@@ -797,6 +797,11 @@ class CrealityAdapter(PrinterAdapter):
     def set_safety_profile(self, profile_id: str) -> None:
         super().set_safety_profile(profile_id)
         self._backend.set_safety_profile(profile_id)
+
+    def declare_printer_model(self, model: str) -> None:
+        """The declared model, on this adapter and the Moonraker link it drives."""
+        super().declare_printer_model(model)
+        self._backend.declare_printer_model(model)
 
     def read_nozzle_setting(self) -> NozzleSetting | None:
         """The nozzle setting in the machine's Klipper configuration, via the Moonraker backend -- the same read a stock Moonraker printer gets."""
