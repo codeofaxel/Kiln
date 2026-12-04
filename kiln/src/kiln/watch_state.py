@@ -417,6 +417,56 @@ def _watch_state(printer_name: str) -> dict[str, Any]:
     }
 
 
+def printers_watched_here() -> list[str]:
+    """The printers this process is watching a print on right now.
+
+    Read from the same registries the watch state reports: a running print
+    watchdog, a live background watch, a running first-layer session or an
+    active health session.  A process that never loaded Kiln's server (the
+    terminal, the bridge supervisor) watches nothing.  Never raises; a reader
+    that fails counts its printer as watched, so anything waiting for the
+    watching to end waits rather than guessing it is over.
+    """
+    import sys
+
+    srv = sys.modules.get("kiln.server")
+    if srv is None:
+        return []
+    names: set[str] = set()
+    try:
+        with srv._print_watchdogs_lock:
+            names.update(srv._print_watchdogs)
+        for registry in ("_watchers", "_first_layer_monitors"):
+            for item in list(getattr(srv, registry, {}).values()):
+                name = getattr(item, "_printer_name", None)
+                if isinstance(name, str) and name:
+                    names.add(name)
+        health = sys.modules.get("kiln.print_health_monitor")
+        if health is not None:
+            for session in health.get_print_health_monitor().list_sessions():
+                names.add(session.printer_name)
+    except Exception:  # noqa: BLE001 — what could not be listed is not watched
+        logger.debug("watched printers not listed", exc_info=True)
+    readers = (
+        (_watchdog_state, "running"),
+        (_watch_state, "active"),
+        (_first_layer_state, "active"),
+        (_health_state, "active"),
+    )
+    watched = []
+    for name in sorted(names):
+        for read, key in readers:
+            try:
+                seen = bool(read(name).get(key))
+            except Exception:  # noqa: BLE001 — unreadable is not proof it stopped
+                logger.debug("watch reader failed for %r", name, exc_info=True)
+                seen = True
+            if seen:
+                watched.append(name)
+                break
+    return watched
+
+
 def _vision_state() -> dict[str, Any]:
     from kiln.server import _pro_bridge
 

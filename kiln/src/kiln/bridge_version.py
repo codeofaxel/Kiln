@@ -42,6 +42,9 @@ actions is owed.
   away, and it breaks it by way of the one channel that reached it.
 
 So: say it clearly, in the place the operator looks, and let them choose.
+Restarting is a different act from installing: a bridge behind the Kiln on
+disk is restarted onto it when Kiln finishes its own update and when a Kiln
+server starts, never while something is printing (:mod:`kiln.update_restart`).
 ``tests/test_bridge_version.py`` pins the no-installer part structurally, so
 adding one has to be a conscious act rather than a quiet afternoon's work.
 
