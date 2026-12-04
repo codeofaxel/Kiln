@@ -507,8 +507,9 @@ LESSON_TEACHES: dict[str, tuple[str, ...]] = {MOTION: TEACHABLE, LIMITS: ("limit
 #: Every door that may offer a lesson unasked, read from the funnel the
 #: offers are counted under.  ``first_print`` is the moment after a printer's
 #: first print has taught what it can; ``lesson`` is the session's own offer
-#: of the second lesson once the first is done.  Adding a printer offers
-#: nothing: the first thing a new printer does is a print the person wants.
+#: of the second lesson once the first is done.  ``printer_added`` and
+#: ``before_print`` are asked of Kiln's servers (:mod:`kiln.printer_added`),
+#: never offered here.
 OFFER_DOORS = BENCH_FUNNEL["offered"]
 #: The doors that offer once, ever.
 _ONCE_DOORS = ("first_print",)
@@ -687,6 +688,22 @@ def _offers_path() -> Path:
     return bench_dir() / "offers.json"
 
 
+#: One writer at a time: a print-start thread and a door may both write.
+_OFFERS_LOCK = threading.RLock()
+
+
+def _write_offers(offers: dict[str, Any]) -> None:
+    """Replace the ledger whole, so a reader never meets half a file."""
+    path = _offers_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(offers, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        _logger.debug("bench: offers ledger not written", exc_info=True)
+
+
 def _load_offers() -> dict[str, Any]:
     try:
         data = json.loads(_offers_path().read_text(encoding="utf-8"))
@@ -701,23 +718,19 @@ def note_offer(unit: str | None, *, answer: str | None = None, door: str | None 
     ``done``)."""
     if not unit:
         return
-    offers = _load_offers()
-    entry = dict(offers.get(unit) or {})
-    entry.setdefault("offered_at", _now())
-    if door:
-        doors = dict(entry.get("doors") or {}) if isinstance(entry.get("doors"), dict) else {}
-        doors[door] = _now()
-        entry["doors"] = doors
-    if answer:
-        entry["answer"] = answer
-        entry["answered_at"] = _now()
-    offers[unit] = entry
-    path = _offers_path()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(offers, indent=2, sort_keys=True), encoding="utf-8")
-    except OSError:
-        _logger.debug("bench: offers ledger not written", exc_info=True)
+    with _OFFERS_LOCK:
+        offers = _load_offers()
+        entry = dict(offers.get(unit) or {})
+        entry.setdefault("offered_at", _now())
+        if door:
+            doors = dict(entry.get("doors") or {}) if isinstance(entry.get("doors"), dict) else {}
+            doors[door] = _now()
+            entry["doors"] = doors
+        if answer:
+            entry["answer"] = answer
+            entry["answered_at"] = _now()
+        offers[unit] = entry
+        _write_offers(offers)
 
 
 def _age_s(stamp: Any) -> float | None:
@@ -888,14 +901,10 @@ def keep_served(unit: str | None, lines: Any) -> None:
 
 
 def _update_line(key: str, fields: dict[str, Any]) -> None:
-    offers = _load_offers()
-    offers[key] = {**dict(offers.get(key) or {}), **fields}
-    path = _offers_path()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(offers, indent=2, sort_keys=True), encoding="utf-8")
-    except OSError:
-        _logger.debug("bench: offers ledger not written", exc_info=True)
+    with _OFFERS_LOCK:
+        offers = _load_offers()
+        offers[key] = {**dict(offers.get(key) or {}), **fields}
+        _write_offers(offers)
 
 
 def calls_back(unit: str | None, moment: str) -> bool:
@@ -906,14 +915,6 @@ def calls_back(unit: str | None, moment: str) -> bool:
         if isinstance(back, dict) and back.get(str(line.get("answer"))) == moment:
             return True
     return False
-
-
-def drop_call_back(unit: str | None, moment: str) -> None:
-    """Forget every call back to *moment* on *unit*'s lines: the servers were asked."""
-    for lesson, line in kept_for(unit).items():
-        back = line.get("call_back")
-        if isinstance(back, dict) and moment in back.values():
-            _update_line(str(_offer_key(unit, lesson)), {"call_back": {k: v for k, v in back.items() if v != moment}})
 
 
 def served_said(unit: str | None, lesson: str, word: str) -> str | None:
@@ -933,7 +934,7 @@ def ask_served_offer(adapter: Any, printer_id: str, moment: str, *, printer_name
         from kiln import _pro_placement_bridge as bridge
 
         request = session_request(adapter, printer_id)
-        kept = {lesson: {k: line[k] for k in ("doors", "answer") if k in line}
+        kept = {lesson: {k: line[k] for k in ("offered_at", "doors", "answer") if k in line}
                 for lesson, line in kept_for(unit_of(adapter)).items()}
         request["offer"] = {"moment": moment, "printer_name": printer_name, "kept": kept, "reading": reading}
         verdict, _miss = bridge.ask(request)

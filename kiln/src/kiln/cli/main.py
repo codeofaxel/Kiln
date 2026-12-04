@@ -12527,11 +12527,14 @@ def _auth_added_offer(name: str, data: dict[str, Any]) -> list[str]:
     Never raises."""
     try:
         from kiln.printer_added import LEARN_KEY, after_added
+        from kiln.printers.engagement import internal_read
 
         adapter = _make_adapter(load_printer_config(name))
-        if not getattr(adapter.get_state(), "connected", False):
+        with internal_read():
+            state = adapter.get_state()
+        if not getattr(state, "connected", False):
             return []
-        learn = after_added(adapter, name, ask_status=False).get(LEARN_KEY)
+        learn = after_added(adapter, name, state=state, ask_status=False).get(LEARN_KEY)
         if not learn:
             return []
         data[LEARN_KEY] = learn

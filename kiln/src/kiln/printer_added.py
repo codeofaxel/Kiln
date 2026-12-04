@@ -15,6 +15,9 @@ ledger lines the servers send.  Up to two blocks come back:
 * ``status_check`` -- what Kiln reads from the printer, and one yes/no
   question about it.
 
+The ledger lines the servers send are the only thing that changes when
+they are asked again.
+
 Offline, signed out, or no answer: nothing is offered and nothing is held
 up.  Never raises.
 """
@@ -131,7 +134,6 @@ def _ask_before_print(adapter: Any, unit: str) -> None:
                                        printer_name=outcome_printer_name(adapter))
         if offer is None:
             return                                  # no answer: the next print asks
-        bench.drop_call_back(unit, bench.BEFORE_PRINT)
         bench.keep_served(unit, offer.get("keep"))
         learn = offer.get(LEARN_KEY)
         if isinstance(learn, dict):

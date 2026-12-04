@@ -48,13 +48,13 @@ def say_after_added(adapter: Any, printer_name: str, *, state: Any = None, ask: 
             said = learn.get("said") if isinstance(learn.get("said"), dict) else {}
             click.echo()
             click.echo(f"{indent}{learn['sentence']}")
-            if not ask:
+            options = [o for o in learn.get("options") or [] if isinstance(o, str)]
+            if not ask or not options:
                 if said.get("yes_here"):
                     click.echo(f"{indent}{said['yes_here']}")
                 return blocks
-            options = [o for o in learn.get("options") or [] if isinstance(o, str)] or ["yes", "never"]
             click.echo(f"{indent}{learn['ask']}")
-            default = "later" if "later" in options else options[-1]
+            default = learn.get("default") if learn.get("default") in options else None
             answer = click.prompt(f"{indent}Your answer", type=click.Choice(options, case_sensitive=False),
                                   default=default).lower()
             learn["answer"] = answer

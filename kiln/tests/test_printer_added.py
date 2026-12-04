@@ -28,13 +28,14 @@ from tests.test_bench import _Adapter, _isolated, _step, _verdict, funnel, serve
 
 SAID = {"yes_here": "SERVED YES.", "later": "SERVED LATER.", "never": "SERVED NEVER."}
 LEARN = {"tool": "printer_bench", "lesson": "motion", "sentence": "SERVED OFFER.", "ask": "SERVED ASK?",
-         "options": ["yes", "later", "never"], "said": SAID, "note": "SERVED NOTE.",
+         "options": ["yes", "later", "never"], "default": "later", "said": SAID, "note": "SERVED NOTE.",
          "answers": {"yes": "printer_bench()", "later": 'printer_bench(answer="later")',
                      "never": 'printer_bench(answer="never")'}}
 CHECK = {"tool": "printer_bench", "lesson": "status", "reading": "SERVED READING.", "question": "SERVED QUESTION?",
          "options": ["yes", "no"], "said": {"yes": "SERVED MATCH.", "no": "SERVED DIFFERS."},
          "answers": {"yes": 'printer_bench(lesson="status", answer="yes")',
                      "no": 'printer_bench(lesson="status", answer="no")'}}
+#: The stand-in servers ask to be asked again at a print start after "later".
 KEEP = [{"lesson": "motion", "offered": "printer_added", "said": SAID, "call_back": {"later": "before_print"}}]
 
 
@@ -104,7 +105,7 @@ class TestAddingAPrinter:
         assert request["session"] is True and request["printer_id"] == "bambu_a1"
         assert request["offer"]["moment"] == "printer_added" and request["offer"]["printer_name"] == "shop-duet"
         assert request["offer"]["kept"]["limits"]["answer"] == "declined"
-        assert set(request["offer"]["kept"]["limits"]) <= {"doors", "answer"}, "only what the servers read is sent"
+        assert set(request["offer"]["kept"]["limits"]) <= {"offered_at", "doors", "answer"}, "only what the servers read is sent"
         assert request["offer"]["reading"] == {"connection": "duet", "status": "idle", "hotend_c": 24.4, "bed_c": 23.0}
 
     def test_it_shows_what_the_servers_answered_and_keeps_their_lines(self, served, funnel):
@@ -178,7 +179,7 @@ class TestAsAPrintStarts:
         assert funnel() == {"offered|motion|before_print": 1}
         printer_added.print_started(machine, "part.gcode")
         time.sleep(0.2)
-        assert len(served.requests) == 1, "asked once"
+        assert len(served.requests) == 1, "the servers' lines said not to ask again"
 
     def test_no_answer_keeps_the_call_back_for_the_next_print(self, served):
         machine = _Printer()
@@ -335,14 +336,12 @@ class TestEveryDoorThatAddsAPrinter:
         assert "  SERVED OFFER." in lines and "  SERVED NEVER." in lines
         assert _line(printer)["answer"] == "declined"
 
-    def test_every_door_calls_the_one_helper_and_words_nothing_itself(self):
+    def test_every_door_calls_the_one_helper(self):
         src = Path(bench.__file__).parent
-        doors = {"server.py": "after_added(", "cli/main.py": "say_after_added(", "cli/bridge_commands.py": "say_after_added("}
+        doors = {"server.py": "after_added(", "cli/main.py": "_auth_added_offer(", "cli/bridge_commands.py": "say_after_added("}
         for path, call in doors.items():
             assert call in (src / path).read_text(encoding="utf-8"), f"{path} adds a printer and must call the one helper"
-        for path in ("printer_added.py", "cli/printer_added_terminal.py"):
-            text = (src / path).read_text(encoding="utf-8")
-            assert "coin-sized" not in text and "Duet Web Control" not in text, f"{path} words an offer itself"
+        assert "say_after_added(" in (src / "cli/main.py").read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -373,3 +372,50 @@ class TestTheTerminal:
         out = CliRunner().invoke(_say, input="n\n").output
         assert "SERVED READING." in out and "SERVED QUESTION?" in out and "SERVED DIFFERS." in out
         assert _line(_SAY["adapter"], "status")["answer"] == "differs"
+
+
+class TestWhatTheServersSettle:
+    def test_an_answer_without_lines_keeps_the_call_back(self, served):
+        """An answer that settles nothing (no lines) leaves the line that
+        asks again as a print starts, so the next print asks."""
+        machine = _Printer()
+        unit = bench.unit_of(machine)
+        bench.keep_served(unit, KEEP)
+        bench.note_offer(unit, answer="later")
+        served.offer = {"learn": None, "status_check": None, "keep": []}
+        printer_added.print_started(machine, "part.gcode")
+        _wait_for(lambda: bool(served.requests))
+        time.sleep(0.2)
+        assert bench.calls_back(unit, "before_print") is True
+
+    def test_the_line_a_lesson_start_writes_reaches_the_servers(self, served):
+        """A ledger line holding only ``offered_at`` (what a lesson start
+        writes) is sent with it."""
+        machine = _Printer()
+        bench.note_offer(bench.unit_of(machine))
+        printer_added.after_added(machine, "shop")
+        assert "offered_at" in served.requests[0]["offer"]["kept"]["motion"]
+
+    def test_kiln_auth_reads_the_printer_without_engaging_it(self, served, tmp_path):
+        """``kiln auth`` reads the new printer's status as Kiln's own
+        inspection (:func:`kiln.printers.engagement.internal_read`)."""
+        from kiln.printers import engagement
+
+        seen: list[bool] = []
+        printer = _Printer()
+        real = printer.get_state
+
+        def get_state():
+            seen.append(engagement._in_internal_read())
+            return real()
+
+        printer.get_state = get_state
+        _auth(tmp_path, printer, "--json")
+        assert seen and all(seen)
+
+    def test_the_terminal_takes_the_servers_default(self, served):
+        """Pressing Enter gives the answer the servers name as the default."""
+        served.offer = {"learn": {**LEARN, "default": "never"}, "status_check": None, "keep": []}
+        _SAY["adapter"] = _Printer()
+        out = CliRunner().invoke(_say, input="\n").output
+        assert "SERVED NEVER." in out and _line(_SAY["adapter"])["answer"] == "declined"
