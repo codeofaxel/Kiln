@@ -1715,6 +1715,7 @@ class _DesignToolsPlugin:
             goal_id: str = "",
             color: str = "",
             motion: dict | str | None = None,
+            idea: str = "",
         ) -> dict:
             """Compile OpenSCAD code into an STL file.
 
@@ -1783,6 +1784,10 @@ class _DesignToolsPlugin:
                 goal_id: The saved goal's id from ``design_session``, so this make
                     is recorded against the goal and checked against it. Empty when
                     there is no goal.
+                idea: What the person asked for, in a short sentence of their own
+                    words (``"a stand that holds my phone upright on the desk"``).
+                    With no ``goal_id``, Kiln keeps it as what the object is, as
+                    ``design_session`` does.  Leave it empty rather than guess.
                 scad_code: Valid OpenSCAD source code (provide this OR scad_path).
                 scad_path: Path to a .scad file (provide this OR scad_code).
                 timeout: Maximum compilation time in seconds (default 300).
@@ -1952,6 +1957,7 @@ class _DesignToolsPlugin:
             material: str | None = None,
             goal_id: str = "",
             color: str = "",
+            idea: str = "",
         ) -> dict:
             """Update a parameter in OpenSCAD code and recompile to STL.
 
@@ -1968,6 +1974,10 @@ class _DesignToolsPlugin:
                 goal_id: The saved goal's id from ``design_session``, so this make
                     is recorded against the goal and checked against it. Empty when
                     there is no goal.
+                idea: What the person asked for, in a short sentence of their own
+                    words (``"a stand that holds my phone upright on the desk"``).
+                    With no ``goal_id``, Kiln keeps it as what the object is, as
+                    ``design_session`` does.  Leave it empty rather than guess.
                 scad_code: OpenSCAD source code.
                 parameter_name: Variable name to update (e.g. "wall_thickness").
                 new_value: New numeric value.

@@ -1468,6 +1468,7 @@ class _MeshToolsPlugin:
             bed_y_mm: float = 256.0,
             printer_id: str = "",
             goal_id: str = "",
+            idea: str = "",
         ) -> dict:
             """Build a functional part by composing geometric primitives with booleans.
 
@@ -1513,6 +1514,10 @@ class _MeshToolsPlugin:
             :param goal_id: The saved goal's id from ``design_session``, so this make
                 is recorded against the goal and checked against it. Empty when
                 there is no goal.
+            :param idea: What the person asked for, in a short sentence of their
+                own words (``"a bracket that holds a shelf to the wall"``).  With
+                no ``goal_id``, Kiln keeps it as what the object is, as
+                ``design_session`` does.  Leave it empty rather than guess.
             :param operations: The part as a tree of operation dicts.  A
                 primitive is ``{"type": "primitive", "shape": ..., "params": {...}}``
                 with optional ``"translate": [x,y,z]`` and ``"rotate": [rx,ry,rz]``;
