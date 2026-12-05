@@ -215,6 +215,18 @@ ORDERING_STEPS = (
 AGENT_ORDERING_LINE = ORDERING_LINE + " " + ORDERING_STEPS
 
 
+#: The closing line a make's reply carries for a person with no printer
+#: connected, under :data:`MAIL_OFFER_KEY`: one home, read by Kiln's servers
+#: and by this install.  The words are approved as they stand.
+MAIL_OFFER_LINE = (
+    "Want this mailed to you? I can get a price. Or we can pair a 3D printer "
+    "and make it right now."
+)
+
+#: Where a make's reply carries that line: ``{"say": ..., "agent_hint": ...}``.
+MAIL_OFFER_KEY = "mail_offer"
+
+
 #: The unprompted "they could have an account" nudge, addressed to the agent.
 #:
 #: Distinct from :data:`AGENT_SIGNIN_HINT`, which answers a refusal the user
@@ -751,6 +763,8 @@ __all__ = [
     "AGENT_ORDERING_LINE",
     "AGENT_SIGNIN_HINT",
     "ALREADY_SUBSCRIBED_LINE",
+    "MAIL_OFFER_KEY",
+    "MAIL_OFFER_LINE",
     "OFFER_FIRST_LINE",
     "ORDERING_LINE",
     "ORDERING_STEPS",

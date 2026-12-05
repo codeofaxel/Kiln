@@ -91,3 +91,12 @@ def client_headers(headers: Mapping[str, str] | None = None) -> dict[str, str]:
     except Exception:  # noqa: BLE001 -- a header is never worth failing a request over
         out[CLIENT_VERSION_HEADER] = "unknown"
     return out
+
+
+#: Whether this install has a printer set up, on each request to Kiln's
+#: servers that runs a served tool: :data:`PRINTERS_HERE_SOME` or
+#: :data:`PRINTERS_HERE_NONE`.  Left off when it could not be read.  Only a
+#: yes or no: no printer's name, kind or address goes with it.
+PRINTERS_HERE_HEADER = "X-Kiln-Printers-Here"
+PRINTERS_HERE_SOME = "some"
+PRINTERS_HERE_NONE = "none"
