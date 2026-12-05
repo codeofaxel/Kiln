@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-03T23:11:58.105746+00:00",
+  "generated": "2026-12-05T16:04:37.363944+00:00",
   "tool_count": 409,
   "categories": {
     "product_generators": {
@@ -3720,6 +3720,12 @@
             "title": "Goal Id",
             "type": "string",
             "description": "The saved goal's id from ``design_session``, so this make is recorded against the goal and checked against it. Empty when there is no goal."
+          },
+          "idea": {
+            "default": "",
+            "title": "Idea",
+            "type": "string",
+            "description": "What the person asked for, in a short sentence of their own words.  With no ``goal_id``, Kiln keeps it as what the object is, as ``design_session`` does.  Leave it empty rather than guess."
           }
         },
         "required": [
@@ -7237,6 +7243,12 @@
             "type": "string",
             "description": "The saved goal's id from ``design_session``, so this make is recorded against the goal and checked against it. Empty when there is no goal."
           },
+          "idea": {
+            "default": "",
+            "title": "Idea",
+            "type": "string",
+            "description": "What the person asked for, in a short sentence of their own words.  With no ``goal_id``, Kiln keeps it as what the object is, as ``design_session`` does.  Leave it empty rather than guess."
+          },
           "make_room_for": {
             "default": "",
             "title": "Make Room For",
@@ -7337,6 +7349,12 @@
             "title": "Goal Id",
             "type": "string",
             "description": "The saved goal's id from ``design_session``, so this make is recorded against the goal and checked against it. Empty when there is no goal."
+          },
+          "idea": {
+            "default": "",
+            "title": "Idea",
+            "type": "string",
+            "description": "What the person asked for, in a short sentence of their own words.  With no ``goal_id``, Kiln keeps it as what the object is, as ``design_session`` does.  Leave it empty rather than guess."
           }
         },
         "required": [
