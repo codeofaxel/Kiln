@@ -59,6 +59,16 @@ python3 scripts/audit_moat_comment_leak.py
 - Ruff handles formatting and import sorting. Don't fight the formatter.
 - No `# TODO` in critical paths (print submission, temperature control, G-code execution, auth).
 
+## Contributor License Agreement
+
+Before we can merge your first pull request, you'll need to sign Kiln's Contributor License Agreement (CLA):
+
+1. Open your pull request as usual.
+2. The CLA assistant bot comments on it with a link.
+3. Sign in with GitHub and agree. You sign once for this repository, and it covers your later pull requests too.
+
+The agreement is based on the Apache Individual Contributor License Agreement. It gives Hadron Labs Inc, which maintains Kiln, a license to use your contribution, both in this open-source project and in Kiln's paid, hosted service. It is a license, not a transfer: you keep the rights to your own work and can still use it however you like. Read the full text before you start: https://cla-assistant.io/codeofaxel/Kiln
+
 ## PR Process
 
 1. **Fork** the repo and create a feature branch from `main`.
@@ -67,6 +77,7 @@ python3 scripts/audit_moat_comment_leak.py
 4. **Keep PRs small and focused.** One logical change per PR.
 5. **Open a PR against `main`** with a description of *why*, not just *what*.
 6. If your PR adds a CLI command or MCP tool, update the relevant docs.
+7. **Sign the CLA** when the bot asks (see above). We can't merge a pull request until it's signed.
 
 ## Project Structure
 

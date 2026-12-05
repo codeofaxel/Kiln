@@ -182,9 +182,11 @@ class _UtilityToolsPlugin:
                 Swapping Kiln mid-print is unsafe.
               * Confirm with the user first; this changes their installed
                 software. Pass confirm=True only after they say yes.
-              * On success the new version is on disk but the running Kiln still
-                has the old code loaded — relay the restart instruction from the
-                result so the user applies it at a safe moment (not mid-print).
+              * On success Kiln restarts itself, and its bridge on this
+                computer, to finish: right away, or after a print it is
+                watching ends.  Say the result's ``message``; this chat keeps
+                its connection.  Only when ``restart`` is ``"by_hand"`` does
+                the message name a restart for the person to do.
 
             CAMERA ADD-ON: ``addon="camera"`` adds Kiln's free camera add-on
             instead of updating Kiln, when a camera door says it is needed (a
@@ -236,9 +238,10 @@ class _UtilityToolsPlugin:
                     "current": current,
                     "message": (
                         "Want me to update Kiln for you now? It takes a few "
-                        "seconds, then one quick restart at a safe moment (not "
-                        "mid-print) and I'll pick up right where we left off. "
-                        "Confirm and I'll run it (`upgrade_kiln` with `confirm=true`)."
+                        "seconds, then Kiln restarts itself (after any print "
+                        "it's watching finishes) and I'll pick up right where "
+                        "we left off. Confirm and I'll run it (`upgrade_kiln` "
+                        "with `confirm=true`)."
                     ),
                 }
 
@@ -271,6 +274,11 @@ class _UtilityToolsPlugin:
             # A mid-print defer is neither a yes nor a no — the user was
             # never asked to choose, so counting it as a failure would
             # read as "upgrades are broken" when the safety rule worked.
+            if result.get("status") == "updated":
+                # The new Kiln is on disk; restarting onto it is Kiln's job.
+                from kiln.update_restart import after_update
+
+                result = after_update(result)
             if result.get("status") == "deferred_active_print":
                 _stage("upgrade_deferred")
             elif result.get("ok"):

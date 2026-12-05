@@ -607,15 +607,16 @@ class _PrinterTypeChoice(click.Choice):
 
 
 def _make_adapter(cfg: dict[str, Any]):
-    """Create a PrinterAdapter from a config dict, camera included.
+    """Create a PrinterAdapter from a config dict, declared model and camera included.
 
-    Every CLI command builds its adapter here, so a camera the user saved
-    with ``kiln auth --camera-snapshot-url`` reaches ``kiln snapshot`` and
-    ``kiln monitor`` the same way it reaches the MCP tools.
+    Every CLI command builds its adapter here, so the ``printer_model`` and
+    the camera saved for a printer reach every ``kiln`` command the same way
+    they reach the MCP tools, whatever the backend.
     """
-    from kiln.printers.base import apply_external_camera
+    from kiln.printers.base import apply_declared_model, apply_external_camera
 
     adapter = _make_bare_adapter(cfg)
+    apply_declared_model(adapter, cfg)
     apply_external_camera(adapter, cfg)
     return adapter
 
@@ -2046,15 +2047,16 @@ def _ensure_utf8_streams() -> None:
 def self_update(yes: bool, dry_run: bool) -> None:
     """Update the Kiln software to the latest published version.
 
-    Runs ``pip install --upgrade kiln3d`` in the current interpreter.
-    Kiln never updates itself automatically — this is the explicit path
-    for when you want it done for you.  (To change your subscription
-    tier, use ``kiln upgrade`` instead.)
+    Runs the update the way this copy was installed (Kiln's installer, pipx
+    or pip), then restarts Kiln's bridge on this computer onto it unless
+    something is printing.  Kiln never updates itself automatically — this is
+    the explicit path for when you want it done for you.  (To change your
+    subscription tier, use ``kiln upgrade`` instead.)
     """
 
     from kiln import __version__ as current
     from kiln.self_update import managed_message, managed_update_command
-    from kiln.version_check import PACKAGE_NAME, latest_version
+    from kiln.version_check import latest_version
 
     managed = managed_update_command()
     if managed:
@@ -2069,7 +2071,13 @@ def self_update(yes: bool, dry_run: bool) -> None:
     else:
         click.echo(f"Installed: {current}    (couldn't reach PyPI to check the latest)")
 
-    cmd = [sys.executable, "-m", "pip", "install", "--upgrade", PACKAGE_NAME]
+    from kiln.self_update import update_argvs, update_line
+
+    argvs = update_argvs()
+    if not argvs:
+        click.echo(f"This computer has nothing Kiln can update itself with. Update it with: {update_line()}")
+        raise SystemExit(1)
+    cmd = argvs[0]
     printable = " ".join(cmd)
     if dry_run:
         click.echo(f"Would run: {printable}")
@@ -2077,7 +2085,34 @@ def self_update(yes: bool, dry_run: bool) -> None:
     if not yes and not click.confirm(f"Run '{printable}'?", default=True):
         click.echo("Cancelled.")
         return
-    raise SystemExit(run_program.call(cmd))
+    code = run_program.call(cmd)
+    if code == 0:
+        _restart_bridge_after_update()
+    raise SystemExit(code)
+
+
+def _restart_bridge_after_update() -> None:
+    """Restart Kiln's bridge on this computer onto the Kiln just installed,
+    unless something is printing, and say what happened."""
+    from kiln import update_restart
+    from kiln.cli_command import kiln_command
+    from kiln.version_check import installed_version
+
+    outcome = update_restart.restart_bridge(installed_version() or "", strict=False)
+    if outcome == update_restart.RESTARTED:
+        click.echo("Kiln's bridge on this computer restarted onto the new version.")
+    elif outcome == update_restart.WAITING:
+        click.echo(
+            "Something is printing, so Kiln's bridge on this computer stays on the older "
+            "version for now. It restarts onto the new one the next time Kiln starts in "
+            f"your AI app with nothing printing, or run `{kiln_command('bridge restart')}` once the "
+            "print is done."
+        )
+    elif outcome == update_restart.FAILED:
+        click.echo(
+            "Kiln's bridge on this computer didn't restart, so it's still on the older "
+            f"version. Restart it once with `{kiln_command('bridge restart')}`."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2644,6 +2679,11 @@ def auth(
         nozzles_line = _nozzles_setup_line(printer_model or (prusa_diagnostics or {}).get("profile_id"))
         if nozzles_line:
             data["two_nozzles"] = nozzles_line
+        # What adding this printer offers (kiln.printer_added).  This command takes
+        # no answers, so the status question is left for a door that does.
+        learn_lines: list[str] = []
+        if printer_type != "usb" and not _diagnostics_failed(prusa_diagnostics, creality_diagnostics):
+            learn_lines = _auth_added_offer(name, data)
 
         if printer_type == "prusalink" and prusa_diagnostics is not None and not prusa_diagnostics.get("ok", False):
             checks = prusa_diagnostics.get("checks", [])
@@ -2698,6 +2738,9 @@ def auth(
         click.echo(format_response("success", data=data, json_mode=json_mode))
         if not json_mode and camera_line:
             click.echo(camera_line)
+        if not json_mode:
+            for line in learn_lines:
+                click.echo(line)
         if not json_mode and nozzles_line:
             click.echo(nozzles_line)
         if not json_mode and prusa_diagnostics is not None:
@@ -3827,10 +3870,15 @@ def print_cmd(
             # start's own record carries it either way, so this waits a
             # moment for the answer and says it, or says nothing.
             from kiln._pro_goal_material_bridge import door as _goal_door
+            from kiln.printer_added import terminal_asks
 
-            with _goal_door(via="cli") as goal_ask:
+            with _goal_door(via="cli") as goal_ask, terminal_asks():
                 result = adapter.start_print(file_name, **print_kwargs)
             click.echo(format_action("start", _with_window(result.to_dict(), window), json_mode=json_mode))
+            if getattr(result, "success", False):
+                from kiln.cli.printer_added_terminal import say_before_print
+
+                say_before_print(adapter, ask=not json_mode)
             goal_said = goal_ask.wait(3.0)
             if not json_mode and goal_said and goal_said.get("recorded") and goal_said.get("brief_id"):
                 click.echo(f"Goal {goal_said['brief_id']} now knows this printed in {goal_said.get('material', '')}.")
@@ -5668,7 +5716,10 @@ def slice(
             elif use_ams is not None:
                 print_kwargs["use_ams"] = use_ams
 
-        print_result = adapter.start_print(file_name, **print_kwargs)
+        from kiln.printer_added import terminal_asks
+
+        with terminal_asks():
+            print_result = adapter.start_print(file_name, **print_kwargs)
 
         if json_mode:
             import json as _json
@@ -5695,6 +5746,10 @@ def slice(
             )
         else:
             click.echo(format_action("start", print_result.to_dict(), json_mode=False))
+        if getattr(print_result, "success", False):
+            from kiln.cli.printer_added_terminal import say_before_print
+
+            say_before_print(adapter, ask=not json_mode)
 
     except SlicerNotFoundError as exc:
         click.echo(format_error(str(exc), code="SLICER_NOT_FOUND", json_mode=json_mode))
@@ -7918,6 +7973,11 @@ def ingest_watch_cmd(
                         f"{printer_name}: start failed for {remote_name} ({start_verdict.message or 'unknown'})"
                     )
                     continue
+                # Nobody is at the keyboard: what Kiln's servers offer now is
+                # kept for the person's next reply in their AI app.
+                from kiln.printer_added import print_started as _offer_as_print_starts
+
+                _offer_as_print_starts(adapter, remote_name)
 
                 queue_items.popleft()
                 dispatched.append(
@@ -10288,6 +10348,12 @@ def setup(skip_discovery: bool, discovery_timeout: float) -> None:
         click.echo(click.style(f"  Failed to save config: {_plain_words.said(exc)}", fg="red"))
         sys.exit(1)
 
+    # -- What adding this printer offers and asks (kiln.printer_added) -------------
+    if connected and adapter is not None:
+        from kiln.cli.printer_added_terminal import say_after_added
+
+        say_after_added(adapter, name, state=state)
+
     # -- Auto-print safety preferences -------------------------------------
     click.echo()
     click.echo(click.style("  Print Safety Preferences", bold=True))
@@ -11473,12 +11539,19 @@ def generate_and_print_cmd(
                 window_id=cleared.window_id, identity=cleared.identity,
             )
             _local = slice_result.output_path
-            adapter.start_print(
-                remote,
-                **({"local_file_path": os.path.abspath(_local)} if str(_local).lower().endswith(".3mf") and os.path.isfile(_local) else {}),
-            )
+            from kiln.printer_added import terminal_asks
+
+            with terminal_asks():
+                started = adapter.start_print(
+                    remote,
+                    **({"local_file_path": os.path.abspath(_local)} if str(_local).lower().endswith(".3mf") and os.path.isfile(_local) else {}),
+                )
             if not json_mode:
                 click.echo(f"Printing started: {remote}")
+            if getattr(started, "success", False):
+                from kiln.cli.printer_added_terminal import say_before_print
+
+                say_before_print(adapter, ask=not json_mode)
 
         if json_mode:
             import json as _json
@@ -12501,6 +12574,36 @@ def _doctor_homing_how(adapter: Any) -> tuple[str, bool]:
     ), True
 
 
+def _diagnostics_failed(*reports: dict[str, Any] | None) -> bool:
+    """Whether any connection report given says the printer did not answer."""
+    return any(r is not None and not r.get("ok", False) for r in reports)
+
+
+def _auth_added_offer(name: str, data: dict[str, Any]) -> list[str]:
+    """``kiln auth``'s side of :func:`kiln.printer_added.after_added`, for a
+    printer that answers: the offer goes into *data* as ``learn``, and comes
+    back as the lines a person reads (the offer, then what a yes is told).
+    Never raises."""
+    try:
+        from kiln.printer_added import LEARN_KEY, after_added
+        from kiln.printers.engagement import internal_read
+
+        adapter = _make_adapter(load_printer_config(name))
+        with internal_read():
+            state = adapter.get_state()
+        if not getattr(state, "connected", False):
+            return []
+        learn = after_added(adapter, name, state=state, ask_status=False).get(LEARN_KEY)
+        if not learn:
+            return []
+        data[LEARN_KEY] = learn
+        said = learn.get("said") if isinstance(learn.get("said"), dict) else {}
+        return [line for line in (learn.get("sentence"), said.get("yes_here")) if isinstance(line, str) and line]
+    except Exception as exc:  # noqa: BLE001 -- the save succeeded; an offer must not undo it
+        logger.debug("offer after auth skipped: %s", exc)
+        return []
+
+
 def _doctor_learn(adapter: Any, check: dict[str, Any], gaps: tuple[str, ...]) -> dict[str, Any]:
     """A checkup line that warns about *gaps* carries the one offer of a
     lesson that can teach them (:func:`kiln.bench.offer_for`), when there is
@@ -12741,7 +12844,7 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
     try:
         printer_name = ctx.obj.get("printer")
         printer_cfg = load_printer_config(printer_name)
-        name_label = printer_name or printer_cfg.get("name", "default")
+        name_label = printer_cfg.get("name") or printer_name or "default"
         checks.append(
             {
                 "name": "config",
@@ -12824,7 +12927,7 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
                 from kiln.printer_model_check import statement_line
 
                 conflict = detect_identity_conflict(verify_adapter)
-                settled = statement_line(verify_adapter, str(ctx.obj.get("printer") or printer_cfg.get("name") or ""))
+                settled = statement_line(verify_adapter, str(printer_cfg.get("name") or ctx.obj.get("printer") or ""))
                 if conflict is not None and settled is not None:
                     checks.append({"name": "printer_model", "ok": True, "warn": True, "detail": settled})
                 elif conflict is not None:
@@ -13233,7 +13336,9 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
 
         passed = sum(1 for c in checks if c["ok"])
         total = len(checks)
-        click.echo(f"\n  {passed}/{total} checks passed.")
+        warned = sum(1 for c in checks if c.get("warn"))
+        with_warnings = f", {warned} with a warning" if warned else ""
+        click.echo(f"\n  {passed}/{total} checks passed{with_warnings}.")
 
         if report is not None:
             copied, opened = doctor_report.hand_over(report)

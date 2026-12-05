@@ -221,6 +221,11 @@ def _ask_account() -> dict | None:
         return None
     if not str(body.get("tier") or "").strip():
         return None
+    # The servers judge this install's version on the same answer; what they
+    # said is kept for the session's first result (kiln.update_nudge).
+    from kiln.version_check import note_server_verdict
+
+    note_server_verdict(body.get("update"))
     return body
 
 

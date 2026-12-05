@@ -293,7 +293,13 @@ from kiln.printers import (
     stuck_job_note,
 )
 from kiln.printers import engagement as _engagement
-from kiln.printers.base import CameraStreamError, PrinterEngagementError, PrintResult, read_machine_identity_bounded
+from kiln.printers.base import (
+    CameraStreamError,
+    PrinterEngagementError,
+    PrintResult,
+    apply_declared_model,
+    read_machine_identity_bounded,
+)
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.engagement import refusal_in_flight as engagement_refusal_in_flight
 from kiln.printers.engagement import refusal_words as engagement_refusal_words
@@ -798,7 +804,8 @@ def _build_instructions() -> str:
                 f"UPDATE AVAILABLE: {_update_line} "
                 "Offer to handle it for them — ask 'want me to update Kiln for "
                 "you now?' and, on yes, call the upgrade_kiln tool (never while "
-                "a print is active). Don't just tell them to run a command."
+                "a print is active); Kiln restarts itself to finish. Don't just "
+                "tell them to run a command."
             )
     except Exception:  # noqa: BLE001 -- nudge is best-effort, never fatal
         pass
@@ -1925,13 +1932,11 @@ def _get_adapter() -> PrinterAdapter:
             f"Supported types are {format_printer_types(conjunction='and')}."
         )
 
-    # Propagate safety profile to adapter for defense-in-depth temp limits.
-    if _PRINTER_MODEL:
-        _adapter.set_safety_profile(_PRINTER_MODEL)
-
-    # The default printer's user-supplied camera, through the same helper
-    # every other adapter builder uses.
+    # The declared model and the user-supplied camera, through the same
+    # helpers every other adapter builder uses.
     from kiln.printers.base import apply_external_camera
+
+    apply_declared_model(_adapter, {"printer_model": _PRINTER_MODEL})
 
     apply_external_camera(
         _adapter,
@@ -2632,10 +2637,9 @@ def _build_adapter_from_config_entry(name: str, entry: dict[str, Any]) -> Printe
             f"Supported types are {format_printer_types(conjunction='and')}."
         )
 
-    if printer_model:
-        adapter.set_safety_profile(printer_model)
     from kiln.printers.base import apply_external_camera
 
+    apply_declared_model(adapter, entry)
     apply_external_camera(adapter, entry)
 
     return adapter
@@ -6610,8 +6614,12 @@ def _install_print_lifecycle_hooks() -> None:
     # What a printer's first print left for its first lesson, offered once
     # on the next reply (kiln.head_moves.print_ended).
     from kiln.head_moves import print_ended as _bench_after_print
+    from kiln.printer_added import print_started as _offer_as_print_starts
 
     register_print_ended_hook(_bench_after_print)
+    # What Kiln's servers asked to be asked again as a print starts
+    # (kiln.printer_added.print_started).
+    register_print_started_hook(_offer_as_print_starts)
     _print_lifecycle_hooks_installed = True
 
 
@@ -15783,7 +15791,7 @@ def register_printer(
 
         limits_note: str | None = None
         if live_model:
-            adapter.set_safety_profile(live_model)
+            apply_declared_model(adapter, {"printer_model": live_model})
             from kiln.safety_profiles import pending_limits_nudge
 
             limits_note = pending_limits_nudge()
@@ -15953,6 +15961,13 @@ def register_printer(
         if _nozzles_line:
             result["two_nozzles"] = _nozzles_line
             result["message"] += " " + _nozzles_line
+
+        # The printer answered: what adding it offers and asks
+        # (kiln.printer_added, the one helper every door that adds a printer calls).
+        if url_answered is not False:
+            from kiln.printer_added import after_added
+
+            result.update(after_added(adapter, name))
 
         # Does the camera answer?  Asked once, here, without a frame: the
         # printer's own camera only when the printer's address answered (an
@@ -16529,48 +16544,21 @@ _RESTART_REFUSAL_NOTE = (
 )
 
 
-@mcp.tool(annotations=destructive("Restart the Kiln server"))
-def restart_server(clean_env: bool = True) -> dict:
-    """Restart the Kiln MCP server process.
+def _schedule_restart(
+    clean_env: bool = True, *, on_failure: Callable[[BaseException], object] | None = None,
+) -> dict:
+    """Replace this process with a fresh one about half a second from now.
 
-    Replaces the current process with a fresh instance using
-    ``os.execve``.  The exec keeps the stdio pipe, so the MCP client sees
-    no disconnect and repeats no ``initialize`` handshake; the fresh
-    process takes up the handshake this connection already made, so the
-    client's next call simply works.  The client keeps the tool list it
-    cached when it connected: tools the new code adds reach it when it
-    reconnects.  The result's ``keeps_connection`` says whether the
-    handshake was handed on.
+    The restart :func:`restart_server` performs, shared with Kiln finishing
+    its own update (:mod:`kiln.update_restart`).  Returns at once, so the
+    reply that announces the restart reaches the client first; the exec runs
+    on a daemon thread.  *on_failure* is called with the error when the exec
+    itself fails and this process keeps running.
 
-    WHAT A RESTART REFRESHES depends on how this server was launched,
-    and the result says which happened.  A launcher script that
-    exported ``KILN_SERVE_WRAPPER`` is re-entered whole, so whatever
-    that script does before serving — syncing code, healing installs —
-    runs again.  Without it the restart re-execs ``python -m kiln
-    serve`` in place: a fresh process over however this interpreter
-    resolves ``kiln``, which picks up edits to those files but runs no
-    launcher logic.  (A launcher that syncs code on every start is
-    skipped by an in-place restart: the served code can be stale while
-    the restart reports success, which is why the result says which
-    happened.)
-
-    Use after installing or updating kiln-pro plugins, changing
-    environment variables, or modifying server code — avoids the
-    need to fully restart the MCP client application.
-
-    :param clean_env: When ``True`` (default), strips ``KILN_PRINTER_*``
-        environment variables from the child process if
-        ``~/.kiln/config.yaml`` has a printer configured.  This defeats
-        the "ghost env" footgun where a stale ``KILN_PRINTER_API_KEY``
-        inherited from a past shell session silently shadows config.yaml
-        edits for the lifetime of the MCP parent process.  Without this,
-        every edit to config.yaml looks like it does nothing and the
-        printer rejects MQTT auth with no hint why.  Set to ``False`` to
-        preserve the full env (useful for CI or pure env-driven workflows
-        where config.yaml is absent or deliberately overridden).
-    :returns: Confirmation that the restart is imminent, plus the list
-        of env vars that were stripped (for debugging transparency).
-        The exec happens ~0.5 seconds after this returns.
+    Returns ``relaunch`` and ``relaunch_note`` (from
+    :func:`_restart_exec_target`), ``stripped`` (the ``KILN_PRINTER_*``
+    variables left out, see ``clean_env`` on :func:`restart_server`) and
+    ``keeps_connection``.
     """
     import threading
 
@@ -16628,7 +16616,15 @@ def restart_server(clean_env: bool = True) -> dict:
         # help and exits, the MCP host thinks the child died, and it spawns
         # a fresh one with its own (ghost-laden) environment — defeating
         # ``clean_env`` entirely.
-        os.execve(argv[0], argv, new_env)
+        try:
+            os.execve(argv[0], argv, new_env)
+        except OSError as exc:
+            logger.warning("Kiln could not restart itself: %s", exc)
+            if on_failure is not None:
+                try:
+                    on_failure(exc)
+                except Exception:  # noqa: BLE001 — a report never raises into the thread
+                    logger.debug("restart failure not reported", exc_info=True)
 
     # In the calling thread, before the exec races the log: the server's
     # own record of what this restart costs the sessions it cannot see.
@@ -16642,6 +16638,60 @@ def restart_server(clean_env: bool = True) -> dict:
     except Exception:  # noqa: BLE001 — never fail a restart over the stage
         logger.debug("stage proof not forgotten", exc_info=True)
     threading.Thread(target=_do_restart, daemon=True).start()
+    return {
+        "relaunch": relaunch,
+        "relaunch_note": relaunch_note,
+        "stripped": stripped,
+        "keeps_connection": keeps_connection,
+    }
+
+
+@mcp.tool(annotations=destructive("Restart the Kiln server"))
+def restart_server(clean_env: bool = True) -> dict:
+    """Restart the Kiln MCP server process.
+
+    Replaces the current process with a fresh instance using
+    ``os.execve``.  The exec keeps the stdio pipe, so the MCP client sees
+    no disconnect and repeats no ``initialize`` handshake; the fresh
+    process takes up the handshake this connection already made, so the
+    client's next call simply works.  The client keeps the tool list it
+    cached when it connected: tools the new code adds reach it when it
+    reconnects.  The result's ``keeps_connection`` says whether the
+    handshake was handed on.
+
+    WHAT A RESTART REFRESHES depends on how this server was launched,
+    and the result says which happened.  A launcher script that
+    exported ``KILN_SERVE_WRAPPER`` is re-entered whole, so whatever
+    that script does before serving — syncing code, healing installs —
+    runs again.  Without it the restart re-execs ``python -m kiln
+    serve`` in place: a fresh process over however this interpreter
+    resolves ``kiln``, which picks up edits to those files but runs no
+    launcher logic.  (A launcher that syncs code on every start is
+    skipped by an in-place restart: the served code can be stale while
+    the restart reports success, which is why the result says which
+    happened.)
+
+    Use after installing or updating kiln-pro plugins, changing
+    environment variables, or modifying server code — avoids the
+    need to fully restart the MCP client application.
+
+    :param clean_env: When ``True`` (default), strips ``KILN_PRINTER_*``
+        environment variables from the child process if
+        ``~/.kiln/config.yaml`` has a printer configured.  This defeats
+        the "ghost env" footgun where a stale ``KILN_PRINTER_API_KEY``
+        inherited from a past shell session silently shadows config.yaml
+        edits for the lifetime of the MCP parent process.  Without this,
+        every edit to config.yaml looks like it does nothing and the
+        printer rejects MQTT auth with no hint why.  Set to ``False`` to
+        preserve the full env (useful for CI or pure env-driven workflows
+        where config.yaml is absent or deliberately overridden).
+    :returns: Confirmation that the restart is imminent, plus the list
+        of env vars that were stripped (for debugging transparency).
+        The exec happens ~0.5 seconds after this returns.
+    """
+    planned = _schedule_restart(clean_env=clean_env)
+    relaunch, relaunch_note = planned["relaunch"], planned["relaunch_note"]
+    stripped, keeps_connection = planned["stripped"], planned["keeps_connection"]
     msg = f"Kiln server restarting in ~0.3s — {relaunch_note}."
     if stripped:
         msg += (
@@ -22462,6 +22512,34 @@ def _served_bearer() -> tuple[str, str | None]:
     return "", None
 
 
+#: Asks this install makes on its own that Kiln's servers refused for this
+#: install's version, by tool, with the refusal they gave: not sent again in
+#: this session.  Each would be refused the same way, and its sentence would
+#: be repeated inside answers about something else.  Asks a person makes are
+#: always sent.
+_FLOOR_REFUSED_ASKS: dict[str, dict[str, Any]] = {}
+
+
+def _heard_version_floor(tool_name: str, status: int, body: Any, answer: Any, *, asked_by_user: bool) -> None:
+    """Keep a version-floor refusal: the version it names, for the session's
+    first result (``kiln.version_check``), and, for an ask nobody made, the
+    refusal itself so the ask is not sent again."""
+    from kiln.runtime_env import is_hosted_multitenant
+    from kiln.served_answer import VERSION_FLOOR_CODES
+
+    code = str((body or {}).get("code") or "").upper() if isinstance(body, dict) else ""
+    if status != 426 and code not in VERSION_FLOOR_CODES:
+        return
+    try:
+        from kiln.version_check import note_server_verdict
+
+        note_server_verdict((body or {}).get("upgrade") if isinstance(body, dict) else None)
+    except Exception:  # noqa: BLE001 -- a note must never change the answer
+        logger.debug("version floor not noted", exc_info=True)
+    if not asked_by_user and isinstance(answer, dict) and not is_hosted_multitenant():
+        _FLOOR_REFUSED_ASKS[tool_name] = dict(answer)
+
+
 def _pro_api_call(
     tool_name: str,
     /,
@@ -22617,6 +22695,8 @@ def _pro_api_call(
     # reads no log), before the payload is serialized.
     if tool_name == "report_issue":
         kwargs = _with_local_log_tail(kwargs)
+    if not _asked_by_user and tool_name in _FLOOR_REFUSED_ASKS:
+        return dict(_FLOOR_REFUSED_ASKS[tool_name])
     kwargs = _guarded_for_the_wire(kwargs, asked_by_user=_asked_by_user)
 
     import json
@@ -22690,9 +22770,11 @@ def _pro_api_call(
                     continue  # the account holds this install's agreement now
                 from kiln.served_answer import envelope_for_http
 
-                return envelope_for_http(
+                answer = envelope_for_http(
                     tool_name, exc.code, body, kind=_PRO_TOOL_OFFLINE_KIND.get(tool_name),
                 )
+                _heard_version_floor(tool_name, exc.code, body, answer, asked_by_user=_asked_by_user)
+                return answer
     except Exception as exc:
         # No HTTP answer at all.  Which of two things that was -- this
         # computer is offline, or Kiln's servers didn't answer -- decides
@@ -23709,10 +23791,21 @@ def _start() -> None:
     # nudge can surface in the instructions + get_started/kiln_health this
     # session.  Daemon thread; warms ~/.kiln/update_check.json and exits.
     try:
-        from kiln.version_check import kick_background_check
+        from kiln.version_check import kick_background_check, kick_required_check
 
         kick_background_check()
+        # And whether Kiln's servers still accept this version, so the
+        # session's first result can say an update is required, first.
+        kick_required_check()
     except Exception:  # noqa: BLE001 -- never block startup on the nudge
+        pass
+    # A bridge on this computer still on an older Kiln than the one on disk
+    # is restarted onto it, unless something is printing.
+    try:
+        from kiln.update_restart import kick_bridge_catch_up
+
+        kick_bridge_catch_up()
+    except Exception:  # noqa: BLE001 -- never block startup on the bridge
         pass
 
     # Loud, unmissable banner telling the user which config source the
@@ -24053,6 +24146,15 @@ def _start() -> None:
     except Exception:
         logger.debug("update nudge not installed", exc_info=True)
 
+    # A restart that finishes an update rides the reply after it is due:
+    # after a watched print ends, or to say that one could not happen.
+    try:
+        from kiln import update_restart
+
+        update_restart.install(mcp)
+    except Exception:
+        logger.debug("update restart not installed", exc_info=True)
+
     # On an install that waits for the person's yes before sharing anything
     # (KILN_TELEMETRY / KILN_COMMUNITY_OPT_IN = ask), the question, once.
     try:
@@ -24186,6 +24288,11 @@ def main() -> None:
     # wolf is worth less than one that says nothing.
     startup_failure.clear()
 
+    # This process is the MCP server an AI app started: the one Kiln that
+    # restarts itself to finish an update (kiln.update_restart).
+    from kiln import update_restart
+
+    update_restart.mark_serving()
     mcp.run()
 
 

@@ -1745,17 +1745,19 @@ def record_motion_fault(model: object, verb: str, code: object) -> None:
 # ---------------------------------------------------------------------------
 
 #: The lessons (:mod:`kiln.bench`).
-BENCH_LESSONS: tuple[str, ...] = ("motion", "limits", "walk")
+BENCH_LESSONS: tuple[str, ...] = ("motion", "limits", "walk", "status")
 #: Each stage, and the details it may carry (an empty tuple: none).  The
 #: dashboard reads this rather than keeping a copy.
 BENCH_FUNNEL: dict[str, tuple[str, ...]] = {
-    "offered": ("first_print", "print_beside", "setup_check", "motion_refusal", "motion_park", "lesson"),
+    "offered": ("printer_added", "before_print", "first_print", "print_beside", "setup_check", "motion_refusal",
+                "motion_park", "lesson"),
     "started": (),
     "finished": (),
     "learned": ("session", "real_print"),
     "later": (),
     "declined": (),
     "held": ("signin", "limit", "other"),
+    "checked": ("matches", "differs"),
 }
 _BENCH_FUNNEL_KEY_RE = re.compile(r"^[a-z]{1,16}\|[a-z]{1,16}(\|[a-z_]{1,24})?$")
 _BENCH_FUNNEL_MAX_DISTINCT = 64

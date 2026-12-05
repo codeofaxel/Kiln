@@ -374,3 +374,158 @@ def latest_version() -> str | None:
     :func:`check_for_update` (cache-backed, non-blocking) there.
     """
     return _fetch_latest_from_pypi()
+
+
+# ---------------------------------------------------------------------------
+# The version Kiln's servers require
+# ---------------------------------------------------------------------------
+#
+# Only Kiln's servers say this install must update: their account check
+# (``whoami``) names the version they require, and so does their refusal of a
+# tool.  Nothing here decides it.  What they said is kept for a day, so a
+# session says it first and once and a reconnect does not say it again.
+
+_REQUIRED_TTL_SECONDS = 24 * 3600
+_MAX_REASON_CHARS = 300
+
+
+def _required_path() -> Path:
+    return Path.home() / ".kiln" / "update_required.json"
+
+
+def _load_required() -> dict[str, Any] | None:
+    try:
+        with _required_path().open(encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return None
+
+
+def _write_required(record: dict[str, Any]) -> None:
+    try:
+        path = _required_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8") as f:
+            json.dump(record, f)
+    except OSError as exc:
+        _logger.debug("Required-update record write failed: %s", exc)
+
+
+def _fresh(record: dict[str, Any] | None, stamp: str) -> bool:
+    try:
+        return record is not None and (time.time() - float(record.get(stamp) or 0)) < _REQUIRED_TTL_SECONDS
+    except (TypeError, ValueError):
+        return False
+
+
+def note_server_verdict(block: Any) -> None:
+    """Keep what Kiln's servers said about this install's version.
+
+    *block* is their ``update`` block (the account check) or ``upgrade``
+    block (a refusal): ``blocking``, ``target`` and ``reason``.  A block that
+    requires nothing, or none at all, is kept as "nothing required", which
+    ends an earlier requirement.  Never raises.  Kept nowhere on the shared
+    hosted server, which is not anyone's install.
+    """
+    try:
+        from kiln.runtime_env import is_hosted_multitenant
+
+        if is_hosted_multitenant():
+            return
+        now = time.time()
+        target = ""
+        if isinstance(block, dict) and block.get("blocking") is True:
+            raw = str(block.get("target") or "").strip()
+            target = raw if _release_tuple(raw) else ""
+        if not target:
+            _write_required({"heard_at": now})
+            return
+        reason = " ".join(str(block.get("reason") or "").split())[:_MAX_REASON_CHARS]
+        record: dict[str, Any] = {"target": target, "reason": reason, "heard_at": now}
+        old = _load_required() or {}
+        if old.get("target") == target and _fresh(old, "said_at"):
+            record["said_at"] = old["said_at"]
+        _write_required(record)
+    except Exception:  # noqa: BLE001 -- a note about a note must never break a call
+        _logger.debug("Required-update note skipped", exc_info=True)
+
+
+def required_heard_recently() -> bool:
+    """Whether Kiln's servers said anything about this install's version
+    within the last day (required or not)."""
+    return _fresh(_load_required(), "heard_at")
+
+
+def installed_version() -> str:
+    """The Kiln on disk now, which an update changes before a restart does."""
+    try:
+        import importlib
+        from importlib import metadata
+
+        importlib.invalidate_caches()
+        return metadata.version(PACKAGE_NAME)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def required_update(current_version: str | None = None) -> dict[str, Any] | None:
+    """What Kiln's servers said this install needs, while it still applies:
+    said within the last day, for a Kiln newer than the one running.
+
+    ``{"current", "target", "reason", "restart_only", "said_recently"}``;
+    ``restart_only`` when the Kiln on disk is already new enough and only the
+    running one is old.  ``None`` otherwise, including whenever the servers
+    could not be asked: only their word makes an update required.
+    """
+    record = _load_required()
+    if not _fresh(record, "heard_at"):
+        return None
+    target = str((record or {}).get("target") or "")
+    current = current_version or _current_version()
+    if not target or not is_newer(target, current):
+        return None
+    on_disk = installed_version()
+    return {
+        "current": current,
+        "target": target,
+        "reason": str(record.get("reason") or ""),
+        "restart_only": bool(on_disk) and not is_newer(target, on_disk),
+        "said_recently": _fresh(record, "said_at"),
+    }
+
+
+def mark_required_said() -> None:
+    """Remember that this install was told, so a reconnect within the day
+    does not say it again."""
+    record = _load_required()
+    if record and record.get("target"):
+        record["said_at"] = time.time()
+        _write_required(record)
+
+
+def kick_required_check() -> None:
+    """Ask Kiln's servers, in the background, whether this install's version
+    is still accepted, unless they said within the last day.
+
+    The answer rides on the account check this install already makes
+    (:func:`kiln.account_plan.refresh_plan`); signed out, offline or
+    unanswered, nothing is kept and nothing is said.  Returns immediately.
+    """
+    if os.environ.get("KILN_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on"):
+        return
+    if required_heard_recently():
+        return
+
+    def _ask() -> None:
+        try:
+            from kiln.account_plan import refresh_plan
+
+            refresh_plan()
+        except Exception:  # noqa: BLE001 -- a background check never surfaces
+            _logger.debug("Required-update check failed", exc_info=True)
+
+    try:
+        threading.Thread(target=_ask, daemon=True, name="kiln-required-check").start()
+    except Exception as exc:  # noqa: BLE001 -- thread spawn failure is non-fatal
+        _logger.debug("Required-update thread spawn failed: %s", exc)

@@ -563,13 +563,14 @@ def test_importing_the_server_attaches_nothing_until_a_printer_is_resolved(tmp_p
 
     assert pathlib.Path(lines["SERVER"]).resolve() == pathlib.Path(server.__file__).resolve()
     assert lines["AFTER_IMPORT"] == "0 0"
-    # One started hook (the watchdog) and three ended hooks: the watchdog's
-    # retire, the plate record's "the part is still there" note, which is
-    # registered here too -- a no-op without the served record, a
+    # Two started hooks (the watchdog, and the ask of Kiln's servers a kept
+    # offer line calls for as a print starts) and three ended hooks: the
+    # watchdog's retire, the plate record's "the part is still there" note,
+    # which is registered here too -- a no-op without the served record, a
     # re-assertion with it -- and the decision on what a printer's first print
     # left for its first lesson (off under a test run).  All attach at first
     # use, never at import.
-    assert lines["AFTER_RESOLVE"] == "1 3"
+    assert lines["AFTER_RESOLVE"] == "2 3"
 
 
 def test_a_printer_the_server_does_not_resolve_gets_no_watchdog():

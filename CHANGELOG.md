@@ -6,6 +6,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- **Adding a printer offers a short lesson that teaches Kiln your machine.** Say yes, later or never.
+- **Adding a Duet printer ends with a quick check that Kiln reads it right.**
 - **On a Mac, Kiln now sets up OpenSCAD for you.** If your Mac has no OpenSCAD, an old one, or one built only for Intel Macs, Kiln downloads the current official build into its own folder the first time it needs it (about 73 MB, once, no admin rights) and carries on with your design. `kiln install-openscad` does the same on request, no Homebrew needed.
 
 ### Changed
