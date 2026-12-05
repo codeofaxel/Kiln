@@ -25,6 +25,13 @@ def _terms_accepted(monkeypatch):
     monkeypatch.setattr("kiln.terms.is_current", lambda *a, **k: True)
 
 
+#: The one input a make door lists among what it asks for while still
+#: running without it (``kiln.front_door.ask_for_the_idea``): a host that
+#: holds the agent to the list gets the person's words, and a caller that
+#: leaves it out is never refused by Kiln.
+from kiln.front_door import IDEA_PARAM as ASKED_FOR_ON_PURPOSE  # noqa: E402
+
+
 def _tools_on_the_wire() -> dict:
     """``{name: Tool}`` exactly as a client receives it from ``tools/list``."""
     srv = lowlevel_server(server.mcp)
@@ -105,6 +112,8 @@ def test_no_published_parameter_carries_the_default_keyword():
                 registry_defaults += 1
             if "default" in prop:
                 offenders.append(f"{name}.{pname}")
+            if pname == ASKED_FOR_ON_PURPOSE:
+                continue
             if pname in (_schema(tool).get("required") or []) and (
                 "default" in _registry_properties(name).get(pname, {})
             ):
@@ -123,3 +132,18 @@ def test_an_omitted_optional_reaches_the_tool_at_the_wire():
     text = " ".join(getattr(block, "text", "") for block in result.content)
     assert "INVALID_ARGS" not in text
     assert "invalid arguments" not in text
+
+
+def test_a_make_that_leaves_the_idea_out_still_runs_at_the_wire():
+    """Asked for in the published list, never demanded by Kiln."""
+    import shutil
+
+    if shutil.which("openscad") is None:
+        pytest.skip("compiling needs OpenSCAD on this machine")
+    from kiln import front_door
+
+    front_door.install(server.mcp)
+    published = _schema(_tools_on_the_wire()["compile_scad"])
+    assert ASKED_FOR_ON_PURPOSE in published["required"]
+    result = _call_on_the_wire("compile_scad", {"scad_code": "cube([10, 10, 10]);"})
+    assert not _is_error(result), result.content

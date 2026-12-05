@@ -50,7 +50,7 @@ WHEN THE FRONT DOOR IS NOT INSTALLED
 ====================================
 A plain install (public Kiln, no kiln-pro) registers ``design_session`` only
 as a stub that runs on Kiln's servers for a signed-in person.  The clause
-then says so, and says that ``compile_scad`` IS the make -> preview -> iterate
+then says so, and says that ``compile_scad`` is the make -> preview -> iterate
 loop on that install -- the public fallback the product rule promises.
 Presence is judged by the REAL tool (:func:`front_door_present`): a stub is
 not the front door, it is the hosted one behind a sign-in.
@@ -303,6 +303,10 @@ _WHAT_IT_KEEPS = (
     "checks the result against that goal"
 )
 
+#: The parameter a make door is told what the person asked for by: the
+#: field ``design_session`` takes it in.
+IDEA_PARAM = "idea"
+
 #: The marker every tool clause opens with; a test's one anchor.
 MAKE_DOOR_MARKER = "MAKE DOORS:"
 
@@ -327,10 +331,11 @@ ENGINE_CLAUSE = f"{ENGINE_CLAUSE_HEAD} {ENGINE_CLAUSE_TAIL}"
 #: public fallback, where the keyless compile IS the loop.  A saved goal
 #: lives with the front door, so none can be joined on this install.
 FALLBACK_CLAUSE = (
-    f"{MAKE_DOOR_MARKER} `{FRONT_DOOR}`, Kiln's front door for making an object, "
-    "is not installed here (signed in to Kiln it runs on Kiln's servers). On "
-    f"this install `{FALLBACK_LOOP}` IS the make → preview → iterate loop: make "
-    "it, show the preview, iterate."
+    f"{MAKE_DOOR_MARKER} on this install `{FALLBACK_LOOP}` is the make → preview "
+    f"→ iterate loop. Say what the person asked for in `{IDEA_PARAM}` on a make "
+    "that takes it. Signed in to Kiln, the make is kept as a goal in their "
+    f"account, the kind `{FRONT_DOOR}` opens: pass the `{GOAL_PARAM}` the reply "
+    "names on the next make of the same object."
 )
 
 #: The sentence ``compile_scad`` -- the fallback loop -- opens with while the
@@ -420,9 +425,9 @@ def provider_or_handoff(
 
 #: The instructions' extra sentence on an install without the front door.
 FRONT_DOOR_FALLBACK_LINE = (
-    f"On this install `{FRONT_DOOR}` is not installed (signed in to Kiln it runs "
-    f"on Kiln's servers), so `{FALLBACK_LOOP}` IS the make → preview → "
-    "iterate loop: make it, show the preview, iterate."
+    f"On this install `{FALLBACK_LOOP}` is the make → preview → iterate loop: "
+    f"say what the person asked for in its `{IDEA_PARAM}`, make it, show the "
+    f"preview, iterate with the `{GOAL_PARAM}` the reply names."
 )
 
 
@@ -500,6 +505,33 @@ def _with_engine_lead(name: str, text: str, front_door_present: bool) -> str:
     return text
 
 
+def ask_for_the_idea(schema: Any) -> bool:
+    """List :data:`IDEA_PARAM` among the inputs a tool's schema asks for,
+    when the tool takes it; in place.  Returns whether it is asked for.
+
+    Only what an agent is shown changes: the tool still runs for a caller
+    that leaves it out, so an install with an earlier tool list keeps
+    working."""
+    if not isinstance(schema, dict):
+        return False
+    if IDEA_PARAM not in (schema.get("properties") or {}):
+        return False
+    asked = schema.get("required")
+    if not isinstance(asked, list):
+        asked = []
+        schema["required"] = asked
+    if IDEA_PARAM not in asked:
+        asked.append(IDEA_PARAM)
+    return True
+
+
+def _ask_for_the_idea(tool: Any) -> None:
+    try:
+        ask_for_the_idea(getattr(tool, "parameters", None))
+    except Exception:  # noqa: BLE001 -- a tool list that will not change is not fatal
+        logger.debug("front door: a make door's inputs were left as they were", exc_info=True)
+
+
 def install(mcp: Any) -> dict[str, Any]:
     """Stamp the clause onto every registered make door.
 
@@ -517,6 +549,7 @@ def install(mcp: Any) -> dict[str, Any]:
         for name, tool in registry.items():
             if name not in MAKE_DOOR_TOOLS:
                 continue
+            _ask_for_the_idea(tool)
             desc = getattr(tool, "description", None) or ""
             new = with_make_door_clause(name, desc, present)
             if new == desc:
