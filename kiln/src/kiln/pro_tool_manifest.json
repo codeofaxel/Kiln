@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-05T16:04:37.363944+00:00",
+  "generated": "2026-12-05T16:32:05.357517+00:00",
   "tool_count": 409,
   "categories": {
     "product_generators": {
@@ -22629,6 +22629,12 @@
             "title": "Keep Pieces Together",
             "type": "boolean",
             "description": "Set true only after the person says pieces that rest on each other and close a hollow belong together, such as a box meant to come out sealed.  Kiln then joins them into one part with the hollow inside, and ``fixed`` says so.  Pieces that do not touch are not joined. Never set together with ``separate_parts``."
+          },
+          "idea": {
+            "default": "",
+            "title": "Idea",
+            "type": "string",
+            "description": "What the person asked for, in a short sentence of their own words, when this model belongs to no saved goal yet.  Kiln keeps it as what the object is, as ``design_session`` does.  Leave it empty rather than guess."
           }
         },
         "required": [
@@ -29842,6 +29848,12 @@
             "default": null,
             "title": "Printer Id",
             "description": "The registered printer that will print this part.  Its nozzle width sets the smallest motif the relief keeps and its layer height the shallowest relief that prints; both are read from the printer's recorded nozzle (else its model's stock nozzle) and its slicer profile. Unset or unknown: 0.4mm / 0.2mm assumed, and the plan says so."
+          },
+          "idea": {
+            "default": "",
+            "description": "What the person asked for, in a short sentence of their own words, when this model belongs to no saved goal yet. Kiln keeps it as what the object is, as design_session does. Leave it empty rather than guess.",
+            "title": "Idea",
+            "type": "string"
           }
         },
         "required": [
