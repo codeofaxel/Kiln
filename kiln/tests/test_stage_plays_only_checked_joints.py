@@ -5,7 +5,8 @@ door that builds the stage block from the note (the block beside a file, the
 block from a kept note's bytes, the copy sent beside a served file, and the
 payload the inline panel draws) marks the joint with no sweep as not playable
 and says why, while the swept joint still plays and a gear keeps its own
-reason.
+reason.  A joint whose sweep left part of its range unread is kept and said
+the same way.
 """
 
 from __future__ import annotations
@@ -100,3 +101,54 @@ def test_the_served_copy_and_the_panel_play_only_the_swept_joint(tmp_path):
 
     payload = joint_stage.attach_to_payload({"counts": {"triangles": _TOTAL}}, str(path))
     _assert_only_checked_play(payload["joints"])
+
+
+def _block_for(tmp_path: Path, joints: list[dict]) -> dict:
+    path = tmp_path / "unread.stl"
+    path.write_bytes(b"the bytes the unread note is bound to")
+    assert joint_stage.record(str(path), joints, total_triangles=_TOTAL) is not None
+    block = joint_stage.stage_block(str(path))
+    assert block is not None
+    return block
+
+
+def test_a_joint_with_part_of_its_range_unread_is_kept_and_said(tmp_path):
+    sweep = dict(_SWEEP, unread=[[62.0, 90.0]])
+    path = tmp_path / "unread.stl"
+    path.write_bytes(b"the bytes the unread note is bound to")
+    assert joint_stage.record(
+        str(path), [_joint("lid", "hinge", 0, sweep=sweep, why=None)], total_triangles=_TOTAL,
+    ) is not None
+    raw = Path(joint_stage.note_path_for(str(path))).read_bytes()
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+
+    blocks = [
+        joint_stage.stage_block(str(path)),
+        joint_stage.block_from_note(raw, sha),
+        json.loads(joint_stage.sidecar_for_mesh(str(path))),
+        joint_stage.attach_to_payload({"counts": {"triangles": _TOTAL}}, str(path))["joints"],
+    ]
+    for block in blocks:
+        lid = _by_part(block)["lid"]
+        assert lid["playable"] is False
+        assert lid["why_not"] == joint_stage.PART_UNCHECKED_NOT_PLAYED
+
+
+def test_a_joint_with_an_empty_unread_list_still_plays(tmp_path):
+    sweep = dict(_SWEEP, unread=[])
+    lid = _by_part(_block_for(tmp_path, [_joint("lid", "hinge", 0, sweep=sweep, why=None)]))["lid"]
+
+    assert lid["playable"] is True
+    assert lid["why_not"] is None
+
+
+def test_of_two_joints_only_the_fully_read_one_plays(tmp_path):
+    joints = [
+        _joint("lid", "hinge", 0, sweep=dict(_SWEEP, unread=[]), why=None),
+        _joint("flap", "hinge", 6, sweep=dict(_SWEEP, unread=[[62.0, 90.0]]), why=None),
+    ]
+    block = _by_part(_block_for(tmp_path, joints))
+
+    assert block["lid"]["playable"] is True
+    assert block["flap"]["playable"] is False
+    assert block["flap"]["why_not"] == joint_stage.PART_UNCHECKED_NOT_PLAYED
