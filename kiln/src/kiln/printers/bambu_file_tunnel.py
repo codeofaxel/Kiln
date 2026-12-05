@@ -1,21 +1,8 @@
-"""Sends a print job into a Bambu Lab printer's internal storage over its file port.
+"""Sends a print job into a Bambu Lab printer's internal storage over its file port (TCP 6000, TLS).
 
-A printer that keeps print jobs in internal storage takes a job on TCP port
-6000, inside TLS: a sign-in frame, a session frame, then one upload on a single
-request number.  The printer answers the upload once before the first piece
-(the piece size, and whether a job of that name is replaced) and once after
-the last.  The pieces go back to back with no read between them, and the last
-one carries the MD5 of the whole file.  The print is then started over MQTT
-with :func:`internal_job_url`.
-
-Every frame is a 16-byte little-endian header (payload length, frame kind,
-frame number, zero) followed by its payload, written as two separate writes.
-A request or answer payload is one JSON object; a piece adds a blank line and
-the piece's bytes after it.
-
-:func:`send_job` takes a socket whose TLS handshake (and certificate check) the
-caller has already done, so the adapter's own TLS policy governs this port as
-it governs the others.
+A sign-in, a session, then one upload: the pieces go back to back and the last carries the file's MD5.
+The print then starts over MQTT with :func:`internal_job_url`.  :func:`send_job` takes a socket whose TLS
+handshake (and certificate check) the caller already did, so the adapter's TLS policy governs this port too.
 """
 
 from __future__ import annotations

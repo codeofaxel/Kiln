@@ -3916,10 +3916,8 @@ class BambuAdapter(PrinterAdapter):
     def _build_print_url(self, basename: str) -> str:
         """Build the job URL for the MQTT print command.
 
-        A job Kiln put into internal storage is ``brtc://emmc/<name>``, and so
-        is any job when nothing was sent this session to a printer that takes
-        jobs into internal storage; a file in the file server's top folder is
-        ``ftp://<name>``.
+        A job in internal storage (or any job, when nothing was sent this session to a
+        printer that keeps jobs there) is ``brtc://emmc/<name>``; the top folder is ``ftp://<name>``.
         """
         from kiln.printers.bambu_file_tunnel import internal_job_url
 
