@@ -1541,6 +1541,28 @@ def printer_nozzles(printer_id: str | None) -> dict[str, Any] | None:
         return None
 
 
+def nozzle_heights(printer_id: str | None) -> dict[int, float] | None:
+    """How tall each nozzle position on *printer_id*'s nozzle record prints,
+    by position number (1 for the first), or ``None`` unless the record
+    states a height for every position.  Never raises."""
+    try:
+        block = _nozzle_block(get_slicer_profile(str(printer_id)).id) if printer_id else None
+        positions = block.get("positions") if block else None
+        if not isinstance(positions, list) or not positions:
+            return None
+        heights: dict[int, float] = {}
+        for number, position in enumerate(positions, start=1):
+            height = position.get("max_height") if isinstance(position, Mapping) else None
+            if isinstance(height, bool) or not isinstance(height, (int, float)) or height <= 0:
+                return None
+            ident = position.get("id")
+            heights[ident if isinstance(ident, int) and not isinstance(ident, bool) else number] = float(height)
+        return heights
+    except Exception:  # noqa: BLE001 -- no heights reads as the printer's own bed
+        logger.debug("nozzle heights of %s unavailable", printer_id, exc_info=True)
+        return None
+
+
 def _nozzle_block(profile_id: str) -> dict[str, Any] | None:
     """The nozzle record of the held profile *profile_id*, whatever it is
     sliced for, or ``None`` when it states none."""

@@ -7,7 +7,7 @@ import logging
 import os
 import re
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -349,6 +349,8 @@ BED_FROM_CATALOGUE = "catalogue"
 #: A printer built in several sizes whose size Kiln does not know yet: held
 #: to the smallest its maker builds.
 BED_FROM_KIT_SMALLEST = "kit_smallest"
+#: A sliced file held to the height the nozzles it prints with reach.
+BED_FROM_NOZZLES = "nozzles"
 
 
 @dataclass(frozen=True)
@@ -371,6 +373,8 @@ class PrinterBed:
                     "to reach further, Kiln reads its own settings when it is set up or starts a print")
         if self.source == BED_FROM_CATALOGUE:
             return "the bed in Kiln's catalogue"
+        if self.source == BED_FROM_NOZZLES:
+            return "the height the nozzles this file prints with reach"
         if self.source == BED_FROM_KIT_SMALLEST:
             name = get_printer_display_name(self.printer_id) or self.printer_id
             return f"the smallest size the {name} is built in, since Kiln does not know which size this one is"
@@ -439,18 +443,31 @@ def two_nozzle_bed(printer_id: str | None) -> PrinterBed | None:
 def sliced_file_bed(gcode_path: str | None, printer_id: str | None) -> PrinterBed | None:
     """The bed the sliced file at *gcode_path* is held to: the printer's bed
     for more than one nozzle (:func:`two_nozzle_bed`) when the file was
-    sliced for more than one, else :func:`printer_bed`."""
-    two = two_nozzle_bed(printer_id)
-    if two is not None and gcode_path:
-        from kiln.file_metadata import sliced_gcode_lines
-        from kiln.gcode import slicer_nozzle_diameters, states_several_nozzles
+    sliced for more than one, else :func:`printer_bed`; as tall as the
+    nozzles it states it prints with reach, when their heights are known."""
+    from kiln.slicer_profiles import nozzle_heights
 
-        # Read where a slicer writes its own figures, never the whole file.
-        text = "\n".join(sliced_gcode_lines(gcode_path) or ())
-        stated = slicer_nozzle_diameters(text)
-        if states_several_nozzles(text) or (stated and len(stated[-1]) >= 2):
-            return two
-    return printer_bed(printer_id)
+    bed = printer_bed(printer_id)
+    two = two_nozzle_bed(printer_id)
+    heights = nozzle_heights(printer_id) if bed is not None else None
+    if not gcode_path or (two is None and not heights):
+        return bed
+    from kiln.file_metadata import sliced_gcode_lines
+    from kiln.gcode import slicer_nozzle_diameters, stated_filament_map, states_several_nozzles
+
+    # Read where a slicer writes its own figures, never the whole file.
+    lines = sliced_gcode_lines(gcode_path) or []
+    text = "\n".join(lines)
+    stated = slicer_nozzle_diameters(text)
+    if two is not None and (states_several_nozzles(text) or (stated and len(stated[-1]) >= 2)):
+        bed = two
+    used, _mode = stated_filament_map(lines)
+    if bed is None or not heights or not used or any(n not in heights for n in used):
+        return bed
+    top = min(heights[n] for n in used)
+    if top == bed.volume[2] and len(set(heights.values())) == 1:
+        return bed
+    return replace(bed, volume=(*bed.volume[:2], top), source=BED_FROM_NOZZLES)
 
 
 def printer_bed_volume(printer_id: str | None) -> tuple[float, float, float] | None:

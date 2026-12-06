@@ -268,3 +268,64 @@ def test_a_part_that_widens_far_into_the_file_is_held_to_the_bed(tmp_path):
 def test_a_caller_that_caps_the_read_is_told_it_stopped_early(tmp_path):
     bbox = compute_gcode_bbox(_write(tmp_path / "capped.gcode", _layers(60)), max_lines=20)
     assert bbox["truncated"] is True
+
+
+class TestAFileIsHeldToItsOwnNozzles:
+    """A printer whose nozzles reach different heights: a sliced file that
+    states which nozzles print it is held to the lowest of theirs; a file
+    that states none, or a printer whose heights are not known, to the
+    printer's own bed."""
+
+    @pytest.fixture
+    def two_heights(self, monkeypatch):
+        from kiln import slicer_profiles
+
+        monkeypatch.setattr(slicer_profiles, "nozzle_heights", lambda pid: {1: 120.0, 2: 130.0} if pid == SMALL else None)
+
+    @staticmethod
+    def _file(tmp_path, top: float, nozzles: str | None) -> str:
+        said = [f"; filament_map = {nozzles}"] if nozzles else []
+        return _write(tmp_path / f"part_{nozzles}.gcode", said + _layers(top))
+
+    def test_a_file_on_the_taller_nozzle_reaches_its_height(self, tmp_path, two_heights):
+        assert validate_gcode_for_printer(self._file(tmp_path, 125, "2"), SMALL)["ok"] is True
+        assert evaluate_pre_print_gate(self._file(tmp_path, 125, "2"), SMALL)["blocked"] is False
+
+    def test_a_file_on_the_shorter_nozzle_keeps_its_height(self, tmp_path, two_heights):
+        refused = validate_gcode_for_printer(self._file(tmp_path, 125, "1"), SMALL)
+        assert refused["error_code"] == "EXCEEDS_BED"
+        assert "120 mm" in refused["error_message"]
+        assert "nozzles this file prints with" in refused["error_message"]
+
+    def test_a_file_on_both_is_held_to_the_shorter(self, tmp_path, two_heights):
+        assert validate_gcode_for_printer(self._file(tmp_path, 125, "2,1"), SMALL)["error_code"] == "EXCEEDS_BED"
+
+    def test_past_the_taller_nozzle_is_refused_at_its_height(self, tmp_path, two_heights):
+        refused = validate_gcode_for_printer(self._file(tmp_path, 135, "2"), SMALL)
+        assert refused["error_code"] == "EXCEEDS_BED" and "130 mm" in refused["error_message"]
+
+    def test_a_file_that_names_no_nozzle_is_held_to_the_printers_bed(self, tmp_path, two_heights):
+        assert validate_gcode_for_printer(self._file(tmp_path, 125, None), SMALL)["error_code"] == "EXCEEDS_BED"
+
+    def test_a_nozzle_the_record_does_not_know_keeps_the_printers_bed(self, tmp_path, two_heights):
+        assert validate_gcode_for_printer(self._file(tmp_path, 125, "3"), SMALL)["error_code"] == "EXCEEDS_BED"
+
+    def test_with_no_heights_known_the_printers_bed_holds(self, tmp_path):
+        assert validate_gcode_for_printer(self._file(tmp_path, 125, "2"), SMALL)["error_code"] == "EXCEEDS_BED"
+
+
+class TestTheHeightsAreReadOffTheRecord:
+    def _held(self, monkeypatch, positions):
+        from kiln import slicer_profiles
+
+        monkeypatch.setitem(slicer_profiles._raw_rows, SMALL, {"nozzles": {"positions": positions}})
+        monkeypatch.setattr(slicer_profiles, "get_slicer_profile", lambda pid: type("P", (), {"id": pid})())
+        return slicer_profiles.nozzle_heights(SMALL)
+
+    def test_each_position_by_its_number(self, monkeypatch):
+        heights = self._held(monkeypatch, [{"id": 1, "max_height": 320}, {"id": 2, "max_height": 325}])
+        assert heights == {1: 320.0, 2: 325.0}
+
+    def test_a_position_with_no_height_means_none_are_known(self, monkeypatch):
+        assert self._held(monkeypatch, [{"id": 1, "max_height": 320}, {"id": 2}]) is None
+        assert self._held(monkeypatch, [{"id": 1, "max_height": True}, {"id": 2, "max_height": 325}]) is None
