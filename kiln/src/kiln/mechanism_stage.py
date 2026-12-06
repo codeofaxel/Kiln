@@ -16,6 +16,11 @@ handed to a hosted stage page (:func:`sidecar_for_mesh`).  A stage that
 does not draw the file's own triangles, or draws them turned, keeps what the
 mechanism says and plays nothing (:func:`withhold`); one that slides the
 part across the plate is told by how far (:func:`shift_block`).
+
+A kept block plays only when the check it was played from read every pair
+of parts at every pose; one that did not is read back as what the mechanism
+is, not playable, with the reason (:func:`_as_kept`), by every reader of a
+note.
 """
 
 from __future__ import annotations
@@ -68,7 +73,7 @@ def block_from_note(raw: bytes, sha256_hex: str) -> dict[str, Any] | None:
         if not names_file(body.get("file"), sha256_hex):
             return None
         block = body.get("mechanism")
-        return block if isinstance(block, dict) and block.get("kind") == KIND else None
+        return _as_kept(block) if isinstance(block, dict) and block.get("kind") == KIND else None
     except Exception:  # noqa: BLE001 -- not a note reads as no mechanism
         return None
 
@@ -104,9 +109,66 @@ def block_for(file_path: str) -> dict[str, Any] | None:
         if body.get("file") != _identity(file_path):
             return None
         block = body.get("mechanism")
-        return block if isinstance(block, dict) and block.get("kind") == KIND else None
+        return _as_kept(block) if isinstance(block, dict) and block.get("kind") == KIND else None
     except Exception:  # noqa: BLE001 -- no note reads as no mechanism
         return None
+
+
+def forget(file_path: str) -> None:
+    """Take the mechanism note away from beside *file_path*, when there is
+    one.  Never raises."""
+    try:
+        os.remove(note_path_for(file_path))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logger.debug("mechanism note not removed for %s", file_path, exc_info=True)
+
+
+#: What a kept block says in place of playing when the check it was played
+#: from did not read every pair of parts at every pose.
+UNCHECKED_WHY = ("This motion was kept from a check that did not read every pair of parts at every pose, "
+                 "so it does not play until the parts are checked again.")
+#: What a part keeps in a block that does not play for that reason: its
+#: triangles, whether it moves and its color, never its frames.
+_PART_KEPT = ("spans", "moves", "color")
+
+
+def _unchecked(block: dict[str, Any]) -> bool:
+    """Whether *block* plays from a check of whether its parts meet that did
+    not read every pair of parts at every pose, by that check's own record:
+    a pair it lists as unfinished, or, in a record that lists no unfinished
+    pairs at all, a stretch it left unread.  A check asked to hold the parts
+    to a gap plays with its own caution, and a block with no such check
+    makes no claim about one."""
+    sweep = block.get("sweep")
+    if not block.get("playable") or not isinstance(sweep, dict):
+        return False
+    gap = sweep.get("threshold_mm")
+    if isinstance(gap, (int, float)) and not isinstance(gap, bool) and gap > 0:
+        return False
+    if "unfinished" in sweep:
+        return bool(sweep["unfinished"])
+    return bool(sweep.get("unread"))
+
+
+def _as_kept(block: dict[str, Any]) -> dict[str, Any]:
+    """*block* as a reader of its note is given it: as written, or, when it
+    plays from a check that did not read every pair (:func:`_unchecked`),
+    what the mechanism is (its driver, its parts' triangles and which of
+    them move, the parts found to meet) with nothing that plays, and why."""
+    if not _unchecked(block):
+        return block
+    out: dict[str, Any] = {"kind": KIND, "playable": False, "why_not": UNCHECKED_WHY}
+    for key in ("check", "driver", "moving_parts"):
+        if key in block:
+            out[key] = block[key]
+    parts = block.get("parts") if isinstance(block.get("parts"), dict) else {}
+    out["parts"] = {name: {k: v for k, v in part.items() if k in _PART_KEPT}
+                    for name, part in parts.items() if isinstance(part, dict)}
+    out["clashes"] = [{"parts": list(c["parts"])} for c in block.get("clashes") or []
+                      if isinstance(c, dict) and isinstance(c.get("parts"), list) and len(c["parts"]) == 2]
+    return out
 
 
 def runs_for(file_path: str) -> list[tuple[int, int]] | None:

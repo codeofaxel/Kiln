@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-05T16:32:05.357517+00:00",
+  "generated": "2026-12-06T02:56:29.978120+00:00",
   "tool_count": 409,
   "categories": {
     "product_generators": {
@@ -1605,6 +1605,12 @@
             "default": null,
             "title": "Cancel Url",
             "description": "Where Stripe redirects on cancel.  Defaults to the plans page on kiln3d.com.  Same rule."
+          },
+          "trial": {
+            "default": false,
+            "title": "Trial",
+            "type": "boolean",
+            "description": "``True`` only when the person asks for the free week of Kiln Pro.  Answers ``trial_url``, Kiln's own page where they start it signed in to their account (Pro, billed monthly, one free week per account), instead of a checkout.  Someone who asks to subscribe or upgrade gets the checkout: leave this ``False``."
           }
         },
         "required": [
