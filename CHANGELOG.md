@@ -15,6 +15,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **A sealed hollow that would trap support is pointed out before you print.**
 
 ### Fixed
+- **A sliced file too tall or too wide for your printer is refused before it prints.**
+- **Prusa .bgcode files are size-checked too.**
 - **Fewer false alarms on hinged and print-in-place parts.**
 - **Pictures of your part, including one Kiln just made, now show up in every chat app.**
 - **Bambu Studio and OrcaSlicer slices now use the maker's bed temperature for the plate.** When a plastic doesn't suit the plate, Kiln says so plainly instead of slicing it anyway.
