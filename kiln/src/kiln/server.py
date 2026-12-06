@@ -14224,6 +14224,11 @@ def preflight_check(
             )
             if not file_ok:
                 errors.extend(file_result.get("errors", []))
+            elif _pf_model and (fit_check := _preflight_fit_check(file_path, _pf_model)):
+                # The start door's own bed check, so a file it refuses never reads ready here.
+                checks.append(fit_check)
+                if not fit_check["passed"]:
+                    errors.append(fit_check["message"])
 
             # -- Missing temperature check (warning, not blocking) ---------
             if file_ok and Path(file_path).suffix.lower() in _GCODE_EXTENSIONS:
@@ -18239,6 +18244,30 @@ def _preflight_model_row(
         if report.get(key)
     })
     return row
+
+
+def _preflight_fit_check(file_path: str, printer_id: str) -> dict[str, Any] | None:
+    """The start door's check of a sliced file against the printer's bed and
+    height, as a pre-flight row; ``None`` when it could not run."""
+    from kiln.printers.bed_fit import validate_3mf_for_printer, validate_gcode_for_printer
+
+    try:
+        if file_path.lower().endswith(".3mf"):
+            fit = validate_3mf_for_printer(file_path, printer_id)
+        else:
+            fit = validate_gcode_for_printer(file_path, printer_id)
+    except Exception:  # noqa: BLE001 -- the start door still judges the file
+        logger.debug("Pre-flight bed check skipped for %s", file_path, exc_info=True)
+        return None
+    code = fit.get("error_code")
+    if code in ("EXCEEDS_BED", "OFF_BED_GEOMETRY"):
+        return {"name": "bed_fit", "passed": False, "message": str(fit.get("error_message") or code)}
+    if code in (None, "NO_HOMING_SEQUENCE"):
+        return {"name": "bed_fit", "passed": True, "message": "Fits this printer's bed and height"}
+    return {
+        "name": "bed_fit", "passed": True, "advisory": True,
+        "message": str(fit.get("error_message") or "The file's size was not read, so its fit was not checked"),
+    }
 
 
 def _validate_local_file(file_path: str) -> dict[str, Any]:

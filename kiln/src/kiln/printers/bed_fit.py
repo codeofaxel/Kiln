@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from kiln import step_import
-from kiln.gcode import _MAX_SCAN_BYTES, GCODE_NUMBER, PRINT_START_LINE, axis_value
+from kiln.gcode import _MAX_SCAN_BYTES, GCODE_NUMBER, PRINT_START_LINE, axis_value, has_axis_word
 from kiln.gcode_metadata import read_member_text, sliced_gcode_member
 from kiln.printers.start_macros import CANNOT_TELL, HOMES, NEVER_HOME, called_word, macro_homing, printer_macros
 from kiln.untrusted_zip import UntrustedZipFile
@@ -573,10 +573,102 @@ def _step_bbox(step_path: str) -> dict[str, float] | None:
     return {"x_min": 0.0, "x_max": sx, "y_min": 0.0, "y_max": sy, "z_min": 0.0, "z_max": sz}
 
 
+#: A move word: ``G0``-``G3``, with an optional line number.  ``G10`` and
+#: ``G28`` are other words, never moves.
+_MOVE_WORD = re.compile(r"^(?:N\d+\s*)?G0?([0-3])(?![\d.])", re.IGNORECASE)
+
+#: The words that change how the moves after them read: positioning
+#: (``G90``/``G91``), set position (``G92``), home (``G28``) and the
+#: extruder's mode (``M82``/``M83``).
+_MODE_WORD = re.compile(r"^(?:N\d+\s*)?(G9[012]|G28|M8[23])(?![\d.])", re.IGNORECASE)
+
+#: How many lines the height is followed through, past the footprint's own
+#: window: the top of a print is at the end of its file.
+_HEIGHT_SCAN_LINES = 20_000_000
+
+
+class _LaidHeight:
+    """The highest point a G-code file lays plastic at, read line by line.
+
+    A move lays plastic when it goes somewhere in X or Y while the extruder
+    pushes material forward; a travel, a hop, a retract and the park after
+    the last layer lay none.  The file's modes are followed as it sets them.
+    """
+
+    def __init__(self) -> None:
+        self.z: float | None = None
+        self.relative = False
+        self.e_relative: bool | None = None
+        self.e = 0.0
+        self.top: float | None = None
+
+    def read(self, code: str, *, counts: bool) -> None:
+        line = code.lstrip()
+        if not line or line[0] not in "GgMmNn":
+            return
+        if _MOVE_WORD.match(line) is None:
+            self._mode(line)
+            return
+        z = axis_value(line, "Z")
+        if z is not None:
+            if not self.relative:
+                self.z = z
+            elif self.z is not None:
+                self.z += z
+        e = axis_value(line, "E")
+        if e is None:
+            return
+        e_relative = self.relative if self.e_relative is None else self.e_relative
+        pushed = e if e_relative else e - self.e
+        if not e_relative:
+            self.e = e
+        if counts and pushed > 0 and self.z is not None and has_axis_word(line, "XY"):
+            self.top = self.z if self.top is None else max(self.top, self.z)
+
+    def _mode(self, line: str) -> None:
+        found = _MODE_WORD.match(line)
+        if found is None:
+            return
+        word = found.group(1).upper()
+        if word == "G90":
+            self.relative = False
+        elif word == "G91":
+            self.relative = True
+        elif word == "M82":
+            self.e_relative = False
+        elif word == "M83":
+            self.e_relative = True
+        elif word == "G28":
+            axes = line[found.end():].upper()
+            if "Z" in axes or not any(axis in axes for axis in "XY"):
+                self.z = None  # where Z homes is the machine's; the next absolute Z says
+        else:
+            z, e = axis_value(line, "Z"), axis_value(line, "E")
+            if z is not None:
+                self.z = z
+            if e is not None:
+                self.e = e
+
+
+def _stated_height(gcode_path: str) -> float | None:
+    """The height the slicer wrote into the file (its layer lines, else its
+    header), read where the plate record reads it, or ``None``."""
+    try:
+        from kiln.plate_state import geometry_of
+
+        return geometry_of(gcode_path)[1]
+    except Exception:  # noqa: BLE001 -- the moves still answer
+        logger.debug("No stated height read from %s", gcode_path, exc_info=True)
+        return None
+
+
 def compute_gcode_bbox(
     gcode_path: str, *, skip_initial_lines: int = 0, max_lines: int = 200_000
 ) -> dict[str, Any] | None:
-    """Scan a gcode file for G0/G1 X/Y moves in the PRINT region and return their bbox."""
+    """Scan a gcode file's PRINT region: the X/Y range of its extruding moves
+    (within *max_lines*) and the highest point it lays plastic (``z_max``,
+    the whole file, never lower than the height the slicer states).
+    ``height_read`` is False when neither says a height."""
     path = Path(gcode_path)
     if not path.is_file():
         return None
@@ -586,6 +678,7 @@ def compute_gcode_bbox(
     truncated = False
     in_print_region = False
     has_layer_marker = False
+    laid = _LaidHeight()
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             head = f.read(65536)
@@ -599,19 +692,21 @@ def compute_gcode_bbox(
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             for i, line in enumerate(f):
+                if i > _HEIGHT_SCAN_LINES:
+                    break
+                if not in_print_region and PRINT_START_LINE.match(line.strip()):
+                    in_print_region = True
+                    continue
+                code = line.split(";", 1)[0]
+                counts = in_print_region and i >= skip_initial_lines
+                laid.read(code, counts=counts)
+                if not counts:
+                    continue
                 if i > max_lines:
                     truncated = True
-                    break
-                if not in_print_region:
-                    stripped = line.strip()
-                    if PRINT_START_LINE.match(stripped):
-                        in_print_region = True
-                    continue
-                if i < skip_initial_lines:
                     continue
                 if not (line.startswith("G0") or line.startswith("G1")):
                     continue
-                code = line.split(";", 1)[0]
                 # Only count moves with extrusion (E) — those are ACTUAL print moves
                 if " E" not in code and "E" not in code.replace("F", ""):
                     continue
@@ -638,10 +733,12 @@ def compute_gcode_bbox(
         return None
     if not found:
         return None
+    heights = [h for h in (laid.top, _stated_height(gcode_path)) if h is not None]
     return {
         "x_min": x_min, "x_max": x_max,
         "y_min": y_min, "y_max": y_max,
-        "z_min": 0.0, "z_max": 0.0,
+        "z_min": 0.0, "z_max": max(heights) if heights else 0.0,
+        "height_read": bool(heights),
         "truncated": truncated,
     }
 
@@ -733,6 +830,16 @@ def compute_3mf_geometry_bbox(threemf_path: str) -> dict[str, float] | None:
 _FIT_EPSILON_MM = 0.5
 
 
+def _height_words(height: float, bed_z: float, source: str) -> str:
+    """The sentence a part too tall for the printer is told, or ``""``."""
+    if height <= bed_z + _FIT_EPSILON_MM:
+        return ""
+    tall = f"{round(height, 1):g}"
+    if source in ("gcode", "3mf"):
+        return f"The file prints up to {tall} mm high, and this printer builds up to {bed_z:g} mm. "
+    return f"It is {tall} mm tall, and this printer builds up to {bed_z:g} mm. "
+
+
 def check_bed_fit(
     bbox: dict[str, float] | None,
     build_volume: tuple[float, float, float] | None,
@@ -774,6 +881,7 @@ def check_bed_fit(
         result["error_message"] = (
             f"Geometry ({dx:.1f}×{dy:.1f}×{dz:.1f}mm) exceeds the printer's "
             f"build volume ({bed_x:g}×{bed_y:g}×{bed_z:g}mm). "
+            f"{_height_words(dz, bed_z, source)}"
             f"Rescale with rescale_model() or cut it into pieces that fit with split_mesh_to_fit()."
         )
         return result
@@ -879,7 +987,8 @@ def print_past_the_bed(gcode_path: str | None, build_volume: Any) -> dict[str, A
     if not printed:
         return None
     bed_x, bed_y = float(build_volume[0]), float(build_volume[1])
-    if check_bed_fit(printed, tuple(build_volume), source="gcode")["ok"]:
+    footprint = {**printed, "z_min": 0.0, "z_max": 0.0}  # the edge of the bed is the question here
+    if check_bed_fit(footprint, tuple(build_volume), source="gcode")["ok"]:
         return {"on_bed": True}
     past = max(
         -float(printed["x_min"]), float(printed["x_max"]) - bed_x,
@@ -1042,9 +1151,20 @@ def _check_3mf_plate(
     """:func:`check_bed_fit` on a .gcode.3mf's plate (plate *plate_number*'s when named) against *bed*, else :func:`printer_bed`, its refusal worded by its cause (:func:`_say_what_prints_past_the_bed`)."""
     with _plate_gcode_file(threemf_path, plate_number) as gcode_path:
         bed = bed or sliced_file_bed(gcode_path, printer_id)
-        fit = _fit_on(compute_gcode_bbox(gcode_path) if gcode_path else None, bed, printer_id, source="3mf")
+        bbox = compute_gcode_bbox(gcode_path) if gcode_path else _model_size(threemf_path)
+        fit = _fit_on(bbox, bed, printer_id, source="3mf" if gcode_path else "mesh")
         _say_what_prints_past_the_bed(fit, gcode_path, bed.volume if bed is not None else None)
     return fit
+
+
+def _model_size(threemf_path: str) -> dict[str, float] | None:
+    """A model 3MF's size, resting at the origin: with no plate to print,
+    where it sits is the slicer's to decide, how big it is is not."""
+    box = compute_3mf_geometry_bbox(threemf_path)
+    if box is None:
+        return None
+    return {f"{a}_{end}": (box[f"{a}_max"] - box[f"{a}_min"]) if end == "max" else 0.0
+            for a in "xyz" for end in ("min", "max")}
 
 
 #: Fit answers that say the size could not be read, not that the part fails.
