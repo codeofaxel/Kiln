@@ -589,6 +589,7 @@ _PLAIN_MOVES = ("G1 ", "G0 ")
 _Z_WORD = axis_word_pattern("Z")
 _E_WORD = axis_word_pattern("E")
 _XY_WORD = axis_word_pattern("XY")
+_XYE_WORD = axis_word_pattern("XYE")
 
 #: How many lines the height is followed through, past the footprint's own
 #: window: the top of a print is at the end of its file.
@@ -685,14 +686,13 @@ _BBOX_READS_KEPT = 8
 
 
 def compute_gcode_bbox(
-    gcode_path: str, *, skip_initial_lines: int = 0, max_lines: int = 200_000
+    gcode_path: str, *, skip_initial_lines: int = 0, max_lines: int | None = None
 ) -> dict[str, Any] | None:
-    """Scan a gcode file's PRINT region: the X/Y range of its extruding moves
-    (within *max_lines*) and the highest point it lays plastic (``z_max``,
-    the whole file, never lower than the height the slicer states).
-    ``height_read`` is False when neither says a height, and
-    ``height_truncated`` is True when the file is longer than the height
-    is followed through."""
+    """A gcode file's PRINT region: the X/Y range of its extruding moves
+    (``truncated`` when *max_lines* or the file's length stopped the read) and
+    the highest point it lays plastic (``z_max``, never lower than the slicer
+    states; ``height_read`` False when neither says one, ``height_truncated``
+    when the file outran the read)."""
     path = Path(gcode_path)
     try:
         stat = path.stat()
@@ -713,7 +713,7 @@ def compute_gcode_bbox(
     return dict(read)
 
 
-def _read_gcode_bbox(path: Path, *, skip_initial_lines: int, max_lines: int) -> dict[str, Any] | None:
+def _read_gcode_bbox(path: Path, *, skip_initial_lines: int, max_lines: int | None) -> dict[str, Any] | None:
     """:func:`compute_gcode_bbox`'s read of the file at *path*."""
     gcode_path = str(path)
     if not path.is_file():
@@ -740,7 +740,7 @@ def _read_gcode_bbox(path: Path, *, skip_initial_lines: int, max_lines: int) -> 
         with open(path, encoding="utf-8", errors="replace") as f:
             for i, line in enumerate(f):
                 if i > _HEIGHT_SCAN_LINES:
-                    height_truncated = True
+                    height_truncated = truncated = True
                     break
                 if not in_print_region and PRINT_START_LINE.match(line.strip()):
                     in_print_region = True
@@ -750,18 +750,19 @@ def _read_gcode_bbox(path: Path, *, skip_initial_lines: int, max_lines: int) -> 
                 laid.read(code, counts=counts)
                 if not counts:
                     continue
-                if i > max_lines:
+                if max_lines is not None and i > max_lines:
                     truncated = True
                     continue
                 if not (line.startswith("G0") or line.startswith("G1")):
                     continue
                 # Only count moves with extrusion (E) — those are ACTUAL print moves
-                if " E" not in code and "E" not in code.replace("F", ""):
+                if "E" not in code and "e" not in code:
                     continue
-                if axis_value(code, "E") is None:
+                words = {letter.upper(): number for letter, number in _XYE_WORD.findall(code)}
+                if "E" not in words:
                     continue
-                xv = axis_value(code, "X")
-                yv = axis_value(code, "Y")
+                xv = float(words["X"]) if "X" in words else None
+                yv = float(words["Y"]) if "Y" in words else None
                 if xv is not None:
                     found = True
                     v = xv
@@ -793,7 +794,7 @@ def _read_gcode_bbox(path: Path, *, skip_initial_lines: int, max_lines: int) -> 
 
 
 def compute_3mf_bbox(
-    threemf_path: str, *, max_lines: int = 200_000, plate_number: int | None = None
+    threemf_path: str, *, max_lines: int | None = None, plate_number: int | None = None
 ) -> dict[str, Any] | None:
     """Extract embedded gcode from a Bambu .gcode.3mf and compute its XY bounding box from the G0/G1 moves (plate *plate_number*'s when named)."""
     with _plate_gcode_file(threemf_path, plate_number) as gcode_path:

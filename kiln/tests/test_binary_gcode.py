@@ -206,6 +206,13 @@ class TestADamagedFileIsUnread:
         with pytest.raises(UnreadBinaryGcode):
             write_as_text(path, io.BytesIO(), max_text_bytes=200)
 
+    def test_a_small_file_that_unpacks_to_many_times_its_size(self, tmp_path):
+        path = tmp_path / "swollen.bgcode"
+        path.write_bytes(make("G1 X10 Y10 E1\n" * 400_000, compression=DEFLATE, encoding=TEXT, lines_per_block=20_000))
+        assert path.stat().st_size < 100_000
+        with pytest.raises(UnreadBinaryGcode):
+            write_as_text(path, io.BytesIO())
+
 
 # ---------------------------------------------------------------------------
 # The doors

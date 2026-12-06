@@ -55,8 +55,13 @@ _INI = 0
 
 #: The largest block, stored or unpacked, that is read.
 _MAX_BLOCK_BYTES = 4 * 1024 * 1024
-#: The most G-code text one file is unpacked into.
-MAX_TEXT_BYTES = 1024 * 1024 * 1024
+#: The most G-code text one file is unpacked into: what a plain G-code file
+#: is scanned to.
+MAX_TEXT_BYTES = 500 * 1024 * 1024
+#: How many times its own size a file may unpack to (a slicer's file unpacks
+#: to about three), over a small allowance for a short file.
+_MAX_GROWTH = 32
+_GROWTH_ALLOWANCE = 1024 * 1024
 
 _SIGNAL = 0xFF
 _ENABLE_PACKING, _DISABLE_PACKING, _RESET_ALL = 251, 250, 249
@@ -209,11 +214,16 @@ def write_as_text(path: str | os.PathLike[str], out: BinaryIO, *, max_text_bytes
     written = 0
     blocks = 0
     stated: dict[int, list[bytes]] = {_BLOCK_PRINTER: [], _BLOCK_PRINT: [], _BLOCK_SLICER: []}
+    try:
+        grown = os.path.getsize(path) * _MAX_GROWTH + _GROWTH_ALLOWANCE
+    except OSError as exc:
+        raise UnreadBinaryGcode("the file could not be opened or read") from exc
+    most = min(max_text_bytes, grown)
 
     def write(text: bytes) -> None:
         nonlocal written
         written += len(text)
-        if written > max_text_bytes:
+        if written > most:
             raise UnreadBinaryGcode("the file holds more G-code than is read")
         out.write(text)
 
