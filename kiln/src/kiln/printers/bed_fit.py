@@ -351,6 +351,9 @@ BED_FROM_CATALOGUE = "catalogue"
 BED_FROM_KIT_SMALLEST = "kit_smallest"
 #: A sliced file held to the height the nozzles it prints with reach.
 BED_FROM_NOZZLES = "nozzles"
+#: The slicers whose files are trusted to raise a printer's height by the
+#: nozzles they name: each places a part only on a nozzle that reaches it.
+_KEEPS_NOZZLE_HEIGHTS = frozenset({"BambuStudio"})
 
 
 @dataclass(frozen=True)
@@ -465,9 +468,22 @@ def sliced_file_bed(gcode_path: str | None, printer_id: str | None) -> PrinterBe
     if bed is None or not heights or not used or any(n not in heights for n in used):
         return bed
     top = min(heights[n] for n in used)
+    if top > bed.volume[2] and not _vouches_for_its_nozzles(lines):
+        return bed
     if top == bed.volume[2] and len(set(heights.values())) == 1:
         return bed
     return replace(bed, volume=(*bed.volume[:2], top), source=BED_FROM_NOZZLES)
+
+
+def _vouches_for_its_nozzles(lines: list[str]) -> bool:
+    """Whether a sliced file's own lines can raise its printer's height:
+    written by a slicer in :data:`_KEEPS_NOZZLE_HEIGHTS`, every nozzle line
+    it carries naming the same nozzles."""
+    from kiln.gcode import slicer_made_by, stated_filament_map
+
+    made = slicer_made_by(lines)
+    stated = {tuple(m) for line in lines if (m := stated_filament_map([line])[0])}
+    return made is not None and made.name in _KEEPS_NOZZLE_HEIGHTS and len(stated) == 1
 
 
 def printer_bed_volume(printer_id: str | None) -> tuple[float, float, float] | None:

@@ -283,9 +283,12 @@ class TestAFileIsHeldToItsOwnNozzles:
         monkeypatch.setattr(slicer_profiles, "nozzle_heights", lambda pid: {1: 120.0, 2: 130.0} if pid == SMALL else None)
 
     @staticmethod
-    def _file(tmp_path, top: float, nozzles: str | None) -> str:
-        said = [f"; filament_map = {nozzles}"] if nozzles else []
-        return _write(tmp_path / f"part_{nozzles}.gcode", said + _layers(top))
+    def _file(tmp_path, top: float, nozzles: str | None, *, by: str = "BambuStudio 02.09.01.70",
+              later: str | None = None) -> str:
+        said = ["; HEADER_BLOCK_START", f"; {by}", "; HEADER_BLOCK_END"]
+        said += [f"; filament_map = {nozzles}"] if nozzles else []
+        tail = [f"; filament_map = {later}"] if later else []
+        return _write(tmp_path / f"part_{nozzles}_{later}.gcode", said + _layers(top) + tail)
 
     def test_a_file_on_the_taller_nozzle_reaches_its_height(self, tmp_path, two_heights):
         assert validate_gcode_for_printer(self._file(tmp_path, 125, "2"), SMALL)["ok"] is True
@@ -309,6 +312,16 @@ class TestAFileIsHeldToItsOwnNozzles:
 
     def test_a_nozzle_the_record_does_not_know_keeps_the_printers_bed(self, tmp_path, two_heights):
         assert validate_gcode_for_printer(self._file(tmp_path, 125, "3"), SMALL)["error_code"] == "EXCEEDS_BED"
+
+    def test_a_slicer_that_does_not_keep_nozzle_heights_cannot_raise_it(self, tmp_path, two_heights):
+        for by in ("OrcaSlicer 2.3.2", "PrusaSlicer 2.9.4", "some notes"):
+            refused = validate_gcode_for_printer(self._file(tmp_path, 125, "2", by=by), SMALL)
+            assert refused["error_code"] == "EXCEEDS_BED", by
+
+    def test_nozzle_lines_that_disagree_cannot_raise_it(self, tmp_path, two_heights):
+        refused = validate_gcode_for_printer(self._file(tmp_path, 125, "2", later="1"), SMALL)
+        assert refused["error_code"] == "EXCEEDS_BED"
+        assert validate_gcode_for_printer(self._file(tmp_path, 125, "2", later="2"), SMALL)["ok"] is True
 
     def test_with_no_heights_known_the_printers_bed_holds(self, tmp_path):
         assert validate_gcode_for_printer(self._file(tmp_path, 125, "2"), SMALL)["error_code"] == "EXCEEDS_BED"
