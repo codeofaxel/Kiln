@@ -10,5 +10,9 @@ Byte-for-byte copies. Nothing here is shipped to a printer.
 - `bambu_h2c_end_bambustudio_z20.gcode` — the end block the maker's own slicer
   wrote for the H2C on a 20 mm cube. Kiln's expansion of the H2C end template
   must reproduce it line for line.
+- `binary_gcode/cube_20mm.bgcode` — PrusaSlicer 2.9.4's binary G-code for a
+  20 mm cube, with its default settings. The binary G-code reader must give
+  back every line of G-code the same slicer wrote as plain text for the same
+  cube.
 
-BambuStudio and OrcaSlicer are AGPL-3.0, as is Kiln.
+BambuStudio, OrcaSlicer and PrusaSlicer are AGPL-3.0, as is Kiln.

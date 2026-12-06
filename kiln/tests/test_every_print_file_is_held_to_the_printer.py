@@ -22,6 +22,7 @@ from kiln.printers import bed_fit
 from kiln.printers.base import _preflight_upload_or_raise, _UnsafeUpload
 from kiln.printers.print_gate import _SLICED_SUFFIXES, evaluate_pre_print_gate
 from kiln.slicer import _INPUT_EXTENSIONS
+from tests._binary_gcode import write_binary_gcode
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "kiln"
 
@@ -35,7 +36,6 @@ SIZES = {"tall": (20.0, 20.0, 150.0), "wide": (150.0, 20.0, 20.0)}
 #: Kinds a printer takes that no door here can measure, and what a person is
 #: told instead: the start gate reports the size unread, never a fit.
 NOT_READ_BY_PRINTER_DOORS = {
-    ".bgcode": "a binary G-code container Kiln does not decode; its size is reported unread",
     ".ctb": "a layer-image format with no moves to read; its size is reported unread",
 }
 
@@ -137,8 +137,14 @@ def _gcode_file(path: Path, size: tuple[float, float, float]) -> str:
     return str(path)
 
 
+def _binary_gcode_file(path: Path, size: tuple[float, float, float]) -> str:
+    """The same moves packed the way a slicer writes binary G-code."""
+    return write_binary_gcode(path, _gcode_text(size))
+
+
 #: Per kind a printer takes: the shapes of file that kind can be.
 PRINTER_FIXTURES = {
+    ".bgcode": {"moves": _binary_gcode_file},
     ".gcode": {"moves": _gcode_file},
     ".gco": {"moves": _gcode_file},
     ".g": {"moves": _gcode_file},
@@ -207,7 +213,7 @@ class TestEveryKindIsCovered:
         assert not stale, f"delete these NOT_READ rows: {stale}"
 
     def test_the_unread_tables_only_shrink(self):
-        assert len(NOT_READ_BY_PRINTER_DOORS) <= 2
+        assert len(NOT_READ_BY_PRINTER_DOORS) <= 1
         assert len(NOT_READ_BY_SLICE_DOOR) <= 1
 
 

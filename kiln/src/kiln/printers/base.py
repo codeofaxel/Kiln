@@ -5048,7 +5048,7 @@ def _preflight_upload_or_raise(adapter: PrinterAdapter, file_path: str) -> str:
     import os
     try:
         ext = os.path.splitext(file_path)[1].lower()
-        if ext not in (".gcode", ".gco", ".g", ".3mf") and not file_path.lower().endswith(".gcode.3mf"):
+        if ext not in (".gcode", ".gco", ".g", ".bgcode", ".3mf") and not file_path.lower().endswith(".gcode.3mf"):
             return file_path  # only validate printable files; STL/OBJ uploads skip
         printer_id = upload_scan_target(adapter)
         if printer_id:
@@ -5059,7 +5059,7 @@ def _preflight_upload_or_raise(adapter: PrinterAdapter, file_path: str) -> str:
             from kiln.printers.start_macros import judged_on
 
             with judged_on(adapter):
-                if ext in (".gcode", ".gco", ".g"):
+                if ext in (".gcode", ".gco", ".g", ".bgcode"):
                     result = validate_gcode_for_printer(file_path, printer_id)
                 else:
                     result = validate_3mf_for_printer(file_path, printer_id)

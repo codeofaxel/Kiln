@@ -29,7 +29,7 @@ def _classify_file(job_path: str) -> str:
     low = job_path.lower()
     if low.endswith(".3mf"):  # covers .gcode.3mf and plain .3mf
         return "threemf"
-    if low.endswith((".gcode", ".gco", ".g")):
+    if low.endswith((".gcode", ".gco", ".g", ".bgcode")):
         return "gcode"
     return "mesh"
 

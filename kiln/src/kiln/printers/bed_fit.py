@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from kiln import step_import
+from kiln import binary_gcode, step_import
 from kiln.gcode import _MAX_SCAN_BYTES, GCODE_NUMBER, PRINT_START_LINE, axis_value, axis_word_pattern
 from kiln.gcode_metadata import read_member_text, sliced_gcode_member
 from kiln.printers.start_macros import CANNOT_TELL, HOMES, NEVER_HOME, called_word, macro_homing, printer_macros
@@ -1184,7 +1184,26 @@ def _fits_on_another_face(bbox: dict[str, float], build_volume: tuple[float, flo
 def validate_gcode_for_printer(
     gcode_path: str, printer_id: str | None, *, bed: PrinterBed | None = None,
 ) -> dict[str, Any]:
-    """Validate a gcode file's X/Y move range against a printer's bed."""
+    """Validate a gcode file's X/Y move range and height against a printer's
+    bed; a binary G-code file is judged by its unpacked text, and reported
+    unread (``BBOX_UNKNOWN``) when that text cannot be read in full."""
+    with binary_gcode.text_file(gcode_path) as text_path:
+        if text_path is None:
+            fit = _fit_on(None, bed, printer_id, source="gcode")
+            fit["error_message"] = BINARY_GCODE_UNREAD
+            return fit
+        return _validate_gcode_text(text_path, printer_id, bed)
+
+
+#: What a person is told when a binary G-code file's moves cannot be read.
+BINARY_GCODE_UNREAD = (
+    "Kiln could not read the moves in this binary G-code file, so its size was not checked against "
+    "the printer. Check the size in your slicer, or export plain G-code (.gcode) and Kiln checks it."
+)
+
+
+def _validate_gcode_text(gcode_path: str, printer_id: str | None, bed: PrinterBed | None) -> dict[str, Any]:
+    """:func:`validate_gcode_for_printer` for a G-code text file."""
     bbox = compute_gcode_bbox(gcode_path)
     bed = bed or sliced_file_bed(gcode_path, printer_id)
     fit = _fit_on(bbox, bed, printer_id, source="gcode")
