@@ -7348,55 +7348,6 @@ def order_timeline(
         sys.exit(1)
 
 
-@order.command("validate-address")
-@click.option("--street", required=True, help="Street address.")
-@click.option("--city", required=True, help="City.")
-@click.option("--state", default="", help="State/province.")
-@click.option("--postal-code", default="", help="ZIP/postal code.")
-@click.option("--country", required=True, help="Country code (e.g. US, GB, DE).")
-@click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
-def order_validate_address(
-    street: str,
-    city: str,
-    state: str,
-    postal_code: str,
-    country: str,
-    json_mode: bool,
-) -> None:
-    """Validate a shipping address before placing an order."""
-    from kiln.consumer import validate_address
-
-    result = validate_address(
-        {
-            "street": street,
-            "city": city,
-            "state": state,
-            "postal_code": postal_code,
-            "country": country,
-        }
-    )
-    data = result.to_dict()
-    if json_mode:
-        click.echo(json.dumps({"status": "success" if result.valid else "error", "data": data}, indent=2))
-    else:
-        status = "VALID" if result.valid else "INVALID"
-        click.echo(f"\n  Address: {status}")
-        if result.errors:
-            for e in result.errors:
-                click.echo(f"    Error: {e}")
-        if result.warnings:
-            for w in result.warnings:
-                click.echo(f"    Warning: {w}")
-        if result.valid:
-            n = result.normalized
-            click.echo(
-                f"    Normalized: {n.get('street')}, {n.get('city')}, {n.get('state')} {n.get('postal_code')}, {n.get('country')}"
-            )
-        click.echo()
-    if not result.valid:
-        sys.exit(1)
-
-
 @order.command("history")
 @click.option("--limit", default=20, help="Max orders to show.")
 @click.option("--provider", default="", help="Filter by provider name.")
@@ -7446,22 +7397,6 @@ def order_insurance(order_value: float, json_mode: bool) -> None:
             price_str = f"${o.price:.2f}" if o.price > 0 else "Free"
             click.echo(f"    [{o.tier.value}] {o.name} — {price_str}")
             click.echo(f"      {o.description}")
-        click.echo()
-
-
-@order.command("countries")
-@click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
-def order_countries(json_mode: bool) -> None:
-    """List countries supported for fulfillment shipping."""
-    from kiln.consumer import list_supported_countries
-
-    countries = list_supported_countries()
-    if json_mode:
-        click.echo(json.dumps({"status": "success", "data": countries}, indent=2))
-    else:
-        click.echo(f"\n  Supported Shipping Countries ({len(countries)})\n")
-        for code, name in sorted(countries.items(), key=lambda x: x[1]):
-            click.echo(f"    {code}  {name}")
         click.echo()
 
 

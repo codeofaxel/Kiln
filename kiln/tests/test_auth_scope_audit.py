@@ -211,11 +211,9 @@ READ_ONLY_TOOLS: set[str] = {
     "estimate_price",
     "estimate_timeline",
     "suggest_material_for_order",
-    "supported_shipping_countries",
     "tax_estimate",
     "tax_jurisdiction_lookup",
     "tax_jurisdictions",
-    "validate_shipping_address",
 
     # credential_tools.py -- metadata only, never plaintext
     # (retrieve_credential returns decrypted secrets and is gated)
