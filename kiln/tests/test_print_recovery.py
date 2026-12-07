@@ -1,27 +1,9 @@
 """Tests for kiln.print_recovery -- AI-driven failure recovery with automatic resume.
 
-Coverage areas:
-- Failure detection from telemetry (each failure type)
-- Layer shift detection (position delta, history-based)
-- Thermal runaway detection (delta, absolute max, bed, boundary conditions)
-- Filament detection (sensor signal, flow anomaly)
-- Adhesion detection (sensor, temperature drop, history)
-- Nozzle clog detection (sensor, pressure-based)
-- Spaghetti detection (sensor signal)
-- Warping detection (sensor signal)
-- Communication loss detection (connected flag)
-- Recovery planning (strategy selection per failure type)
-- Confidence computation (high/medium/low for various scenarios)
-- Preparation steps (correct steps per strategy)
-- Recovery G-code generation (valid G-code for resume, restart, abort)
-- Recovery session lifecycle (detect -> plan -> start -> monitor -> complete)
-- Recovery confirmation (awaiting -> confirmed -> executing)
-- Recovery cancellation (cancel at various stages)
-- Concurrency (thread-safe session management)
-- Statistics (success rate tracking, failure type distribution)
-- Edge cases (no failure, empty telemetry, missing fields, invalid IDs)
-- Dataclass serialization (to_dict with enum conversion)
-- Singleton pattern (get_recovery_engine)
+Coverage areas: failure detection for each failure type, recovery planning,
+confidence, preparation steps, recovery G-code, session lifecycle,
+confirmation, cancellation, concurrency, statistics, edge cases,
+serialization, singleton.
 """
 
 from __future__ import annotations
@@ -1548,12 +1530,9 @@ class TestEventEmission:
         assert failure is not None
 
     def test_event_emission_with_mock_bus(self, engine: PrintRecovery):
-        """Only the printer's own readings announce a failure.
-
-        This test used to assert every detected failure was announced.  That
-        let made-up readings handed to ``detect_print_failure`` end a live
-        print's watchdog, so the default is now silent and a caller that read
-        the printer itself says so with ``read_from_printer=True``.
+        """Only the printer's own readings announce a failure: by default
+        detection is silent, and a caller that read the printer itself
+        passes ``read_from_printer=True``.
         """
         with mock.patch("kiln.print_recovery.PrintRecovery._emit_event") as mock_emit:
             engine.detect_failure(

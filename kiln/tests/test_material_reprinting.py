@@ -260,8 +260,7 @@ class TestBuildMaterialOverrides:
         assert 220 <= temp <= 250
         bed = int(ov["bed_temperature"])
         assert 70 <= bed <= 85
-        # PETG's melt rate, not a hand-kept retraction table: the old 4 mm
-        # retraction was a Bowden figure handed to direct-drive printers.
+        # Retraction follows PETG's profile.
         assert float(ov["filament_max_volumetric_speed"]) > 0
         assert "retract_length" not in ov
 
@@ -272,8 +271,7 @@ class TestBuildMaterialOverrides:
         result = build_material_overrides("tpu")
         assert result["success"] is True
         ov = result["overrides"]
-        # TPU needs a slow melt rate, which slows every feature, so the cap
-        # is on volumetric speed rather than on one feature's speed.
+        # TPU's speed is capped as a volumetric flow limit.
         assert float(ov["filament_max_volumetric_speed"]) <= 5
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
@@ -317,8 +315,7 @@ class TestBuildMaterialOverrides:
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
     def test_first_layer_temp_is_the_materials_own(self, _auth):
-        """The first layer prints at the material's temperature.  A "+5 °C
-        for adhesion" rule was Kiln's own invention, stated by no source."""
+        """The first layer prints at the material's temperature."""
         from kiln.server import build_material_overrides
 
         result = build_material_overrides("petg")
@@ -451,8 +448,8 @@ class TestReprintWithMaterial:
 
         assert result["success"] is True
         applied = result["material_overrides_applied"]
-        # TPU slows through its melt rate: every feature, the outer wall
-        # and the first layer included -- not a slower inner wall.
+        # TPU's override slows every feature, the outer wall and the first
+        # layer included.
         assert float(applied["filament_max_volumetric_speed"]) <= 5
         assert mock_reslice.call_args.kwargs["material"] == "tpu"
 

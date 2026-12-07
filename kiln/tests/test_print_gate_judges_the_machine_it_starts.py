@@ -2,26 +2,11 @@
 
 ``PrinterAdapter.start_print`` runs one gate for every door that starts a
 print -- the start tool, slice-and-print, the queue, a watched start, the
-CLI -- so whatever it misses, every door misses.  Three misses, each
-measured through the real start template before this was written:
-
-* **Whose bed.**  The gate asked the global resolver for the printer model,
-  which answers for the DEFAULT printer.  With two machines registered, a
-  200 mm plate started on a 120 mm printer was judged against the default
-  printer's 350 mm bed and sent.
-* **More filaments than the unit has slots.**  The only slot check lived in
-  the Bambu adapter and read a local copy the door had to hand over.  A
-  door that starts a plate by its printer-side name hands none, so a
-  nine-colour plate went to a four-slot AMS Lite with a one-tray mapping.
-* **A colour change written for another machine.**  Kiln will not write a
-  colour change for a Bambu whose waste chute it has no position for: the
-  block sends the head to a chute before it purges.  A plate Kiln wrote for
-  an A1 still started on a printer declared as a P1S, sending the P1S head to
-  the A1's chute.
-* **A start by name routed on a guess.**  The gate read the printer's copy
-  back and threw it away; the adapter, handed no copy, could not route the
-  plate from its own record, so a three-colour plate was sent with a
-  one-tray mapping.
+CLI.  These tests pin, through the real start template, that the gate: uses
+the bed of the printer being started, not the default; refuses a plate with
+more filaments than the unit has slots, including a start by name; refuses a
+color change written for a different printer model; and routes a start by
+name from the printer's own copy of the file.
 
 Each test drives the real start template (and, for a Bambu, the real
 adapter with its MQTT client stubbed), and asserts on what reached the
@@ -290,9 +275,8 @@ class TestAPlateTheUnitCannotFeed:
         assert _started(a1) is None
 
     def test_the_door_with_a_local_copy_refuses_it_before_anything_is_sent(self, tmp_path, monkeypatch):
-        """Refused before too, by the Bambu adapter after the template had
-        let it through -- so not flagged as refused before sending.  Now the
-        one gate refuses it, the same way for both doors."""
+        """The one gate refuses it before anything is sent, the same way for
+        both doors."""
         plate = _kiln_plate(tmp_path, NINE)
         a1 = _bambu(tmp_path, monkeypatch, model="bambu_a1", ams=AMS_LITE)
         result = a1.start_print(plate.name, local_file_path=str(plate))
@@ -346,9 +330,8 @@ class TestAPlateTheUnitCannotFeed:
 
 
 def _vendor_two_colour_plate(tmp_path: Path) -> Path:
-    """A two-colour plate as the maker's slicer writes one for a P1S: its own
-    colour change, which purges where that slicer worked out, and no Kiln
-    colour change in it."""
+    """A two-color plate as the maker's slicer writes one for a P1S: its own
+    color change, and no Kiln color change in it."""
     gcode = "\n".join([
         ";===== machine: P1S =====", "G28", "G90", "M83",
         ";LAYER_CHANGE", ";Z:0.2", "G1 Z0.2 F600", ";TYPE:Outer wall",

@@ -1,42 +1,22 @@
 """``print_hours`` only counts prints Kiln actually WATCHED end.
 
-A counter written only by tools a caller may never invoke
-(``await_print_completion``, ``record_print_outcome``) would miss prints
-nobody asked about.
-
 Capture happens at the adapter-generic chokepoint every backend passes
 through: the ``get_state`` wrap → ``_feed_outcome_lifecycle`` → the same
 terminal transition that already records the outcome, reading the elapsed
-from the ``get_job()`` call that was being made there anyway.
+from the ``get_job()`` call made there.
 
-The constraint is the design, not a limitation of it.  A watched ending is
-banked on every backend.  A LATE observation banks only when the adapter
-declares its clock ``"frozen"`` — the printer's own job timer stopped with
-the print, so late is merely late — and is tagged ``prints_hours_reported``
-so the total says how much of itself arrived that way.  A late reading from
-a ``"stopwatch"`` clock (Bambu's — nothing stops it) still records NOTHING,
-because a confidently wrong number is worse than an honest absence and
-``prints - prints_hours_known`` is what makes that absence visible.  These
-tests hold that line against the ways it silently breaks.
+A watched ending is banked on every backend.  A LATE observation banks only
+when the adapter declares its clock ``"frozen"`` (the printer's own job
+timer stopped with the print), and is tagged ``prints_hours_reported``.  A
+late reading from a ``"stopwatch"`` clock records NOTHING, and
+``prints - prints_hours_known`` keeps that absence visible.
 
-Bambu reaches that ending by a SECOND door, and it is wired to the same rule.
-Its MQTT callback (``bambu._on_message``) fires the terminal hook itself and
-calls ``observe_state`` while doing so — the same shared state the wrap reads
-— so the push CONSUMES the transition and the wrap's next poll finds prev ==
-terminal and no edge at all.  The push site therefore calls the same
-``_record_print_duration``, under the same job id it just gave the hook, and
-the two doors dedupe against each other through that id.
-
-What differs between the doors is the one measurement neither can borrow: how
-long since we last had current knowledge of the printer.  The wrap ASKS, so it
-counts from the last ask.  The push site is TOLD, so it counts from the age of
-the run state it held before the frame arrived — and two cheaper answers are
-both wrong, each by a measured hour.  It cannot use the ask clock, because a
-Bambu ``get_state()`` is answered from the push cache, so polling straight
-through an MQTT outage keeps that clock warm while nothing is watching.  Nor
-can it ask when the printer last SPOKE, because a partial frame carries no run
-state, so one landing ahead of the reconnect dump makes an hour-old ending
-look a second old.  The second-door section holds every half of that.
+A Bambu ending can also arrive by a second door, its MQTT callback
+(``bambu._on_message``), which calls the same ``_record_print_duration``
+under the same job id, so the two doors dedupe against each other.  The
+push site measures staleness from the age of the run state it held before
+the frame arrived; the wrap measures it from its last poll.  The
+second-door section pins this.
 """
 
 from __future__ import annotations
@@ -264,11 +244,8 @@ def test_one_ending_is_banked_once():
 
 
 def test_late_observed_bambu_ending_banks_nothing():
-    """The one that would have gone unnoticed forever.
-
-    A print that ended at 31 minutes, noticed an hour later, reads ~91
-    minutes: monotonic, plausible, and wrong in the flattering direction.
-    Nothing downstream could ever have caught it.
+    """A Bambu ending observed late (ended at 31 minutes, noticed an hour
+    later) banks no duration.
     """
     adapter = _StopwatchAdapter("bambu")
     pm.note_job_start(adapter, "bracket.3mf")
@@ -306,13 +283,11 @@ def test_promptly_observed_bambu_ending_is_banked():
 
 
 def test_terminal_transition_stops_the_stopwatch():
-    """``forget_job_start`` had ZERO callers, so the stamp outlived its print.
+    """An ending clears the job's start stamp.
 
-    A next print started from the touchscreen never passes ``start_print``
-    and never restamps, so it would inherit this one's start and report the
-    age of a job that is already over.  The label guard cannot save that
-    case: Bambu's file name comes from the push cache, which keeps naming
-    the finished job.
+    A next print started from the touchscreen never passes ``start_print``,
+    so it cannot inherit this one's start; the label guard alone cannot
+    cover this, because the file name comes from the push cache.
     """
     adapter = _StopwatchAdapter("bambu")
     pm.note_job_start(adapter, "bracket.3mf")
@@ -510,12 +485,9 @@ def test_an_adapter_with_no_clock_stays_unknown():
 def test_the_chokepoint_is_the_only_writer_on_the_watched_path():
     """``await_print_completion`` must not bank the same ending a second time.
 
-    It polls ``adapter.get_state()``, which feeds the lifecycle wrap — so the
-    duration is already banked by the time its own IDLE branch runs.  Its
-    separate ``record_print_hours`` call therefore counted one print twice,
-    and twice in the denominator, making coverage read better than reality.
-    Pinned by source rather than by driving the tool: the assertion is that
-    this call site does not exist, which is exactly what regressed.
+    It polls ``adapter.get_state()``, which already banks the ending through
+    the lifecycle wrap, so it must not call ``record_print_hours`` itself.
+    Pinned by source: that call site must not exist.
     """
     import inspect
 
@@ -541,8 +513,7 @@ def test_an_absurd_duration_is_refused():
 # The second door — a Bambu ending that arrives over MQTT
 # ---------------------------------------------------------------------------
 #
-# Driven through the real ``BambuAdapter._on_message`` with real push frames,
-# because the whole failure being closed here was a door that LOOKED wired.
+# Driven through the real ``BambuAdapter._on_message`` with real push frames.
 
 
 def _bambu(monkeypatch):
@@ -602,11 +573,9 @@ def _printing_bambu(monkeypatch, *, running_for: float):
 
 
 def test_a_streamed_bambu_ending_is_banked(monkeypatch):
-    """The measured gap this whole branch exists to close.
-
-    A connected Bambu never reaches the polled door — its own push wiring
-    consumes the transition first — so before this, every Bambu ending banked
-    0.0 hours no matter how closely it was watched.
+    """A connected Bambu's push wiring consumes the state transition before the
+    polled door sees it, so the push door banks a watched ending's
+    duration.
     """
     adapter = _printing_bambu(monkeypatch, running_for=31 * 60)
 
@@ -641,13 +610,9 @@ def test_a_reconnect_dump_banks_nothing(monkeypatch):
 
 
 def test_polling_through_the_outage_does_not_launder_the_dump(monkeypatch):
-    """Why the push door measures the printer's silence, not our own looking.
-
-    ``note_status_read`` — the clock the polled door guards with — cannot be
-    reused here.  A Bambu ``get_state()`` is answered from the push CACHE, so
-    a monitor polling every few seconds through an MQTT outage keeps stamping
-    that clock while the printer says nothing at all.  Borrow it and the
-    reconnect dump above walks straight through the guard looking watched.
+    """The push door's freshness guard measures how long the printer has been
+    silent, so polling the cache during an MQTT outage does not make a
+    reconnect dump look watched.
     """
     adapter = _printing_bambu(monkeypatch, running_for=91 * 60)
     _rewind_the_silence(adapter, 60 * 60)
@@ -667,18 +632,11 @@ def test_polling_through_the_outage_does_not_launder_the_dump(monkeypatch):
 
 
 def test_a_partial_frame_does_not_reopen_the_door(monkeypatch):
-    """The reconnect dump is not always the FIRST frame back.
+    """A partial frame does not reopen the door.
 
-    Bambu streams partial ``push_status`` frames constantly — a temperature,
-    a fan step — and the cache is a merge, so one of them proves the socket
-    is up and says NOTHING about whether the print is still running.  Let one
-    land between the reconnect and the full dump and a guard measuring "when
-    did this printer last speak" sees a one-second gap sitting in front of an
-    ending that happened during the outage.
-
-    What has to be recent is our knowledge of the RUN STATE, which is the
-    same quantity ``state_age_seconds`` reports to the polled door.  A partial
-    frame cannot refresh it, because it never carried it.
+    A partial ``push_status`` frame carries no run state, so it never
+    refreshes the run-state age the guard reads (the same quantity
+    ``state_age_seconds`` reports to the polled door).
     """
     adapter = _printing_bambu(monkeypatch, running_for=91 * 60)
     _rewind_the_silence(adapter, 60 * 60)
@@ -781,9 +739,8 @@ def test_the_push_door_never_raises_into_the_mqtt_callback(monkeypatch):
     # The frame was still merged: the cache the rest of Kiln reads is intact.
     assert adapter._last_status["mc_percent"] == 100
     assert adapter.get_state().state is PrinterStatus.IDLE
-    # And the stopwatch still stopped.  It is cleared before the banking for
-    # exactly this reason — a failed ledger write must not also hand the next
-    # print a clock that has been running since this one started.
+    # And the stopwatch still stopped: it is cleared before the banking, so a
+    # failed ledger write never hands the next print a running clock.
     assert pm.job_elapsed_seconds(adapter, "bracket.3mf") is None
 
 
@@ -791,11 +748,9 @@ def test_the_push_door_never_raises_into_the_mqtt_callback(monkeypatch):
 # Frozen clocks — a late reading is merely late
 # ---------------------------------------------------------------------------
 #
-# base.py's asymmetry, now acted on: a printer-reported duration (Moonraker,
-# OctoPrint, PrusaLink, Duet, Elegoo) FREEZES at the ending, so a late read
-# is still correct and discarding it was the reason production banked 0.0
-# hours from every unwatched ending.  An adapter opts in by declaring
-# ``_DURATION_SEMANTICS = "frozen"``; the default stays the strict
+# base.py's asymmetry: an adapter whose printer-reported duration freezes
+# at the ending declares ``_DURATION_SEMANTICS = "frozen"``, and a late
+# reading from it is banked as correct; the default stays the strict
 # "stopwatch", so an adapter that forgets to declare can never inflate.
 
 

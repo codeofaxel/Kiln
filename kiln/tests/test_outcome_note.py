@@ -1,10 +1,8 @@
 """A note in the person's own words on how a print came out, on the print row.
 
-The row already carried ``notes``; what it did not say was WHO wrote them, so a
-system string ("auto-recorded on terminal state transition ...") and a person's
-"the back-left corner lifted at layer 40" were the same kind of thing.  Now a
-note is labelled ``note_by``: ``person`` or ``agent``.  Pinned, each against
-the real ``KilnDB``:
+A note is labelled ``note_by``: ``person`` or ``agent``, so a system string
+and a person's own words are told apart.  Pinned, each against the real
+``KilnDB``:
 
 * the row keeps the note and who said it; the note is cut to its cap and
   cleaned of control characters; a label outside the two words is refused;
@@ -270,10 +268,9 @@ def test_a_note_cannot_carry_a_direction_override():
 # --- deleting a note, and the copy that must not come back ---
 
 def test_an_unchanged_note_is_not_sent_again_when_the_ending_moves(db, signed_in, sent):
-    """Found building the delete.  The courier sent the whole row each time
-    its ending moved, note included, so a person's newer note on the web (or a
-    note they deleted there) was overwritten by this computer's stale copy the
-    next time the row went up.  A note goes up only when it changed here."""
+    """A note goes up only when it changed on this computer, so a newer note
+    written or deleted on the web is never overwritten by this computer's
+    copy."""
     _start(db)
     _end(db, "unknown", None, note="lost track at layer 30", note_by="person")
     outcome_courier.push_owed(db=db)

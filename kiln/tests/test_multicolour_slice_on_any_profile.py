@@ -1,12 +1,7 @@
-"""A multicolour slice keeps its colours on any printer profile, the generic one included.
+"""A multicolor slice keeps its colors on any printer profile, the generic one included.
 
-Kiln slices a multicolour file with OrcaSlicer, which keeps every colour and
-builds a prime tower beside the part.  A printer whose own profile is not on
-this computer (a plain install, signed out or offline) slices with Kiln's
-generic profile, and the generic profile extrudes in absolute distances,
-which a prime tower is not built from: the slice failed, for every printer,
-whatever it was.  A slice that places a prime tower now extrudes in relative
-distances, reset every layer, whatever the profile says.
+A slice that places a prime tower extrudes in relative distances, reset
+every layer, whatever the profile says.
 """
 
 from __future__ import annotations
@@ -39,8 +34,8 @@ _ABSOLUTE = {
 
 
 def _painted_3mf(tmp_path: Path) -> str:
-    """A tetrahedron with one colour per side face, mid-bed: every layer
-    touches all three colours, so a slice that keeps them must change tools."""
+    """A tetrahedron with one color per side face, mid-bed: every layer
+    touches all three colors, so a slice that keeps them must change tools."""
     from kiln.multicolor_3mf import compose_painted_3mf
 
     tris = [
@@ -117,7 +112,7 @@ class TestThePresetsATowerIsBuiltFrom:
 @needs_orca
 def test_a_multicolour_file_slices_on_the_generic_profile(tmp_path, no_catalogue):
     """slice_file on the profile a Bambu Lab A1 gets when its own is not on
-    this computer: three colours in, three tools out, the tower built from
+    this computer: three colors in, three tools out, the tower built from
     relative extrusion."""
     from kiln.slicer import slice_file
     from kiln.slicer_profiles import resolve_slicer_profile
@@ -141,7 +136,7 @@ def test_a_multicolour_file_slices_on_the_generic_profile(tmp_path, no_catalogue
 def test_a_plain_install_that_cannot_reach_the_catalogue_slices_in_colour(tmp_path, no_catalogue):
     """Through slice_model, as a plain install signed out or offline answers
     it: the Bambu Lab A1 named, its profile not on this computer, so the
-    generic one is used, and the colours still slice."""
+    generic one is used, and the colors still slice."""
     from kiln import server
     from tests import _real_exports as rx
 

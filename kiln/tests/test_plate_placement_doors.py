@@ -1,11 +1,5 @@
 """Every slice door refuses to slice onto a part left on the plate, and places beside it when told where.
 
-THE DEFECT
-----------
-A slice on a plate that still held the last print moved the new part to
-the centre of the bed -- onto the old one -- and said nothing.  The plate
-record already knew the part was there.
-
 WHAT THIS PINS
 --------------
 One shared gate in front of all four slice doors (``slice_model``,
@@ -504,8 +498,8 @@ class TestNamedRegions:
 
     def _probe(self):
         return _verdict(ok=True, spots=[
-            {"at_mm": [10.0, 160.0], "clearance_mm": 5.0},    # back-left (centre 20, 170)
-            {"at_mm": [30.0, 170.0], "clearance_mm": 9.0},    # back-left (centre 40, 180) -- best
+            {"at_mm": [10.0, 160.0], "clearance_mm": 5.0},    # back-left (center 20, 170)
+            {"at_mm": [30.0, 170.0], "clearance_mm": 9.0},    # back-left (center 40, 180) -- best
             {"at_mm": [100.0, 160.0], "clearance_mm": 20.0},  # back-centre
             {"at_mm": [200.0, 10.0], "clearance_mm": 40.0},   # front-right
         ])
@@ -1357,9 +1351,8 @@ class TestEveryDoorThatStartsAPrint:
             plate_state, "start_refusal",
             lambda adapter, resume=False, file_name=None, local_path=None: seen.append((resume, file_name)) or None,
         )
-        # A resume the printer does not back is a new print: the flag alone
-        # once told this gate "resume", and an idle printer took a file onto
-        # an occupied plate with no yes and no preview.
+        # A resume the printer does not back is treated as a new print and
+        # goes through the start gate, with its confirmation and preview.
         srv.start_print(file_name="part.gcode", resume_from_paused=True)
         assert seen == [(False, "part.gcode")], "a flag alone is not a resume"
         seen.clear()

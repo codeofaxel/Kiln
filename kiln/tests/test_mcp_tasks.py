@@ -2,10 +2,9 @@
 
 Driven through a real SDK client on the 2026-07-28 wire, against Kiln's own
 server and its real ``await_print_completion``, with a fake printer: the
-client declares the tasks extension the way Claude Code does, takes the
-handle, polls ``tasks/get`` and reads the result from it (Claude Code never
-calls ``tasks/result``).  A client that declares nothing gets the blocking
-call it always got.
+client declares the tasks extension, takes the handle, polls ``tasks/get``
+and reads the result from it.  A client that declares nothing gets the
+blocking call.
 """
 
 from __future__ import annotations
@@ -265,7 +264,7 @@ def test_a_result_wrapper_installed_later_still_sees_the_tool_result() -> None:
     assert seen == ["CallToolResult"], "the mutator saw the tool's own result, not a task handle"
 
 
-# --- defects found by review; each fails without its fix ---
+# --- pinned behaviors ---
 
 
 def _lines(host: _TasksClient) -> list[str]:
@@ -274,9 +273,7 @@ def _lines(host: _TasksClient) -> list[str]:
 
 def test_a_queued_job_is_never_called_printing() -> None:
     """The job-tracking wait must not say "Printing" for a job still waiting
-    in the queue: a line written for the printer branch says that when the
-    job branch passes it nothing.  Tests that watch a printer and never a
-    queued job do not read that branch's line."""
+    in the queue."""
     from kiln.queue import JobStatus
 
     def job_in(status: JobStatus) -> mock.MagicMock:
@@ -328,10 +325,8 @@ def test_a_paused_print_says_paused(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_agent_rule_tells_a_background_host_to_wait_per_checkpoint() -> None:
-    """Same lap: the plan learned to wait checkpoint to checkpoint, but the
-    agent rule every session reads still said "timeout = watch.wait_s", so
-    an agent following the rule over the plan would wake every two minutes
-    anyway.  The plan's tests read the plan; none read the rule beside it."""
+    """The agent rule every session reads agrees with the wait plan: a
+    background host waits from checkpoint to checkpoint."""
     from kiln.skill_manifest import SkillManifest
 
     rule = next(r for r in SkillManifest().agent_rules if "WATCH IT by default" in r)
@@ -339,9 +334,8 @@ def test_the_agent_rule_tells_a_background_host_to_wait_per_checkpoint() -> None
 
 
 def test_the_server_installs_tasks_last_at_startup() -> None:
-    """``kiln serve`` is the one door, and the layer must go in after every
-    result wrapper, or the first of them installed later would sit outside it
-    and see a task handle where it expects a tool result."""
+    """``kiln serve`` is the one door, and the layer goes in after every
+    result wrapper."""
     import ast
     import inspect
     import textwrap

@@ -1196,13 +1196,9 @@ def _frame(status: dict[str, Any]) -> str:
 
 
 class TestPushCacheMerge:
-    """Klipper's subscriptions send only fields whose value CHANGED.
-
-    Measured against a live Klipper instance during a print: 116 of 117 frames
-    carried ``print_stats`` holding only ``total_duration`` -- ``state`` changed
-    once, at the start.  A flat ``dict.update`` drops it and the printer reads
-    as idle mid-print.
-    """
+    """Klipper's subscriptions send only fields whose value CHANGED, so each
+    push is merged into the cached objects; a print_stats update without
+    ``state`` keeps the last known state."""
 
     def test_merge_keeps_fields_absent_from_the_delta(self):
         cache: dict[str, Any] = {}
@@ -1250,7 +1246,7 @@ class TestPushCacheMerge:
         assert cached["extruder"]["target"] == 210.0
 
     def test_get_state_reports_printing_from_the_push_cache(self):
-        """The user-visible bug: idle reported while the printer prints."""
+        """A printer that is printing is never reported idle."""
         adapter = _adapter()
         mon = _monitor()
         mon._on_message(

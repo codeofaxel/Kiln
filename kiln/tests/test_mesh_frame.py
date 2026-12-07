@@ -2,9 +2,7 @@
 
 glTF (``.glb`` / ``.gltf``) defines +Y as up and says the front of an asset
 faces +Z (glTF 2.0, "Coordinate System and Units"); Kiln, 3MF and the
-printer bed put up on Z.  Left unturned, a cube asked for "with the letter
-K embossed on top" arrives with the K on a side wall, and a GLB reader that
-drops each part's placement piles the parts of a model into one spot.
+printer bed put up on Z.
 
 Pinned here:
 
@@ -426,16 +424,12 @@ def test_the_3mf_check_sees_each_way_to_trimeshs_reader(source, expected):
     assert mesh_frame.threemf_reads_around_the_door(source) == expected
 
 
-# --- regressions pinned by review (each fails at af14eac8) ---
+# --- relief depth and an unreadable heightmap, through the door ---
 
 
 def test_a_photo_reliefs_depth_is_bounded_by_the_part_standing_up(tmp_path):
-    """The relief's default depth is bounded by how deep the part is under the
-    face, measured along the face's normal, which Kiln finds with the part
-    standing up.  The measurement read the file as written, so a glTF plaque
-    (thin along its up axis, +Y) was measured along its wide side and given a
-    relief deeper than the plaque.  Found routing the last direct mesh opens
-    through the door."""
+    """A glTF plaque, read standing up like every other door, gets a default
+    relief no deeper than the plaque itself."""
     from kiln.image_to_surface import photo_relief_depth
     from kiln.server import _photo_relief_auto_depth
 
@@ -447,9 +441,8 @@ def test_a_photo_reliefs_depth_is_bounded_by_the_part_standing_up(tmp_path):
 
 
 def test_an_unreadable_heightmap_keeps_the_box(tmp_path):
-    """A heightmap Kiln cannot read keeps the decoration's whole box.  The
-    fallback logged through a name the module never defined, so an unreadable
-    map raised instead.  Found by the linter on the same lap."""
+    """A heightmap Kiln cannot read keeps the decoration's whole box, and
+    does not raise."""
     from kiln.emboss_generator import _heightmap_carves
 
     bad = tmp_path / "map.dat"

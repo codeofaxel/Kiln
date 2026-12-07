@@ -1,10 +1,6 @@
 """Tests for the v2 geometric signature and its dual-key migration.
 
-The v1 signature hashes four aggregate totals, which fails in both
-directions: it cannot see a feature move (two different designs merge),
-and it keys on exporter-dependent vertex counts (the same design splits
-on re-export).  v2 keys on area-weighted surface integrals.  These tests
-pin the properties the design promises:
+These tests pin the properties the design promises:
 
 - rigid invariance (rotation + translation — the build-plate transform);
 - triangle-order and vertex-welding independence (the re-export case);
@@ -146,9 +142,8 @@ class TestSignatureV2Properties:
         assert fp_flat.geometric_signature_v2 == fp_plated.geometric_signature_v2
 
     def test_invariant_under_an_arbitrary_3d_rotation(self, tmp_path: Path) -> None:
-        """A rotation about Z alone leaves one covariance axis untouched, so
-        it can pass while the eigenvalue solver mishandles the off-diagonal
-        terms.  Rotate about all three axes."""
+        """v2 stays invariant under a general rotation about all three
+        axes."""
 
         def rot(tris: list[tuple], ax: float, ay: float, az: float) -> list[tuple]:
             ca, sa = math.cos(ax), math.sin(ax)
@@ -169,11 +164,9 @@ class TestSignatureV2Properties:
         assert fp_ref.geometric_signature_v2 == fp_rot.geometric_signature_v2
 
     def test_subdivision_preserves_the_signature(self, tmp_path: Path) -> None:
-        """The core mathematical claim in _geometric_signature_v2's docstring:
-        the terms are exact integrals over the SURFACE, so re-tessellating
-        that same surface cannot move them.  Split every triangle into four
-        and the shape is byte-for-byte the same object — v2 must agree, while
-        v1 (which counts triangles and vertices) necessarily disagrees."""
+        """Re-tessellating the same surface does not change v2: split every
+        triangle into four and v2 must agree, while v1 is expected to
+        differ."""
 
         def mid(p: tuple, q: tuple) -> tuple:
             return ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2)

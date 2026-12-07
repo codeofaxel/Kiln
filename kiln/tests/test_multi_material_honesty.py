@@ -1,31 +1,15 @@
 """A Klipper MMU is read and said, never silently treated as "no AMS".
 
-Kiln's multi-material surface was Bambu-AMS-shaped throughout: every door
-that asked "can this printer change filament, and what is loaded?" asked
-in its own spelling — ``hasattr(adapter, "get_ams_status")``, ``== "bambu"``,
-``isinstance(adapter, BambuAdapter)`` — and every spelling answered
-*nothing here* for a Klipper machine carrying a Happy Hare or AFC unit.
-The consequences, each pinned below against the pre-fix behaviour:
+A Klipper MMU (Happy Hare or AFC) is read and reported like any other
+multi-material unit: the color-mismatch refusal applies to it,
+multi-material prints refuse before starting when the unit cannot carry the
+file, ``--ams-mapping`` is honored or refused rather than dropped, the spool
+advisory says when it could not look, and tool-change estimates on
+unverified changers carry a caution.
 
-* the AMS colour-mismatch refusal was unreachable for Klipper
-  (``_resolve_use_ams`` returned ``use_ams=False, warnings=[]`` at the
-  ``hasattr`` gate, so a four-colour file at a two-gate ERCF printed);
-* ``multi_material_print`` / ``multi_color_copies`` printed every object
-  in one filament and mentioned it AFTER the print had started;
-* ``kiln print --ams-mapping`` at a non-Bambu exited 0 having dropped the
-  flag;
-* the spool advisory vanished (``None``) for every non-Bambu printer,
-  which reads as "nothing to say" when it meant "never looked";
-* ``pre_estimate`` estimated 90-150 minutes of ERCF / MMU tool changes at
-  ``confidence="high"`` with no caution, because ``hardware_unverified``
-  was a per-row flag only the CFS rows carried — and the one caution it
-  did emit told a Voron owner to "verify CFS slot mapping".
-
-The Happy Hare payloads are captured from Happy Hare 4.0.0 running in the
-``mainsail-crew/virtual-klipper-printer`` simulator, after
-``MMU_GATE_MAP`` / ``MMU_TTG_MAP`` seeded gates 0-2 — real Klipper, real
-Moonraker, no motion.  ``TestLiveSimulator`` re-reads that rig through the
-real adapter when it is up on ``localhost:7125``.
+Fixtures are Happy Hare 4.0.0 payloads; ``TestLiveSimulator`` re-reads a
+local simulator through the real adapter when one is up on
+``localhost:7125``.
 """
 
 from __future__ import annotations
@@ -325,7 +309,7 @@ class TestMoonrakerProbe:
 
 class TestResolveUseAms:
     def test_three_colour_file_at_two_loaded_gates_is_blocked(self, tmp_path):
-        """Pre-fix: use_ams=False, warnings=[] — the four-colour-file-at-an-ERCF print."""
+        """A three-color file at two loaded gates is blocked before the print."""
         from kiln.server import _resolve_use_ams
 
         path = _gcode(tmp_path, ["#ff0000", "#00ff00", "#0000ff"], ["PLA", "PETG", "ABS"])
@@ -392,7 +376,7 @@ class TestSpoolAdvisory:
             return server._spool_advisory(colours)
 
     def test_mmu_gate_map_judges_the_colours(self):
-        """Pre-fix: None — the advisory vanished for every non-Bambu printer."""
+        """An MMU's gate map is judged for colors; the advisory never vanishes."""
         out = self._advise(_MmuPrinter(_happy_hare()), ["#ff0000", "#0000ff"])
         assert out is not None
         assert out["verdict"] == "mismatch"
@@ -441,7 +425,7 @@ class TestPerObjectPrintsRefuse:
         return str(p)
 
     def test_multi_material_print_refuses_at_an_undriven_unit(self, tmp_path):
-        """Pre-fix: sliced and printed, then attached ams_warning to the result."""
+        """A multi-material print at an undriven unit refuses before it starts."""
         from kiln import server
 
         stl = self._stl(tmp_path)
@@ -510,7 +494,7 @@ class TestPerObjectPrintsRefuse:
         reslice.assert_called_once()
 
     def test_multi_color_copies_refuses_before_the_bambu_slot_map_is_sent(self, tmp_path):
-        """Pre-fix: use_ams=True + the slot map went to the adapter, which dropped it."""
+        """The refusal comes before the Bambu slot map is sent."""
         from kiln import server
 
         stl = self._stl(tmp_path)
@@ -528,7 +512,7 @@ class TestPerObjectPrintsRefuse:
         assert result["filaments_needed"] == 2
 
     def test_no_printer_at_all_leaves_the_old_failure_path_alone(self, tmp_path):
-        """No adapter → the refusal stays out of the way; the print step fails as before."""
+        """No adapter: the refusal stays out of the way and the print step fails as it would."""
         from kiln import server
 
         stl = self._stl(tmp_path)
@@ -931,7 +915,7 @@ class TestPreflight:
         assert check["multi_material"]["num_slots"] == 4
 
     def test_file_needing_more_colours_than_loaded_fails_the_check(self, tmp_path):
-        """Pre-fix: no such check existed at any tier — absence read as a pass."""
+        """A file needing more colors than are loaded fails the check at every tier."""
         path = _gcode(tmp_path, ["#ff0000", "#00ff00", "#0000ff"], ["PLA", "PETG", "ABS"])
         result = self._run(_MmuPrinter(_happy_hare()), file_path=path)
         check = self._check(result)
@@ -965,7 +949,7 @@ class TestPreEstimateDerived:
         ("kilntest_variants_se", "ercf"), ("kilntest_big", "cfs"),
     ])
     def test_undriven_changers_are_hardware_unverified(self, printer_id, changer):
-        """Pre-fix: False for every undriven changer — only the CFS rows said True."""
+        """Every changer Kiln does not drive is hardware-unverified."""
         from kiln.pre_estimate import _get_printer_tool_change
 
         tc = _get_printer_tool_change(printer_id)
@@ -991,7 +975,7 @@ class TestPreEstimateDerived:
         assert all(a["hardware_unverified"] is True for a in listed.values())
 
     def test_the_caution_names_the_users_changer_not_cfs(self):
-        """Pre-fix: silence for an ERCF row; and the only text that existed said 'CFS'."""
+        """The caution names the user's own changer."""
         from kiln.pre_estimate import estimate_from_dimensions
 
         est = estimate_from_dimensions(100, 100, 15, materials=["PLA", "PLA"], printer_id="kilntest_variants_se")
@@ -1001,7 +985,7 @@ class TestPreEstimateDerived:
         assert "CFS" not in cautions[0]
 
     def test_a_row_with_its_own_wording_says_it_once(self):
-        """Pre-fix: the row warning AND the generic CFS line — twice, two wordings."""
+        """A row with its own wording says it once."""
         from kiln.pre_estimate import estimate_from_dimensions
 
         est = estimate_from_dimensions(100, 100, 15, materials=["PLA", "PLA"], printer_id="kilntest_big")
@@ -1036,7 +1020,7 @@ class TestCli:
         )
 
     def test_print_with_ams_mapping_at_a_klipper_mmu_exits_nonzero(self, runner, tmp_path):
-        """Pre-fix: exit 0, flag dropped, print started."""
+        """``--ams-mapping`` at a Klipper MMU exits nonzero and starts nothing."""
         from kiln.cli.main import cli
 
         gcode = tmp_path / "part.gcode"
@@ -1153,21 +1137,15 @@ class TestLiveSimulator:
 
 
 # ===========================================================================
-# Second pass: defects the first pass shipped, each verified
-# before it was fixed.  Kept as regressions because every one of them is the
-# SAME failure the module exists to end, reappearing one layer in.
+# Second pass: regressions, each the same failure the module exists to
+# end, one layer in.
 # ===========================================================================
 
 
 class TestSpoolNameIsNotAMaterial:
-    """A gate's filament NAME is a label, never a material spec.
-
-    Pre-fix, a gate with no ``gate_material`` but a ``gate_filament_name``
-    of "Polymaker Galaxy Black" produced ``material='POLYMAKER GALAXY
-    BLACK'``.  That reached the colour matcher, which then warned "colour
-    agrees, material differs" against a real PLA — a mismatch Kiln invented
-    out of a brand string, in the one module built to stop Kiln inventing
-    filament facts.
+    """A gate's filament NAME is a label, never a material spec: a gate with
+    no material set reports no material, so the color matcher never compares
+    against a brand string.
     """
 
     _NAMED = {
@@ -1201,12 +1179,8 @@ class TestSpoolNameIsNotAMaterial:
 
 
 class TestCrealityCfsIsSeen:
-    """A CFS is a real unit and Kiln has always been able to read it.
-
-    Pre-fix the shared reader knew only Bambu and Klipper, so a K2 with a
-    CFS answered ``kind="none"`` — "no multi-material unit" — to an owner
-    looking straight at one.  Exactly the lie the module exists to end,
-    left standing in the module itself.
+    """A CFS is a real unit and the shared reader reports it as one; a K2 with
+    a CFS never answers ``kind="none"``.
     """
 
     _CFS = {
@@ -1251,11 +1225,8 @@ class TestCrealityCfsIsSeen:
 class TestAmsStatusStopsDenyingAVisibleUnit:
     """The door a user knocks on to ask "what is loaded?".
 
-    Pre-fix it told a Voron owner with a populated gate map: "AMS status is
-    only available on Bambu Lab printers with AMS." Kiln could read that
-    exact map by then. The dump stays Bambu-shaped — that part is honest —
-    but the refusal now says what IS there rather than naming a brand the
-    user did not buy.
+    The dump stays Bambu-shaped; on another unit the refusal says what IS
+    there rather than naming a brand.
     """
 
     def _ams_status(self, adapter):
@@ -1336,13 +1307,8 @@ class TestUnreadMaterialIsNotADisagreement:
         )
 
     def test_a_gate_with_nothing_read_matches_nothing(self):
-        """The hole the FIRST version of this fix opened, caught in review.
-
-        Treating an unread tray material as "cannot judge" is right, but it
-        must not turn a slot Kiln knows nothing about — neither colour nor
-        material — into a slot that matches everything.  The first cut did
-        exactly that, and reported it as "matched on material only": a
-        claim about a material that was never read.
+        """An unread tray material is "cannot judge", and a slot Kiln knows
+        nothing about (neither color nor material) matches nothing.
         """
         from kiln.ams_routing import UNREAD_MATERIAL, Filament, Tray, plan_ams_mapping
 

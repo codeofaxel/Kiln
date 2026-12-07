@@ -730,10 +730,9 @@ class TestMCPPlugin:
 
 
 class TestZeroAreaFacesAreNotInvertedNormals:
-    """A zero-area face has no side to face, so its winding says nothing.
-    Every zero-area sliver a bevel leaves used to read as an inverted normal
-    too: the Blender donut in the corpus was told 96 of its faces (3.7%) were
-    inside out, beside the 192 zero-area faces that were the whole story."""
+    """A zero-area face has no side to face, so its winding says nothing;
+    such faces count as degenerate, never as inverted normals.
+    """
 
     DONUT = Path(__file__).parent / "real_exports" / "donut_mm.stl"
 

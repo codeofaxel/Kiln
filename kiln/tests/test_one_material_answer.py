@@ -164,9 +164,8 @@ class TestTheOneReader:
 
 class TestEveryDoorAgrees:
     """Every door that reports what a file is made of gives the reader's
-    answer, on the plates that broke them: an OrcaSlicer prime tower (whose
-    tool-change notes were read as the material) and a per-slot list (read
-    as one material called ``"PLA;PLA"``)."""
+    answer, including on an OrcaSlicer prime-tower plate and a per-slot
+    filament list."""
 
     @pytest.mark.parametrize("plate, label", [(_orca_plate, "PLA + PETG"), (_studio_plate, "PLA + PETG")])
     def test_listings_and_file_details_show_the_label(self, tmp_path, plate, label):

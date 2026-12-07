@@ -140,9 +140,9 @@ class TestSliceModelFidelity:
         """A 20x20x10 box slices to a ~20 mm footprint and a ~10 mm Z top —
         and a different model MOVES the numbers.
 
-        The width band allows the skirt (a few mm around the part); what it
-        can never allow is the incident class — geometry stacked, scaled, or
-        displaced so the printed footprint no longer describes the model.
+        The width band allows the skirt (a few mm around the part), never
+        geometry stacked, scaled, or displaced so the printed footprint no
+        longer describes the model.
         """
         small = _make_box_stl(20.0, 20.0, 10.0)
         wide = _make_box_stl(30.0, 20.0, 6.0)
@@ -254,8 +254,7 @@ class TestWrapGcodeFidelity:
         transforms, per-item extruders survive in both dialects, and the
         world bboxes are disjoint.
 
-        The incident proved an engine suite can be rigorous while the tool
-        wrapping it lies — so the proof drives the door users actually call.
+        The proof drives the door users actually call, not only the engine.
         """
         import xml.etree.ElementTree as ET
 
@@ -368,8 +367,7 @@ class TestMergeMulticolorGcodeFidelity:
         verbatim, and which actually issues T0 and T1.
 
         A merge that dropped a part, translated one, or never changed tools
-        would print one color's geometry with the other's filament — the
-        same family as the stacking incident, one pipeline stage later.
+        would print one color's geometry with the other's filament.
         """
         import json
 
@@ -1035,8 +1033,8 @@ class TestSupportsWhenNeeded:
             os.unlink(stl)
 
     def test_a_cap_over_its_own_base_is_supported_from_the_model(self):
-        """Every overhang sits above the part: plate-only supports placed
-        nothing here (measured: "supports on", zero support lines)."""
+        """Every overhang sits above the part; the emitted file must carry
+        support lines under them."""
         facets = (
             _box_facets(0.0, 0.0, 0.0, 60.0, 60.0, 4.0)
             + _box_facets(25.0, 25.0, 4.0, 10.0, 10.0, 30.0)
@@ -1052,8 +1050,8 @@ class TestSupportsWhenNeeded:
             os.unlink(stl)
 
     def test_a_bridge_too_long_for_the_material_is_supported(self):
-        """PrusaSlicer's default is not to support bridges; a 50 mm span
-        the verdict called too long got zero support lines under it."""
+        """A span the verdict calls too long to bridge must have support lines
+        under it in the emitted file."""
         facets = (
             _box_facets(0.0, 0.0, 0.0, 5.0, 10.0, 20.0)
             + _box_facets(55.0, 0.0, 0.0, 5.0, 10.0, 20.0)

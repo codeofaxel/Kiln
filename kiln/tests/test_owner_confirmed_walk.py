@@ -339,9 +339,8 @@ class TestTheServersQuestion:
 
 
 class TestWhereTheHeadStopped:
-    """After the last step, when Kiln's servers ask, the install reads where
-    the printer says the head is and asks whether that is where the move
-    should have ended."""
+    """After the last step, the install answers the follow-up check Kiln's
+    servers send for the walk."""
 
     def test_it_reads_the_head_and_says_it_stopped_where_expected(self, printer, servers):
         _confirm(printer)

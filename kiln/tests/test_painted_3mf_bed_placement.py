@@ -1,20 +1,12 @@
 """Painted 3MF bed placement, and legible off-bed slicing failures.
 
-A painted 3MF used to ship with an identity build transform even when its
-mesh spanned negative coordinates.  Slicers honour a 3MF's transforms
-literally — PrusaSlicer auto-centres loose STL geometry but not a 3MF —
-so on a corner-origin bed the whole object sat off the plate.  PrusaSlicer
-then printed "All objects are outside of the print volume." to STDERR and
-exited 0 without writing gcode, which Kiln surfaced as a generic "Slicer
-completed but output file was not created" built from the EMPTY stdout.
+Three test groups:
 
-Three fixes, three test groups:
-
-* ``compose_painted_3mf`` bakes a centring translation into the build
-  item transform whenever the mesh bbox misses the plate.
+* ``compose_painted_3mf`` places the build item on the plate whenever the
+  mesh bbox misses it.
 * ``slice_file`` refuses an off-bed 3MF BEFORE launching the slicer,
   naming the offending bbox and the profile's bed.
-* the no-output-file error now carries stderr, where the real reason was.
+* a no-output-file error carries the slicer's stderr.
 """
 
 from __future__ import annotations
@@ -464,7 +456,7 @@ class TestMulticolorGroupPlacement:
 
 
 # ---------------------------------------------------------------------------
-# The regression, end to end against a real PrusaSlicer
+# End to end against a real PrusaSlicer
 # ---------------------------------------------------------------------------
 
 
@@ -479,9 +471,9 @@ def _real_prusaslicer() -> str | None:
 
 @pytest.mark.skipif(_real_prusaslicer() is None, reason="needs a real PrusaSlicer")
 def test_painted_negative_mesh_slices_end_to_end(tmp_path):
-    """The original repro: paint a mesh that is not centred on the bed,
-    export, slice with PrusaSlicer, and REQUIRE gcode.  Before the fix
-    this died as exit 0 / no output / "output file was not created"."""
+    """Paint a mesh that is not centered on the bed, export, slice with
+    PrusaSlicer, and REQUIRE gcode.
+    """
     # A 20mm cube centred on its own origin — every x/y in [-10, 10].
     s = 10.0
     v = [

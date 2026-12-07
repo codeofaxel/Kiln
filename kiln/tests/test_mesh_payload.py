@@ -561,12 +561,9 @@ class TestPaintedFileColorsSurvive:
         reason="fast_simplification not installed — the downgrade branch covers this",
     )
     def test_painted_decimation_keeps_the_boundary_clean(self, tmp_path):
-        """A painted soup holds 2-3 coincident copies of every boundary
-        vertex with DIFFERENT colors; nearest-VERTEX transfer picks among
-        exact ties arbitrarily, speckling the paint boundary after
-        decimation.  The centroid transfer must keep exactly two colors
-        with a clean spatial split (nearest-vertex left 5 wrong-side
-        vertices on this exact fixture)."""
+        """A painted soup holds coincident copies of every boundary vertex
+        with different colors; after decimation the centroid transfer must
+        keep exactly two colors with a clean spatial split."""
         from kiln.multicolor_3mf import compose_painted_3mf
 
         # On the plate, so the composer keeps the identity transform and

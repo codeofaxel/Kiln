@@ -442,10 +442,9 @@ class TestSufficiencyStaysSingleMachine:
 class TestFleetGateCountsMachinesNotNames:
     """Identity before arithmetic — the cap counts MACHINES.
 
-    The production incident: the server registered one printer as
-    ``"default"`` AND under its config.yaml name, so a single-printer
-    install read as a fleet.  A material gate that counted NAMES would
-    resurrect that bug as a false paywall on a one-printer user.
+    One printer registered under two names (``"default"`` and its
+    config.yaml name) is still one machine, so a single-printer install is
+    never gated.
     """
 
     def test_one_machine_under_two_names_is_not_a_fleet(

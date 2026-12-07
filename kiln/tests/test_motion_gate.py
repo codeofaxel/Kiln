@@ -233,9 +233,8 @@ class TestTheBlockItself:
 
 class TestEveryDoorReachesTheRecord:
     """A generic adapter built from config.yaml declares its model through
-    set_safety_profile, not through the Bambu-only _printer_model -- the
-    first cut read only the latter and would have refused every Klipper
-    and Marlin machine whose owner had done the right thing."""
+    set_safety_profile; the gate reads that as well as the Bambu-only
+    _printer_model, so a declared Klipper or Marlin machine is not refused."""
 
     def test_a_config_declared_model_reaches_the_gate(self, monkeypatch):
         adapter = _build("moonraker")
@@ -333,8 +332,8 @@ class TestTheMachineFillsItsOwnBlanks:
     """A Klipper unit's printer.cfg settles the cells the catalogue left null."""
 
     def test_a_far_end_switch_on_a_head_carried_z_lifts_the_plate_check(self, monkeypatch):
-        """The Ender-3 V3 row is null (the vendor never said where its switch sits);
-        this unit's config says the head rises to it, so its home runs unasked."""
+        """When the catalogue leaves this cell null, this unit's config says
+        the head rises to its switch, so its home runs unasked."""
         adapter, sent, reads = _klipper(monkeypatch, "ender3_v3", _V3_TOP_SWITCH)
         facts = adapter.motion_facts()
         assert facts.z_home_method == "endstop_switch_top"

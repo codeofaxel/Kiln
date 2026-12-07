@@ -1,10 +1,8 @@
 """The skipped-onboarding pointer: once, honestly, and never in the way.
 
 Companion to test_update_nudge.py — same surface (the lowlevel result
-hook), same seed-don't-replace rules, different message.  The failure it
-exists for: agents are told at connect to call get_started() first,
-measurably skip it, and then cannot rediscover mid-session what only
-onboarding would have shown them.
+hook), same seed-don't-replace rules, different message.  A session that has
+not called get_started() is pointed to it once, on a healthy result.
 """
 
 from __future__ import annotations
