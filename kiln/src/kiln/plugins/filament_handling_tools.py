@@ -289,9 +289,7 @@ def load_filament(
       (``error_code`` / ``error_hint``).
 
     On Bambu Lab that check binds what Kiln sends, not what the routine
-    does: the firmware may heat to its own flush temperature for a filament
-    change and drop to the requested target only when the routine finishes.
-    The answer reports the temperature the firmware actually used
+    does.  The answer reports the temperature the firmware actually used
     (``firmware_hotend_target_c``) beside the one Kiln validated; the gate
     is not widened to match it.
 

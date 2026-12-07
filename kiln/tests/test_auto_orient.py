@@ -1138,8 +1138,8 @@ class TestOrientationScoringSeam:
 
 
 class TestTheFloorKeepsAPartSteady:
-    """On the bed-contact floor, poses with equal scores are ordered lower part
-    first, so a tall pillar is laid flat rather than left standing.
+    """On the bed-contact floor, a tall pillar is laid flat rather than left
+    standing.
     """
 
     def test_a_tall_pillar_is_laid_down(self, tmp_path, monkeypatch):

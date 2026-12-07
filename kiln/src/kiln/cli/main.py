@@ -9406,9 +9406,8 @@ def material_show(ctx: click.Context, json_mode: bool, live: bool) -> None:
 
         ams_data = None
         if hasattr(adapter, "get_ams_status"):
-            # AMS tray data may arrive in a later message than the status
-            # dump, so after connecting, poll for it until it appears or the
-            # wait ends.
+            # After connecting, poll for AMS tray data until it appears or
+            # the wait ends.
             if not json_mode:
                 click.echo("Querying printer for AMS data...")
             with contextlib.suppress(Exception):

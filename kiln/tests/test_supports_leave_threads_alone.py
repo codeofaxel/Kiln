@@ -145,9 +145,7 @@ def _flared_post(reach: float, path: Path) -> Path:
 
 class TestTheVerdict:
     def test_a_steep_lip_a_slicer_closes_needs_no_supports(self, tmp_path):
-        """A 60-degree lip 1.5 mm deep closes from the wall it hangs off, as a
-        thread's flank closes from its root: it is cleared.
-        """
+        """A 60-degree lip 1.5 mm deep off a wall is cleared."""
         judged = judge_supports(str(_flared_post(1.5, tmp_path / "lip.stl")))
         assert judged.overhangs.overhang_triangle_count > 0, "the lip is an overhang"
         assert support_verdict(judged) is None
@@ -508,8 +506,8 @@ LIBRARY = {
 @needs_openscad
 @pytest.mark.parametrize("name", list(LIBRARY))
 def test_library_threads_are_left_alone(tmp_path, monkeypatch, _slice, name):
-    """Kiln's library threads lean exactly 45 degrees, the public floor's own
-    limit; beside a shelf they go over painted, so no support reaches them.
+    """No support reaches Kiln's library threads, on their own or beside a
+    shelf.
     """
     if not _library_cuts_real_teeth():
         pytest.skip("this tree's SCAD library still draws the old ribbon threads")

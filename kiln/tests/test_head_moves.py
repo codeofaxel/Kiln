@@ -719,8 +719,7 @@ class TestTheFirstPrintFirst:
         assert _next_reply() is None and bench.may_offer(bench.unit_of(m), "first_print") is True
         from tests.test_bench import _verdict
 
-        # A printer that cannot report its head position gets exactly one
-        # offer.
+        # The offer is made at most once for this printer.
         monkeypatch.setattr(bench, "blanks_for", lambda adapter, pid: (["filament_change"], _verdict(ok=True)))
         bench.offer_after_first_print(m, "x")
         block = _next_reply()

@@ -904,8 +904,7 @@ def test_prusa_config_escapes_part_names(stl_a: Path, tmp_path: Path):
 
 
 def test_compose_stamps_the_bambu_family_version(stl_a: Path, tmp_path: Path):
-    """The file carries the application stamp so OrcaSlicer loads it as a
-    full project; BambuStudio's color import is unaffected."""
+    """The composed file carries the application stamp."""
     out = tmp_path / "out.3mf"
     compose_multicolor_3mf(
         [ColorPart(stl_path=str(stl_a), extruder=1)], output_path=str(out),

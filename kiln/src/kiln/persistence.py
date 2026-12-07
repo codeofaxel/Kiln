@@ -4364,12 +4364,9 @@ class KilnDB:
              "faded": {"completed": x, "failed": x, "partial": x},
              "machine_recent": {"completed": n, "failed": n, "partial": n}}
 
-        ``faded`` is the same evidence discounted by how much the machine has
-        printed since each print (see :data:`FADE_HALF_LIFE_PRINTS`);
-        ``machine_recent`` is that machine's last :data:`RECENT_PRINTS`
-        settled prints of any version.  A print that started before the
-        machine's latest repair (:meth:`machine_condition`) is left out of
-        ``faded`` and ``machine_recent``; the counts stay whole.
+        ``faded`` is the same evidence weighted toward the machine's current
+        condition; ``machine_recent`` is that machine's recent settled prints
+        of any version.  The counts stay whole.
 
         *machine_fingerprint* keeps one machine.  A row with no fingerprint
         belongs to no machine and is left out.  Empty when the version was

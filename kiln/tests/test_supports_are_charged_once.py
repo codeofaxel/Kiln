@@ -1,9 +1,7 @@
-"""A part that needs supports is charged for it once, by area.
+"""A part that needs supports is charged for it once.
 
-A part that needs supports is charged for that once, by the share of its
-underside that supports must hold up; the ``bridging`` block charges only
-what that area did not already cover.  Every other charge is unchanged, and
-no part scores lower.
+A part that needs supports is charged for that once, not again under a
+related heading.  Every other charge is unchanged, and no part scores lower.
 """
 
 from __future__ import annotations

@@ -1,9 +1,9 @@
 """A kind of structural risk costs a part's scores once, however often it repeats.
 
 A kind of structural risk costs a part's readiness and structural scores
-once, at its worst severity, however often it repeats; different kinds
-still add up, and every risk is still listed, counted and named.  Every part
-here is read through the tool a person calls, as a plain install answers it.
+once, however often it repeats, and every risk is still listed, counted and
+named.  Every part here is read through the tool a person calls, as a plain
+install answers it.
 """
 
 from __future__ import annotations

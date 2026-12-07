@@ -6519,16 +6519,15 @@ def _analyze_warping(
     )
 
 
-# Thickness bands for the thermal slenderness gate.  Thinner features keep
-# the full cracking risk; thicker ones are stepped down.
-_STURDY_FEATURE_MM = 4.5   # >= this: one level down
-_CHUNKY_FEATURE_MM = 8.0   # >= this: stepped down further
+# Thickness bands used by the thermal slenderness gate.
+_STURDY_FEATURE_MM = 4.5   # sturdy band, mm
+_CHUNKY_FEATURE_MM = 8.0   # chunky band, mm
 
 # The gate applies only to materials the Pro overlay marks with low
 # thermal amplification; the free tier uses a uniform 1.0 factor.
 _FORGIVING_STRESS_FACTOR = 0.8
 
-# The proxy reads the structure immediately above the transition (the neck).
+# Height of the band the slenderness gate reads, mm.
 _SUFFIX_BAND_MM = 6.0
 
 
@@ -6780,9 +6779,7 @@ def _analyze_thermal_stress(
 
     num_layers = max(2, int(z_span / layer_height))
 
-    # Cross-section change at each Z is read from vertical-wall area at
-    # that layer: each wall triangle's area, weighted by (1 - |nz|), is
-    # spread over the layers it spans in proportion to overlap.
+    # Cross-section change at each Z, independent of mesh resolution.
     layer_areas = _wall_area_by_layer(triangles, z_min, layer_height, num_layers)
 
     # Median wall-area smooths over single-layer numerical artifacts
@@ -7703,15 +7700,14 @@ def _estimate_adhesion_force(
     longest_xy = max(x_span, y_span)
     peel_force = shrinkage_strain * longest_xy * z_span * peel_scale
 
-    # Aspect-ratio peel multiplier; parts with aspect <= 10 are unchanged.
-    # Disabled by setting the exponent to ``None`` in the overlay.
+    # Aspect-ratio peel multiplier.  Disabled by setting the exponent to
+    # ``None`` in the overlay.
     aspect_exp = cfg.get("aspect_ratio_peel_exponent", 1.5)
     if aspect_exp is not None and aspect_ratio > 10.0:
         peel_force *= (aspect_ratio / 10.0) ** float(aspect_exp)
 
-    # Thermal-stress contribution to peel, scaled by the material's stress
-    # factor.  Disabled by setting thermal_z_scale to ``None`` in the
-    # overlay.
+    # Thermal-stress term of the peel estimate.  Disabled by setting
+    # thermal_z_scale to ``None`` in the overlay.
     thermal_z_scale = cfg.get("peel_thermal_z_scale", 100.0)
     if thermal_z_scale is not None and z_span > 0:
         stress_factor = _material_stress_factor(material)
@@ -7739,9 +7735,9 @@ def _estimate_adhesion_force(
     else:
         risk_level = "likely_detach"
 
-    # Geometry-only adhesion guard: above this aspect ratio a secure
-    # verdict is raised to marginal; it never lowers a flagged verdict.
-    # Defaults to 50; set to ``None`` in the overlay to disable.
+    # Geometry-only adhesion guard: it can raise a secure verdict to
+    # marginal and never lowers a flagged verdict.  Set to ``None`` in the
+    # overlay to disable.
     aspect_threshold = cfg.get("aspect_ratio_extreme_threshold", 50.0)
     geometry_extreme = (
         aspect_threshold is not None
@@ -7832,7 +7828,7 @@ def _unvouched_on_a_standard_bed(material: str | None) -> str | None:
         if token.startswith("pa") and token[2:].isdigit():
             return _UNVOUCHED_ON_A_STANDARD_BED["pa"]
     return None
-#: What needing supports costs, by the share of the underside they hold up.
+#: What needing supports costs in the score.
 _SUPPORT_FREE_PCT = 10.0
 _SUPPORT_MAX_POINTS = 30
 
@@ -7888,8 +7884,7 @@ def _score_terms(
     terms = {
         # Thin walls
         "thin_walls": -min(25, int(thin_pct * 0.5)) if thin_pct > 0 else 0,
-        # Needing supports, charged once, by how much of the underside they
-        # hold up, so the charge does not change with mesh resolution.
+        # Needing supports; the charge does not change with mesh resolution.
         "supports": (
             -min(_SUPPORT_MAX_POINTS, int(
                 _SUPPORT_MAX_POINTS * max(0.0, held_up - _SUPPORT_FREE_PCT) / (100.0 - _SUPPORT_FREE_PCT)
@@ -7897,10 +7892,8 @@ def _score_terms(
             if overhangs.needs_supports
             else 0
         ),
-        # A bridge too long to span unaided, charged by its span past the
-        # self-support limit and never twice for an area the supports charge
-        # already covers; a span at or under the limit costs nothing.  The
-        # same arch scores the same at every mesh resolution.
+        # A bridge too long to span unaided.  The same arch scores the same
+        # at every mesh resolution.
         "bridging": (
             -min(15, 5 + max(0, int(round(
                 5.0 * (span / _MAX_SELF_SUPPORTING_BRIDGE_MM - 1.0)

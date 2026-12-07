@@ -51,7 +51,7 @@ def _ams(tray_now: str, *units: dict[str, Any], **fields: Any) -> dict[str, Any]
 #: PETG in B2; an AMS HT (HT-B, unit 129) holding near-black ABS.
 _A = _unit(0, (0, "PLA", "FF0000FF"), (1, "PLA", "FFFFFFFF"))
 _B = _unit(1, (1, "PETG", "0000FFFF"))
-_HT_B = _unit(129, (0, "ABS", "111111FF"))  # 000000 would mean "colour not read"
+_HT_B = _unit(129, (0, "ABS", "111111FF"))  # 000000 would mean "color not read"
 
 
 # ---------------------------------------------------------------------------
@@ -485,7 +485,7 @@ class TestTheCompositeDoors:
         import kiln.server as srv
 
         paths = [_square_stl(str(tmp_path / f"p{i}.stl")) for i in range(2)]
-        ht_petg = _unit(129, (0, "PETG", "111111FF"))  # PLA + PETG are accepted together; PLA + ABS are refused
+        ht_petg = _unit(129, (0, "PETG", "111111FF"))  # a pair the compatibility check accepts
         calls: list[dict[str, Any]] = []
         with mock.patch.object(srv, "_resolve_adapter", return_value=_ams_adapter(_A, ht_petg)), \
                 mock.patch.object(srv, "run_reslice_and_print",

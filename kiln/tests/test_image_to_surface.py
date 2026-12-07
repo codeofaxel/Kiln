@@ -796,8 +796,8 @@ class TestToneDecisionReadsTheInterior:
         assert rows[0][0] == 255
 
     def test_five_close_tones_are_relief_not_a_silhouette(self, tmp_path):
-        """Five flat tones eight levels apart are soft posterized shading
-        (tonal content), not a logo in five brand colors."""
+        """Closely spaced flat tones are posterized shading (tonal content),
+        not a logo in several brand colors."""
         from PIL import Image
 
         from kiln.image_to_surface import _alpha_verdict, _load_image_as_grayscale

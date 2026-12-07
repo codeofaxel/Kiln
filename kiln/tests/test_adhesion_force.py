@@ -632,8 +632,8 @@ def test_separate_footings_are_judged_alone_until_a_layer_joins_them(tmp_path, m
 
 
 def test_a_small_post_is_told_what_its_footing_holds(tmp_path, _force_free_tier):
-    """A 4 x 4 mm post on its own reads secure to 2.5 mm tall, could come
-    off the bed from 3 mm, and is likely to from 6 mm.
+    """A 4 x 4 mm post on its own reads secure when short and is warned it
+    could, then is likely to, come off the bed as it grows taller.
     """
     def band(height: float) -> tuple[str, str]:
         path = str(tmp_path / f"post_{height}.stl")
@@ -754,11 +754,10 @@ def _rounded_frame(x: float, y: float, wall: float, height: float, radius: float
 
 
 def test_a_frames_side_is_held_as_a_wall_held_at_both_ends_is(tmp_path, _force_free_tier):
-    """A 120 x 90 mm frame with 2 mm walls 20 mm tall and no floor is likely
-    to come off the bed and is told so, with an 8 mm brim; the same frame
-    with rounded corners reads the same, and a 3 mm frame 8 mm tall could
-    come off.  A frame whose walls are thicker than it is tall, a box with a
-    floor, an open tube, a ring and a lone wall keep their verdicts.
+    """A 120 x 90 mm frame with thin walls and no floor is told it is likely
+    to come off the bed, with a brim, whether its corners are square or
+    rounded; a lower frame is told it could come off.  The other shapes here
+    keep their verdicts.
     """
     import trimesh
 

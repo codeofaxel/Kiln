@@ -1039,11 +1039,11 @@ def _build_speed_overrides(caps: dict[str, Any]) -> dict[str, str]:
     infill = min(infill, max_speed)  # never above the hardware max
     solid_infill = int(perimeter * 0.90)
     top_solid_infill = int(external_perimeter * 0.90)
-    # Bounded to the printer's envelope; travel runs near the hardware maximum.
-    first_layer = max(15, int(max_speed * 0.20))
-    first_layer = min(first_layer, 40)
+    # First-layer and travel speeds for the overrides this returns.
+    first_layer = max(15, int(max_speed * 0.20))  # 20% of max, floor 15
+    first_layer = min(first_layer, 40)  # cap at 40mm/s for reliability
     travel = int(max_speed * 0.95)
-    travel = min(travel, 300)
+    travel = min(travel, 300)  # PrusaSlicer cap is typically 300
     max_print = int(max_speed * qf)
 
     overrides: dict[str, str] = {

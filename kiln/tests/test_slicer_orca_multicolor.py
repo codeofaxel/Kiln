@@ -222,9 +222,8 @@ class TestFilamentExpansion:
         assert float(p.process["prime_tower_width"]) == PRIME_TOWER_WIDTH_MM
 
     def test_no_placement_means_no_tower_not_a_broken_one(self):
-        """A tower enabled without a placement fails the slice; with no
-        placement Kiln omits the tower, and the file still slices with every
-        color.
+        """With no placement Kiln omits the tower, and the file still slices
+        with every color.
         """
         p = settings_to_orca_presets(
             _SETTINGS, name="t", filament_colors=_COLORS, wipe_tower_xy=None,

@@ -1209,8 +1209,7 @@ def recommend_settings(
         return _srv._error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
 
-# Tiers where the user's calibrated values win over historical medians:
-# HIGH and MEDIUM.  LOW / UNKNOWN do not override.
+# Confidence tiers at which the user's calibrated values take precedence.
 _RECOMMEND_OVERRIDE_TIERS: frozenset[str] = frozenset({"high", "medium"})
 
 

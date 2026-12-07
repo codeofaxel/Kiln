@@ -924,8 +924,7 @@ def audit_original_design(
     if turn_it:
         score -= 5
         reasons.append(describe_orientation_change(orientation))
-    # Structural risk penalty, counted once per kind of risk at its worst
-    # severity.  The gate above still counts every risk.
+    # Structural risk penalty.  The gate above still counts every risk.
     critical_kinds = {r.risk_type for r in structural_risks if r.severity == "critical"}
     warning_kinds = {r.risk_type for r in structural_risks if r.severity == "warning"} - critical_kinds
     score -= len(critical_kinds) * 15

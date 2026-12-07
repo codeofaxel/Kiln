@@ -48,8 +48,7 @@ _HEADER = (
     "G28 ; home all axes\n"
 )
 
-#: What PrusaSlicer writes for a Kiln slice: a length, no per-extruder
-#: grams line, and a zero total.
+#: A fixture sliced file in the shape the weight test expects as input.
 _FOOTER = (
     "M104 S0 ; turn off temperature\n"
     "M84     ; disable motors\n"

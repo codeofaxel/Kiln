@@ -95,8 +95,7 @@ class TestSettledResultsOffThePrintRow:
         assert _counts(db.settled_version_results(V2)["fp-a"]) == {"completed": 1, "failed": 0, "partial": 0}
 
     def test_a_result_fades_as_the_machine_prints_more_and_a_rested_machine_keeps_its_history(self, db):
-        """Older results weigh less, by the machine's own print count; this
-        test pins the weighting the reader returns."""
+        """This test pins the weighting the reader returns."""
         _row(db, "busy-fail", "busy", "failed", fingerprint="fp-busy")
         for i in range(FADE_HALF_LIFE_PRINTS):
             _row(db, f"busy-later-{i}", "busy", "success", fingerprint="fp-busy", version=V2)
