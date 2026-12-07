@@ -177,9 +177,9 @@ def test_a_commit_message_carrying_research_provenance_is_refused() -> None:
 
 
 def test_a_commit_message_naming_how_a_sequence_was_captured_is_refused() -> None:
-    """The history is as public as the tree: which slicer build a sequence
-    was read from, the file inside its profile bundle, the capture method
-    and the date the work was done are the same trail in a message."""
+    """The history is as public as the tree: where a sequence came from and the
+    date the work was done are the same trail in a message.
+    """
     for text in (
         "Captured from PrusaSlicer 9.9.9's own command line",
         'Source: "Acme 0.4 nozzle template widget_gcode.json"',

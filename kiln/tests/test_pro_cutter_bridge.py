@@ -53,9 +53,8 @@ class TestReadingTheFile:
         assert bridge.planned_cuts_in_file(path) == 12
 
     def test_an_orca_footer_further_from_the_end_is_still_read(self, tmp_path):
-        # OrcaSlicer writes these about 590 lines from the end; a longer
-        # settings block pushes them further.  A 600-line tail window read
-        # "no changes planned, no grams" once they passed it.
+        # The footer lines are found wherever they fall, however long the
+        # settings block after them.
         body = (
             "G1 X1 Y1 E.05\n" * 3000
             + "; filament used [g] = 32.93, 1.74\n; total filament used [g] = 34.67\n"

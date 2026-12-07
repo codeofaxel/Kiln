@@ -2,13 +2,9 @@
 
 What each kind of printer needs to connect -- what a person supplies, where
 they find it, and what finding the printer on the network already read --
-lives on its backend in :mod:`kiln.printer_backends`.  Before that, five
-doors each kept a copy and they disagreed: ``kiln setup`` asked for a Bambu
-serial discovery had already read, ``kiln quickstart`` saved a discovered
-Bambu without it and told the person to add an "API key", the bridge asked a
-Prusa Link printer for a "password" while ``kiln setup`` asked for an "API
-key", and the agent-facing description said nothing about where anything
-is.  Each test here walks one door the way a person or an agent meets it.
+lives on its backend in :mod:`kiln.printer_backends`, and every door reads
+it from there.  Each test here walks one door the way a person or an agent
+meets it.
 """
 
 from __future__ import annotations
@@ -148,8 +144,9 @@ def test_the_bridge_asks_a_found_bambu_only_for_its_access_code(monkeypatch) -> 
 
 
 def test_the_bridge_and_setup_ask_prusa_link_for_the_same_thing(monkeypatch) -> None:
-    """Both terminal flows ask through one helper, so they cannot name a
-    different credential for the same printer again."""
+    """Both terminal flows ask through one helper, so they name the same
+    credential for the same printer.
+    """
     from kiln.cli.bridge_commands import _credential_prompts
     from kiln.cli.connection_prompt import ask_connection_needs
 
@@ -222,8 +219,8 @@ def test_kiln_auth_refuses_a_bambu_without_its_access_code(tmp_path: Path) -> No
 
 def test_a_refused_access_code_points_where_setup_did() -> None:
     """Every way Kiln reports a Bambu refusing its access code names the
-    same place setup asked the person to look -- these messages carried
-    three different menu paths, one right only for old X1 firmware."""
+    same place setup asked the person to look.
+    """
     from kiln.printers.bambu import BambuAdapter
     from kiln.printers.base import diagnose_read_failure
 

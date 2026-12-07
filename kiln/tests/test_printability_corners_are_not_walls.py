@@ -1,12 +1,7 @@
 """A sharp corner is not a wall.
 
-Text a product generator sinks into a part leaves sharp corners of the part
-between the strokes of a letter: at the crotch of an m, the material between
-the stem and the arch narrows to a point.  A wall check that measures that
-point (0.11 mm on a "Home" keychain) calls the part "Won't print as it is",
-with advice nobody can act on: "Thicken it to at least 0.8 mm".  A corner
-whose two faces close into an edge is told apart from a wall whose
-faces stay apart; every wall thinner than the nozzle is still a wall, which
+A sharp corner, where two faces close into an edge, is not a wall and is not
+reported as thin; every wall thinner than the nozzle is still a wall, which
 stops the print where Kiln's slice drops it
 (test_printability_judges_what_the_slicer_drops.py).
 """
@@ -284,7 +279,7 @@ class TestTheCornerReadingIsBounded:
 
 
 # ---------------------------------------------------------------------------
-# What the rule stands on, measured in the slicer Kiln drives
+# The slicer Kiln drives prints a spike and drops a fin
 # ---------------------------------------------------------------------------
 
 
@@ -330,15 +325,14 @@ def _covered(point: np.ndarray, beads: np.ndarray) -> bool:
 
 @pytest.mark.skipif(_prusaslicer() is None, reason="PrusaSlicer is not installed")
 def test_the_premise_a_slicer_prints_a_corner_and_leaves_out_a_hairline_fin(tmp_path):
-    """Kiln's own slice of a 27 degree spike and of a 0.1 mm fin: the spike is
-    printed to within a millimetre of its point, the fin not at all."""
+    """Kiln's own slice of a narrow spike and of a fin too thin to print:
+    the spike is printed, the fin is left out."""
     from kiln.multicolor_3mf import ColorPart, compose_multicolor_3mf
     from kiln.slicer import _CLI_PRUSA, find_slicer, slice_file, slicer_cli_family
     from kiln.slicer_profiles import resolve_slicer_profile
 
     profile = resolve_slicer_profile("bambu_a1")
-    # The part has to stay where it is put.  PrusaSlicer is told not to
-    # arrange a mesh; the other slicers take a 3MF where it stands.
+    # The part has to stay where it is put.
     prusa = slicer_cli_family(find_slicer()) == _CLI_PRUSA
 
     def sliced(name: str, mesh) -> Path:

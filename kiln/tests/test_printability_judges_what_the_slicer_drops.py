@@ -365,9 +365,9 @@ class TestAVoidSealedInsideThePart:
 
 
 class TestAWallThinnerThanTheOldFloor:
-    """A chord under 50 µm left uncounted lets a real wall that thin read as
-    grade A while every slicer drops it.  The floor is rounding (5 µm); a
-    flake standing on solid still reads as detail."""
+    """A wall thinner than any slicer prints is counted, never passed as grade A;
+    a flake standing on solid still reads as detail.
+    """
 
     def test_a_005mm_wall_every_slicer_drops_stops(self, tmp_path):
         report = _report(tmp_path, "wall_005", _on_a_plate(_wall(0.05)))

@@ -1,27 +1,8 @@
-"""Regression tests: self-supporting micro-features must not tank the
-printability grade.
+"""Regression tests: self-supporting micro-features must not lower the printability grade.
 
-Background: Kiln's own ``threaded_jar`` template — a hollow cylinder plus
-a ring lid any printer handles with no supports — must not grade F
-(52/100).  Three engine defects would stack to do that:
-
-1. ``max_bridge_length_mm`` was the bridge region's XY-bounding-box max
-   dimension, so a narrow band (a debossed logo's 1 mm-deep recess
-   ceiling, a helical relief) reported its LENGTH (34 mm) instead of the
-   distance a slicer actually bridges (~1 mm), tripping the public
-   >10 mm deduction (-15) AND the pro overlay's per-material bridging
-   penalty (-8) for the same phantom span.
-2. Flat micro-undersides attached to a wall (thread reliefs, flange
-   lips) were counted as support-needing overhangs even though they
-   bridge or laterally close over a nozzle-width or two.
-3. The thermal-stress analyzer called a cross-section step "critical"
-   even when nothing but a sliver of print remained above it (the
-   template's old spike rim), deducting -15 on a trivially printable
-   part.
-
-The fixes are general (supported-chord span measurement, per-region
-self-supporting exemption, remaining-structure significance floor) —
-these tests pin them with synthetic meshes, no OpenSCAD needed.
+Narrow recess ceilings, thread reliefs, flange lips and thin rims must not
+lower the grade of Kiln's own ``threaded_jar`` template.  These tests pin
+that with synthetic meshes, no OpenSCAD needed.
 """
 
 from __future__ import annotations
@@ -176,9 +157,9 @@ def _box_triangles(
 
 class TestPlainHollowCylinder:
     def test_not_graded_f(self, tmp_path):
-        """A plain open-top hollow cylinder — the most printable shape
-        in FDM — must grade well.  This is the threaded_jar body minus
-        the thread; without the fixes above it grades F (52)."""
+        """A plain open-top hollow cylinder (the threaded_jar body minus the
+        thread) must grade well.
+        """
         p = _write_stl(tmp_path, "cylinder.stl", _hollow_cylinder_triangles())
         r = analyze_printability(p, material="pla")
         assert r.grade != "F"
@@ -207,11 +188,10 @@ class TestSelfSupportingMicroFeatures:
         assert r.score - r.check_deduction >= 80
 
     def test_recess_ceiling_reports_depth_not_length(self, tmp_path):
-        """A 1 mm-deep pocket in a wall (a debossed logo) has a ceiling
-        that is 12 mm LONG but only 1 mm deep.  The pre-fix XY-bbox
-        measure reported 12 mm and tripped the >10 mm long-bridge
-        deduction (this exact mechanism scored the threaded-jar case at
-        34.08 mm); the honest span is the pocket depth."""
+        """A 1 mm-deep pocket in a wall (a debossed logo) has a ceiling 12 mm
+        long but only 1 mm deep; its span is the pocket depth, so it must not
+        count as a long bridge.
+        """
         p = _write_stl(
             tmp_path, "pocket.stl",
             _extruded_profile_triangles(
@@ -252,11 +232,10 @@ class TestSelfSupportingMicroFeatures:
 
 class TestThermalSignificanceFloor:
     def test_spike_rim_is_not_critical(self, tmp_path):
-        """A thin decorative spike atop a wall collapses the
-        cross-section 6:1, but with only a sliver of print above the
-        step there is nothing for contraction stress to crack.  The old
-        analyzer called this critical (-15) — the threaded_jar's spiky
-        rim artifact."""
+        """A thin decorative spike atop a wall collapses the cross-section 6:1
+        with only a sliver of print above the step; it must not be graded
+        critical.
+        """
         p = _write_stl(
             tmp_path, "spike.stl",
             _extruded_profile_triangles(
@@ -270,9 +249,7 @@ class TestThermalSignificanceFloor:
 
 
 class TestThreadedJarTemplate:
-    """The template itself: a real swept helical thread on both parts,
-    not the old string-of-cones (which built a sawtooth rim, overhang
-    spikes past the body height, and a lid with no thread at all)."""
+    """The template itself: a real swept helical thread on both parts."""
 
     def _template(self):
         import json
@@ -295,8 +272,7 @@ class TestThreadedJarTemplate:
         assert "helical_thread" in lid_body
 
     def test_thread_stays_flush_with_body(self):
-        """The sweep is inset so max Z equals the body height — the old
-        cones overshot the rim by 1.5 mm and read as a sawtooth."""
+        """The sweep is inset so max Z equals the body height."""
         scad = self._template()["scad_template"]
         assert "length - 2 * half" in scad
 
@@ -337,10 +313,9 @@ def _plate_with_post_triangles(pw, pd, pt, post_w, post_d, post_h):
 
 
 class TestMembraneArtifacts:
-    """Zero-thickness membrane pairs (exactly-coincident stacked
-    solids OpenSCAD failed to fuse) must not read as interior
-    ceilings.  A barbed hose adapter can grade C on 480 such phantom
-    faces."""
+    """Zero-thickness membrane pairs (exactly-coincident stacked solids
+    OpenSCAD failed to fuse) must not read as interior ceilings.
+    """
 
     def test_membrane_pair_changes_nothing(self, tmp_path):
         box = _box_triangles(0, 0, 0, 30, 20, 10)
@@ -369,23 +344,19 @@ class TestMembraneArtifacts:
 
 @pytest.fixture()
 def forgiving_material(monkeypatch):
-    """Pin a low-thermal-amplification material factor.
+    """Pin a material stress factor that turns the slenderness gate on.
 
-    The slenderness gate only runs when the material's stress factor is
-    forgiving (``<= 0.8``), and that factor is a tier seam: the free
-    tier answers 1.0 for every material, kiln-pro's overlay supplies
-    curated values.  Pinning it here tests the GATE rather
-    than whether kiln-pro happens to be installed — without the pin these
-    assertions pass only on a machine that has it, and go red in public
-    CI, which blocks it.
+    The free tier answers 1.0 for every material and kiln-pro supplies
+    curated values, so the pin lets these assertions test the gate the same
+    way in public CI as on a machine with kiln-pro.
     """
     monkeypatch.setattr(P, "_material_stress_factor", lambda material: 0.8)
 
 
 class TestThermalSlendernessGate:
-    """The area-change ratio says how abrupt a transition is, not how
-    fragile what continues above it is.  A chunky post and a thin fin
-    carry the same ratio; only the fin is a genuine cracking risk."""
+    """A thin fin above a cross-section step is flagged as a cracking risk; a
+    chunky post with the same step is not.
+    """
 
     def test_thick_post_is_not_a_stress_risk(self, tmp_path, forgiving_material):
         # Exact level, not a range: the chunky branch maps critical ->
@@ -473,11 +444,10 @@ def _plate_with_bottom_recess_triangles(pw, pd, pt, rw, rd, depth):
 
 
 class TestBedProximateCeilings:
-    """A wide ceiling a hair above the bed (a bottom QR pocket) prints
-    reliably — the bed catches any sag, and a support could not even
-    fit in the gap.  The proven coaster workflow bridges an 84 mm
-    pocket ceiling at 0.5 mm and scans.  The exemption must NOT reach
-    ceilings with real air under them."""
+    """A wide ceiling a hair above the bed (a bottom QR pocket) is exempt
+    from the support verdict.  The exemption must NOT reach ceilings with
+    real air under them.
+    """
 
     def test_bottom_pocket_is_exempt(self, tmp_path):
         tris = _plate_with_bottom_recess_triangles(60, 60, 4, 40, 40, 0.5)
@@ -505,13 +475,10 @@ def _leaning_column_triangles(lean_deg=51.34, w=10.0, h=12.0, depth=12.0):
 
 
 class TestFreeAirMetrics:
-    """max_free_air_span_mm / max_free_air_overhang_deg: the numbers
-    per-material limits should judge.  Raw max_bridge_length_mm and
-    max_overhang_angle keep reporting everything honestly; the
-    free-air twins exclude what is exempt by MECHANISM (solid below,
-    bed-proximate) and, for the angle, flat bridge decks (span
-    domain).  This is what lets the pro overlay stop double-punishing
-    a bottom QR pocket without losing its TPU short-bridge warnings."""
+    """max_free_air_span_mm / max_free_air_overhang_deg exclude what is
+    exempt by mechanism (solid below, bed-proximate) and, for the angle,
+    flat bridge decks; the raw fields keep reporting everything.
+    """
 
     def test_bottom_pocket_reports_raw_but_zero_free_air(self, tmp_path):
         tris = _plate_with_bottom_recess_triangles(60, 60, 4, 40, 40, 0.5)
@@ -528,9 +495,10 @@ class TestFreeAirMetrics:
         assert r.bridging.max_free_air_span_mm > 30
 
     def test_short_bridge_stays_free_air(self, tmp_path):
-        """A 7 mm elevated free-air bridge clears the public 10 mm
-        rule (no supports verdict) but MUST stay visible in the
-        free-air span — TPU's 3-5 mm material limits depend on it."""
+        """A 7 mm elevated free-air bridge clears the public 10 mm rule (no
+        supports verdict) but MUST stay visible in the free-air span, which
+        per-material limits read.
+        """
         tris = _plate_with_bottom_recess_triangles(30, 30, 8, 7, 7, 5.0)
         r = analyze_printability(
             _write_stl(tmp_path, "s.stl", tris), material="pla")

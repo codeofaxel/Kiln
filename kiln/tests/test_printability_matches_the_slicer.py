@@ -1,15 +1,10 @@
 """Kiln says "won't print" for what the slicer drops, and for nothing else.
 
-A thin-wall check that stops every wall thinner than the nozzle, saying a
-slicer drops it, is wrong where the slicer Kiln drives lays such walls down
-as one thin line.  Only a slicer can say.  This file asks one: it
-builds shapes well clear of the slicers' lines on either side, slices each
-with every slicer Kiln can drive that is installed, through Kiln's own
-:func:`kiln.slicer.slice_file` and profile (so the wall mode is the one Kiln
-states, :data:`kiln.slicer_profiles.WALL_MODE`), reads back what the G-code
-lays down, and holds Kiln's verdict to it.  A feature is dropped when the
-slice leaves it out, or loses at least a fifth of the layers that cross it;
-Kiln stops the print exactly then.  A warning is never a stop.
+Kiln says "won't print" only for a feature the slice leaves out.  This file
+slices test shapes with every installed slicer Kiln drives, through
+:func:`kiln.slicer.slice_file` and Kiln's own profile (wall mode
+:data:`kiln.slicer_profiles.WALL_MODE`), and holds Kiln's verdict to what
+the G-code lays down.  A warning is never a stop.
 
 Two cracks pin the slicer's own crack closing
 (:data:`kiln.slicer_profiles.SLICE_CLOSING_RADIUS_MM`): a crack narrower than
@@ -177,14 +172,8 @@ def _crack(width: float, *, through_the_top: bool = True) -> tuple[Shape, Shape]
     return crack, skin
 
 
-# At Kiln's own profile and a 0.4 mm nozzle every slicer Kiln drives agrees
-# on each of these, a step or more from its line: a wall a quarter of the
-# nozzle thick is dropped and one three quarters thick printed; a round pin
-# half the nozzle across is dropped and one 2.5 nozzles across printed (the
-# band between is erratic); a fin 0.75 nozzle wide is dropped at a quarter of
-# a nozzle long and printed at three (from half a nozzle long to three
-# quarters the slicers do not agree with each other); a sheet thicker than a
-# layer always meets a slice.
+# Each shape sits well clear of the line on either side, where every slicer
+# Kiln drives agrees on it at Kiln's own profile and a 0.4 mm nozzle.
 DROPPED_WALL = _wall(0.10)
 PRINTED_WALL = _wall(0.30)
 DROPPED_PIN = _pin(0.20)

@@ -1,30 +1,9 @@
 """Every file that describes a printer describes the SAME printers.
 
-Several data files each carry a per-printer record, and each was written
-by whoever added a machine for the reason they were adding it. Nothing made
-them agree, so they drifted: ``sovol_sv07_plus`` had a slicer profile, a safety
-profile, a firmware-intelligence record and a full row in the compatibility
-matrix — and no capability profile at all. It had been missing for as long as
-the machine had been supported.
-
-The failure is quiet in the worst way. A lookup keyed by printer id returns
-nothing, and "no profile" reads as "no data" when the truth is "nobody filled
-it in". Worse, the matrix generator has to decide what to do about the silence,
-and every answer it can give is wrong: assume the machine is capable and you
-green-light a part it cannot print; assume it is not and you refuse a job it
-could do.
-
-That gap also hid a second bug behind it. With no profile to read, the
-generator fell back to a neighbouring machine, and the ``sovol_sv07`` profile it
-leaned on was itself titled "Sovol SV07 / SV07 Plus" — one record claiming to
-cover two machines whose build volumes differ by 100mm in every axis. A
-single profile standing in for two printers is exactly how a roster gap
-survives review: the roster looks complete because a name is present.
-
-So this asserts the strong form — every roster in the package are IDENTICAL, not merely
-overlapping. It is the only version of this check with teeth: "mostly agrees"
-is the state that let the gap open. Adding a printer means adding it
-everywhere, and the failure message says which file you missed.
+Every file keyed by printer id must list exactly the same printers, so a
+lookup by id never comes back empty for a supported machine.  The rosters
+must be identical, not merely overlapping; adding a printer means adding it
+everywhere, and the failure message names the file that is missing it.
 """
 
 from __future__ import annotations
@@ -119,11 +98,9 @@ def test_family_members_spell_each_listed_machine_in_full():
         ("elegoo", "neptune", "3", "pro"),
         ("elegoo", "neptune", "3", "plus"),
     ]
-    # The case the test was written for still reads as a shadow: the family
-    # lists the very machine that has its own row.
+    # A family that lists a machine with its own row reads as a shadow.
     assert _name_tokens("Sovol SV07 Plus") in family_members("Sovol SV07 / SV07 Plus")
-    # And a longer name containing a shorter one does not: no member IS the
-    # older Carbon.
+    # And a longer name containing a shorter one does not.
     assert _name_tokens("Elegoo Centauri Carbon") not in family_members(
         "Elegoo Centauri Carbon 2 / Carbon 2 Combo"
     )
@@ -132,25 +109,15 @@ def test_family_members_spell_each_listed_machine_in_full():
 def test_no_family_profile_shadows_a_machine_that_has_its_own_id():
     """A family profile is fine; one that shadows a real id is not.
 
-    Plenty of profiles legitimately cover a model family whose members share an
-    envelope and thermals — "Elegoo Neptune 4 / 4 Pro" is one record because
-    there is one machine's worth of specs to record. That is not the bug.
+    A profile may cover a model family whose members share an envelope and
+    thermals ("Elegoo Neptune 4 / 4 Pro").  It may not name a machine that also
+    exists as its own printer id, or two records answer for the same machine.
 
-    The bug is a family profile that names a machine which ALSO exists as its
-    own printer id. Then two records answer for the same machine, the specs
-    differ, and which one a caller gets depends on the id they happened to use.
-    ``Sovol SV07 / SV07 Plus`` shadowed ``sovol_sv07_plus`` exactly this way and
-    served the smaller machine's build volume — 100mm short in every axis — to
-    anyone who asked by name instead of by id.
-
-    Detection reads the machines a family name lists -- each "/" member,
-    with the leading words the first member lends it ("Sovol SV07 / SV07
-    Plus" lists a "Sovol SV07 Plus") -- and fails when one of them IS another
-    row's machine.  A plain token-containment test would call "Elegoo
-    Centauri Carbon 2 / Carbon 2 Combo" a shadow of "Elegoo Centauri
-    Carbon": every word of the older machine's name sits inside the newer
-    one's, yet the family lists no machine but the two Carbon 2s.  Honest
-    families pass and shadowed ids fail.
+    Detection reads the machines a family name lists -- each "/" member, with
+    the leading words the first member lends it ("Sovol SV07 / SV07 Plus"
+    lists a "Sovol SV07 Plus") -- and fails when one of them IS another row's
+    machine.  A longer name merely containing a shorter one ("Elegoo Centauri
+    Carbon 2 / Carbon 2 Combo" beside "Elegoo Centauri Carbon") is not a shadow.
     """
     profiles = json.loads(ROSTER_FILES["printer_profiles"].read_text(encoding="utf-8"))
     entries = {k: v for k, v in profiles.items() if not k.startswith("_")}

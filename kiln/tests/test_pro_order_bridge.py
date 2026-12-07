@@ -394,9 +394,9 @@ class TestTheToolsOrderThroughTheServers:
         assert servers.calls == []
 
     def test_a_stale_quote_id_spends_neither_approval(self, plain_install, servers, tools, tmp_path):
-        """The lap's finding: the record checks ran after the two approvals
-        were consumed, so one wrong quote id burned both and the retry with
-        the right id failed PREVIEW_NOT_CONFIRMED."""
+        """The record checks run before either approval is consumed, so a
+        wrong quote id leaves both approvals live and a retry with the right
+        id goes through."""
         from kiln.fulfillment_profiles import issue_shipping_confirmation_token, normalize_shipping_address
         from kiln.preview_gate import get_preview_gate
 

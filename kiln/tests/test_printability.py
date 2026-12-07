@@ -98,9 +98,8 @@ def _make_slope_wedge_triangles(
     Returns 12 triangles forming a manifold solid suitable for
     ``_analyze_overhangs`` plus the winding normalizer (the bbox
     centre is offset from each face's centroid, so the mesh-centre
-    heuristic produces stable orientation).  Used by the
-    floating-point-precision regression tests around the 45°
-    threshold AND the material-aware-threshold regression tests.
+    heuristic produces stable orientation).  Used by the tests around
+    the 45° threshold and the material-aware threshold.
     """
     import math
     h_shift = height * math.tan(math.radians(overhang_deg))
@@ -208,12 +207,6 @@ def _open_top_hollow_box_triangles(
     annular top rim connects outer top edge to inner top edge so the
     outer and inner shells share edges — the mesh is one connected
     component, the way a real CAD-exported hollow part is.
-
-    Mirrors the audit-extension ``stl_gen.hollow_cube`` fixture; the
-    earlier inline test fixture built two nested closed cubes (no
-    rim), which is non-manifold and not measurable by the new per-
-    component ray-cast — it was passing only because the prior
-    measurement ignored connectivity.
     """
     if height_mm is None:
         height_mm = outer_mm
@@ -337,20 +330,8 @@ class TestOverhangAnalysis:
         assert "overhang_triangle_count" in d
 
     def test_exact_45deg_slope_classified_as_overhang(self):
-        """A wall leaning exactly 45° from vertical is the canonical
-        rule-of-thumb edge case — and floating-point precision turned
-        it into a silent miss.
-
-        ``math.acos(0.7071067811865475)`` returns
-        ``0.7853981633974484`` radians, which converts to
-        ``45.00000000000001°``.  ``90 - that = 44.99999999999999°``.
-        A strict ``overhang_angle < 45.0`` filter rejected the result
-        by one ULP, so a true 45° slope was classified ``max=0.0,
-        needs_supports=False``.
-
-        The fix is an epsilon-tolerant comparison
-        (``overhang_angle + 1e-9 < max_overhang_angle``).  This test
-        pins the corrected behavior so the regression cannot return.
+        """A wall leaning exactly 45° from vertical counts as an overhang,
+        despite floating-point rounding at the threshold.
 
         Uses a full closed wedge geometry (12 triangles, parallelogram
         prism with two outward-leaning side walls) so the winding
@@ -394,8 +375,8 @@ class TestOverhangAnalysis:
 # ---------------------------------------------------------------------------
 # TestOverhangMaterialAwareThreshold — soft tier seam.  Free tier
 # consumes the universal 45° rule via _OVERHANGS_PUBLIC_DEFAULTS;
-# Pro+ overlay supplies per-material limits (TPU 35, PLA 50, …) via
-# the printability_judgment overlay's ``overhangs`` block.
+# the Pro+ overlay supplies per-material limits via the
+# printability_judgment overlay's ``overhangs`` block.
 # ---------------------------------------------------------------------------
 
 
@@ -426,9 +407,8 @@ class TestOverhangMaterialAwareThreshold:
         assert r.overhang_triangle_count == 0
 
     def test_pro_tier_tpu_at_36deg_flagged_via_overlay(self):
-        """Pro+ overlay TPU=35° → 36° slope on TPU must register —
-        the exact behavior the material-aware floor unlocks vs the
-        universal 45° rule."""
+        """With an overlay whose TPU limit is stricter than 45°, a slope
+        steeper than that limit on TPU must register."""
         tris = _make_slope_wedge_triangles(overhang_deg=36.0)
         overlay = {
             "overhangs": {
@@ -443,9 +423,9 @@ class TestOverhangMaterialAwareThreshold:
         assert 35.99 <= r.max_overhang_angle <= 36.01
 
     def test_pro_tier_pla_at_48deg_not_flagged_via_overlay(self):
-        """Pro+ overlay PLA=50° → 48° slope on PLA must NOT register —
-        the forgiving side of per-material tuning that removes the
-        universal 45° rule's PLA false positives."""
+        """With an overlay whose PLA limit is looser than the slope under
+        test, that slope on PLA must NOT register: the overlay's limit
+        replaces the universal 45° rule."""
         tris = _make_slope_wedge_triangles(overhang_deg=48.0)
         overlay = {
             "overhangs": {
@@ -548,21 +528,17 @@ class TestOverhangMaterialAwareThreshold:
 class TestSupportsAndOverhangsAgreeOnThreshold:
     """analyze_printability MUST pass the same per-material overhang
     threshold to both _analyze_overhangs (the verdict) and
-    _analyze_supports (the volume estimate).  Without coordination,
-    the report contradicts itself for warp-prone materials:
-    ``overhangs.needs_supports=True`` but
-    ``supports.estimated_support_volume_mm3=0`` because the supports
-    estimator's old hardcoded 45° default is above the per-material
-    threshold for TPU (35°) / PP (40°).
+    _analyze_supports (the volume estimate), so
+    ``overhangs.needs_supports`` and
+    ``supports.estimated_support_volume_mm3`` never contradict each other.
     """
 
     def test_tpu_sub_45_overhang_produces_consistent_report(self, tmp_path):
-        """A 40° slope on TPU.  Per-material lookup says 35°, so the
-        overhang is real.  Without the shared-threshold fix,
-        supports.estimated_support_volume_mm3 stays at 0 because
-        _analyze_supports defaults to 45°.  With the fix, supports
-        reports a non-zero volume — the user gets a consistent
-        verdict + estimate pair."""
+        """A slope on TPU that the per-material lookup counts as an
+        overhang but the 45° default would not.
+        supports.estimated_support_volume_mm3 uses the same threshold as
+        the verdict, so the user gets a consistent verdict + estimate
+        pair."""
         import math
         # 40° outward-leaning wedge.
         h_shift = 20.0 * math.tan(math.radians(40.0))
@@ -662,10 +638,8 @@ class TestThinWallAnalysis:
 
     def test_isolated_thin_triangle_is_not_a_wall(self):
         # A single isolated triangle with a short edge does NOT constitute
-        # a thin wall — there is no opposing surface for the ray-cast
-        # measurement to hit.  The prior edge-length proxy flagged this
-        # as a thin wall because it counted short edges; the new
-        # measurement correctly returns no signal because no wall exists.
+        # a thin wall — there is no opposing surface for the measurement
+        # to hit, so it returns no signal.
         tris = [((0, 0, 0), (0.1, 0, 0), (0, 10, 0))]
         verts = [(0, 0, 0), (0.1, 0, 0), (0, 10, 0)]
         result = _analyze_thin_walls(tris, verts, nozzle_diameter=0.4)
@@ -674,10 +648,8 @@ class TestThinWallAnalysis:
 
     def test_hollow_box_thin_walls_detected(self):
         # A hollow box with 0.3 mm walls (below the 0.4 mm nozzle floor)
-        # MUST be flagged by the ray-cast measurement.  The prior proxy
-        # missed walls in the [0.3 mm, 2.0 mm] band on coarse meshes; the
-        # new measurement reads the actual wall thickness regardless of
-        # tessellation density.
+        # MUST be flagged; the measurement reads the actual wall thickness
+        # regardless of tessellation density.
         tris = _open_top_hollow_box_triangles(outer_mm=20.0, wall_mm=0.3)
         result = _analyze_thin_walls(tris, [], nozzle_diameter=0.4)
         assert result.thin_wall_count > 0
@@ -688,11 +660,8 @@ class TestThinWallAnalysis:
 
     def test_tessellation_invariance(self):
         # The same physical 2 mm wall must measure ~2 mm regardless of
-        # how the mesh is tessellated.  The prior edge-length proxy
-        # produced different ``min_wall_thickness_mm`` values for the
-        # same physical wall at different subdivision densities — a 2 mm
-        # cube split into 16×16 quads reported 0.125 mm.  The ray-cast
-        # measurement reads geometry, not edge length.
+        # how the mesh is tessellated; the measurement reads geometry, not
+        # edge length.
         def subdivided_hollow_box(subdiv_iters):
             tris = _open_top_hollow_box_triangles(outer_mm=20.0, wall_mm=2.0)
             for _ in range(subdiv_iters):
@@ -831,13 +800,8 @@ class TestComponentLabelling:
 
 
 class TestThinWallLatticeAndComponent:
-    """Per-component scoping eliminates the lattice joint-overlap artifact.
-
-    Pre-fix, a 1.5 mm strut lattice measured 0.75 mm at every corner
-    (the strut/2 chord across the joint overlap).  Per-component
-    casting confines each ray to its strut, recovering the true strut
-    thickness.
-    """
+    """A strut lattice's measured wall thickness equals the strut
+    thickness at every joint."""
 
     def test_lattice_15mm_strut_reads_full_strut(self):
         tris = _cubic_lattice_triangles(strut_mm=1.5)
@@ -855,7 +819,6 @@ class TestThinWallLatticeAndComponent:
         tris = _cubic_lattice_triangles(strut_mm=0.8)
         result = _analyze_thin_walls(tris, [], nozzle_diameter=0.4)
         # 0.8 mm strut is above the 0.4 mm nozzle floor — no thin flag.
-        # Pre-fix this would have read 0.4 mm and triggered the warning.
         assert result.thin_wall_count == 0
         assert abs(result.min_wall_thickness_mm - 0.8) < 0.05
 
@@ -871,19 +834,14 @@ class TestThinWallLatticeAndComponent:
         assert abs(result.min_wall_thickness_mm - 0.35) < 0.05
 
     def test_thread_cap_artifact_filtered(self):
-        # The end-cap artifact: a helical face near the rod's +Z cap
-        # sends an inward ray that grazes the cap at sub-millimetre
-        # distance (dot(ray_dir, cap_outward_normal) ≈ 0.77, well below
-        # the strict-perpendicular threshold of 0.85).  The filter
-        # excludes that hit; the ray's true wall reading is the
-        # opposing helical surface across the rod.
+        # A slanted face near an axis-aligned end cap sends an inward ray
+        # that grazes the cap; the filter excludes that hit so the reading
+        # comes from the opposing surface.
         #
-        # Approximate a rod-with-cap geometry by stacking a slanted
-        # helical-like face (normal at ~40° from axial) very close to
-        # an axis-aligned cap.  Without the filter, the cap hit would
-        # read at ~0.1 mm.  With the filter, the slanted hit is rejected.
-        # The geometry is hand-built so the test is deterministic.
-        slanted_normal_z = 0.77  # mirrors probe data on real threads
+        # A slanted face stacked very close to an axis-aligned cap; the
+        # filter rejects the slanted hit.  The geometry is hand-built so the
+        # test is deterministic.
+        slanted_normal_z = 0.77
         slanted_normal_y = (1.0 - slanted_normal_z ** 2) ** 0.5
         # Slanted triangle slightly below the cap, pointing outward
         # (+Y +Z-ish).  Plane: y * slanted_normal_y + z * slanted_normal_z = c
@@ -913,13 +871,7 @@ class TestThinWallLatticeAndComponent:
         )
 
     def test_lattice_cavity_no_joint_artifact(self):
-        # The cavity ray-cast had the inverse joint-overlap artifact:
-        # outward rays from a strut's surface would hit the back of an
-        # intruding face from a neighbouring perpendicular strut at
-        # strut-half-thickness, producing phantom "cavity" readings at
-        # strut/2 (= 0.75 mm for the 1.5 mm strut).  Per-component
-        # scoping restricts cavity rays to the same body, so the only
-        # cavity readings within an axis-line component come from
+        # Within a lattice, the only cavity readings are
         # strut-tip-to-strut-tip distances (= cell_mm = 4 mm).
         tris = _cubic_lattice_triangles(cell_mm=4.0, strut_mm=1.5)
         result = _analyze_cavity_widths(tris, [], nozzle_diameter=0.4)
@@ -1027,9 +979,7 @@ class TestCavityAnalysis:
     def test_subperimeter_groove_detected(self):
         """A 0.3 mm-wide groove (below the 0.4 mm nozzle floor) must
         still be measured.  The kiln-pro overlay flags it as
-        ``unprintable``; the public measurement just returns the width.
-        Pre-fix: this fell through both wall and cavity analyses
-        because the wall path had the wrong ray direction."""
+        ``unprintable``; the public measurement just returns the width."""
         tris = _plate_with_groove_triangles(groove_width_mm=0.3)
         verts = list({v for tri in tris for v in tri})
         result = _analyze_cavity_widths(tris, verts, nozzle_diameter=0.4)
@@ -1057,11 +1007,9 @@ class TestBridgingAnalysis:
 
 
 # ---------------------------------------------------------------------------
-# TestBridgeAwareOverhangVerdict — analyze_printability downgrades
-# needs_supports=True → False when ALL THREE bridge-substitution
-# conditions align (bbox heuristic + bridge-length + horizontal
-# overhang).  Pins that bridge-shaped cases (square_bridge / U_upside_down /
-# tabletop) are not flagged as needing supports.
+# TestBridgeAwareOverhangVerdict — pins that bridge-shaped cases
+# (square_bridge / U_upside_down / tabletop) are not flagged as needing
+# supports.
 # ---------------------------------------------------------------------------
 
 
@@ -1127,12 +1075,9 @@ class TestBridgeAwareOverhangVerdict:
         )
 
     def test_long_span_disables_bridge_substitution(self, tmp_path):
-        """A π-shape stretched to a 35mm horizontal span.  The overhang
-        is genuinely two-sided, but 35mm exceeds the reliable bridging
-        length — a gap that wide sags — so _likely_bridge_substituted
-        returns False and the verdict keeps needs_supports=True."""
-        # span 35 → the overhang underside spans 35mm in X, past the
-        # ~30mm reliable-bridge limit even though it IS two-sided.
+        """A π-shape stretched to a 35mm horizontal span is too long to
+        bridge, so the verdict keeps needs_supports=True although the
+        overhang is two-sided."""
         tris = _make_short_bridge_triangles(span=35.0, depth=35.0)
         stl = tmp_path / "wide_bridge.stl"
         with open(stl, "wb") as f:
@@ -1356,10 +1301,8 @@ class TestScoring:
         assert (
             _compute_score(overhangs, thin_walls, texture, adhesion, supports) == 100
         )
-        # A genuine 25 mm bridge that needs support is still charged, by its
-        # span (2.5x the 10 mm limit: 5 + 8 = 13), not by its triangle count
-        # (a count scores the same arch differently at each mesh
-        # resolution) -- so real bridging problems stay caught.
+        # A genuine 25 mm bridge that needs support is still penalized, and
+        # the penalty does not depend on mesh resolution.
         real = BridgingAnalysis(25.0, 1070, True)
         assert (
             _compute_score(overhangs, thin_walls, real, adhesion, supports) == 87
@@ -1456,9 +1399,7 @@ class TestAnalyzePrintability:
 
     def test_component_size_uniformity_high_on_lattice(self):
         # A cubic lattice of identical struts — every axis-line family
-        # has the same bbox extent.  Uniformity should be high (near
-        # 1.0) so the kiln-pro overlay's secondary classifier signal
-        # confirms strut topology.
+        # has the same bbox extent, so uniformity reads high (near 1.0).
         with tempfile.TemporaryDirectory() as tmpdir:
             tris = _cubic_lattice_triangles(cell_mm=4.0, strut_mm=1.5, grid_n=3)
             path = _write_stl(tmpdir, tris)
@@ -1470,9 +1411,7 @@ class TestAnalyzePrintability:
 
     def test_component_size_uniformity_low_on_uneven_soup(self):
         # Two boxes of very different sizes (1×1×1 mm and 20×20×20 mm).
-        # Uniformity must be LOW so the kiln-pro overlay's secondary
-        # classifier rejects this as a lattice — it's more likely a
-        # host-plate-plus-inclusion topology that wants wall semantics.
+        # Uniformity must read low.
         small = _axis_box_triangles(0, 0, 0, 1, 1, 1)
         large = _axis_box_triangles(100, 0, 0, 20, 20, 20)
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1486,9 +1425,7 @@ class TestAnalyzePrintability:
 
     def test_component_size_uniformity_single_body_is_one(self):
         # Single-component meshes have no spread by definition.
-        # Uniformity is 1.0.  The secondary classifier doesn't engage
-        # because the primary (n_components < threshold) gate dominates,
-        # but the field's semantics must stay coherent.
+        # Uniformity is 1.0.
         with tempfile.TemporaryDirectory() as tmpdir:
             path = _write_stl(tmpdir, _outward_cube_triangles(10.0))
             report = analyze_printability(path)
@@ -1607,18 +1544,15 @@ class TestAnalyzePrintability:
 
     def test_genus_cubic_lattice_caught_by_n_components_not_genus(self):
         # Cubic lattice composed of disjoint bars: each bar is a closed
-        # box (genus 0), the total is the sum (0).  A caller sees this
-        # shape through ``connected_components``, NOT through genus.
-        # This test pins the complementary-signals property —
-        # n_components catches multi-body lattices, genus catches
-        # single-component ones.
+        # box (genus 0), so the total genus is 0 while
+        # ``connected_components`` reads well above one.
         with tempfile.TemporaryDirectory() as tmpdir:
             tris = _cubic_lattice_triangles(cell_mm=4.0, strut_mm=1.5, grid_n=3)
             path = _write_stl(tmpdir, tris)
             report = analyze_printability(path)
-            # n_components is the trigger for cubic lattices
+            # connected_components reads well above one
             assert report.connected_components > 5
-            # Genus is NOT (low / zero — disjoint bars each genus 0)
+            # Genus stays low (disjoint bars are each genus 0)
             assert report.genus <= 5, (
                 f"cubic lattice reports genus {report.genus} — expected "
                 "near 0 because disjoint bars contribute 0 each; the "
@@ -1665,9 +1599,8 @@ class TestAnalyzePrintability:
         nozzle) but its ``min_wall_thickness_mm`` carries the measured
         thickness — the inward ray from each face hits the opposite
         face at roughly the cube extent.  The kiln-pro overlay reads
-        this value to compare against per-material structural floors
-        (e.g. flag a 1 mm PLA wall against the 1.2 mm structural floor
-        even when it's above the 0.4 mm nozzle); the 0.0 sentinel is
+        this value to compare against per-material structural floors,
+        which can sit above the nozzle width; the 0.0 sentinel is
         reserved for measurement failure on degenerate meshes."""
         with tempfile.TemporaryDirectory() as tmpdir:
             path = _write_stl(tmpdir, _outward_cube_triangles(20.0))
@@ -2098,8 +2031,7 @@ class TestPrintabilityJudgmentTierSeam:
         self, monkeypatch, tmp_path,
     ):
         """Free tier (overlay={}) still returns non-None for the four
-        material-derived fields — no regression vs pre-seam behaviour.
-        This is the key promise of the soft seam."""
+        material-derived fields."""
         monkeypatch.setattr(
             "kiln.design_intelligence.load_pro_overlay_or_empty",
             lambda kind: {},
@@ -2232,7 +2164,7 @@ class TestPrintabilityJudgmentTierSeam:
 
     def test_sum_score_rules_first_match_per_metric(self):
         """Per-metric first-match semantics: multiple rules for the same
-        metric fire at most once (matches the pre-seam elif chains)."""
+        metric fire at most once."""
         rules = [
             {"metric": "x", "operator": ">", "threshold": 100, "score": 2},
             {"metric": "x", "operator": ">", "threshold": 10,  "score": 1},
@@ -2301,13 +2233,9 @@ def _sunk_below_bed(triangles: list[tuple], drop_mm: float) -> list[tuple]:
 class TestPlacementBedFallsBackToThisInstall:
     """With no printer named, measure against the bed we are configured for.
 
-    The fit check resolved a bed only from an explicit ``printer_id``,
-    and the path that needs it most passes none: ``generate_from_template``
-    and the template grading sweep call ``analyze_printability`` bare, so
-    a 400 x 200 mm riser default graded a clean A against a 256 mm bed.
-    Falling back to ``resolve_stage_plate`` — the same helper the 3D stage
-    draws its plate from — means the check and the picture cannot disagree
-    about which machine they mean.
+    With no ``printer_id``, the fit check falls back to
+    ``resolve_stage_plate``, the same helper the 3D stage draws its plate
+    from, so the check and the picture name the same machine.
     """
 
     def test_no_printer_id_still_measures_against_the_configured_bed(
@@ -2513,11 +2441,9 @@ class TestPlacementIsStructuredNotOnlyProse:
         whose shape would fail on its own must not report that placement
         was its only problem just because placement is also wrong.
 
-        The part is a plate with a 0.1 mm fin, a wall Kiln's slice drops
-        with a 0.4 mm nozzle (a 0.2 mm one prints it as one thin line).  A
-        wedge whose sides lean 70 degrees cannot stand in: with one
-        underside charged once for needing supports it reads 71 / C and
-        prints with supports, so it does not fail on its own shape."""
+        The part is a plate with a fin too thin for a 0.4 mm nozzle to
+        print, so its shape fails on its own.  A part that only needs
+        supports cannot stand in: it still prints."""
         with tempfile.TemporaryDirectory() as tmpdir:
             path = _write_stl(tmpdir, _plate_with_fin_triangles(0.1))
             report = analyze_printability(path, build_volume=(1.0, 1.0, 1.0))
@@ -2696,12 +2622,8 @@ class TestSubToleranceGeometryIsNotMeasured:
 
     @pytest.mark.usefixtures("kilns_slice_lines")
     def test_a_30um_fin_is_measured_because_every_slicer_drops_it(self):
-        # A 30 µm fin, 20 mm long and 5 mm tall, counts.  Every slicer
-        # deletes it, so a floor that kept it out of the verdict would let
-        # the part come out without it while the check said nothing.  The
-        # hairline cracks such a floor would guard against are read
-        # through, so the fin is measured and Kiln's slicer is named as
-        # dropping it.
+        # A 30 µm fin, 20 mm long and 5 mm tall, counts: it is measured,
+        # and Kiln's slicer is named as dropping it.
         tris = _plate_with_fin_triangles(0.03)
         result = _analyze_thin_walls(tris, [], nozzle_diameter=0.4)
         assert result.thin_wall_count > 0, result

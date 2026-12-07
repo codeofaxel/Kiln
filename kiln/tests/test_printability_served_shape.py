@@ -1,13 +1,5 @@
 """A printability report Kiln Pro tuned is served as its verdict, never its arithmetic.
 
-On Kiln's servers kiln-pro runs in the same process as public Kiln, so a
-report it tuned held the tuned numbers: each check's ``score_deduction``,
-the thermal check's material factor, the adhesion estimate's forces and
-ratios, the overhang angle and the wall floor it was read against.  Every
-door that turned the report into a reply carried them, and a reader could
-take a constant back out of one reply -- the adhesion force over the bed
-contact in the same report is the material's bed strength.
-
 A reply keeps the verdict, every check's risk and reasons, and what to do; a
 check Kiln Pro tuned leaves out the numbers it was worked out from, which stay
 in the process (``kiln.printability._served``).  A report on public Kiln's own
@@ -263,7 +255,7 @@ def test_a_tuned_reply_keeps_the_verdict(tuned):
 
 
 def test_no_number_in_a_tuned_reply_hands_back_a_constant(tuned):
-    """Neither a stand-in itself, nor the bed contact times the strength."""
+    """Neither a stand-in itself, nor any number derived from one."""
     report = tuned["report"]
     derived = (report.bed_adhesion.contact_area_mm2 * ADHESION_STRENGTH,)
     for door in ("reply", "warping"):

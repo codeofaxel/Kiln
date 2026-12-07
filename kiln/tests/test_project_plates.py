@@ -642,18 +642,17 @@ def test_supports_the_project_left_off_stay_off_and_kilns_reading_is_said(tmp_pa
 
 
 def test_where_both_want_supports_the_faces_that_print_on_their_own_are_still_kept_clear(tmp_path: Path) -> None:
-    """Whether and how is the project's; a thread beside the shelf is still
-    not packed.  Keeping a face clear only takes support away, so it cannot
-    put one off the bed."""
+    """Whether and how is the project's; the faces Kiln keeps clear stay clear.
+    Keeping a face clear only takes support away, so it cannot put one off
+    the bed."""
     _derived, decision = _decided(tmp_path, _SAVED, needs=True, prints_on_its_own=(3, 4, 9))
     assert decision.decided_by == "project" and decision.kept_off == (3, 4, 9)
 
 
 def test_the_faces_are_kept_clear_when_kiln_reads_the_plate_as_needing_none_too(tmp_path: Path) -> None:
     """A project saved with supports on, holding a part Kiln reads as
-    needing none: a slicer with supports on still packs a thread's grooves.
-    Keeping the faces clear leaves the project's supports on elsewhere, and
-    an underside that starts in mid-air is never among the faces."""
+    needing none: the faces Kiln keeps clear stay clear, and the project's
+    supports stay on elsewhere."""
     from dataclasses import replace
 
     _derived, decision = _decided(tmp_path, _SAVED, needs=False, prints_on_its_own=(3, 4, 9))

@@ -102,8 +102,7 @@ def test_pro_api_call_allows_an_api_override_and_never_sends_a_license_key(tmp_p
 #
 # The stub forwarder runs on the USER's machine; the hosted server the
 # report lands on can never read this disk.  Without this wire, a
-# kiln3d-only install files reports with no log attached — the gap that
-# left 203 installs with essentially zero failure telemetry.
+# kiln3d-only install files reports with no log attached.
 # ---------------------------------------------------------------------------
 
 

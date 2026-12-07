@@ -362,22 +362,18 @@ class TestOneTypoIsForgiven:
 
 class TestTheTypoPassCannotCostALookup:
     def test_a_huge_spelling_is_answered_at_once(self):
-        """The typo pass tried every run of leading words as a maker, so its
-        work grew with the square of the spelling's length: 2.9 s for an
-        8,000-word string, and a caller on the hosted API chooses that string
-        (the compatibility doors resolve a printer the caller names).  The
-        suite only ever fed it printer names."""
+        """The typo pass stays fast on a very long spelling, because a caller
+        on the hosted API chooses the string a printer is resolved from."""
         import time
 
         spelling = "bambu " + "x " * 8000
         started = time.perf_counter()
         assert resolve_printer_key(spelling, list(_rows())) is None
-        assert time.perf_counter() - started < 1.0  # was 2.9 s on an idle machine
+        assert time.perf_counter() - started < 1.0  # a long spelling must resolve within the bound
 
     def test_names_still_resolve_when_the_typo_index_cannot_be_built(self, monkeypatch):
-        """The typo index is built beside the names, and a failure building
-        it propagated out of every printer lookup.  A convenience must never
-        cost the exact names."""
+        """The typo index is built beside the names; a failure building it
+        never stops an exact name from resolving."""
 
         def broken(*_args, **_kwargs):
             raise RuntimeError("no makers")

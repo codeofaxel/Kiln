@@ -1,15 +1,11 @@
 """Every door that takes geometry, on files the programs people use exported.
 
-Every fixture Kiln was tested with until October 2026 was made by Kiln:
-millimetres, resting on the bed, one welded body, nothing touching.  The first
-real exports to reach it end to end, from Blender and Autodesk Fusion, broke
-it a dozen ways with every test green (a metres file read as 0.088 mm, 62
-pieces counted as 62,780, a seam-split glTF called open, "won't print" beside
-grade A, an unknown printer answered INTERNAL_ERROR and retryable, a composed
-multicolour file Kiln's own slice refused).
+Every door that takes geometry is run on files exported by Blender and
+Autodesk Fusion, and each reply is checked against the truth measured in the
+program that made the file.
 
-This sweep closes the class rather than the instances.  It runs every tool in
-the live registry whose signature takes a path to geometry (found by name, so
+The sweep runs every tool in the live registry whose signature takes a path
+to geometry (found by name, so
 a new door joins the day it registers) on every file in ``tests/real_exports/``
 and checks each reply against the truth measured in the program that made the
 file (``tests/_real_exports.py`` holds the corpus, the doors and the checks):

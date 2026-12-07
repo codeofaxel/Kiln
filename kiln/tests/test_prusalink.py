@@ -181,8 +181,8 @@ class TestGetState:
 
     def test_attention_during_a_job_is_paused_not_failed(self):
         """A Prusa showing a prompt mid-print (a filament change, a feed
-        problem) is waiting for a person.  Reading it as ERROR made the
-        watchers report a healthy print as failed."""
+        problem) is waiting for a person, so it is reported as waiting, not
+        as an error."""
         a = _adapter()
         resp = _mock_response(json_data={
             "printer": {"state": "ATTENTION"},
