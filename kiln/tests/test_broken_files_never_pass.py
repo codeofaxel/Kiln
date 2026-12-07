@@ -159,8 +159,7 @@ def test_every_verdict_engine_still_passes_a_real_part(engine, files):
 
 
 def test_the_shared_check_says_why_and_stops_before_judging(files):
-    """A file with no part in it stops at the geometry step: nothing after it
-    can measure anything, and the old steps each found nothing wrong."""
+    """A file with no part in it stops at the geometry step, with the reason."""
     from kiln.plugins.validation_pipeline_tools import run_full_validation_pipeline
 
     report = run_full_validation_pipeline(files["single_flat_triangle.stl"])
@@ -620,9 +619,8 @@ def test_every_call_to_a_verdict_engine_is_accounted_for():
 
 
 def test_print_doors_run_the_shared_gate_and_nothing_else_runs_the_check():
-    """Each print door once carried its own copy of the gate, and the copies
-    disagreed about a crash.  Only the gate and validate_and_prepare (which
-    reports the check itself) may run it."""
+    """Only the shared gate and validate_and_prepare (which reports the check
+    itself) may run the check."""
     assert _calls(frozenset({"run_full_validation_pipeline"})) == {
         "plugins/validation_pipeline_tools.py::gate_for_print",
         "plugins/validation_pipeline_tools.py::register.validate_and_prepare",
@@ -630,8 +628,8 @@ def test_print_doors_run_the_shared_gate_and_nothing_else_runs_the_check():
 
 
 def test_nothing_assembles_the_check_s_steps_into_a_copy():
-    """kiln-pro's recovery gate re-assembled these steps by hand, and the copy
-    never learned the material or the CAD conversion the shared check did."""
+    """No module outside the shared check, in either half of Kiln, may
+    assemble these steps into its own copy."""
     allowed = {"plugins/validation_pipeline_tools.py", "plugins/_validation_pipeline_internals.py"}
     copies = sorted(
         site for site in _calls(frozenset(_step_names()))

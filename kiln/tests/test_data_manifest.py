@@ -1,11 +1,9 @@
-"""Consistency checks over the bundled data catalogues, as a set.
+"""Consistency checks over the bundled data catalogs, as a set.
 
-A catalogue checked only by the test written against it has guarantees
-that depend on which test happened to name it.  These
-tests read the manifest in :mod:`kiln.data_manifest` instead: every
-bundled file is classified, the reserved-marker sweep covers every
-printer-keyed file, and hazard guidance is required to stay present for
-every machine the catalogues know.
+These tests read the manifest in :mod:`kiln.data_manifest`: every bundled
+file is classified, the reserved-marker sweep covers every printer-keyed
+file, and hazard guidance is required to stay present for every machine the
+catalogs know.
 """
 
 from __future__ import annotations
@@ -15,11 +13,9 @@ import pytest
 from kiln import data_manifest
 
 #: Material refusals that ship without the sentence explaining what the
-#: machine lacks.  495 of the catalogue's 500 refusals carry one; these
-#: five were missed when the machine was added.  Recorded rather than
-#: waived so the gap stays visible and cannot grow -- the fix is to author
-#: the reason from the machine's published chamber and hotend limits, not
-#: to extend this set.
+#: machine lacks.  Recorded rather than waived so the gap stays visible and
+#: cannot grow -- the fix is to author the missing reasons, not to extend
+#: this set.
 
 
 class TestBundledDataManifest:

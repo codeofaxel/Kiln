@@ -1,19 +1,13 @@
-"""A logo's colours are brand colours, not depths -- so the colour is the ink.
+"""A logo's colors are brand colors, not depths -- so the color is the ink.
 
-The alpha rule already says it for transparent artwork: a white stroke and
-an orange stroke are the same mark and want the same cut, and reading
-brightness there is exactly wrong.  This is the same rule for a logo with
-no alpha channel.  Read by brightness alone, a red mark on a green field of
-the same brightness vanishes, and the person is not told why.
-
-The colours say where the mark is.  These tests pin:
+A logo with no alpha channel carves the same whatever its colors are.
+These tests pin:
 
 * the red-on-green logo carves EXACTLY as its black-on-white twin;
-* a photograph is untouched -- including a shaded product on a white
-  field, which is the shape most likely to be mistaken for a logo;
-* two shades of one colour are not told apart, and that bound is stated;
+* a photograph, including a shaded product on a white field, is untouched;
+* two shades of one color are not told apart, and that bound is stated;
 * the result says in words what it read;
-* and the A/B: with the colour rule removed, the old refusal returns.
+* and the A/B: with the color rule removed, the old refusal returns.
 """
 
 from __future__ import annotations
@@ -28,14 +22,13 @@ Image = pytest.importorskip("PIL.Image")
 ImageDraw = pytest.importorskip("PIL.ImageDraw")
 
 RED = (255, 0, 0)
-GREEN = (0, 124, 0)   # luminance 73 against red's 76: invisible to a brightness read
+GREEN = (0, 124, 0)   # luminance 73 against red's 76
 BLACK = (0, 0, 0)
 WHITE = (255, 255, 255)
 
 
 def _logo(path, ground, mark, size: int = 400) -> str:
-    """A ring, a cross cut through it, and a diamond -- the shapes used in
-    the measured coaster."""
+    """A ring, a cross cut through it, and a diamond."""
     img = Image.new("RGB", (size, size), ground)
     draw = ImageDraw.Draw(img)
     s = size / 800
@@ -106,9 +99,9 @@ def test_the_result_says_what_it_read(tmp_path):
 
 
 def test_a_logo_that_is_mostly_mark_keeps_the_border_colour_as_ground(tmp_path):
-    """The inverse case the panel asked for: a big red disc on a thin
-    green border.  Area would pick red as the ground; border contact
-    picks green, which is right."""
+    """A big red disc on a thin green border: the green border is the
+    ground and the red disc is the mark.
+    """
     img = Image.new("RGB", (300, 300), GREEN)
     ImageDraw.Draw(img).ellipse((10, 10, 290, 290), fill=RED)
     path = tmp_path / "disc.png"
@@ -134,8 +127,9 @@ def test_a_photograph_is_left_to_the_brightness_path():
 
 
 def test_a_shaded_product_on_white_is_not_a_logo():
-    """The photograph most likely to be mistaken for artwork: one object on
-    a clean white field, but SHADED -- its tones are the relief."""
+    """One object on a clean white field, but SHADED: its tones are the
+    relief, so it is read as a photograph.
+    """
     img = Image.new("RGB", (400, 400), WHITE)
     px = img.load()
     cx, cy, r = 200, 200, 150
@@ -173,7 +167,8 @@ def test_a_truly_blank_picture_is_still_refused(tmp_path):
 
 def test_without_the_colour_rule_the_old_refusal_returns(tmp_path, monkeypatch):
     """Mutation pin: take the rule away and the visible logo is called
-    blank again, which is the measured behaviour without it."""
+    blank again.
+    """
     path = _logo(tmp_path / "rg.png", GREEN, RED)
     (tmp_path / "w").mkdir()
     monkeypatch.setattr(its, "_colour_decision", lambda img: None)

@@ -8,13 +8,9 @@ The rule lives in ONE place, :class:`PrinterState`, so every door that reads
 a state gets it: a state whose adapter says the machine has no chamber
 sensor carries no chamber numbers, and says why.  The per-model fact
 (``has_chamber_sensor``) is part of each printer's catalogue record, served
-per printer; that every Bambu row states it the way Bambu's own per-printer
-configuration does (a chamber temperature is shown only where
-``support_chamber_temp_display``, or failing that ``support_chamber``, is
-true -- every X1, X2D, P2S and H2 machine and none of the A1, A1 mini, A2L,
-P1P or P1S; the P1S has an enclosure and no sensor, which is what makes
-"enclosed" the wrong anchor) is pinned beside the records, in kiln-pro's
-``tests/test_printer_catalogue_numbers.py``.
+per printer, and is pinned beside the records in kiln-pro's
+``tests/test_printer_catalogue_numbers.py``; an enclosure alone does not
+imply a sensor.
 
 Here the machines are the session fixture's synthetic printers
 (``tests/fixtures/printer_catalogue_test.json``): ``kilntest_open`` states no
@@ -39,7 +35,7 @@ from kiln.printers import bed_fit
 from kiln.printers.bambu import BambuAdapter
 from kiln.printers.base import PrinterState, PrinterStatus
 
-# The reading the incident produced, verbatim.
+# A placeholder chamber reading from a machine with no sensor.
 INCIDENT_CHAMBER_PLACEHOLDER = 5
 
 #: The synthetic rows and what each states about a chamber sensor.
@@ -108,9 +104,7 @@ def served_a1_record(monkeypatch, tmp_path):
 def no_record_in_reach(monkeypatch, tmp_path):
     """An install that could not get the record by any route: the served door
     is sealed as signed out by the session fixture, nothing is kept on this
-    computer, and no catalogue sits beside Kiln on it.  Without the last, the
-    test read a developer's own catalogue and found the record it says is
-    missing."""
+    computer, and no catalogue sits beside Kiln on it."""
     monkeypatch.setattr(bridge, "available", lambda: False)
     monkeypatch.setattr(bridge, "KEEP_DIR", tmp_path / "printer_catalogue")
     _forget_served_records()
@@ -236,8 +230,7 @@ class TestPrinterStateRule:
 
     def test_no_sensor_and_no_reading_still_says_why(self) -> None:
         # The sentence is about the MACHINE, not about this reading, so it
-        # rides every state from a sensorless model -- otherwise a blank
-        # chamber reads as "the printer went quiet".
+        # rides every state from a sensorless model.
         state = PrinterState(connected=True, state=PrinterStatus.IDLE, chamber_sensor=False)
         assert state.chamber_note
 
@@ -332,7 +325,7 @@ class TestBambuAdapter:
         assert state.chamber_note is None
 
     def test_configured_model_outranks_serial(self, served_a1_record) -> None:
-        # The config-declared model owns every behaviour decision, this one
+        # The config-declared model owns every behavior decision, this one
         # included -- the same boundary ``get_printer_info`` documents.  The
         # serial names a sensored family; the declared model has no sensor.
         adapter = _bambu("00M001234567890", printer_model=SENSORLESS)
@@ -341,11 +334,8 @@ class TestBambuAdapter:
 
     def test_state_builder_takes_no_lock(self, served_a1_record) -> None:
         # ``get_state``'s backoff-cooldown branch builds the state while
-        # HOLDING ``_state_lock`` (non-reentrant).  The first cut of this
-        # feature resolved the model through ``get_printer_info``, whose
-        # firmware-identity read takes that same lock, and every status read
-        # during a cooldown hung forever -- caught by a hang-dump, not by a
-        # failing assertion.  So: hold the lock, build a state on another
+        # HOLDING ``_state_lock`` (non-reentrant), so resolving the model
+        # must not take that lock.  Hold the lock, build a state on another
         # thread, and require it to finish.
         import threading
 

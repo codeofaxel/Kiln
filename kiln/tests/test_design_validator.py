@@ -421,9 +421,9 @@ class TestDesignValidationReport:
         assert d["fix_suggestion"] == ""
 
     def test_overall_pass_false_when_critical_exists(self, tall_stl):
-        # 50mm tall, 5mm base = 10:1 ratio, critical
+        # A tall, narrow part
         report = validate_design(tall_stl, "simple object")
-        # The aspect ratio of 10:1 should trigger critical
+        # This part should be reported as a critical stability risk
         stability_checks = [c for c in report.checks if c.check_name == "stability"]
         if stability_checks and not stability_checks[0].passed:
             assert report.overall_pass is False

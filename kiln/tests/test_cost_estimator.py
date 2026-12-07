@@ -720,10 +720,8 @@ _ORCA_EXTRUDED_MM = 0.04805 + 0.06127 + 1.21025 + 2.03825
 
 
 class TestOrcaSlicerSpelling:
-    """Regression: the counter read only lines with a digit before the point.
-    On the release-thread jar (254,327 ``E.`` lines, 2,135 with a leading
-    digit) the cost tool reported 2.95 m / 8.81 g for a 11.62 m / 34.67 g
-    plate."""
+    """Extrusion values written without a digit before the point (``E.5``)
+    are counted like any other."""
 
     def test_counts_every_extrusion_without_a_leading_zero(self):
         total = CostEstimator()._parse_extrusion(_ORCA_LINES)
@@ -731,8 +729,8 @@ class TestOrcaSlicerSpelling:
 
     def test_retract_and_prime_are_not_plastic(self):
         # An E-only line moves filament back and forth in the nozzle; the
-        # slicer's ``filament used`` counts only moves that travel.  Counting
-        # the primes ran 11% over the slicer, subtracting retracts 7% under.
+        # slicer's ``filament used`` counts only moves that travel, and so
+        # does this count.
         lines = ["M83", "G1 X10 Y10 E5", "G1 E-.8 F1800", "G1 E.8 F1800", "G1 X20 Y10 E5"]
         assert CostEstimator()._parse_extrusion(lines) == pytest.approx(10.0)
 

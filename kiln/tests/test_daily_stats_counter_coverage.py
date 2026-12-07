@@ -1,15 +1,9 @@
-"""The daily counters must cover their whole families, not one lucky tool.
+"""The daily counters must cover their whole families, not one tool.
 
-Before this suite's fixes, five of the seven heartbeat counters were fed
-from a single call site each (or none at all): ``textures`` had zero
-writers, ``slices`` counted only the ``slice_model`` tool, ``generations``
-counted 2 of ~28 model-making tools, ``decorations`` missed the entire
-kiln-pro surface, and the heartbeat itself fired once per server START —
-so a server kept alive for a week reported one day and lost six.
-
-The fixes move counting to engine chokepoints (the tool-dispatch hook,
-``slicer.slice_file``, ``PrinterAdapter.start_print``) and give the
-heartbeat a daily scheduler.  These tests hold each line.
+Counting happens at engine chokepoints (the tool-dispatch hook,
+``slicer.slice_file``, ``PrinterAdapter.start_print``), and the heartbeat
+runs on a daily scheduler so a long-running server reports every day.
+These tests hold each line.
 """
 
 from __future__ import annotations
@@ -271,9 +265,8 @@ class TestPrintHoursDedupe:
 
     def test_hours_carry_a_denominator(self, stats_path):
         """Hours without a count of how many prints they cover cannot be
-        read.  4.0 hours means something different over two prints than
-        over nine hundred — and in production it was the latter, which is
-        how a counter that had never worked passed for a small number."""
+        read: 4.0 hours means something different over two prints than over
+        nine hundred."""
         daily_stats.record_print_start("bambu", "a.3mf")
         daily_stats.record_print_start("bambu", "b.3mf")
         daily_stats.record_print_start("bambu", "c.3mf")
@@ -363,9 +356,8 @@ class TestHeartbeatScheduler:
         return sent, mock.patch("urllib.request.urlopen", _fake_urlopen)
 
     def test_second_day_sends_again(self, monkeypatch, tmp_path):
-        """THE regression: the old boolean ``_sent_today`` latched True at
-        the first send and blocked every later day of a server that was
-        never restarted."""
+        """A server that is never restarted sends a heartbeat on every day it
+        runs, not only the first."""
         sent, patcher = self._capture_send(monkeypatch, tmp_path)
         with patcher:
             heartbeat._send_heartbeat()
@@ -410,10 +402,8 @@ class TestHeartbeatScheduler:
     def test_hosted_multitenant_deploy_never_heartbeats(
         self, monkeypatch, tmp_path,
     ):
-        """The Fly box is hundreds of tenants behind one process with an
-        ephemeral installation id — its row is a phantom install whose
-        aggregate activity would distort every dashboard tile.  Hosted
-        usage is measured per tenant in the cloud ledgers instead."""
+        """A hosted multi-tenant process never sends an install heartbeat;
+        hosted usage is counted per account on the server instead."""
         sent, patcher = self._capture_send(monkeypatch, tmp_path)
         monkeypatch.setenv("KILN_HOSTED_MULTITENANT", "1")
         with patcher:
@@ -443,8 +433,7 @@ class TestRecordingSuppression:
     def test_default_path_under_ci_env_is_suppressed(self, tmp_path, monkeypatch):
         """Engine-level counting means ordinary tests constantly fire
         recorders; under a CI/test env those writes must die before the
-        real per-user file (one adapter-suite run queued 47 phantom
-        prints for the usage dashboard)."""
+        real per-user file."""
         the_path = tmp_path / "daily_stats.json"
         monkeypatch.setattr(daily_stats, "_DEFAULT_STATS_PATH", the_path)
         monkeypatch.setattr(daily_stats, "_STATS_PATH", the_path)

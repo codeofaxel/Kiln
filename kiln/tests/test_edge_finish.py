@@ -1,11 +1,10 @@
-"""Rounding and bevelling a part's edges, on its CAD file -- measured against closed forms.
+"""Rounding and beveling a part's edges, on its CAD file -- measured against closed forms.
 
-``add_mesh_fillet`` and ``add_mesh_chamfer`` run on the CAD kernel -- a mesh
-engine opens the surface of a part and makes it bigger, so the door refuses a
-mesh with no CAD behind it.  These tests hold the result to numbers geometry
-gives: a block with all
-twelve edges rounded has a volume in closed form, and so do a bevelled block,
-a rounded inside corner and the round at the foot of a post.
+``add_mesh_fillet`` and ``add_mesh_chamfer`` run on the CAD kernel, and the
+door refuses a mesh with no CAD behind it.  These tests hold the result to
+numbers geometry gives: a block with all twelve edges rounded has a volume in
+closed form, and so do a beveled block, a rounded inside corner and the round
+at the foot of a post.
 
 Three layers, each tested where it lives:
 
@@ -335,9 +334,8 @@ def test_a_hole_rim_is_bevelled_after_the_rim_around_it_was_rounded(tmp_path):
 
 @needs_cad_kernel
 def test_the_rounded_parts_mesh_is_a_closed_surface_of_the_same_volume(tmp_path):
-    """The kernel's mesher leaves a facet with no area at the pole of every
-    ball-rounded corner -- eight on this block -- and a mesh carrying them
-    reads as an open surface with no volume."""
+    """A block with every edge rounded meshes as a closed surface with its
+    full volume."""
     from kiln.cad_edge import finish_step, survey_step
 
     step = block(tmp_path / "block.step")
@@ -351,10 +349,10 @@ def test_the_rounded_parts_mesh_is_a_closed_surface_of_the_same_volume(tmp_path)
 
 @needs_cad_kernel
 def test_a_cad_part_with_rounded_corners_converts_to_a_closed_mesh_on_the_kernel_alone(tmp_path, monkeypatch):
-    """Kiln's own STEP conversion, with the kernel as its only backend (what
-    a server without FreeCAD runs): a part with ball-rounded corners must
-    not read as "not closed" and of no volume.  FreeCAD and gmsh are
-    hidden so a developer's machine takes the same path."""
+    """Kiln's own STEP conversion, with the kernel as its only backend: a part
+    with ball-rounded corners converts to a closed mesh with its volume.
+    FreeCAD and gmsh are hidden so a developer's machine takes the same
+    path."""
     import kiln.step_import as si
     from kiln.cad_edge import finish_step, survey_step
 

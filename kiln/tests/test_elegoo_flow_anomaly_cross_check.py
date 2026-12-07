@@ -71,11 +71,8 @@ class TestClassifyFlowAnomaly:
         assert _classify_flow_anomaly(18) is None
 
     def test_temp_error_returns_none(self):
-        # SDCP_PRINT_CAUSE_TEMP_ERROR = 1 — thermal, not flow.
-        # Important: thermal anomalies CAN cause under-extrusion
-        # downstream, but the cause code itself isn't a direct
-        # flow signal and feeding it in would double-count when
-        # the firmware later emits the actual filament-path code.
+        # SDCP_PRINT_CAUSE_TEMP_ERROR = 1 — thermal, not a filament-path code; the
+        # wire skips it.
         assert _classify_flow_anomaly(1) is None
 
     def test_generic_error_returns_none(self):

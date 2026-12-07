@@ -1256,9 +1256,8 @@ class TestBandByZHeight:
         ]
 
     def test_faces_taller_than_the_bands_fill_every_band(self):
-        """The regression this exists for: centroid assignment on tall
-        faces starved bands and striped walls; the split fills each band
-        with exactly its share."""
+        """A wall taller than any band is split so each band holds exactly
+        its share of it."""
         tris = self._wall()
         split, assigns, z_range, planes = _band_by_z_height(tris, 4)
         assert z_range == 40.0
@@ -1284,9 +1283,8 @@ class TestBandByZHeight:
         assert abs(sum(t.area for t in split) - sum(t.area for t in tris)) < 1e-9
 
     def test_band_edges_come_from_vertex_extent_not_centroids(self):
-        """A leaning boundary face used to shrink the band range to the
-        centroid span, shifting every edge inward; the bands divide the
-        model's REAL height now."""
+        """With a leaning boundary face, the bands still divide the model's
+        real height."""
         tris = self._wall(height=30.0)
         split, assigns, z_range, _ = _band_by_z_height(tris, 3)
         assert z_range == 30.0
@@ -1852,9 +1850,7 @@ class TestCappedThroughTheTools:
 
 class TestPaintedFormForSurfaceMethods:
     """normal/random colorings follow the surface, so their printable 3MF
-    is ONE watertight painted object — never the zero-volume sheet split
-    that slicers reject (measured: exit 206, "unable to create convex
-    hull")."""
+    is ONE watertight painted object, never a set of zero-volume sheets."""
 
     def _register(self):
         tools = {}

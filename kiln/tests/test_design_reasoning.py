@@ -634,12 +634,10 @@ class TestGenerateImprovementPlan:
         assert "Could not parse" in plan.summary
 
     def test_score_grades(self):
-        """Verify grade boundaries in the scoring logic."""
-        # Simulate by checking the grade assignment directly:
-        # score >= 90 -> A, 80 -> B, 65 -> C, 50 -> D, else F
-        # We can verify through the plan for a solid cube
-        # A cube with 0 risks should score 100/A
-        pass  # Tested via cube_plan_has_score — cube should be high
+        """Grade boundaries in the scoring logic."""
+        # A cube with no risks should get the top score and grade; covered
+        # by cube_plan_has_score.
+        pass  # Tested via cube_plan_has_score
 
     def test_plan_to_dict_roundtrip(self, cube_stl):
         plan = generate_improvement_plan(cube_stl)

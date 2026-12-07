@@ -287,14 +287,7 @@ def test_every_line_stays_attached_to_the_body(plate_stl, tmp_path):
     The height check above says the lines agree with each other; this
     says they agree with the PART.  A line placed off the surface unions
     with nothing and ships as a separate solid — geometry the slicer
-    would print in mid-air.
-
-    It is the assertion that states the physical consequence, and it
-    holds at any magnitude: the drift was already there before the
-    placement anchor moved, just small (measured on the tree before
-    that change: 0.047mm on this plate, 0.063mm on the pet tag) — nine
-    disjoint solids either way.  A gap does not have to be big to be a
-    gap.
+    would print in mid-air.  The assertion holds at any magnitude.
     """
     three = emboss_text_lines_on_face(
         plate_stl, ["AAAA", "BBBB", "CCCC"], face_name="top", mode="emboss",
@@ -314,9 +307,8 @@ def test_a_second_independent_carve_lands_on_the_surface(plate_stl, tmp_path):
 
     The multi-line helper cannot help here: this is two separate calls,
     and the second one has no way to be told what the face looked like
-    before the first.  It has to resolve a correct plane on its own.
-    Pre-fix the second carve was anchored half a relief up and shipped
-    as loose solids floating over the part.
+    before the first.  It resolves the surface plane on its own and stays
+    attached to the part.
     """
     first = emboss_text_on_face(
         plate_stl, "AAAA", face_name="top", mode="emboss",

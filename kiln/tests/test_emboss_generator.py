@@ -179,20 +179,8 @@ class TestGenerateEmbossScad:
 
 
 class TestHeightmapDebossProportionalCut:
-    """Pin: heightmap-deboss must produce a flat-topped, varying-bottom prism
-    so the cut depth is proportional to the heightmap value at every pixel,
-    not a step function that only cuts where hmap > ~0.92.
-
-    Pre-fix, _heightmap_content_block emitted a positive Z scale and
-    generate_emboss_scad translated to cz - depth_mm. The result was a
-    flat-bottomed, varying-top prism whose top only reached the face surface
-    when hmap >= depth/(depth+0.1) ≈ 0.92, producing sparse 1.2mm pinpoint
-    pits and zero cut elsewhere. Visible on any product with a recessed face
-    (jewelry tray, ashtray, divided tray) and on flat plates too.
-
-    Fix: flip Z scale negative AND translate to cz so the flat top sits at
-    the face surface and the varying bottom extends INTO the material by
-    (depth+0.1)*hmap, giving a proportional cut at every column.
+    """Pin: heightmap-deboss cuts to a depth proportional to the heightmap
+    value at every pixel, with the flat side of the cut at the face surface.
     """
 
     def _heightmap_content_info(self, tmp_path) -> dict:
@@ -224,9 +212,8 @@ class TestHeightmapDebossProportionalCut:
         assert ", -1.300000])" in scad_code, (
             f"Expected negative Z scale on surface(); got:\n{scad_code}"
         )
-        # Translate Z must equal cz, not cz - depth_mm. Pre-fix value 8.8
-        # would put the prism's flat side below the face surface, producing
-        # the step-function cut.
+        # Translate Z must equal cz so the flat side of the cut sits at the
+        # face surface.
         assert "10.000000])" in scad_code, (
             f"Expected translate Z = cz = 10.0; got:\n{scad_code}"
         )
@@ -237,7 +224,7 @@ class TestHeightmapDebossProportionalCut:
         assert "difference()" in scad_code
 
     def test_emboss_keeps_positive_z_scale(self, tmp_path):
-        """Emboss path was always correct; pin so the deboss fix doesn't regress it."""
+        """Pin: the emboss path keeps its own placement."""
         from kiln.emboss_generator import generate_emboss_scad
 
         result = generate_emboss_scad(
@@ -1231,9 +1218,8 @@ class TestRimGuardOnRoundFaces:
 
 class TestCarveFollowsTheTiltedFace:
     def test_a_leaning_backrest_is_not_carved_as_upright(self):
-        """A phone stand's backrest leans 25 degrees; snapped to vertical,
-        the carve slab crossed the plate along one band and cut only the
-        logo stroke that happened to lie on it."""
+        """On a tilted face (a phone stand's backrest leaning 25 degrees) the
+        carve follows the face's own tilt, so the whole mark is cut."""
         import math
 
         from kiln.emboss_generator import _rotation_for_normal

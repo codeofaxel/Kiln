@@ -1,10 +1,8 @@
 """Tests for decoration face provenance — the carve records which faces it created.
 
-The scenario pinned throughout is the one that motivated the module: a
-deboss whose mark has a CLOSED outline (a ring), leaving an untouched
-island of original surface enclosed by the carve.  Crease-angle
-segmentation cannot tell that island from the recess floor; the recorded
-face set must.
+The scenario pinned throughout is a deboss whose mark has a closed outline
+(a ring), leaving an untouched island of original surface enclosed by the
+carve; the recorded face set must leave that island out.
 
 Coverage:
     - a deboss-shaped diff yields a non-empty face set (floors + walls)
@@ -163,8 +161,7 @@ class TestComputeDecorationFaces:
         assert set(result["face_indices"]) == set(idx["floor"] + idx["walls"])
 
     def test_enclosed_island_not_claimed(self, carved_pair):
-        """The bug this module exists to fix: the untouched surface island
-        enclosed by the carve must never be recorded as decoration."""
+        """The untouched surface island enclosed by the carve is never recorded as decoration."""
         original, decorated, idx = carved_pair
         claimed = set(compute_decoration_faces(original, decorated)["face_indices"])
         assert not claimed & set(idx["island"])
@@ -235,9 +232,7 @@ class TestDistancePass:
         assert (got[~near] > df._GRID_CELL_MM).all()
 
     def test_memory_stays_flat_however_many_pairs_meet(self):
-        """Every point here sees all 600 triangles: 1.2M pairs, which the
-        all-at-once pass held as ~500 MB of temporaries (a textured cup's
-        real diff reached 1.3 GB).  Batched, it stays near one batch."""
+        """Every point here sees all 600 triangles (1.2M pairs); batched, peak memory stays near one batch's worth."""
         import tracemalloc
 
         import numpy as np
@@ -268,8 +263,7 @@ class TestDistancePass:
 
 
 def _cap_spokes(radius: float = 45.0, sections: int = 96, z: float = 7.0):
-    """A cylinder cap as a slicer exports it: one fan of long thin
-    triangles from the centre to the rim (the coaster the carve hit)."""
+    """A cylinder cap as a slicer exports it: one fan of long thin triangles from the center to the rim."""
     import numpy as np
 
     angles = np.linspace(0.0, 2 * np.pi, sections, endpoint=False)
@@ -301,11 +295,10 @@ class TestDistancePassOnLongThinTriangles:
             assert np.isinf(got[~near]).all(), reach
 
     def test_a_cap_of_spokes_is_measured_in_seconds_not_minutes(self):
-        """400k points just over a 96-spoke cap: each point's candidates are
-        the spokes passing near it, not every spoke whose bounding box
-        covers it.  Filed by bounding box, this pass took about 9 s on a
-        laptop (a million-triangle coaster carve: 22 s); filed by surface it
-        takes a fraction of one, so the budget below leaves room for slow CI."""
+        """400k points just over a 96-spoke cap: each point's candidates are the
+        spokes passing near it, not every spoke whose bounding box covers it; the
+        time budget below leaves room for slow CI.
+        """
         import time
 
         import numpy as np
@@ -326,10 +319,7 @@ class TestDistancePassOnLongThinTriangles:
 
 class TestSurfaceSamplesStayInProportion:
     def test_a_long_thin_triangle_costs_its_area_not_its_length_squared(self):
-        """A 200 mm sliver 4 mm wide (a tray cap's spoke) is covered by
-        samples in proportion to its 400 mm2, not 200^2: the search's memory
-        on a large flat part was the samples, and a length-squared grid laid
-        ten million over a 200 x 140 mm tray."""
+        """A 200 mm sliver 4 mm wide is covered by samples in proportion to its 400 mm2, not 200^2."""
         import numpy as np
 
         import kiln.decoration_faces as df
@@ -345,13 +335,10 @@ class TestSurfaceSamplesStayInProportion:
         assert (owner == 0).all()
 
     def test_obtuse_needles_stay_under_the_cap_and_measure_exactly(self):
-        """Forty needles 200 mm long whose third corner sits in the middle,
-        0.01 mm off the line: the grid steps along the two 100 mm edges that
-        meet there, so each needle lays about 80,000 samples whatever its
-        area (1 mm2).  The spacing is chosen from that grid, so the sampler
-        stays under its cap and the search is still exact.  Sized by area
-        these forty would lay 3.2 million samples under a 2 million cap, and
-        three hundred 24.3 million (3.35 GB)."""
+        """Forty needles 200 mm long whose third corner sits 0.01 mm off the line:
+        the spacing is chosen from the grid the sampler actually lays, so it stays
+        under its cap and the search is still exact.
+        """
         import numpy as np
 
         import kiln.decoration_faces as df
@@ -436,8 +423,7 @@ class TestStlFacesReadWithoutTrimesh:
 
 
 class TestCapReadBeforeTheWork:
-    """A mesh past MAX_TRACKED_FACES was always skipped, but only after the
-    whole diff had run; the count is now read from the file first."""
+    """A mesh past MAX_TRACKED_FACES is skipped, and its count is read from the file before the diff runs."""
 
     def _spy(self, monkeypatch):
         import kiln.decoration_faces as df
@@ -717,12 +703,9 @@ class TestPaintEventRecording:
 #   - rebuilds the surround (top surface) with a hole for the new recess
 #   - adds the new recess floor + walls
 #
-# The final mesh's record must cover BOTH carves: the preserved ring
-# geometry (carried forward by hash), the re-triangulated ring floor
-# fragment (rescued by distance to the prior carve's faces), and the new
-# recess.  Before chain carry-forward, the record held only the second
-# carve — "paint everything I carved" painted half the plate and
-# reported success.
+# The final mesh's record must cover BOTH carves: the preserved ring geometry,
+# the re-triangulated ring floor fragment, and the new recess, so painting
+# every carve paints all of them.
 
 
 def _chained_triangles() -> dict[str, list[tuple]]:
@@ -863,9 +846,8 @@ class TestChainedCarves:
         record = record_decoration_faces(
             decorated, decorated2, face_normal=(0, 0, 1)
         )
-        # Publishing a floors/walls split that silently omits the prior
-        # carve's floors would recreate the half-paint bug one target
-        # deeper — omit the split instead.
+        # A floors/walls split is omitted rather than published without the prior
+        # carve's floors.
         assert "floor_indices" not in record
         assert "wall_indices" not in record
 

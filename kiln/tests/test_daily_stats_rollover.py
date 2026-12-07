@@ -1,12 +1,7 @@
 """Day-rollover archival for the daily counters.
 
-Regression guard for a systematic undercount: the heartbeat fires once,
-at Kiln server startup, and reads whatever counters exist at that
-instant.  Since you must start the server to use Kiln, the same-day
-counters are ~always zero at that moment — production carried a print
-count on 17 of 671 heartbeats, which reads as "our users don't print"
-when it actually means "we sample before the work happens".  A finished
-day is now archived so the next heartbeat can report a complete one.
+The heartbeat may fire before the day's work happens, so a finished day is
+archived and the next heartbeat reports a complete one.
 """
 from __future__ import annotations
 

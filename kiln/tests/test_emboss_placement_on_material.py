@@ -1,37 +1,15 @@
 """Placed content must land on the PART, not merely inside the face's box.
 
-Two defects, one root, on a frame-shaped product.
+This file pins two things, on faces such as a ring whose window is not
+centered in its outline:
 
-The class of face that exposes them: a ring whose window is not centred
-in its outline, so one rail is deeper than the others.  Its area
-centroid then sits toward the deep rail, away from the middle of its
-outline.  ``generate_emboss_scad`` clamped placement offsets against
-``±height/2`` (i.e. about the OUTLINE's middle) and then applied them
-from ``face["center"]`` (the CENTROID).  The two disagreed by exactly
-the asymmetry: text asked for on the deep rail landed past the outer
-edge and was sheared; text asked for on the thin rail landed in the
-window and carved air.  Every symmetric product was fine, because on a
-disc or a rectangle the two centres are the same point — which is why
-it survived.
-
-The second defect is that even a correct anchor cannot make "inside the
-bounding box" mean "on the part".  A ring's window IS inside its bbox.
-
-So this file pins two things:
-
-1. Placement anchors on ``bbox_center`` — the point the clamp already
-   reasons about — and symmetric faces are unchanged.
+1. Placement anchors on ``bbox_center``, the point the clamp bounds
+   offsets about, and symmetric faces are unchanged.
 2. After every clamp, the content's footprint is ray-cast INTO the body.
-   Carving NOTHING — no material under any of it — is refused
+   Carving NOTHING (no material under any of it) is refused
    (``ContentOffFaceError``); a partial miss is disclosed as a warning.
-   The split is measured, not chosen: a legitimate 40%-open vent grille
-   and text bridging a frame's window both leave 26.7% of the footprint
-   supported, so no threshold above zero can separate a defect from a
-   vented product.  Leaving the face's OUTER edge is a different failure
-   and is already impossible — ``_clamp_offsets`` bounds every offset
-   inside the bbox, which item 1 makes the right box.  The cast is
-   against the whole mesh, not the face's own triangles, so a second
-   line of text landing on the floor a first deboss carved is fine.
+   The cast is against the whole mesh, so a second line of text landing
+   on the floor a first deboss carved is fine.
 
 Meshes are written inline as ASCII STL so the geometry-level tests need
 no OpenSCAD.  Windings are self-corrected against a wanted normal, and
@@ -479,11 +457,7 @@ class TestFootprintMustLandOnThePart:
         )
 
     def test_a_vented_part_warns_and_is_never_refused(self, meshes, tmp_path):
-        """The case that set the threshold.  A 40%-open vent grille leaves
-        exactly as much of the footprint supported (26.7%) as text bridging
-        a frame's window does — measured, on real geometry.  So a vented
-        part must warn and carve, never be refused, and this is the test
-        that fails if anyone later "tightens" the rule to a fraction."""
+        """A 40%-open vent grille must warn and carve, never be refused."""
         f = resolve_decoratable_face(meshes["grille"], "top")
         cov = _coverage(meshes["grille"], f, f["bbox_center"], 60.0, 20.0, 0.0, 0.0)
         assert 0.0 < cov < 0.5, cov

@@ -1,20 +1,8 @@
 """The footprint's outline is chained in time linear in its edges, whatever the file.
 
-The one place the corner reading could go quadratic.  Joining the footprint's
-outline edges into rings, an edge arriving at a point takes the sharpest left
-turn there; where the outline runs over itself, two arrivals can be handed the
-same leaving edge, and the second scanned that point's leaving edges from the
-pick until it found a free one, every time.  A file whose bed contact is the
-same triangle stacked N times (a bad export, or a hostile upload) has N
-arrivals and N leaving edges at every corner, so N scans of up to N each:
-measured 4,000 copies at 2.4 s, and about 100,000 is tens of minutes on one
-analysis call.  The duplicates were also each read as a ring of their own, so
-one triangle stacked N times had 3N "sharp corners".
-
-The rule now: a point's free leaving edges are found through a skip list that
-jumps over the used ones, so each edge is passed over at most a few times in
-the whole walk, and the edge taken is the one the scan took.  A triangle the
-file states twice is one triangle of contact.
+A point's free leaving edges are reached without rescanning used ones, the
+edge taken is the one a full scan would take, and a triangle the file states
+twice is one triangle of contact.
 """
 
 from __future__ import annotations
@@ -28,9 +16,7 @@ from kiln.printability import _corner_ids, _footprint_sharp_corners, _outline_ri
 
 _ONE = ((0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (0.0, 10.0, 0.0))
 
-#: Far above what the bounded walk takes (about 0.1 s here) and far below
-#: what the scan took (5 s or more at these sizes), so a slow machine does
-#: not fail it and the scan cannot pass it.
+#: The time a bounded walk must finish within, with room for a slow machine.
 _BUDGET_S = 1.5
 
 

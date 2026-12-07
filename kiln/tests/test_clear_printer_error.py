@@ -3,17 +3,9 @@
 A firmware error that stays latched after a cancelled print must not block
 every later print.
 
-Kiln is allowed to refuse to act on what a printer reports.  It is not allowed
-to leave the user with no way to settle the disagreement, and that is the only
-thing this capability adds.  It clears the LATCH, never the cause: a printer
-that halted for a real fault halts again on the next attempt, which is the
-outcome that keeps this honest rather than a way to talk a machine out of its
-own safety response.
-
-``duet.emergency_stop`` had already promised this: it deliberately sends only
-``M112`` and not the ``M999`` that Duet Web Control pairs with it, "because
-Kiln exposes clearing an emergency stop as its own separate, deliberate
-action."  That action did not exist for printer-side errors until now.
+It clears the LATCH, never the cause: a printer that halted for a real fault
+halts again on the next attempt.  ``duet.emergency_stop`` sends only ``M112``;
+clearing is this separate, deliberate action.
 """
 
 from __future__ import annotations
@@ -58,9 +50,7 @@ def _tool(server):
 def test_every_backend_declares_whether_it_can_clear(module, name, expected):
     """The roster is explicit, so a NEW backend cannot join by silence.
 
-    A backend that inherits the base refusal without anyone deciding that is
-    correct looks identical, from the outside, to one that was considered and
-    genuinely cannot — which is the difference this list exists to keep.
+    Every backend states whether it implements ``clear_error``.
     """
     implements = "clear_error" in _cls(module, name).__dict__
     assert implements is expected, (
@@ -73,11 +63,8 @@ def test_every_backend_declares_whether_it_can_clear(module, name, expected):
 def test_an_adapter_never_claims_more_than_it_implements():
     """An adapter that delegates its capabilities claims only what it does.
 
-    Creality fulfils the protocol by holding a Moonraker backend and
-    delegates ``capabilities`` to it, so it advertises whatever Moonraker can
-    do.  A button that reports itself available and does nothing
-    is worse than no button, so the claim and the implementation are pinned
-    together here rather than trusted to stay in step.
+    Creality delegates ``capabilities`` to the Moonraker backend it holds;
+    the claim and the implementation are pinned together here.
     """
 
     class _ClaimsButCannot(PrinterAdapter):
@@ -173,11 +160,8 @@ def test_bambu_sends_bambustudios_own_payload(monkeypatch):
 
     ``MachineObject::command_clean_print_error(std::string subtask_id,
     int print_error)`` sets a string sequence_id, a string subtask_id and an
-    INTEGER print_error.  An earlier attempt here sent the first two and
-    omitted the third, and the printer did nothing with it across fifteen
-    seconds — measured against a real latched fault on an A1.  Acknowledging
-    an error without naming which error is not an acknowledgement, so the
-    field that was missing is the field this pins.
+    INTEGER print_error.  An acknowledgement names the error it clears, so
+    this pins all three fields, print_error included.
     """
     from kiln.printers.bambu import BambuAdapter
 

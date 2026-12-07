@@ -907,13 +907,9 @@ class TestStreamUrl:
     """Tests for get_stream_url and stream_capability.
 
     Elegoo's published protocol (SDCP V3.0.0, command 386) answers an
-    enable request with ``{"Ack": <code>, "VideoUrl": "..."}``; Elegoo's own
-    Centauri Carbon web interface reads the same ``VideoUrl`` and opens
-    ``"http://" + VideoUrl`` unless the printer advertises ``VIDEO_WEBRTC``
-    in its attribute capabilities, in which case it negotiates a WebRTC
-    peer connection instead.  Nothing Elegoo publishes sends ``StreamUrl``,
-    and no Elegoo page names ``:8080/?action=stream`` — that address was a
-    guess, and a guess is never an answer.
+    enable request with ``{"Ack": <code>, "VideoUrl": "..."}``; the adapter
+    reports the stream from ``VideoUrl`` only, never reads ``StreamUrl``, and
+    never offers an address the printer did not give.
     """
 
     @staticmethod
@@ -947,8 +943,7 @@ class TestStreamUrl:
             assert adapter_with_ws.get_stream_url() is None
 
     def test_the_old_key_is_not_read(self, adapter_with_ws: ElegooAdapter) -> None:
-        """Nothing Elegoo publishes sends StreamUrl; reading it would keep a
-        guess alive under a different name."""
+        """A ``StreamUrl`` in the reply is not read."""
         with mock.patch.object(
             adapter_with_ws, "_send_command",
             return_value={"Data": {"StreamUrl": "http://192.168.1.50:8080/stream"}},

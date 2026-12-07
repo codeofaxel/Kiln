@@ -1,14 +1,8 @@
 """A heated chamber and a lid are not the same machine.
 
-``has_enclosure`` is a boolean, and it cannot tell an actively heated build
-volume from a box that gets warm because the bed is on. Those two machines
-behave completely differently for the high-temperature polymers: one
-crystallises the part, the other produces something that looks right and is
-weak. Reading ``has_enclosure: true`` as "can run PEEK" is the optimistic
-direction, which is the dangerous one.
-
-So the profile records the number, and these tests make sure the number stays
-honest:
+``has_enclosure`` is a boolean and cannot tell an actively heated build
+volume from an enclosed one.  The profile records the chamber figure, and
+these tests keep it honest:
 
 * every machine declares its chamber capability, so a printer added later
   cannot skip the question
@@ -17,10 +11,8 @@ honest:
 * ``null`` means "no controlled setpoint", never "nobody looked" — which is why
   ``chamber_heated`` exists alongside it
 
-The compatibility verdicts themselves are NOT derived from this field. They
-were judged per machine and are correct; this makes them checkable rather than
-merely trusted, and gives the next person the fact they need to judge a new
-machine correctly.
+The compatibility verdicts are not derived from this field; these tests
+make them checkable against it.
 """
 
 from __future__ import annotations
@@ -107,12 +99,9 @@ def test_a_chamber_needs_an_enclosure_to_heat():
 def test_chamber_setpoints_are_physically_sane():
     """Catch a unit slip or a stray temperature in the chamber field.
 
-    The upper bound is RELATIONAL, not a magic number, because a fixed ceiling
-    goes stale the moment a hotter machine is added — this test originally
-    capped at 250C when the hottest chamber in the catalogue was 135C, and a
-    real 300C industrial machine then tripped it. A chamber hotter than the
-    machine's own nozzle is the actual impossibility, and it is the shape a unit
-    slip or a mis-filed nozzle temperature takes.
+    The upper bound is relational: a chamber hotter than the machine's own
+    nozzle is impossible, and is the shape a unit slip or a mis-filed nozzle
+    temperature takes.
     """
     bad: list[str] = []
     for pid, entry in _profiles().items():
@@ -134,21 +123,10 @@ def test_chamber_setpoints_are_physically_sane():
 
 
 def test_a_material_needing_a_chamber_is_not_marked_compatible_without_one():
-    """The payoff: hand-judged verdicts become checkable against a real number.
-
-    Every high-temperature verdict in the compatibility matrix was decided by a
-    person, one machine at a time, and they were right — this test passed the
-    day it was written. That is exactly why it is worth having. The judgment
-    lived only in whoever made it; now it is pinned to a published figure, so a
-    printer added later cannot inherit an optimistic verdict from
-    ``has_enclosure: true``.
-
-    Deliberately uses the material's own ``requires_heated_chamber`` flag rather
-    than numeric per-material chamber thresholds. Those thresholds are NOT
-    verified — the figures circulating for PEI in particular come from vendors
-    selling equipment at those temperatures, not from the material's own
-    supplier. Asserting against a number nobody has confirmed would be theatre
-    dressed up as rigour; the boolean is a fact both sides actually publish.
+    """Every high-temperature verdict in the compatibility matrix is checked
+    against the machine's published chamber figure and the material's own
+    ``requires_heated_chamber`` flag, so a printer added later cannot inherit a
+    verdict from ``has_enclosure: true``.
     """
     materials = json.loads(
         (DATA_DIR / "materials.json").read_text(encoding="utf-8")

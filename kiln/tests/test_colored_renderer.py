@@ -204,10 +204,9 @@ class TestSmoothFaceNormals:
         assert 30.0 <= _CREASE_ANGLE_DEG <= 40.0
 
     def test_cylinder_wall_normals_near_true_surface_normal(self) -> None:
-        # Each wall face's lighting normal should approximate the TRUE
-        # cylinder surface normal (radial) at its centroid — that is what
-        # eliminates the striping.  Measured worst deviation at 64
-        # sections: 1.56 deg; bound at 2.5 deg.
+        # Each wall face's lighting normal should approximate the true
+        # radial cylinder normal at its centroid; the test bounds the
+        # deviation at 2.5 deg.
         tris = _make_capped_cylinder()
         smoothed = _smooth_face_normals([(t.v0, t.v1, t.v2) for t in tris])
         min_dot = math.cos(math.radians(2.5))
@@ -221,9 +220,8 @@ class TestSmoothFaceNormals:
 
     def test_cylinder_adjacent_wall_triangles_near_identical(self) -> None:
         # Adjacent tall wall triangles must get near-identical lighting
-        # normals.  Flat facet normals differ by the full facet angle
-        # (5.625 deg at 64 sections) with parity artifacts; smoothed
-        # normals stay within 4 deg (measured worst: 3.12 deg).
+        # normals: smoothed normals stay within 4 deg of each other,
+        # tighter than the 5.625 deg facet angle at 64 sections.
         tris = _make_capped_cylinder()
         verts = [(t.v0, t.v1, t.v2) for t in tris]
         smoothed = _smooth_face_normals(verts)
@@ -319,9 +317,8 @@ class TestSmoothShadingRendered:
     def test_cylinder_wall_renders_without_striping(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        # Rendered wall brightness must vary smoothly across columns.
-        # Measured max step: 1.6 with smoothing, 2.9 with flat facet
-        # normals — the flat run proves this metric catches the defect.
+        # Rendered wall brightness must vary smoothly across columns; the
+        # flat-normal run confirms this metric catches striping.
         tris = _make_capped_cylinder()
         kwargs = dict(
             width=240, height=240, elevation=15, azimuth=30, supersample=1,
@@ -501,10 +498,8 @@ class TestRenderMultiAngle:
 
 
 class TestDepthBufferOcclusion:
-    """Visibility is decided per PIXEL — the case a whole-face sort cannot
-    get right.  Faces sorted by centroid depth and painted back-to-front
-    mis-paint any screen overlap whose depth order crosses; on composed
-    multi-part plates that measured 3.9-10.8% wrong-colour pixels."""
+    """Visibility is decided per pixel, so faces whose screen overlap has
+    a crossing depth order are still painted in the right color."""
 
     @staticmethod
     def _crossing_walls() -> list[ColoredTriangle]:
@@ -711,7 +706,7 @@ class TestMatteShading:
     def test_matte_stays_close_to_the_declared_color(self) -> None:
         # A legend swatch is drawn in the raw colour; the pixels it names
         # are drawn shaded.  If shading can drive a fill far from its own
-        # colour, the legend stops describing the picture.
+        # color, the legend stops describing the picture.
         assert colored_renderer._matte_shade((0.0, 0.0, 1.0), (0.0, 0.0, -1.0)) >= 0.7
 
     def test_rendered_matte_has_no_silhouette_lift(self, tmp_path: Path) -> None:

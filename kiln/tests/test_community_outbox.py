@@ -103,7 +103,7 @@ def test_drain_wire_guard_refuses_without_explicit_escape(ob, monkeypatch):
 
 
 def test_canonical_printer_model_one_noun_per_machine(ob):
-    # The two spellings found live in production, eight rows in.
+    # Both accepted spellings of the outcome word.
     assert ob.canonical_printer_model("Bambu A1") == "bambu_a1"
     assert ob.canonical_printer_model("bambu_a1") == "bambu_a1"
     assert ob.canonical_printer_model("  Prusa MK4  ") == "prusa_mk4"
@@ -412,11 +412,8 @@ def test_drain_clears_a_backlog_bigger_than_one_batch(ob):
 
 
 def test_drain_backs_off_instead_of_burning_every_retry(ob):
-    """An outage must not spend the whole backlog's retry budget in one pass.
-
-    Walking a failing queue to the end is how a transient outage turned into
-    7,020 permanently-dead rows.  One failed batch, then stop.
-    """
+    """An outage must not spend the whole backlog's retry budget in one pass:
+    after one failed batch, the drain stops."""
     ob.register_sender("down", lambda payload, send_id: False)
     for i in range(300):
         ob.enqueue(f"down-{i}", {"i": i}, kind="down")
@@ -441,7 +438,7 @@ def test_a_kind_with_no_sender_does_not_strand_other_kinds(ob):
 
 
 def test_delivered_rows_are_reclaimed(ob):
-    """The outbox is a queue, not an archive — 21,195 shipped rows on disk."""
+    """The outbox is a queue, not an archive: delivered rows are reclaimed after the retention window."""
     ob.register_sender("bulk", lambda payload, send_id: True)
     for i in range(5):
         ob.enqueue(f"old-{i}", {"i": i}, kind="bulk")
@@ -513,9 +510,8 @@ def test_translate_outcome_contributes_nothing_without_a_verdict():
 
 
 def test_key_is_anchored_on_the_job_not_the_derived_signature():
-    """The job id is the one identity both paths carry verbatim; each DERIVES
-    its signature by a different route (fingerprint vs. caller-supplied
-    hash), so a signature-bearing key would not collapse the double-ship."""
+    """The dedupe key is the job id, which both contribution paths carry
+    verbatim, so one print shipped through both paths collapses to one row."""
     from kiln.community_outbox import print_contribution_key
 
     assert print_contribution_key("job-7", "geo-from-fingerprint") == (
@@ -626,12 +622,8 @@ def test_a_second_real_print_still_ships(ob, monkeypatch):
 
 
 def test_registration_is_suppressed_under_test_runners(ob):
-    """A registered sender POSTs to production.
-
-    Auto-wiring one during a suite run means any test that drains a queue
-    publishes to the real federation endpoint — which is exactly how 30 junk
-    rows reached community_recoveries while this fix was being written.
-    """
+    """A registered sender POSTs to production, so a test suite must not
+    auto-wire one: any drain in a test would publish to the real endpoint."""
     assert ob._registration_suppressed() is True
 
     called = []
@@ -663,12 +655,9 @@ def test_opted_out_print_is_not_reported_as_contributed(ob):
 class TestRealOutboxIsProtected:
     """The outbox is the one local store that reaches OTHER PEOPLE.
 
-    A suite that enqueues into the real file ships fabricated prints and
-    recoveries to the shared community corpus every user reads — which is
-    exactly what happened: 48,523 fixture rows queued on a developer
-    machine and 21,536 already sent, against one real print.  Both ends
-    are guarded, and these tests prove the guard REFUSES rather than
-    merely existing.
+    A suite that enqueues into the real file would ship fabricated rows to
+    the shared corpus.  Both ends are guarded, and these tests prove the
+    guard refuses rather than merely existing.
     """
 
     def test_enqueue_into_the_real_outbox_is_refused_under_test(self, monkeypatch):

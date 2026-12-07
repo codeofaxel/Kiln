@@ -173,9 +173,8 @@ def _chamfered_hole_z(
       to radius=``radius + chamfer_mm`` at z=``z_top``, AND
     * matching top + bottom annular caps stretching to the bounding
       box at ±half_block (so the cluster includes annulus normals
-      perpendicular to the cylinder axis — the contamination pattern
-      that broke the v1.1.x cohesion-only detector before the
-      multi-axis-trial fix).
+      perpendicular to the cylinder axis, which the detector must
+      tolerate).
 
     Used as the regression mesh for the chamfered-hole class.
     """
@@ -492,11 +491,9 @@ class TestDetectHoles:
     def test_z_hole_rotated_30deg_around_x_detected(
         self, tmp_path: Path,
     ) -> None:
-        """A 5 mm Z-axis hole rotated 30° around the X axis still
-        registers as one hole.  Before per-cluster axis recovery
-        landed, any tilt > ~8° pushed every wall normal outside the
-        principal-axis perpendicularity tolerance and produced zero
-        detections."""
+        """A 5 mm Z-axis hole rotated 30° around the X axis still registers
+        as one hole; pins per-cluster axis recovery.
+        """
         stl = tmp_path / "z_hole_rot30x.stl"
         tris = _hole_side_wall_z(
             cx=10.0, cy=10.0, radius=2.5,
@@ -552,20 +549,9 @@ class TestDetectHoles:
     def test_chamfered_hole_with_deep_chamfer_detected(
         self, tmp_path: Path,
     ) -> None:
-        """A 5 mm hole with a 1.5 mm 45° chamfer + annular cap stays
-        detected.
-
-        Cohesion BFS pulls cylinder + chamfer + annulus into one cluster
-        (each transition sits at cos 0.707, above the 0.45 BFS gate).
-        On the unit-normal covariance matrix the cylinder contributes
-        XY-plane variance and the annulus contributes Z² — heavy enough
-        on this mesh that the SMALLEST eigenvector lands in the XY
-        plane, not along Z.  The multi-axis trial inside
-        ``_cluster_circular_holes`` is what saves it: the LARGEST
-        eigenvector IS Z, the per-axis perpendicularity filter keeps
-        just the cylinder triangles, and the gates validate as a
-        clean hole.  Without the trial this regressed to zero holes
-        relative to v1.1.x.
+        """A 5 mm hole with a 1.5 mm 45° chamfer + annular cap stays detected
+        as one hole; pins the multi-axis trial inside
+        ``_cluster_circular_holes``.
         """
         stl = tmp_path / "chamfered_deep.stl"
         tris = _chamfered_hole_z(
@@ -617,19 +603,10 @@ class TestDetectHoles:
     def test_sparse_6_segment_cylinder_detected(
         self, tmp_path: Path,
     ) -> None:
-        """A 6-segment cylinder pins the cohesion-BFS threshold.
-
-        Adjacent triangles' normals differ by 60° (cos 0.5).  Cosine
-        is computed in floating-point, which lands at ``0.4999...`` for
-        several of the 12 triangle pairs in this mesh — landing right
-        ON a 0.5 threshold splits the cluster into disconnected arcs
-        that fail the octant-coverage gate.  The default cohesion
-        threshold of 0.45 absorbs that FP noise and keeps the cylinder
-        as one cluster.
-
-        Sparse cylinders aren't common in real CAD exports (slicers
-        prefer ≥ 24 segments) but the test pins the threshold so a
-        future tightening can't silently regress it."""
+        """A 6-segment cylinder (adjacent normals 60° apart) stays one cluster
+        under the default cohesion threshold; the test pins the threshold so a
+        future tightening can't silently regress it.
+        """
         stl = tmp_path / "sparse_6.stl"
         tris = _hole_side_wall_z(
             cx=10.0, cy=10.0, radius=2.5,
@@ -647,12 +624,8 @@ class TestDetectHoles:
     ) -> None:
         """Combined stress: low-poly cylinder + 45° tilt.
 
-        Catches the regression class where the FP-noise-on-cohesion
-        fix (threshold 0.45) and the rotation-tolerant axis recovery
-        independently work but their interaction breaks: a 6-segment
-        cylinder rotated 45° produces both an FP-borderline cohesion
-        case AND an off-principal-axis cluster.  Multi-axis trial
-        must still find the rotated axis and validate.
+        A 6-segment cylinder rotated 45° must still be found on its rotated
+        axis and validate.
         """
         stl = tmp_path / "sparse_6_rot45.stl"
         tris = _hole_side_wall_z(
@@ -754,16 +727,9 @@ class TestDetectHoles:
     def test_detection_perf_smoke_50_hole_mesh(
         self, tmp_path: Path,
     ) -> None:
-        """Wall-clock smoke gate: detection on a 50-hole mesh
-        (~2400 triangles) must complete in under 5 seconds.
-
-        Pins the multi-axis trial overhead — the trial only fires on
-        contaminated clusters that fail the first axis attempt, so
-        typical-mesh overhead is single-digit-percent vs the v1.1.x
-        single-axis pass.  A 5-second budget for a 50-hole mesh
-        gives ~50× headroom over local-dev timing (~100 ms on a
-        2025 MBP) so the test stays green on slow CI without
-        missing a true quadratic-blowup regression.
+        """Wall-clock smoke gate: detection on a 50-hole mesh (~2400 triangles)
+        must complete in under 5 seconds, generous enough for slow CI and tight
+        enough to catch a quadratic blowup.
         """
         import time
         stl = tmp_path / "perf_smoke.stl"
@@ -812,28 +778,23 @@ class TestDetectHolesDiagnostics:
     def test_diagnostics_default_none_does_not_break_legacy_callers(
         self, tmp_path: Path,
     ) -> None:
-        """Backwards compat: calls without ``diagnostics`` work exactly
-        as before — the parameter is opt-in."""
+        """Calls without ``diagnostics`` work unchanged: the parameter is opt-in."""
         stl = tmp_path / "single_hole.stl"
         tris = _hole_side_wall_z(
             cx=10.0, cy=10.0, radius=2.5,
             z_bottom=0.0, z_top=10.0, segments=24,
         )
         _write_binary_stl(tris, str(stl))
-        # No diagnostics arg — old call signature.
+        # No diagnostics arg.
         holes = detect_holes(str(stl))
         assert len(holes) == 1
 
     def test_clean_hole_produces_no_user_facing_diagnostics(
         self, tmp_path: Path,
     ) -> None:
-        """A clean hole produces a valid finding and no user-facing
-        diagnostic notices.  Internal counters (partial_arc_clusters
-        from cross-axis pass noise) may fire — those are not surfaced
-        to the user.  But the user-facing counters
-        (sub_floor_clusters, non_circular_clusters) must stay at zero
-        on a clean cylindrical hole; notices for those would be
-        misleading.
+        """A clean hole produces a valid finding and no user-facing diagnostic
+        notices: the user-facing counters (sub_floor_clusters,
+        non_circular_clusters) stay at zero on a clean cylindrical hole.
         """
         stl = tmp_path / "clean_hole.stl"
         tris = _hole_side_wall_z(
@@ -1007,10 +968,7 @@ def _stadium_slot_in_block(
     Stadium = 2 semicircular ends (radius = width/2) + 2 straight
     side walls.  Inner wall is the stadium perimeter extruded along
     Z.  Outer box wall is added so the slot sits INSIDE a larger
-    part (mesh extent > slot extent) — this matches real designs and
-    is necessary for the detector's cross-axis noise filter to
-    classify the slot as a "non-circular feature" rather than a
-    mesh-spanning cluster.
+    part (mesh extent > slot extent), as in real designs.
 
     Returns triangles only — caller wraps with ``_write_binary_stl``.
     """
@@ -1066,14 +1024,9 @@ def _stadium_slot_in_block(
 class TestNonCircularFeatureDetection:
     """The ``non_circular_clusters`` diagnostic fires on true elongated
     features (slots, elliptical reliefs) and stays silent on clean
-    cylindrical holes — the cross-axis pass noise that previously
-    polluted the counter is now routed to ``partial_arc_clusters`` by
-    the mesh-spanning + would-fail-circularity discriminator in
-    ``_cluster_circular_holes``.
-
-    The ``non_circular_clusters`` counter is infrastructure that can
-    surface a user-facing notice only once its false-positive rate is
-    low.  These tests pin that.
+    cylindrical holes; mesh-spanning clusters that would fail circularity
+    are counted under ``partial_arc_clusters`` instead.  These tests pin
+    that.
     """
 
     def test_true_stadium_slot_fires_non_circular_diagnostic(
@@ -1154,11 +1107,9 @@ class TestNonCircularFeatureDetection:
     def test_rotated_stadium_slot_still_fires_non_circular(
         self, tmp_path: Path,
     ) -> None:
-        """A stadium slot rotated 30° around X must still NOT register
-        as a cylindrical hole and must still increment
-        ``non_circular_clusters`` — the rotation-tolerant gates have
-        to keep the same negative discrimination on tilted parts that
-        the old per-axis detector had on aligned ones."""
+        """A stadium slot rotated 30° around X must still NOT register as a
+        cylindrical hole and must still increment ``non_circular_clusters``.
+        """
         tris = _stadium_slot_in_block(length_mm=10.0, width_mm=3.0)
         theta = math.radians(30)
         cos_t = math.cos(theta)
@@ -1455,9 +1406,8 @@ class TestHolesThatShareOneSurface:
     def test_the_search_for_walls_does_not_spread_over_the_open_face(self) -> None:
         """No wall takes in the face the holes open in.
 
-        A flat edge leads only into a facet that itself folds along the
-        wall's axis.  Without that, every crease round every mouth would
-        spread across the whole face, once per crease.
+        A flat edge leads only into a facet that itself folds along the wall's
+        axis.
         """
         from kiln.generation import validation
 

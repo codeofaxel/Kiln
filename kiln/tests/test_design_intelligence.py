@@ -1504,10 +1504,9 @@ class TestBondingMetadata:
         assert "recommend_adhesive" in caveat
 
     def test_caveat_hard_flexible_fires_without_primer(self):
-        # TPU: hard, but the fix is a flexible adhesive, NOT a primer. The
-        # warning must still fire (keyed on difficulty) and must NOT claim a
-        # primer is needed — the contract that primer_required=False does not
-        # suppress the caveat.
+        # A hard-to-bond material whose record does not require a primer: the
+        # warning must still fire and must NOT claim a primer is needed;
+        # primer_required=False does not suppress the caveat.
         p = _profile_with_bonding(
             {
                 "bonding_difficulty": "hard",

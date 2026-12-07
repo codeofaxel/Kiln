@@ -18,7 +18,7 @@ from kiln import printability
 from kiln.cost_estimator import CostEstimator
 
 #: The ledge's underside sits this far above the plate: inside the plate
-#: band at a 0.2 mm layer (0.4 mm), outside it at a 0.12 mm layer (0.24 mm).
+#: band at a 0.2 mm layer, outside it at a 0.12 mm layer.
 _LEDGE_Z = 0.3
 
 

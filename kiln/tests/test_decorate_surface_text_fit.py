@@ -1,22 +1,8 @@
-"""Regression: decorate_surface TEXT is measured onto the face — never off it.
+"""Regression: decorate_surface text is measured onto the face, never off it.
 
-Two real bugs, both proven on a 90mm coaster before the fix:
-
-1. ``generate_text_image()`` baked ``font_size=48`` and the emboss
-   generator honoured it verbatim — "KILN" measures 146.6mm at 48, so it
-   rendered clean off both edges (the char-aspect heuristic that was
-   supposed to catch this assumes 0.6/char; Liberation Sans Bold "KILN"
-   is really 0.763/char).
-2. Centering used OpenSCAD ``textmetrics()``, gated by VERSION YEAR — but
-   textmetrics is an experimental builtin that ships feature-flagged
-   (stock 2026.04 returns ``undef``), so ``translate([-undef/2, …])``
-   silently died and the text drew left-aligned from the face center.
-
-The fix measures the REAL rendered text (a probe compile → exact mm
-bbox), fits the font to the face mathematically — round faces get the
-inscribed-circle diagonal treatment with an ample margin — and centers
-by the measured bounds.  These tests assert the OUTCOME on compiled
-geometry: every carve vertex stays inside the face with real clearance.
+These tests assert the outcome on compiled geometry: every carve vertex
+stays inside the face with real clearance, and the text is centered on the
+face.
 """
 
 import math
@@ -102,11 +88,11 @@ def _carve_rim_clearance(stl: str, rim_r: float) -> float:
 @needs_openscad
 class TestTextStaysOnTheFace:
     def test_kiln_on_90mm_coaster_keeps_ample_clearance(self, tmp_path):
-        # THE regression: "KILN" measures 146.6mm at the old baked size 48.
+        # "KILN" on a 90mm coaster stays on the face with clearance.
         res = _decorate_text(_disc(str(tmp_path), 90), "KILN")
         assert res.get("success"), res.get("message")
         clearance = _carve_rim_clearance(res["output_stl"], rim_r=45.0)
-        # Ample margin: 6% of a 90mm face = 5.4mm design clearance.
+        # Ample margin from the rim.
         assert clearance > 3.0, f"text too close to the rim ({clearance:.1f}mm)"
 
     def test_long_text_still_fits_a_disc(self, tmp_path):
@@ -116,9 +102,7 @@ class TestTextStaysOnTheFace:
         assert clearance > 3.0, f"long text too close to the rim ({clearance:.1f}mm)"
 
     def test_centered_by_measured_bounds(self, tmp_path):
-        # The textmetrics-undef bug drew text left-aligned FROM the center,
-        # so its bbox midpoint sat far right of x=0.  Measured centering
-        # puts the midpoint at the face center.
+        # Measured centering puts the text's bbox midpoint at the face center.
         res = _decorate_text(_disc(str(tmp_path), 90), "KILN")
         verts = _stl_vertices(res["output_stl"])
         top = max(v[2] for v in verts)
@@ -134,8 +118,8 @@ class TestMeasuredMetrics:
         from kiln.emboss_generator import measure_text_block_mm
 
         w, h, _minx, _miny = measure_text_block_mm("KILN", font_size=48.0)
-        # The real number that overflowed the coaster — and the proof the
-        # 0.6-per-char heuristic (which predicts 115mm) was a lie.
+        # The measured width of the word at this size, which overflows the
+        # coaster.
         assert 140.0 < w < 155.0
         assert 40.0 < h < 52.0
 
@@ -183,7 +167,7 @@ class TestExplicitSizesClampDown:
             scad = f.read()
         # The scad carries a fitted size, not the overflowing 48 …
         assert "size=48" not in scad
-        # … and measured centering, never the feature-flagged textmetrics.
+        # … and measured centering, never textmetrics.
         assert "textmetrics" not in scad
 
 
@@ -191,11 +175,9 @@ class TestExplicitSizesClampDown:
 class TestPlacementStaysInsideTheRim:
     """Rim guard through the tool door (the text-sizing seam).
 
-    ``decorate_surface``'s own pre-fit assumes CENTERED text — a
-    ``placement="top-rim"`` band on a disc moves the block toward the
-    rim after the fit, where the square-bbox math sees no problem.  The
-    engine's elliptical rim guard re-fits the run at its final band,
-    whichever door it arrives through.
+    A ``placement="top-rim"`` band on a disc stays inside the rim: the
+    engine re-fits the run at its final band, whichever door it arrives
+    through.
     """
 
     def test_top_rim_band_on_a_disc_never_crosses_the_rim(self, tmp_path):
@@ -213,9 +195,7 @@ class TestPlacementStaysInsideTheRim:
         assert clearance >= -0.05, (
             f"top-rim text crosses the rim by {-clearance:.2f}mm"
         )
-        # And the band placement is honoured: a box-based offset clamp
-        # would yank the band to y~7; the measured-text clamp keeps it at
-        # y~30.
+        # And the band placement is honored: the band stays at y~30.
         verts = _stl_vertices(res["output_stl"])
         top = max(v[2] for v in verts)
         band = [v for v in verts if top - 2.5 < v[2] < top - 0.2]
