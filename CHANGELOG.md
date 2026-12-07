@@ -2866,7 +2866,7 @@ All changes vs v0.5.0:
 - REST API wrapper (FastAPI) exposing all MCP tools as HTTP endpoints
 - Tool tiers: essential (15), standard (43), full (101+)
 - Network printer discovery via mDNS and HTTP probing
-- Device type generalization (FDM, SLA, CNC, Laser forward-compatible)
+- Device type field on the printer layer
 - Resumable marketplace downloads with HTTP Range headers
 - One-line install script for Linux/macOS
 
