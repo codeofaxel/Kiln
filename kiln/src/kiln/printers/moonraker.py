@@ -42,6 +42,8 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    may_send_again,
+    not_sent_again,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
@@ -687,6 +689,7 @@ class MoonrakerAdapter(PrinterAdapter):
         last_exc: Exception | None = None
 
         for attempt in range(self._retries):
+            cause: Exception | None = None
             try:
                 response = self._session.request(
                     method,
@@ -729,12 +732,14 @@ class MoonrakerAdapter(PrinterAdapter):
                 )
 
             except Timeout as exc:
+                cause = exc
                 last_exc = PrinterError(
                     f"The printer took longer than {self._timeout:g}s to answer. It may be off or busy.",
                     cause=exc,
                     detail=f"{method} {path} (try {attempt + 1} of {self._retries})",
                 )
             except ReqConnectionError as exc:
+                cause = exc
                 last_exc = PrinterError(
                     f"Kiln couldn't reach Moonraker at {self._host}.",
                     cause=exc,
@@ -748,6 +753,9 @@ class MoonrakerAdapter(PrinterAdapter):
                     cause=exc,
                     detail=f"{method} {path}",
                 ) from exc
+
+            if not may_send_again(method, cause):
+                raise not_sent_again(last_exc) from cause
 
             # Exponential backoff: 1 s, 2 s, 4 s, ...
             if attempt < self._retries - 1:

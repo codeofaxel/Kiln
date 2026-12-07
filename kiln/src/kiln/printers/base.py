@@ -110,6 +110,39 @@ class PrinterError(Exception):
         self.code = code
 
 
+#: The request methods that only read.  Any other request may make the printer act.
+_READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def may_send_again(method: str, cause: BaseException | None, *, acts: bool | None = None) -> bool:
+    """Whether a request that failed with *cause* may be sent again.
+
+    A read may.  A request that makes the printer act (*acts*, else any
+    method but a read) may only when *cause* shows the connection was never
+    made: once it may have arrived, the printer may still be carrying it out.
+    """
+    if not (method.upper() not in _READ_METHODS if acts is None else acts):
+        return True
+    from requests.exceptions import ConnectionError as ReqConnectionError
+    from requests.exceptions import ConnectTimeout
+    from urllib3.exceptions import NewConnectionError
+
+    if isinstance(cause, ConnectTimeout):
+        return True
+    if isinstance(cause, ReqConnectionError) and cause.args:
+        return isinstance(getattr(cause.args[0], "reason", None), NewConnectionError)
+    return False
+
+
+def not_sent_again(error: PrinterError) -> PrinterError:
+    """*error*, saying that the request was sent once and may still be running."""
+    return PrinterError(
+        f"{error} Kiln sent it once and did not send it again, because the printer may have received it "
+        "and may still be doing it. Check the printer before you try again.",
+        cause=error.cause, detail=error.detail, code="SENT_ONCE_NO_ANSWER",
+    )
+
+
 class UnsupportedCommand(PrinterError):
     """The firmware answered a command with "I do not know that one"."""
 

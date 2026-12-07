@@ -34,6 +34,8 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    may_send_again,
+    not_sent_again,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
@@ -318,6 +320,7 @@ class PrusaLinkAdapter(PrinterAdapter):
         last_exc: Exception | None = None
 
         for attempt in range(self._retries):
+            cause: Exception | None = None
             try:
                 response = self._session.request(
                     method,
@@ -394,6 +397,7 @@ class PrusaLinkAdapter(PrinterAdapter):
                     response.close()
 
             except Timeout as exc:
+                cause = exc
                 last_exc = PrinterError(
                     f"Prusa Link at {self._host} took longer than {self._timeout:g}s to answer. "
                     f"The printer may be busy, or on a slow network. Check its screen for "
@@ -402,6 +406,7 @@ class PrusaLinkAdapter(PrinterAdapter):
                     detail=f"try {attempt + 1} of {self._retries}",
                 )
             except ReqConnectionError as exc:
+                cause = exc
                 last_exc = PrinterError(
                     f"Kiln couldn't reach Prusa Link at {self._host}. Check that the printer "
                     f"is on and connected to your network, that the address is right (it's "
@@ -416,6 +421,9 @@ class PrusaLinkAdapter(PrinterAdapter):
                     detail=f"{method} {path}",
                     cause=exc,
                 ) from exc
+
+            if not may_send_again(method, cause):
+                raise not_sent_again(last_exc) from cause
 
             if attempt < self._retries - 1:
                 backoff = 2**attempt
