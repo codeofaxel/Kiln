@@ -136,11 +136,13 @@ def may_send_again(method: str, cause: BaseException | None, *, acts: bool | Non
 
 def not_sent_again(error: PrinterError) -> PrinterError:
     """*error*, saying that the request was sent once and may still be running."""
-    return PrinterError(
+    said = PrinterError(
         f"{error} Kiln sent it once and did not send it again, because the printer may have received it "
         "and may still be doing it. Look at the printer, or its camera, before you try again.",
         cause=error.cause, detail=error.detail, code="SENT_ONCE_NO_ANSWER",
     )
+    said.first = str(error)  # type: ignore[attr-defined] -- what happened, for a later, better-informed sentence
+    return said
 
 
 #: How long Kiln watches a printer that did not answer a command, in seconds.
@@ -168,10 +170,11 @@ def settle_unanswered(
     reads and *send_again* is given (only a command that does no harm twice).
     Every other outcome raises, saying what Kiln saw; nothing is guessed."""
     deadline, absent = clock() + watch_s, 0
+    first = getattr(unanswered, "first", str(unanswered))
     while True:
         seen, working = arrived(), busy()
         if seen is None or working is None:
-            raise not_sent_again(unanswered)
+            raise unanswered
         if seen and not working:
             said = refused()
             if said:
@@ -182,7 +185,7 @@ def settle_unanswered(
         if absent >= 2:
             if send_again is None:
                 raise PrinterError(
-                    f"{unanswered} The printer has no record of getting it and is not busy, so it most likely "
+                    f"{first} The printer has no record of getting it and is not busy, so it most likely "
                     "never arrived. Kiln did not send it again, because sending it twice would do it twice: look "
                     "at the printer, or its camera, and send it again if nothing happened.",
                     cause=unanswered.cause, detail=unanswered.detail, code="SENT_ONCE_NOT_RECORDED",
@@ -196,7 +199,7 @@ def settle_unanswered(
                     "again. Check the printer before you send anything else.",
                     cause=unanswered.cause, detail=unanswered.detail, code="ARRIVED_STILL_RUNNING",
                 )
-            raise not_sent_again(unanswered)
+            raise unanswered
         sleep(poll_s)
 
 

@@ -119,12 +119,12 @@ class TestKilnFindsOutWhatBecameOfIt:
 
     @staticmethod
     def _settle(arrived, busy, *, refused=None, harmless=True, watch_s=10.0):
-        from kiln.printers.base import settle_unanswered
+        from kiln.printers.base import not_sent_again, settle_unanswered
 
         sent: list[int] = []
         clock = iter(range(1000))
         outcome = settle_unanswered(
-            PrinterError("No answer."), arrived=lambda: next(arrived), busy=lambda: next(busy),
+            not_sent_again(PrinterError("No answer.")), arrived=lambda: next(arrived), busy=lambda: next(busy),
             refused=lambda: refused, send_again=(lambda: sent.append(1)) if harmless else None,
             watch_s=watch_s, sleep=lambda s: None, clock=lambda: float(next(clock)),
         )
@@ -232,6 +232,14 @@ class TestKlipperSaysWhatBecameOfTheCommand:
         self._send(adapter, request)
         self._send(adapter, request)
         assert posts[0] != posts[1], "each send carries its own mark, so an earlier one is never mistaken for it"
+
+    @pytest.mark.parametrize("store_fails", [False, True])
+    def test_what_kiln_says_says_each_thing_once(self, store_fails):
+        adapter, _posts, request = self._printer(recorded=False, store_fails=store_fails)
+        with pytest.raises(PrinterError) as said:
+            self._send(adapter, request)
+        sentences = [x.strip() for x in str(said.value).split(". ") if x.strip()]
+        assert len(sentences) == len(set(sentences)), str(said.value)
 
     def test_a_printer_whose_record_cannot_be_read_is_not_guessed_at(self):
         adapter, posts, request = self._printer(recorded=False, store_fails=True)
