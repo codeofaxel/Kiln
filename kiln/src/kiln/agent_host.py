@@ -1,55 +1,21 @@
 """Which agent host is driving this server, and what it can do.
 
-An MCP client names itself once, at ``initialize`` — ``clientInfo``
-carries a name and a version, and ``capabilities`` says what the host
-can draw (an MCP Apps panel, an elicitation prompt).  That handshake is
-the only thing a stdio server is TOLD about the app on the other end,
-and it is a fact about the whole connection, so it is read once per
-process and recorded once, the way ``kiln/surface.py`` treats the
-door the process came in through.
+Reads the host's ``clientInfo`` and declared capabilities (MCP Apps,
+elicitation) once per process and records them once, beside the door
+the process came in through (``kiln/surface.py``).
 
-Measured on real hosts, which is what the labels below are shaped
-around:
+Host labels follow what each host declares.  Claude's desktop app is
+``claude-ai`` and its Cowork mode ``local-agent-mode``, with the user's
+own label dropped (see ``_USER_SUFFIXED_NAME_PREFIXES``).  Claude Code
+is ``claude-code``; its ``CLAUDE_CODE_ENTRYPOINT`` is folded into the
+label only for a host that names itself ``claude-code`` and carries the
+``CLAUDECODE`` marker.
 
-* Claude's desktop app introduces its chat as ``claude-ai`` and its
-  Cowork mode as ``local-agent-mode-`` followed by the name the user gave
-  the server in the app's settings, both with the Apps extension
-  declared; a server the app launched carried no CLAUDE variables.  The
-  user's label is dropped from the host name (see
-  ``_USER_SUFFIXED_NAME_PREFIXES``): it says what the person called
-  Kiln, not which app is asking.
-* Claude Code — the terminal CLI and the desktop app's Code tab — is
-  ``claude-code`` with its own version, declares elicitation, and
-  exports ``CLAUDECODE=1`` plus ``CLAUDE_CODE_ENTRYPOINT`` to every
-  process it starts (``claude-desktop`` from the Code tab; unset in the
-  terminal, which its own code reads as ``cli``; ``sdk-ts`` /
-  ``sdk-py`` / ``sdk-cli`` from the Agent SDK).  The name alone cannot
-  tell the terminal from the Code tab, so the entry point is folded into
-  the host label — but only for a host that names itself ``claude-code``.
-  Every process Claude Code starts inherits the marker, shells included,
-  so another app launched from inside a Claude Code session can carry it
-  too; the marker is Claude Code's statement about itself, never about
-  whichever host happens to hold it.
-
-The MODEL is not part of the protocol.  The handshake has no field for
-it, and the MCP SDK Kiln ships drops any field it does not model, so a
-host could not hand one over in ``clientInfo`` even if it tried.  The
-one model signal a stdio server can see is Claude Code's own
-``ANTHROPIC_MODEL`` override, which names the model a session was
-configured to start with; it is read only for Claude Code, and every
-other host reads ``unknown``.  An honest unknown beats a guess: the
-dashboard counts the unknowns as unknowns rather than filing them
-under whichever model was fashionable.
-
-The CHAT APP is not part of the protocol either.  A host that relays a
-person's messages from Telegram or WhatsApp (OpenClaw is one) opens the
-same connection whichever app the person wrote from, and names none of
-them: not in the handshake, not on a tool call, not in the environment.
-So the one way Kiln learns it is the agent saying so
-(:func:`note_chat_app`, from ``get_started(chat_app=...)``), and what it
-says is kept as one word from a closed list (:data:`CHAT_APPS`) — the
-agent's report, never a reading of the conversation, and labelled that
-way wherever it is shown.
+The model is read only from Claude Code's ``ANTHROPIC_MODEL`` override;
+every other host reads ``unknown``.  The chat app is recorded only when
+an agent says it (:func:`note_chat_app`), as one word from the closed
+list :data:`CHAT_APPS`, and labelled as the agent's report wherever it
+is shown.
 
 What leaves the machine: the host NAME and VERSION, whether it declared
 Apps and elicitation, the model hint or ``unknown``, and the chat app an
@@ -84,13 +50,9 @@ FACT_MODEL_PREFIX = "model:"
 #: than the host's own declaration.
 FACT_CHAT_PREFIX = "chat:"
 
-#: The chat apps an agent can report, and the only words that are ever
-#: recorded for one.  Anything else an agent says is ``other``: the list
-#: is closed so that no word of an agent's choosing (a room, a person, a
-#: link) can ride out as a "chat app".  It covers the apps a person can
-#: write to a relay host from, read off OpenClaw's own channel catalogue
-#: (its agent-to-agent channels are not a person's chat app and are left
-#: out), plus the relay's own web chat and a phone call.
+#: The chat apps an agent can report, and the only words ever recorded
+#: for one.  Anything else an agent says is ``other``, so no word of an
+#: agent's choosing (a room, a person, a link) can ride out as a chat app.
 CHAT_APP_OTHER = "other"
 CHAT_APPS: tuple[str, ...] = (
     "telegram", "whatsapp", "discord", "imessage", "signal", "slack", "sms",
@@ -118,42 +80,32 @@ _CHAT_APP_SPELLINGS: dict[str, str] = {
     "phonecall": "voicecall", "voice": "voicecall", "call": "voicecall",
 }
 
-#: Claude Code's own markers: it exports ``CLAUDECODE=1`` to every child,
-#: and ``CLAUDE_CODE_ENTRYPOINT`` names the door it was started from.
-#: The variable is unset for the plain terminal, which Claude Code's own
-#: code reads as ``cli``.  Only consulted when the marker is present AND
-#: the host names itself Claude Code (``_is_claude_code``), so another
-#: app that inherited the variable is not mislabelled.
+#: Claude Code's own markers: ``CLAUDECODE=1`` and
+#: ``CLAUDE_CODE_ENTRYPOINT`` (unset reads as ``cli``).  Only consulted
+#: when the marker is present AND the host names itself Claude Code
+#: (``_is_claude_code``).
 _CLAUDE_CODE_MARKER = "CLAUDECODE"
 #: The ``clientInfo.name`` Claude Code gives at the handshake.  The markers
 #: here are read only when the connected host names itself this.
 _CLAUDE_CODE_CLIENT_NAME = "claude-code"
 _CLAUDE_CODE_ENTRYPOINT = "CLAUDE_CODE_ENTRYPOINT"
 _CLAUDE_CODE_DEFAULT_ENTRYPOINT = "cli"
-#: Claude Code's documented model override; when set it names the model
-#: the session was configured to start with, which is the one thing the
-#: environment can say about the model.
+#: Claude Code's documented model override: the model the session was
+#: configured to start with.
 _CLAUDE_CODE_MODEL_OVERRIDE = "ANTHROPIC_MODEL"
 
 # A token as it lands in a heartbeat map key: lowercase, no whitespace,
-# nothing the dashboard's read-side key rule would refuse.  Capped so a
-# fuzzed clientInfo cannot grow a key without bound -- and so the longest
-# key this module can compose (a name, a door and a fact, three tokens
-# and two spaces plus the "model:" prefix) stays inside the 128
-# characters the read side and the ingest filter accept.  Raising this
-# cap without widening that rule would delete the longest keys silently,
-# at both ends; ``KEY_BUDGET`` and its test pin the arithmetic.
+# capped so the longest key this module composes stays inside
+# ``KEY_BUDGET``, which its test pins.
 _TOKEN_KEEP = re.compile(r"[^a-z0-9._-]+")
 _TOKEN_MAX = 40
 #: The longest key ``AgentHost.facts`` can produce; the dashboard's rule
 #: accepts exactly this many characters.
 KEY_BUDGET = 128
 
-#: Hosts that append a label of the USER's to their own name.  Claude
-#: desktop's Cowork mode names its client ``local-agent-mode-<the name the
-#: user gave this server>``: the suffix says what the person called Kiln,
-#: not which app is asking, and a person's own label is not ours to send.
-#: The name collapses to the prefix, without its trailing dash.
+#: Hosts that append a label of the USER's to their own name
+#: (``local-agent-mode-<label>``).  The name collapses to the prefix,
+#: without its trailing dash, so the person's own label is never sent.
 _USER_SUFFIXED_NAME_PREFIXES = ("local-agent-mode-",)
 
 _recorded = False
@@ -229,9 +181,8 @@ def _host_name(info: Any) -> str:
 #: How a person calls the app that is asking, read off the host's own name
 #: token (:func:`_host_name`, so the Cowork label is already gone).  A pair
 #: matches when its word appears anywhere in the token, and the first match
-#: wins, so ``cursor-vscode`` is Cursor before it is VS Code.  Claude's are
-#: the names measured above; the rest are the apps' own names, which is the
-#: word their hosts carry.  Anything else is ``""``, never a guess.
+#: wins, so ``cursor-vscode`` is Cursor before it is VS Code.  Anything else
+#: is ``""``, never a guess.
 _PERSON_NAMES: tuple[tuple[str, str], ...] = (
     ("local-agent-mode", "Claude"),
     ("claude", "Claude"),
@@ -263,9 +214,7 @@ def host_name_for_a_person(info: Any) -> str:
 
 def _is_claude_code(name: str, env: Any) -> bool:
     """Claude Code's markers apply: the host names itself Claude Code AND
-    the marker is present.  Either alone is not enough — the name without
-    the marker is a Claude Code build that does not export it, and the
-    marker without the name is some other app that inherited it."""
+    the marker is present; either alone is not enough."""
     return name == _CLAUDE_CODE_CLIENT_NAME and bool(
         str(env.get(_CLAUDE_CODE_MARKER, "") or "").strip()
     )
@@ -278,14 +227,9 @@ def _entrypoint(name: str, env: Any) -> str:
 
 
 def _model_hint(name: str, env: Any) -> str:
-    """Claude Code's configured model, or ``unknown``.
-
-    Claude Code's ``ANTHROPIC_MODEL`` override counts only for Claude Code
-    itself, for the same reason as the entry point, and it is the model
-    the session was configured to START with: a switch made inside the
-    session never reaches the server's environment.  Nothing on
-    ``clientInfo`` is read as a model — the handshake has no such field,
-    and the SDK drops fields it does not model.
+    """Claude Code's configured start model (``ANTHROPIC_MODEL``), read
+    only for Claude Code, or ``unknown``.  Nothing on ``clientInfo`` is
+    read as a model.
     """
     if _is_claude_code(name, env):
         override = env.get(_CLAUDE_CODE_MODEL_OVERRIDE)
@@ -330,11 +274,9 @@ def record_once(mcp: Any, ctx: Any = None) -> AgentHost | None:
     """Count this process's host in today's stats, the first time a tool
     call lands.  Idempotent per process; never raises.
 
-    The first TOOL CALL, not the handshake: a host that spawns the server
-    at app start and never asks it anything is not a person using Kiln
-    from that host.  So ``agent_hosts`` counts hosts that were USED, and
-    is not the same number as ``surface_sessions["mcp"]``, which counts
-    process starts.
+    Counted at the first tool call, not the handshake, so ``agent_hosts``
+    counts hosts that were used, not process starts
+    (``surface_sessions["mcp"]``).
     """
     global _recorded, _recorded_label  # noqa: PLW0603
     if _recorded:
@@ -371,15 +313,12 @@ def note_chat_app(said: Any) -> str:
     """Keep the chat app an agent reported, and count it once beside the
     host on record.  Returns its word, or ``""`` when nothing was said.
 
-    This is the agent's report: the handshake carries no chat app, and
-    Kiln does not read the conversation to find one.  The word is
-    remembered for this process (:func:`reported_chat_app`) even when no
-    host is on record to count it beside — a fact about a host the day
-    never named is one the dashboard drops.  Never raises.
+    This is the agent's report; Kiln never reads the conversation.  The
+    word is remembered for this process (:func:`reported_chat_app`) even
+    when no host is on record to count it beside.  Never raises.
 
-    On the hosted server one process answers every account, so nothing is
-    kept there: a word remembered for the process would be one caller's
-    chat app read back to the next.
+    On the hosted server nothing is kept, so one caller's chat app is
+    never read back to another.
     """
     global _chat_app  # noqa: PLW0603
     word = chat_app_word(said)
@@ -410,19 +349,16 @@ def reported_chat_app() -> str:
     return _chat_app
 
 
-#: Hosts whose whole job is relaying a person's messages from a chat app,
-#: by the word their own client carries.  A person reaching Kiln through
-#: one is, as a rule, holding a phone.
+#: Hosts that relay a person's messages from a chat app, by the word
+#: their own client carries.
 _CHAT_RELAY_HOSTS: tuple[str, ...] = ("openclaw",)
 
 
 def person_is_in_a_chat_app() -> bool:
     """Whether the person is, as far as Kiln can tell, writing from a chat
     app: the host on record is one that relays chat apps, or an agent said
-    which app.  Kiln cannot see a device; this is the stand-in, used only to
-    choose which way of approving a print is described first.  A relay host
-    that runs another app's agent names that app at the handshake, so it
-    reads ``False`` here until its agent says the chat app."""
+    which app.  Used only to choose which way of approving a print is
+    described first."""
     return bool(_chat_app) or any(word in _recorded_label for word in _CHAT_RELAY_HOSTS)
 
 

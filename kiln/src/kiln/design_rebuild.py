@@ -8,14 +8,8 @@ produced the geometry.  This module re-executes that build.
 Two modes, and which one runs is a property of the recipe, not a flag:
 
 * **Parametric** — the recipe carries ``source_scad``.  The parameters are
-  applied to the source and the geometry is RECOMPILED.  This is the whole
-  point of keeping the source: to make a part bigger you change the
-  parameter and re-derive, so a 3mm wall stays 3mm and an M3 clearance
-  hole stays an M3 clearance hole.  Scaling the mesh instead scales every
-  feature with the body — a 3mm wall becomes 3.6mm, and a 3.4mm clearance
-  hole becomes 4.08mm, which no longer holds an M3 screw the way it was
-  dimensioned to (scale down instead and the screw stops fitting at all).
-  Either way the fits are gone: the same object, quietly ruined.
+  applied to the source and the geometry is RECOMPILED, so dimensioned
+  features such as a wall thickness or a clearance hole keep their sizes.
 * **Mesh** — no source, so the geometry on disk IS the design and the
   recorded meshes are re-sliced exactly as they are.
 
@@ -76,12 +70,9 @@ def _print_time(recipe: Any) -> dict[str, str]:
 def resolve_recipe(recipe_path: str) -> tuple[str, str] | None:
     """Resolve a caller-supplied path to ``(recipe_file, design_dir)``.
 
-    The ONE resolver every door calls.  Callers hand us either the design
-    directory (the documented contract) or the recipe file itself;
-    ``save_recipe`` wants the directory while ``load_recipe`` historically
-    wanted the file, and letting each caller reconcile that asymmetry is
-    exactly how two tools once shipped raising IsADirectoryError on every
-    call while a third, twelve lines away, had been fixed.
+    The ONE resolver every door calls.  It accepts either the design
+    directory (the documented contract) or the recipe file itself, so
+    callers never reconcile that difference themselves.
 
     :returns: ``(absolute recipe file, absolute design directory)``, or
         ``None`` when no recipe exists at *recipe_path*.
@@ -138,7 +129,7 @@ def load_recipe_or_error(recipe_path: str) -> tuple[Any, str] | dict[str, Any]:
 
 def part_stl_path(part: Any, design_dir: str) -> str:
     """A part's STL path, resolving a recipe-relative path against the design
-    DIRECTORY (never the recipe file — joining onto the file was a real bug)."""
+    DIRECTORY, never the recipe file."""
     stl_path = part.stl_path
     if not os.path.isabs(stl_path):
         stl_path = os.path.join(design_dir, stl_path)
@@ -325,9 +316,7 @@ def _apply_parameters_to_scad(
 
     Every value lands in exactly one of three buckets — applied, absent
     from the source, or skipped with a reason — so an edit the rebuild
-    cannot honor is REPORTED.  A predecessor of this code reported a
-    successful "scale" while writing nothing at all; that is the failure
-    this three-bucket split exists to make impossible.
+    cannot honor is REPORTED, never reported as done.
 
     :returns: ``(updated_code, applied, not_in_source, skipped)``
     """
@@ -370,9 +359,7 @@ def _rebuild_parametric(recipe: Any, design_dir: str, asks: dict[str, Any] | Non
     )
 
     try:
-        # The kept source is the design: compile it as written.  Kiln's
-        # curve rule was written into it when it was kept (or it predates
-        # the rule), so adding it now would rebuild a different part.
+        # The kept source is the design: it is compiled exactly as written.
         compiled_stl = compile_scad_code(scad_code, as_written=True)
     except Exception as exc:
         return {
@@ -539,11 +526,10 @@ def _rebuild_mesh(
         **artifact,
     }
     if recipe.source_scad and recipe.parts:
-        # Both shapes present: the parts are meshes born from steps this
+        # Both shapes present: the parts are meshes made by steps this
         # pipeline cannot replay (splits, decorations), so they were
-        # re-sliced as they are.  Say so — a parameter edit does NOT reach
-        # this build, and silence here is exactly the lie the parametric
-        # mode exists to end.
+        # re-sliced as they are, and the note says a parameter edit does
+        # NOT reach this build.
         result["note"] = (
             "This recipe also carries OpenSCAD source, but its part meshes "
             "were derived by steps rebuild cannot replay, so they were "

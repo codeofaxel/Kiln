@@ -1,9 +1,8 @@
-"""PIL-based colored mesh renderer using painter's algorithm.
+"""PIL-based colored mesh renderer.
 
-Renders colored triangles (with per-face colors) to PNG images.
-Uses pure Python math with PIL as the only external dependency.
-Supports supersampling anti-aliasing, directional lighting,
-back-face culling, and multiple camera angle presets.
+Renders colored triangles (with per-face colors) to PNG images, with
+supersampling anti-aliasing, directional lighting, back-face culling, and
+multiple camera angle presets.  PIL is the only external dependency.
 """
 
 from __future__ import annotations
@@ -35,10 +34,8 @@ if TYPE_CHECKING:
 #
 # Mapping: elevation = 90 - rotX, azimuth = rotZ
 #
-# Read, never restated.  visualize_model hands this renderer every angle in
-# its table when the stage declines a painted part, so the two lists are one
-# list.  A hand copy here once lacked ``wedge_iso``: every painted part too
-# dense for a stage still then failed its whole render on that one angle.
+# Read, never restated, so this renderer covers every angle visualize_model
+# can hand it.
 # ---------------------------------------------------------------------------
 
 _CAMERA_ANGLES: dict[str, dict[str, Any]] = {
@@ -69,21 +66,15 @@ class RenderResult:
     face_colors_used: int
     quality_score: float = 0.0
 
-    #: Where each ``face_labels`` group actually landed on screen, in
-    #: OUTPUT pixel coordinates: label -> (x, y).  Measured from the
-    #: depth buffer's per-pixel owner, so it is the centroid of the
-    #: pixels the label really won — occlusion included — rather than a
-    #: projection of its geometry, which would put a callout on a face
-    #: something else is standing in front of.  ``None`` unless the
-    #: caller passed ``face_labels``.  Deliberately absent from
-    #: :meth:`to_dict`: this is render-time scaffolding for a caller
-    #: drawing on top of the image, not part of the JSON a tool returns.
+    #: Where each ``face_labels`` group landed on screen, in OUTPUT pixel
+    #: coordinates: label -> (x, y), the centroid of the pixels the label won,
+    #: occlusion included.  ``None`` unless the caller passed ``face_labels``.
+    #: Not part of :meth:`to_dict`: it is for a caller drawing on top of the
+    #: image.
     label_anchors: dict[int, tuple[int, int]] | None = None
 
-    #: Visible pixel count per label, same scale as ``label_anchors``.
-    #: A caller uses it to skip labelling a region that is a sliver from
-    #: this angle rather than printing a number nobody can associate
-    #: with anything.
+    #: Visible pixel count per label, same scale as ``label_anchors``, so a
+    #: caller can skip labelling a region that is a sliver from this angle.
     label_pixels: dict[int, int] | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -147,30 +138,19 @@ _LIGHT_DIR: _Vec3 = _normalize((0.3, -0.6, 0.7))
 _AMBIENT = 0.45
 _DIFFUSE = 0.55
 
-# Rim light: edge glow so dark objects don't vanish against the
-# background.  Kicks in when the face normal is nearly perpendicular
-# to the camera direction (silhouette edges).  Fresnel-inspired:
-# dark materials get stronger rim (physically: dark surfaces show
-# stronger relative edge reflection because there's less diffuse to
-# compete with).
+# Rim light: edge glow on faces nearly perpendicular to the camera
+# (silhouette edges), stronger on dark materials, so dark objects stay
+# visible against the background.
 _RIM_BASE = 0.08
 _RIM_DARK_BOOST = 0.30  # extra rim for very dark faces
 
 #: Shading modes.  ``"studio"`` is the product look: smooth normals,
-#: ambient + diffuse, and the rim term above — an image that says "this
-#: is what the object will look like".  ``"matte"`` is the diagram look:
-#: the same geometry with the gloss taken out, so an image that means
-#: something else cannot borrow the product language and be mistaken for
-#: a product render.
+#: ambient + diffuse, and the rim term above.  ``"matte"`` is the diagram
+#: look: the same geometry with no gloss.
 SHADING_MODES = ("studio", "matte")
 
-#: Matte shading range.  Plain lambert with NO rim term — the rim is the
-#: highlight, and a highlight is the single strongest "this is a
-#: photograph of a real object" cue the studio path has.  The band is
-#: also narrow (0.74-1.0 against the studio path's effective 0.30-1.0):
-#: enough falloff to read the form, not enough for the fill to drift far
-#: from its declared color, so a legend swatch and the pixels it names
-#: stay recognizably the same color.
+#: Matte shading range: plain lambert with no rim term, in a narrow band so
+#: a legend swatch and the pixels it names stay the same color.
 _MATTE_FLOOR = 0.74
 _MATTE_RANGE = 1.0 - _MATTE_FLOOR
 
@@ -200,9 +180,8 @@ def _compute_brightness(
 ) -> float:
     """Compute brightness with ambient + directional diffuse + adaptive rim.
 
-    Rim strength scales inversely with face luminance — dark materials
-    get a strong Fresnel-like edge glow while bright materials get
-    minimal rim (they already have contrast against the background).
+    Rim strength scales inversely with face luminance: dark materials get a
+    strong edge glow, bright materials very little.
 
     :param face_luminance: Perceptual luminance of the face color (0-255).
     """
@@ -226,8 +205,8 @@ def _apply_brightness(
 ) -> tuple[int, int, int]:
     """Apply brightness while preserving color saturation in shadow.
 
-    Uses a blend toward a tinted dark rather than pure black so that
-    e.g. red stays reddish-dark instead of becoming brown.
+    Shadows blend toward a tinted dark rather than pure black, so a red face
+    stays reddish-dark.
     """
     # Floor at 30% of channel max prevents full crush to black/brown
     floor = 0.30
@@ -253,11 +232,7 @@ def _darken(color: tuple[int, int, int], *, factor: float = 0.75) -> tuple[int, 
 # ---------------------------------------------------------------------------
 
 # Dihedral angles BELOW this threshold shade smoothly; at or above it the
-# edge stays hard.  35 degrees sits in the 30-40 degree band that CAD and
-# DCC tools conventionally default to for auto-smoothing: a cylinder wall
-# tessellated at 12+ sections has facet angles of at most 30 degrees (64
-# sections: ~5.6), so curved surfaces smooth, while cube edges, wall-to-cap
-# rims, and deliberate chamfers of 35+ degrees keep a crisp lighting break.
+# edge stays hard.
 _CREASE_ANGLE_DEG = 35.0
 _CREASE_COS = math.cos(math.radians(_CREASE_ANGLE_DEG))
 
@@ -267,30 +242,15 @@ def _smooth_face_normals(
 ) -> list[_Vec3]:
     """Per-face lighting normals via crease-aware vertex-normal smoothing.
 
-    Flat facet normals make adjacent near-coplanar triangles — the tall
-    split-quad pairs of a tessellated cylinder wall — alternate slightly
-    in brightness, rendering a smooth wall as vertical zigzag striping
-    that is not in the geometry.  The classic fix: for each vertex of
-    each face, average the area-weighted normals of every face sharing
-    that exact vertex position whose dihedral angle to this face is
-    below ``_CREASE_ANGLE_DEG`` (so hard edges keep a hard lighting
-    break), then take the face's lighting normal as the renormalized
-    mean of its three vertex normals.
-
-    Vertices are matched by exact coordinate tuple: triangle soups
-    duplicate shared vertices bit-exactly (same source value, same
-    deterministic transform), and fuzzy merging could weld genuinely
-    distinct nearby vertices.
-
-    Area weighting falls out of the raw cross product (its magnitude is
-    twice the triangle area), so big faces dominate slivers at a shared
-    vertex.  Purely geometric: face colors never enter — paint is not
-    geometry, so brightness smooths across color boundaries while the
-    colors themselves stay exact.
+    Each face's lighting normal averages the area-weighted normals of the
+    faces sharing each of its vertices (matched by exact coordinates) whose
+    dihedral angle to it is below ``_CREASE_ANGLE_DEG``, so curved surfaces
+    shade smoothly and hard edges keep a hard lighting break.  Face colors
+    never enter: brightness smooths across color boundaries while the colors
+    themselves stay exact.
 
     :param tri_verts: One ``(v0, v1, v2)`` triple per face, any single
-        consistent space (the rotation to camera space is rigid, so
-        smoothing commutes with it).
+        consistent space.
     :returns: One unit lighting normal per face; degenerate faces fall
         back to their flat normal.
     """
@@ -306,13 +266,10 @@ def _smooth_face_normals(
         for v in verts:
             faces_at_vertex.setdefault(v, []).append(i)
 
-    # Fast path: when every normal in a vertex's fan lies within HALF
-    # the crease angle of the fan's mean direction, the triangle
-    # inequality guarantees every pair is within the crease — so the
-    # per-face filter passes the whole fan for every querying face and
-    # the vertex normal is the same for all of them.  Compute it once
-    # (identical sum, identical order — bit-exact with the slow path).
-    # This is the common case everywhere but crease rings and corners.
+    # Fast path: when every normal in a vertex's fan lies within half the
+    # crease angle of the fan's mean direction, the whole fan passes for every
+    # face, so the vertex normal is computed once (bit-exact with the slow
+    # path).
     half_crease_cos = math.cos(math.radians(_CREASE_ANGLE_DEG / 2.0))
     zero = (0.0, 0.0, 0.0)
     fan_normal: dict[_Vec3, _Vec3 | None] = {}  # None → filter per face
@@ -493,11 +450,8 @@ def render_colored_mesh(
 
     # --- Pass 2: Build adjacency for same-color outline suppression --------
     #
-    # Index triangles by their edges (as sorted vertex-index pairs from the
-    # original mesh) so we know which faces share an edge.  Only draw an
-    # outline segment on edges where the neighbor has a DIFFERENT source
-    # color — this eliminates the ugly diagonal seam across same-colored
-    # faces (e.g. the two triangles that make up one cube face).
+    # Index triangles by their edges so an outline is drawn only on edges whose
+    # neighbor has a DIFFERENT source color.
 
     # Map: edge (sorted pair of vertex coords) → list of face indices
     _edge_to_faces: dict[tuple[_Vec3, _Vec3], list[int]] = {}
@@ -507,18 +461,13 @@ def render_colored_mesh(
             edge = tuple(sorted((verts[j], verts[(j + 1) % 3])))
             _edge_to_faces.setdefault(edge, []).append(i)  # type: ignore[arg-type]
 
-    # Boundary edges are computed AFTER back-face culling (Pass 3)
-    # so that silhouette edges (neighbor culled) are NOT marked as
-    # color boundaries — they get the silhouette treatment instead.
+    # Boundary edges are computed after back-face culling (Pass 3), so
+    # silhouette edges (neighbor culled) are not color boundaries.
 
     # --- Pass 2b: Compute smooth normals for lighting --------------------
     #
-    # Raw face normals cause visible faceting on curved surfaces (each
-    # triangle is a flat tile with uniform brightness).  Lighting instead
-    # uses crease-aware vertex-normal smoothing (see _smooth_face_normals)
-    # for a Gouraud-like gradual transition without per-pixel
-    # interpolation.  The raw normal is kept for back-face culling
-    # (must be exact); the smoothed normal is for lighting only.
+    # Lighting uses crease-aware vertex-normal smoothing (see
+    # _smooth_face_normals); the raw normal is kept for back-face culling.
 
     # Pre-compute all camera-space face normals
     _raw_normals: list[_Vec3] = []
@@ -617,25 +566,17 @@ def render_colored_mesh(
 
     # --- Pass 4: Depth-buffered rasterization ---
     #
-    # One depth per PIXEL, not one per face: the previous pass sorted whole
-    # faces by centroid depth and painted back-to-front, and a single sort
-    # key cannot order faces whose screen overlap spans crossing depth
-    # ranges.  On a single watertight mesh that cost ~25 stray pixels; on
-    # composed multi-part plates — where long thin parts from different
-    # objects interleave — it measured 3.9-10.8% wrong-color pixels, a
-    # solid wedge of one part's color across another, in a feature whose
-    # whole claim is which color goes where.
+    # One depth per pixel, so faces whose screen overlap spans crossing depth
+    # ranges (including parts from different objects on one plate) each show
+    # their own color where they are nearest.
     import numpy as np
     from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
     img = Image.new("RGB", (rw, rh), background)
     draw = ImageDraw.Draw(img)
 
-    # --- Gradient background: vertical gradient for spatial context.
-    # Top is slightly darker, bottom lighter — simulates ambient
-    # environment light and a ground plane so objects don't float
-    # in a featureless void.  Which is exactly why a diagram turns it
-    # off: an implied ground plane is an implied photograph.
+    # --- Gradient background: vertical gradient, top slightly darker and
+    # bottom lighter.  Off for the diagram look.
     bg_r, bg_g, bg_b = background
     if background_gradient:
         for row in range(rh):
@@ -671,10 +612,8 @@ def render_colored_mesh(
         w0 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom
         w1 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom
         w2 = 1.0 - w0 - w1
-        # The epsilon keeps shared-edge pixels covered by at least one of
-        # the two faces regardless of which side of the edge the center
-        # falls on — without it, watertight surfaces show background
-        # pinholes along triangle seams.
+        # The epsilon keeps shared-edge pixels covered by at least one of the two
+        # faces, so watertight surfaces show no pinholes along triangle seams.
         inside = (w0 >= -1e-7) & (w1 >= -1e-7) & (w2 >= -1e-7)
         if not inside.any():
             continue
@@ -687,11 +626,8 @@ def render_colored_mesh(
 
     # --- Label anchors: where each face group actually ended up ---
     #
-    # Read straight off the depth buffer's owner map, so a group that is
-    # hidden behind something else contributes no pixels and gets no
-    # anchor.  Deriving this from the geometry instead would need a
-    # second copy of this function's camera, and a second copy is a
-    # value that can disagree with the first one.
+    # Read straight off the depth buffer's owner map, so a group hidden behind
+    # something else contributes no pixels and gets no anchor.
     label_anchors: dict[int, tuple[int, int]] | None = None
     label_pixels: dict[int, int] | None = None
     if face_labels is not None:
@@ -710,9 +646,8 @@ def render_colored_mesh(
                 count = int(sel.sum())
                 if count == 0:
                     continue
-                # Mean pixel, then snapped to a pixel the label actually
-                # owns: the mean of a ring or a C-shape lands in the hole,
-                # and a callout in the hole points at the wrong thing.
+                # Mean pixel, then snapped to a pixel the label actually owns, so the
+                # anchor of a ring or a C-shape sits on the label.
                 mx = float(xs_px[sel].mean())
                 my = float(ys_px[sel].mean())
                 lx = xs_px[sel]
@@ -730,11 +665,9 @@ def render_colored_mesh(
         drawn = owner >= 0
         arr[drawn] = colors[owner[drawn]]
 
-    # Boundary lines: a neutral dark outline where different-colored faces
-    # meet — a fixed dark gray prevents colored artifacts on curved
-    # surfaces where tinted outlines (color*0.7) create visible colored
-    # lines along zone transitions.  Drawn only where one of the edge's own
-    # faces won the pixel, so an occluding part in front is never striped.
+    # Boundary lines: a fixed neutral dark outline where different-colored
+    # faces meet.  Drawn only where one of the edge's own faces won the pixel,
+    # so an occluding part in front is never striped.
     outline_rgb = np.array((18, 18, 18), dtype=np.uint8)
     for di, edge_idx, owners in _boundary_lines:
         fxs, fys, _deps = raster_data[di]
@@ -751,39 +684,22 @@ def render_colored_mesh(
     img = Image.fromarray(arr)
 
     # --- Adaptive silhouette contour ---
-    # Draw a subtle edge around the object outline so dark materials
-    # remain visible against the background.  The edge is ADAPTIVE:
-    # strong on dark faces (which need contrast), invisible on bright
-    # faces (which already pop against the background).
-    #
-    # The outline is WHERE THE OBJECT MEETS THE BACKGROUND, and that is
-    # measured directly rather than inferred from adjacency.  The previous
-    # test — "an edge carried by exactly ONE visible face" — reads as a
-    # silhouette for plenty of interior edges too, because back-face
-    # culling strips the neighbour off any edge whose far side turns away:
-    # the seam where a boolean union re-triangulates a wall, and the
-    # terminator of a curved surface.  Both sit in the MIDDLE of an
-    # unbroken surface, so the contour was drawn as hairlines across the
-    # body of the model (measured on a mug with a handle: a full-height
-    # line down the wall plus two arcs at the handle junction).  It hid in
-    # single-color previews only because bright fills skip the contour,
-    # so a grey control render looked clean while every painted one did
-    # not.  Silhouette-by-background-adjacency cannot draw inside the
-    # object at all: the ring is derived from the drawn mask's own border.
+    # A subtle edge around the object outline so dark materials remain visible
+    # against the background: strong on dark pixels, absent on bright ones.  The
+    # outline is where the object meets the background, taken from the drawn
+    # mask's own border, so it is never drawn across the body of the model.
     _silhouette = Image.new("L", (rw, rh), 0)
     _sil_draw = ImageDraw.Draw(_silhouette)
     for pts, _fill in face_data:
         _sil_draw.polygon(pts, fill=255)
 
     # Inner border = mask minus its erosion.  Width tracks the supersample
-    # factor so the contour survives LANCZOS downsampling (a 1px ring at
-    # 2x would land at an invisible half-pixel).
+    # factor so the contour survives downsampling.
     _eroded = _silhouette.filter(ImageFilter.MinFilter(2 * ss + 1))
     _ring = ImageChops.difference(_silhouette, _eroded)
 
-    # Adaptive, exactly as before, but evaluated per PIXEL against what was
-    # actually drawn there: bright pixels already contrast with the
-    # background and get nothing; dark ones get a lift toward it.
+    # Evaluated per pixel against what was drawn there: bright pixels get
+    # nothing; dark ones get a lift toward the background.
     bg_lum = _luminance((bg_r, bg_g, bg_b))
     _cutoff = bg_lum + 30
     _denom = max(1, bg_lum + 40)
@@ -814,17 +730,10 @@ def render_colored_mesh(
 
     img.save(output_path, "PNG")
 
-    # Compute render quality score.  Rewards views that show more
-    # distinct colors (informative) with decent contrast (readable).
-    # color_diversity dominates so isometric (3+ colors visible) beats
-    # a single-face view even if that face has extreme contrast.
+    # Quality score for each view: views showing more distinct colors rank
+    # higher; contrast separates views showing the same number.
     _pixel_lums = [_luminance(f) for _, f in face_data]
     contrast = (max(_pixel_lums) - min(_pixel_lums)) if _pixel_lums else 0.0
-    # Quality = color diversity (dominant) + contrast (tiebreaker).
-    # A view showing 3 colors is always better than one showing 1 color
-    # with high contrast, because multicolor preview exists to show
-    # color placement.  The 100:1 weighting ensures color count drives
-    # ranking while contrast only breaks ties within the same count.
     _COLOR_WEIGHT = 100.0
     _CONTRAST_WEIGHT = 1.0
     quality = len(unique_colors) * _COLOR_WEIGHT + contrast * _CONTRAST_WEIGHT
@@ -889,10 +798,8 @@ def render_colored_mesh_multi_angle(
         output_dir = _DEFAULT_RENDER_DIR
     os.makedirs(output_dir, mode=0o700, exist_ok=True)
 
-    # --- Adaptive background: detect mesh luminance ONCE, apply to
-    # all angles.  Triggers when ≥25% of faces are very dark (lum < 40),
-    # not just the average — so a gold+obsidian pyramid still triggers
-    # while a mostly-bright model with one dark face doesn't.
+    # --- Adaptive background: detect mesh luminance once, apply to all
+    # angles.  A mesh with enough very dark faces gets a lighter background.
     _face_lums = sorted(_luminance(tri.color) for tri in triangles)
     _q25_idx = max(0, len(_face_lums) // 4)  # 25th percentile
     is_dark_material = _face_lums[_q25_idx] < 40 if _face_lums else False
@@ -931,9 +838,8 @@ def render_colored_mesh_multi_angle(
             "quality_score": round(result.quality_score, 1),
         })
 
-    # Quality scores are metadata for the agent — it can mention the
-    # best angle or reorder if it wants.  Default order stays canonical
-    # (isometric first) because it's almost always the best overview.
+    # Quality scores are metadata for the agent, which may mention the best
+    # angle or reorder.  The default order stays canonical (isometric first).
 
     # --- Dark material metadata flag for agent context
     if is_dark_material:

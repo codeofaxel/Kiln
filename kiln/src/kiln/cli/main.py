@@ -1023,10 +1023,10 @@ def _route_printer_for_job(
     """Return (printer_name, routing_data, error_message).
 
     *version_id* is the kept design version being printed, when the door
-    knows it; the router then scores each candidate's own settled results
-    with that version (the counts ``collect_routing_candidates`` attached).
-    Without the router on this computer, :func:`_route_without_the_router`
-    answers: *file_path* and *adapters* are what it sends Kiln's servers.
+    knows it; it is passed to the router with the candidates
+    ``collect_routing_candidates`` built.  Without the router on this
+    computer, :func:`_route_without_the_router` answers: *file_path* and
+    *adapters* are what it sends Kiln's servers.
     """
     if not candidates:
         return None, None, "No eligible printers available for this file/material."
@@ -1041,8 +1041,7 @@ def _route_printer_for_job(
 
     try:
         router = get_job_router()
-        # The version only when the installed router takes one: a kiln-pro
-        # older than this release still reads the criteria.
+        # The version only when the installed router takes one.
         extra = (
             {"version_id": version_id}
             if version_id and "version_id" in getattr(RoutingCriteria, "__dataclass_fields__", {})
@@ -1672,13 +1671,8 @@ class _DidYouMeanGroup(click.Group):
     def main(self, *args: Any, **kwargs: Any) -> Any:
         """Normalize stdout/stderr to UTF-8 before Click parses anything.
 
-        ``kiln.cli.main:main`` already does this for the console script,
-        but the group is also entered directly — ``cli()`` from a wrapper
-        or a ``python -c`` one-liner — and ``--help`` is answered during
-        argument parsing, before any callback runs.  On a cp1252 Windows
-        stream that door raises ``UnicodeEncodeError`` on the banner's
-        ``🤖``, so the fix lives at the group's own door and covers every
-        way in.
+        Covers every way into the group, including ``cli()`` from a wrapper
+        and ``--help`` answered during argument parsing.
         """
         _ensure_utf8_streams()
         return super().main(*args, **kwargs)
@@ -5582,10 +5576,8 @@ def slice(
         if not isinstance(adapter, _BambuAdapter) and (
             use_ams is not None or parsed_ams_mapping is not None
         ):
-            # The merged multi-colour gcode carries bare T0..Tn and the
-            # slot map is a Bambu instruction; at any other printer both
-            # were sent and silently dropped, and every copy printed in
-            # one colour.  Refuse before upload, keep the sliced file.
+            # The slot map is a Bambu instruction: at any other printer,
+            # refuse before upload and keep the sliced file.
             click.echo(
                 format_error(
                     _ams_flags_unsupported_message(adapter)
@@ -9388,9 +9380,7 @@ def material_show(ctx: click.Context, json_mode: bool, live: bool) -> None:
                             line += f" — {m.remaining_grams:.0f}g remaining"
                         click.echo(line)
                     # These rows are a record of what someone typed, not a
-                    # reading.  Printed under a "loaded materials" heading
-                    # with no provenance, they read as a measurement — which
-                    # is how a stale row became "PETG is loaded" to a user.
+                    # reading, so they are printed with where they came from.
                     if not all(m.is_sensed for m in materials):
                         click.echo(
                             "Recorded with `kiln material set` — no sensor "
@@ -9406,7 +9396,7 @@ def material_show(ctx: click.Context, json_mode: bool, live: bool) -> None:
             adapter = _get_adapter_from_ctx(ctx)
         except (click.ClickException, Exception):
             if not live:
-                # Was a silent fallback — just say nothing loaded.
+                # Not live: say nothing is loaded.
                 if json_mode:
                     click.echo(_json.dumps({"status": "success", "source": "database", "data": []}, indent=2))
                 else:
@@ -9416,11 +9406,9 @@ def material_show(ctx: click.Context, json_mode: bool, live: bool) -> None:
 
         ams_data = None
         if hasattr(adapter, "get_ams_status"):
-            # AMS data may arrive after the initial MQTT pushall response.
-            # Bambu printers send AMS tray info in a separate MQTT message
-            # that can arrive 3-8s after the initial status dump.
-            # Warm up the MQTT session with get_state(), then poll for
-            # the AMS payload with increasing delays.
+            # AMS tray data may arrive in a later message than the status
+            # dump, so after connecting, poll for it until it appears or the
+            # wait ends.
             if not json_mode:
                 click.echo("Querying printer for AMS data...")
             with contextlib.suppress(Exception):
@@ -9430,7 +9418,7 @@ def material_show(ctx: click.Context, json_mode: bool, live: bool) -> None:
                 ams_data = adapter.get_ams_status()
                 if ams_data and ams_data.get("units"):
                     break
-                # Request another pushall to coax the AMS data out.
+                # Ask for a full status again.
                 if hasattr(adapter, "_publish_command") and hasattr(adapter, "_next_seq"):
                     with contextlib.suppress(Exception):
                         adapter._publish_command(
@@ -9442,9 +9430,8 @@ def material_show(ctx: click.Context, json_mode: bool, live: bool) -> None:
             from kiln.bambu_trays import tray_id as _tray_id
 
             # The report's ``feeding`` record is the printer's own tray id;
-            # each tray carries its unit's slot, so the feeding tray is found by
-            # computing the same id -- comparing the slot alone marked unit
-            # A's spool active for a tray feeding from unit B.
+            # each tray carries its unit's slot, so the feeding tray is found
+            # by computing the same id from unit and slot.
             record = ams_data.get("feeding") if "feeding" in ams_data else None
             feeding = (
                 read_tray_id(record.get("tray_id")) if isinstance(record, dict)
@@ -12910,14 +12897,9 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
 
         # 6b. Printer identity — does every source agree what this machine is?
         #
-        # A disagreement is the one printer-model problem a user cannot see
-        # for themselves, and it can be a SAFETY problem rather than a
-        # cosmetic one: the config-declared model is what the temperature
-        # ceilings and bed-fit checks key off, so declaring an X1C on a
-        # machine that is really an A1 applies all-metal limits to a
-        # PTFE-lined hotend.  Fails the run (not a warning) — the same
-        # class of wrong-limits-silently-applied that got printer-model
-        # inference scrapped in the first place.
+        # The config-declared model sets the temperature ceilings and
+        # bed-fit checks, so a disagreement fails the run (not a warning):
+        # otherwise the wrong limits would apply silently.
         if verify_adapter is not None:
             try:
                 from kiln.community_autofire import (
@@ -13180,11 +13162,10 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
             }
         )
 
-    # 7. OpenSCAD — REQUIRED for local OpenSCAD-native design (Kiln's default
-    #    "make" path), and it must be the development snapshot: the old stable
-    #    build silently breaks SVG/text booleans and lacks the Manifold backend.
-    #    Report honestly and version-check it (never label it "optional").
-    #    The copy reported is the one every make uses (kiln.openscad_setup).
+    # 7. OpenSCAD — required for local OpenSCAD-native design (Kiln's default
+    #    "make" path), at the development-snapshot version or newer.  Reported
+    #    and version-checked (never labeled "optional"); the copy reported is
+    #    the one every make uses (kiln.openscad_setup).
     from kiln.openscad_setup import OpenSCADNotFound, auto_install_allowed, describe, find_openscad, min_year
 
     _scad_later = (
@@ -14479,16 +14460,9 @@ def health(ctx: click.Context, json_mode: bool) -> None:
         except Exception:
             checks["kiln_version"] = "unknown"
 
-        # MCP client config drift.  ``kiln install-mcp`` writes the
-        # client configs but nothing watches them afterwards — a
-        # renamed venv or a hand-edit silently leaves a client
-        # pointed at a binary that no longer exists, and the user's
-        # first signal is the MCP host's "Server disconnected"
-        # banner with no actionable detail.  Audit reports drift,
-        # then the repair pass rewrites the ``command:`` field on
-        # any broken ``kiln`` entry so the next launch of the MCP
-        # host just works — making ``kiln health`` the single
-        # entry-point users go to when something's wrong.
+        # MCP client configs: report any ``kiln`` entry pointing at a
+        # binary that is gone, then rewrite its ``command:`` field so the
+        # next launch of the MCP host works.
         _mcp_repairs: list[Any] = []
         try:
             from kiln.cli.mcp_config_audit import (
@@ -14505,10 +14479,7 @@ def health(ctx: click.Context, json_mode: bool) -> None:
             _mcp_results = audit_all_mcp_clients()
             _mcp_repairs = repair_drifted_kiln_entries(_mcp_results)
             if _mcp_repairs:
-                # Re-audit so the rendered status reflects the
-                # post-repair state; otherwise the user sees a stale
-                # "x command_missing" line right after the "Repaired"
-                # line for the same entry.
+                # Re-audit so the status shown is the post-repair state.
                 _mcp_results = audit_all_mcp_clients()
             checks["mcp_clients"] = to_json_payload(_mcp_results)
             checks["mcp_clients_ok"] = not any(
@@ -14516,10 +14487,8 @@ def health(ctx: click.Context, json_mode: bool) -> None:
             )
             checks["mcp_clients_repaired"] = _repair_to_json_payload(_mcp_repairs)
         except Exception as exc:
-            # Auditor must never break ``kiln health`` itself.  If it
-            # raises (impossible by design, but defensive against
-            # future regressions), surface the failure as a soft
-            # warning rather than crashing the whole command.
+            # The audit never breaks ``kiln health``: a failure is a soft
+            # warning.
             _mcp_results = []
             _mcp_repairs = []
             checks["mcp_clients"] = []

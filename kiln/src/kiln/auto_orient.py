@@ -452,11 +452,7 @@ def find_optimal_orientation(
         position = {pose - 1: rank for rank, pose in enumerate(ranking.order) if pose > 0}
         scored = [c for _, c in sorted(enumerate(scored), key=lambda pair: position[pair[0]])]
     else:
-        # Best score first; between equal scores, the lower part first.  A
-        # lower part is the steadier one, and on the bed-contact floor every
-        # flat face of a block scores the same, so without this a tall pillar
-        # kept its upright pose and the stability check had no lay-flat turn
-        # to offer.
+        # Best score first; between equal scores, the lower part first.
         scored.sort(key=lambda c: (c.score, -c.print_height_mm), reverse=True)
 
     best = scored[0]
@@ -654,8 +650,7 @@ def estimate_supports(
     :raises ValueError: If the file cannot be parsed.
     """
     # The report's own numbers and its verdict -- the one every door gives
-    # (kiln.printability.support_verdict) -- rather than a second pass over
-    # the raw faces that counted a bridged underside as needing supports.
+    # (kiln.printability.support_verdict).
     from kiln.printability import analyze_printability, support_verdict, verdict_block
 
     report = analyze_printability(
@@ -680,9 +675,8 @@ def check_stability(
 ) -> StabilityResult:
     """Analyze whether a model's current orientation is stable for printing.
 
-    Computes the height-to-base ratio (height divided by the square root of
-    the bed contact footprint area) to detect tall, narrow orientations that
-    are prone to wobble or topple mid-print.
+    Computes the part's height-to-base ratio to flag tall, narrow
+    orientations that are prone to wobble or topple mid-print.
 
     :param file_path: Path to an STL, OBJ, GLB, or 3MF file.
     :param max_height_to_base_ratio: Ratio at or above which the model is
@@ -711,8 +705,7 @@ def check_stability(
     center_of_gravity_z_mm = sum(zs) / len(zs) if zs else 0.0
 
     # ---- Base footprint area ----
-    # Sum the XY-projected area of triangles whose lowest vertex is within
-    # 0.5mm of the bed (Z=0).
+    # Area of the model's contact with the bed.
     bed_threshold = z_min + 0.5
     base_footprint_mm2 = 0.0
     for tri in triangles:
@@ -732,8 +725,6 @@ def check_stability(
         base_footprint_mm2 = 1e-6
 
     # ---- Height-to-base ratio ----
-    # sqrt converts area to a linear dimension for a fair comparison with
-    # height.
     height_to_base_ratio = height_mm / math.sqrt(base_footprint_mm2)
 
     # ---- Risk level ----
@@ -863,12 +854,8 @@ def _bed_mesh(file_path: str) -> tuple[list[tuple[tuple[float, ...], ...]], tupl
     return triangles, (x_min, y_min, x_max, y_max)
 
 
-#: The most triangles Kiln writes into one plate of copies.  Every copy is
-#: held in memory while the plate is written, so the plate's size, not the
-#: copy count, is what a machine can run out of: fifty copies of a
-#: million-triangle scan is fifty million triangles and tens of gigabytes.
-#: Two million is a 100 MB file, well past any plate of small parts and
-#: well inside an ordinary laptop.
+#: The most triangles Kiln writes into one plate of copies, counted across
+#: every copy on the plate.
 MAX_MERGED_TRIANGLES = 2_000_000
 
 

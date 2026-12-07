@@ -1,34 +1,23 @@
 """Public Kiln -> Kiln's servers: the speeds Kiln chooses for a part, by height.
 
-A slice asked with ``speed_by_height="kiln"`` has Kiln choose the ranges.
-The choosing is kiln-pro's (https://kiln3d.com/pricing).  This module
-measures what the choice is made from, on this computer, asks for it, and
-hands the answer to :func:`kiln.speed_by_height.sliced` as its planner:
+A slice asked with ``speed_by_height="kiln"`` asks Kiln's servers
+(https://kiln3d.com/pricing) for the ranges, as :data:`WIRE_TOOL` through
+:func:`kiln.server._pro_api_call`, and hands the answer to
+:func:`kiln.speed_by_height.sliced`.  What it sends:
 
 * the part's outlines at a run of heights (:mod:`kiln.part_outlines`);
-* what the slice made without any wish commands at each of those heights:
-  a layer's time, and for each kind of line its fastest speed, its fullest
-  flow and its share of the printing;
-* the slice's own flow limit, cooling time, acceleration and infill.
+* what the plain slice made at each of those heights, and the slice's own
+  settings.
 
-With kiln-pro installed here (Kiln's servers) the answer is read in process
-(:func:`_engine`, which imports kiln-pro by name); on a plain install it is
-asked of Kiln's servers as :data:`WIRE_TOOL`, through the door every served
-tool uses (:func:`kiln.server._pro_api_call`).  The answer is ranges in the
-wish's own form, each with its sentence, and nothing else.
+The answer is ranges in the wish's own form, each with its sentence.  A miss
+(offline, signed out, the servers silent or saying no) refuses the slice in
+plain words: speeds Kiln did not choose are never sliced in.  The slicing
+half raises only :class:`kiln.speed_by_height.SpeedByHeightError`.
 
-A miss (this computer offline, Kiln signed out, the servers silent or
-saying no) refuses the slice in the four causes' words: speeds Kiln did not
-choose are never sliced in as if it had.  The slicing half raises nothing
-but :class:`kiln.speed_by_height.SpeedByHeightError`.
-
-The same ask can be made of a print that is already running
-(:func:`live_schedule`, reached through ``run_speed_schedule`` asked with
-``"kiln"``).  The same things are measured, from the model and the sliced
-file Kiln has on record for the running print, and the answer is a speed for
-each stretch of height not printed yet, which this module lays onto the
-file's own layers.  A print Kiln cannot measure that way is refused in plain
-words (:class:`LivePlanRefused`): nothing is guessed and no schedule starts.
+:func:`live_schedule` (``run_speed_schedule`` asked with ``"kiln"``) makes
+the same ask for a print already running and lays the answer onto the
+file's layers not printed yet.  A running print it cannot read is refused in
+plain words (:class:`LivePlanRefused`) and no schedule starts.
 """
 
 from __future__ import annotations

@@ -260,9 +260,7 @@ you should do next takes the headline, and the fact it displaces is kept.
   service for it, the way Bambu's client does, and never ships or invents
   one; where there is none, the field is absent.  The six digits the screen
   shows after the code (`[1200-8001 290420]`) are not part of the code and
-  not on the wire -- Bambu's own client stamps the wall clock there at
-  display time, and the printer's number changes with every occurrence --
-  so Kiln does not show one and does not invent one.  Set
+  not on the wire, so Kiln does not show one and does not invent one.  Set
   `KILN_OFFLINE=1` (or `KILN_NO_BAMBU_HMS_TEXT=1`) to keep the lookup off
   the network; it never blocks a status read either way.
 - What the machine was **doing** moves to `last_known_state`, and everything
@@ -297,7 +295,7 @@ a print the printer reports under a name that does not match the file Kiln
 sent is watched until Kiln sees it end, and a reprint of the same file begun
 while Kiln could not see the printer looks like the same print.  A pass
 through idle in the middle of a print retires the watchdog and nothing
-re-attaches it; nothing Kiln has measured shows a printer doing that.  A print
+re-attaches it.  A print
 started from the `kiln` command line gets no watchdog.
 It stops a machine only for what the machine itself proves: a fault code it
 keeps printing through, or a temperature that violates physics.  A print

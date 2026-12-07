@@ -2,18 +2,15 @@
 actually launches.
 
 ``python -m kiln.bridge_uri "kiln://bridge/enable"`` is what the registry
-command runs. It exists as its own module, rather than routing through
-``kiln.cli.main bridge handle-uri``, because importing the full CLI costs ~1.9s
-before a single line of bridge code runs — and a click that takes 12 seconds
-to show "Connected" reads as broken. This module imports nothing but the
-standard library at the top; the bridge commands are pulled in inside
-:func:`main`, and they in turn import only the bridge, never ``kiln.server``.
+command runs. It is its own module so that a click reaches the bridge
+quickly: it imports nothing but the standard library at the top; the bridge
+commands are pulled in inside :func:`main`, and they in turn import only the
+bridge, never ``kiln.server``.
 
-Nobody is watching a console for this launch (the handler runs under
-``pythonw``), so an unknown or garbage URI exits 0 and says nothing: an error
-dialog would be the only visible result, and the wrong one.  For the same
-reason a failure inside the enable is written to ``~/.kiln/bridge.log`` -- the
-one place ``kiln bridge status`` already points at -- and still exits 0.
+The handler runs under ``pythonw`` with no console, so an unknown URI exits 0
+and says nothing, and a failure inside the enable is written to
+``~/.kiln/bridge.log`` (the file ``kiln bridge status`` points at) and still
+exits 0.
 """
 from __future__ import annotations
 
@@ -25,10 +22,8 @@ _LOG_FILE = os.path.expanduser("~/.kiln/bridge.log")
 
 
 def _log_failure(uri: str, exc: BaseException) -> None:
-    """Append the traceback to the bridge log.  Its own handler rather than
-    ``logging.basicConfig``: that is a no-op once the root logger has any
-    handler, which it does under a test runner, and a failure that cannot be
-    logged in a test cannot be tested."""
+    """Append the traceback to the bridge log, through a handler of its own
+    so the line is written even when the root logger already has handlers."""
     try:
         os.makedirs(os.path.dirname(_LOG_FILE), exist_ok=True)
         handler = logging.FileHandler(_LOG_FILE, encoding="utf-8")

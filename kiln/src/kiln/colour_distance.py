@@ -1,33 +1,19 @@
-"""Colour difference: how far apart two colours are, and how that looks.
+"""Color difference: how far apart two colors are, and how that looks.
 
-Kiln asks two different questions about a pair of colours, and both are
-answered from this module so a colour means the same thing to each:
+* :func:`delta_e_76` is the distance the AMS planner (:mod:`kiln.ams_routing`)
+  uses to match a print's colors to loaded spools, within
+  ``kiln.ams_routing.MATCH_DELTA_E``.
+* :func:`delta_e_2000` grades how close two colors will look, in three bands
+  (:func:`look_band`).
 
-* **Is this loaded spool the one for this colour?**  The AMS planner
-  (:mod:`kiln.ams_routing`) maps a print's colours onto the spools a printer
-  reports.  It measures with :func:`delta_e_76` and uses a spool within
-  ``kiln.ams_routing.MATCH_DELTA_E``.  That edge is deliberately forgiving:
-  a "red" spool is the one meant for a red part even when the two codes
-  differ by a shade.
-* **How close will it look?**  Graded with :func:`delta_e_2000` into three
-  bands (:func:`look_band`).  CIE76 is plain distance in CIELAB, which
-  overstates differences between saturated colours several times over;
-  CIEDE2000 corrects for that, so the bands are written on its scale.
+The two answers can differ for one pair: a spool the planner uses can still
+be graded "visibly different".  Both go through :func:`hex_to_lab`.
 
-The questions differ, so their answers can differ for one pair: a spool the
-planner uses can still be graded "visibly different".  Both are true.  What
-must never differ is the conversion underneath, so both go through
-:func:`hex_to_lab`.
-
-The bands are reasoned defaults, not a standard.  Measured visibility
-thresholds for CIEDE2000 sit around 1 to 2.5 for side-by-side viewing in a
-booth; a print on a desk under room light is a looser condition.  Below
-:data:`LOOK_NEAR_MAX` two colours are hard to tell apart, up to
+Below :data:`LOOK_NEAR_MAX` two colors are hard to tell apart, up to
 :data:`LOOK_VISIBLE_MAX` they are close but a side-by-side look shows the
-difference, and beyond that they read as different colours.
+difference, and beyond that they read as different colors.
 
-All conversions assume sRGB with the D65 white point, the space hex colour
-codes are written in.
+All conversions assume sRGB with the D65 white point.
 """
 
 from __future__ import annotations
@@ -62,13 +48,13 @@ LOOK_BANDS: tuple[tuple[str, float, str], ...] = (
 
 _HEX6 = re.compile(r"^[0-9A-F]{6}$")
 
-# D65 reference white, normalised so Y = 1.
+# D65 reference white, normalized so Y = 1.
 _WHITE_X = 0.95047
 _WHITE_Z = 1.08883
 
 
 def normalize_hex(value: Any) -> str | None:
-    """``RRGGBB`` upper-hex, alpha dropped; ``None`` when it is not a colour.
+    """``RRGGBB`` upper-hex, alpha dropped; ``None`` when it is not a color.
 
     Accepts ``#RRGGBB``, ``RRGGBB`` and the ``RRGGBBAA`` a Bambu tray reports.
     """
@@ -88,7 +74,7 @@ def _srgb_to_linear(channel: int) -> float:
 
 
 def hex_to_lab(hex6: str) -> tuple[float, float, float]:
-    """CIELAB (D65, 2 degree observer) of a normalised ``RRGGBB`` code."""
+    """CIELAB (D65, 2 degree observer) of a normalized ``RRGGBB`` code."""
     r = _srgb_to_linear(int(hex6[0:2], 16))
     g = _srgb_to_linear(int(hex6[2:4], 16))
     b = _srgb_to_linear(int(hex6[4:6], 16))
@@ -106,12 +92,7 @@ def hex_to_lab(hex6: str) -> tuple[float, float, float]:
 def delta_e_76(
     lab1: tuple[float, float, float], lab2: tuple[float, float, float]
 ) -> float:
-    """CIE76: straight-line distance in CIELAB.
-
-    Spelled out rather than ``math.dist``, which rounds differently in the
-    last bit: the AMS planner's edge is judged on this number, and moving
-    its maths here must not move a single decision.
-    """
+    """CIE76: straight-line distance in CIELAB."""
     return (
         (lab1[0] - lab2[0]) ** 2 + (lab1[1] - lab2[1]) ** 2 + (lab1[2] - lab2[2]) ** 2
     ) ** 0.5
@@ -126,11 +107,7 @@ def _hue_degrees(b: float, a_prime: float) -> float:
 def delta_e_2000(
     lab1: tuple[float, float, float], lab2: tuple[float, float, float]
 ) -> float:
-    """CIEDE2000 colour difference, weights k_L = k_C = k_H = 1.
-
-    Written to Sharma, Wu and Dalal's 2005 notes on the formula; the 34
-    test pairs they published pin it in the tests.
-    """
+    """CIEDE2000 color difference, weights k_L = k_C = k_H = 1; pinned in the tests by the published reference pairs."""
     l1, a1, b1 = lab1
     l2, a2, b2 = lab2
 

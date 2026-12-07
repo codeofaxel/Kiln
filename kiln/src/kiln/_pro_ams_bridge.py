@@ -1,9 +1,8 @@
 """Public-Kiln -> kiln-pro bridge for one question: may this AMS dryer START
 command be sent, and in exactly what shape?
 
-The command's limits are kiln-pro's (https://kiln3d.com): the unit's own
-drying ceiling, the cooling floor the firmware silently drops a command
-under, the zero-duration guard.  With kiln-pro installed here they are read
+The command's limits are kiln-pro's (https://kiln3d.com): the checks that
+keep a START within what the unit will accept and run.  With kiln-pro installed here they are read
 locally; otherwise this asks Kiln's servers for the one command
 (``ams_drying_command``), free at every tier.  A STOP never comes here: its
 payload is public and fixed (:meth:`kiln.emergency.EmergencyCoordinator._build_ams_stop_command`),

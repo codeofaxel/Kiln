@@ -1,49 +1,24 @@
 """Check kiln.stage_paint against photographs of the real stage.
 
 Run this whenever ``mesh_viewer.html`` changes its rig (lights, material,
-environment, composer) and the painter must follow.  It requires a
-machine that can run the photograph backend (chrome-headless-shell + a
-cached stage document) — the whole point is to measure the stage, not to
-guess it.
+environment, composer).  It needs a machine that can run the photograph
+backend (chrome-headless-shell and a cached stage document).
 
-NOTHING IS FITTED
------------------
-The painter's constants are transcriptions of the page and of three r160,
-so this script does not produce constants to paste.  It produces two
-verdicts:
+It produces no constants to paste; it prints two verdicts:
 
-1. PHOTOGRAPH AGAINST PAINTING.  The probe sphere is photographed and
+1. PHOTOGRAPH AGAINST PAINTING.  A probe sphere is photographed and
    painted from the same poses, and both images are read at the same
-   surface points.  The residual is reported per tone band, because the
-   failure this exists to catch is a residual that GROWS WITH TONE: that
-   is what an ACES curve the stage does not apply looked like (the
-   brightest band 45-88 levels dark), and what a highlight tinted by the
-   part's colour looked like.
+   surface points.  The residual is reported per tone band; a residual
+   that grows with tone means the painter's tone step or highlight color
+   no longer matches the stage.
 
-2. A FREE FIT, as a transcription check.  Each light term's level is
-   fitted against the photographs and reported as a multiple of its
-   transcribed value; every one should land near 1.00.  One that does not
-   names the term whose transcription has drifted from the page.  The fit
-   sees every sample, highlight cores included: the painter's own bloom
-   is captured from its render of the same pose and added in linear light
-   before the tone step, exactly where the composer adds it, so no region
-   has to be masked out.
+2. A FREE FIT.  Each light term's level is fitted against the photographs
+   and reported as a multiple of its transcribed value.  Every one should
+   land near 1.00; one that does not names the term that has drifted from
+   the page.
 
-METHOD (the sphere probe)
--------------------------
-A sphere shows every camera-facing surface direction in one image, and
-its geometry is analytic, so a single photograph yields thousands of
-(normal, view, tone) samples with no correspondence problem.  Samples
-are placed by FORWARD-projecting points on the sphere through the
-painter's own camera (:func:`kiln.stage_paint._view_projection`) rather
-than by re-deriving a ray per pixel: the two backends are geometrically
-interchangeable by contract, so the painter's projection is the honest
-way to ask which pixel of the photograph a given surface direction
-landed in, and it cannot drift from the code being checked.
-
-Three poses: one from above (tops and walls), one from BELOW (the four
-lights all arrive from above, so a downward face is lit by
-``scene.environment`` alone), and one from the rim light's side.
+The sphere is shot from three poses: from above, from below, and from the
+rim light's side.
 
 Usage:
     python3 kiln/scripts/calibrate_stage_paint.py

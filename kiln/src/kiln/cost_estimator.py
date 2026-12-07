@@ -25,10 +25,7 @@ from kiln.gcode import (
 from kiln.untrusted_zip import UntrustedZipFile
 
 #: How far Kiln's own count may sit from the slicer's ``filament used``
-#: total before the estimate says so.  The count matched OrcaSlicer to
-#: the centimetre on a 320,000-line plate; a gap wider than this means a
-#: G-code dialect the counter does not read, and a confident number would
-#: be the wrong answer.
+#: total before the estimate says so, as a warning with both numbers.
 _HEADER_DISAGREEMENT_FRACTION = 0.05
 
 # ---------------------------------------------------------------------------
@@ -737,12 +734,10 @@ class CostEstimator:
         """Estimate cost from a list of G-code lines.
 
         The slicer's own ``filament used`` totals are the primary source
-        when the file carries them: the slicer computed them from the
-        toolpath it wrote, per extruder, and they are the figures its
-        user already saw.  Kiln's own count of the extruding moves is the
-        check on them, and the only source for a file with no totals; a
-        count that sits more than 5% from the slicer's total is reported
-        as a warning with both numbers rather than trusted silently.
+        when the file carries them, per extruder.  Kiln's own count of the
+        extruding moves checks them and is the only source for a file with
+        no totals; a count more than 5% from the slicer's total is reported
+        as a warning with both numbers.
 
         Each filament is weighed and priced by :meth:`filament_pricing`'s
         rule: as the material the file was sliced for (its
@@ -859,10 +854,7 @@ class CostEstimator:
 
         warnings: list[str] = []
 
-        # Measure the mesh -- unless the caller already has: a caller
-        # estimating twice (once as asked, once at a cheaper setting) reads a
-        # 300k-triangle file once, not twice.  The estimate reads the size,
-        # volume, surface and overhang share, all of which measure_mesh gives.
+        # Measure the mesh, unless the caller passed its own analysis.
         if analysis is None:
             analysis = measure_mesh(file_path, layer_height_mm=layer_height_mm)
         if analysis.printability_issues and analysis.volume_mm3 <= 0:
@@ -1265,9 +1257,7 @@ class CostEstimator:
         """Total filament laid down, in mm, counted from the moves.
 
         The one counter every door uses
-        (:func:`kiln.gcode.extruded_mm_per_tool`): it matches the slicer's
-        own ``filament used`` total on every real file it was measured
-        against, and the weight written for a printer's screen is counted
-        the same way.
+        (:func:`kiln.gcode.extruded_mm_per_tool`); the weight written for a
+        printer's screen is counted the same way.
         """
         return float(sum(extruded_mm_per_tool(lines)))

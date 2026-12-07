@@ -1,51 +1,24 @@
 """Print-outcome lifecycle: open at start, record at end, reconcile on reconnect.
 
-Kiln's learning loop (``record_print_outcome``, ``proven_settings``
-updates, regression alerts) historically fired only when an agent
-remembered to call ``record_print_outcome`` manually after a print
-ended.  In practice, agents forget — which left the learning DB with
-sparse, biased data (success recorded more than failure because agents
-notice wins and move on quickly, while failures often left a half-
-processed pipeline that never called the tool).
+Records print outcomes without relying on an agent to call
+``record_print_outcome``:
 
-This module closes the loop by hooking the printer state-update path
-so transitions to a terminal state auto-fire ``record_print_outcome``
-with inferred outcome semantics.  The hook is debounced against
-firmware state flickers and idempotent per job: repeat transitions to
-the same terminal state for the same job_id no-op after the first.
-
-Watching the ending is not enough, though — it only records prints a
-LIVE process saw finish.  Start a print, close the session, walk away:
-nothing was watching when it ended, so nothing was recorded, and long
-prints (where the data matters most) were systematically invisible.
-Three additions close that hole:
-
-1. :func:`open_pending_outcome` — called from
-   ``PrinterAdapter.start_print`` (the chokepoint every entry point and
-   adapter passes through), it writes the outcome row at print START
-   with ``outcome='pending'``.  Kiln always sees the start, because
-   Kiln initiates it; the record no longer depends on anyone watching
-   the end.
-2. :func:`fire_terminal_state_hook` (existing) resolves the pending
-   row when a live process DOES watch the ending
-   (``determined_by='observed'``).
-3. :func:`reconcile_pending_outcomes` — called once per adapter
-   connection, it settles pending rows with what the machine can
-   honestly report: a matching terminal state resolves to
-   success/failed (``determined_by='inferred'``); a printer that is
-   merely idle with the job gone resolves to ``unknown`` — NEVER to
-   success.  An unresolved print is a known unknown and known unknowns
-   are safe; a guessed success is a silent lie that trains the model.
-   The unknown rows are surfaced to the user next session, who is
-   holding the part and can settle what the machine could not
+1. :func:`open_pending_outcome`, called from
+   ``PrinterAdapter.start_print``, writes the outcome row at print START
+   with ``outcome='pending'``.
+2. :func:`fire_terminal_state_hook` resolves the pending row when a live
+   process sees the ending (``determined_by='observed'``).  It is
+   debounced against state flicker and idempotent per job.
+3. :func:`reconcile_pending_outcomes`, called once per adapter
+   connection, settles pending rows: a matching terminal state resolves
+   to success/failed (``determined_by='inferred'``); a printer that is
+   merely idle with the job gone resolves to ``unknown``, never to
+   success.  Unknown rows are surfaced to the user to settle
    (``determined_by='user_reported'``).
 
-The hook is printer-adapter agnostic.  Bambu's MQTT push_status path
-calls :func:`fire_terminal_state_hook` from its state-update routine;
-other adapters can do the same from their respective state-change
-callbacks.  :func:`cancel_print` in the public server also fires the
-hook synchronously so a user cancel turns into a recorded outcome
-immediately.
+Any adapter may call :func:`fire_terminal_state_hook` from its
+state-change path; :func:`cancel_print` in the public server also fires
+it so a user cancel is recorded at once.
 
 Outcome inference
 -----------------
@@ -65,21 +38,16 @@ anything                    anything    (no record, not a
                                          transition)
 ==========================  ==========  =====================
 
-Two vocabularies arrive here.  Bambu's MQTT push path feeds its raw
-firmware ``gcode_state``; every adapter's polled path feeds
-``JobResult`` (``completed`` / ``cancelled`` / ``failed``) when the
-printer named an ending, and the ``PrinterStatus`` value otherwise.
+Two vocabularies arrive here: a printer's raw firmware state, and
+``JobResult`` (``completed`` / ``cancelled`` / ``failed``) or the
+``PrinterStatus`` value from every adapter's polled path.
 
-(*) The bare ``idle`` row is the residual guess, and it is only
-reached now by firmware that names no ending at all — Bambu versions
-that jump straight to ``idle`` after a print, rather than through
-``finish``.  There, a cancel is distinguishable from a finish only if
-our own side registered the intent within the last few seconds
-(:func:`register_cancel_intent`, called from the ``cancel_print``
-tool).  A cancel from the touchscreen or a rival client on such
-firmware still lands as ``success``.  Adapters that CAN name the
-ending do not take this path: they report ``cancelled`` outright,
-which needs no intent and beats one.
+(*) The bare ``idle`` row is used only when the printer names no
+ending.  There, an idle reads as a cancel only when Kiln registered the
+intent shortly before (:func:`register_cancel_intent`, from the
+``cancel_print`` tool); a cancel Kiln did not send is recorded as
+``success``.  An adapter that names the ending reports ``cancelled``
+outright.
 
 Upsert semantics
 ----------------
@@ -89,7 +57,7 @@ flag set, but a second call with the same ``job_id`` and
 ``auto_recorded=False`` (agent-curated) UPDATES the existing row
 rather than inserting a duplicate.  Agents can always refine an
 auto-recorded outcome with quality_grade, notes, or a corrected
-outcome — the auto-record is a best-effort scaffold, not a lock.
+outcome.
 """
 
 from __future__ import annotations
@@ -103,58 +71,31 @@ from typing import Any
 
 _logger = logging.getLogger(__name__)
 
-# Debounce window for firmware state flicker.  Bambu can briefly
-# bounce through idle during pause/resume transitions — we don't
-# want to auto-record a "finish" on a transient idle.  Observed
-# flicker windows are <1 second; 2.5s gives us a 2x safety margin.
+# Debounce window for firmware state flicker: a brief idle during a
+# pause or resume is not recorded as an ending.
 _TERMINAL_STATE_DEBOUNCE_S: float = 2.5
 
-# Cancel intent TTL — after register_cancel_intent() is called, the
-# next idle transition within this window is classified as a cancel
-# rather than a success.  5 seconds is longer than the typical
-# print→idle-after-cancel latency (~1-2s) but short enough that a
-# cancel intent can't bleed into an unrelated subsequent print.
+# Cancel intent TTL: after register_cancel_intent(), the next idle
+# transition within this window is classified as a cancel.
 _CANCEL_INTENT_TTL_S: float = 5.0
 
-# Backstop for the DURABLE half of the same intent (see _HookState).
-#
-# The in-memory TTL above is a proxy for one thing: don't let an intent
-# label a LATER print's ending.  A window is a poor proxy, because the
-# quantity it is guessing at — how long a printer takes to stop moving,
-# retract, park and report idle — is not knowable here and is certainly
-# not the ~1-2s the note above assumes for every backend.  Guess short
-# and the intent expires before the cancel lands, which records the
-# cancelled print as a success; that is the failure this exists to stop.
-#
-# So the real guard is not time: ``clear_cancel_intent`` is called when a
-# NEW print starts on the printer, which is the event the window was
-# standing in for, and it is exact.  This bound only limits how long a
-# never-observed intent can sit when no next print ever comes.
-#
-# Two minutes buys generous headroom over any real stop sequence — abort,
-# retract, park, report idle is seconds to tens of seconds — while keeping
-# the one case this costs narrow: a cancel that silently failed, on a print
-# that then finished naturally inside the window, is recorded as cancelled
-# when it did finish.  That needs the user to have cancelled a print which
-# was already about to complete, and it errs toward "did not complete"
-# rather than toward claiming a success nobody witnessed.
+# Age bound for the DURABLE half of the same intent (see _HookState).
+# ``clear_cancel_intent`` drops the intent when a new print starts on the
+# printer; this bound limits how long an unobserved intent can sit when
+# no next print comes.
 _CANCEL_INTENT_MAX_AGE_S: float = 120.0
 
 #: ``settings`` key holding one printer's durable cancel intent.
 _CANCEL_INTENT_KEY = "cancel_intent:{}"
 
-# Which state values count as "actively printing" (so a transition OUT
-# of one into a terminal state is the trigger).  Case-insensitive —
-# upper A1 sometimes emits "RUNNING", lowercase X1 sends "running".
-# Callers should ``.lower()`` before passing in.  Two vocabularies feed
-# this set: Bambu's firmware gcode_state values AND the normalized
-# ``PrinterStatus`` values every adapter's ``get_state()`` reports
-# ("printing" / "cancelling") — both must read as active or the
-# adapter-generic wiring would resolve rows for a print still running.
+# Which state values count as "actively printing" (a transition OUT of
+# one into a terminal state is the trigger).  Callers ``.lower()`` before
+# passing in.  Both firmware state values and the normalized
+# ``PrinterStatus`` values ("printing" / "cancelling") read as active.
 _ACTIVE_STATES: frozenset[str] = frozenset({
     "running",
     "pause",
-    "paused",  # Bambu A1 occasionally uses this form
+    "paused",
     "prepare",
     "slicing",
     "init",
@@ -163,26 +104,21 @@ _ACTIVE_STATES: frozenset[str] = frozenset({
     "cancelling",  # a cancel in flight is still an active job
 })
 
-# State that means "the print finished cleanly": Bambu's firmware
-# "finish" plus ``JobResult.COMPLETED``, the adapter-generic report.
+# States that mean "the print finished cleanly": firmware "finish" and
+# ``JobResult.COMPLETED``.
 _FINISH_STATES: frozenset[str] = frozenset({"finish", "completed"})
 
-# State that means "the print failed": Bambu's firmware "failed", the
-# normalized PrinterStatus "error", and ``JobResult.FAILED`` (which
-# spells itself "failed" and so is already covered).
+# States that mean "the print failed": firmware "failed", the normalized
+# PrinterStatus "error", and ``JobResult.FAILED``.
 _FAILED_STATES: frozenset[str] = frozenset({"failed", "error"})
 
-# ``JobResult.CANCELLED`` — a print that ENDED without completing, said
-# by the machine rather than inferred from our own cancel intent.  This
-# is the token Moonraker's "cancelled", Prusa Link's "STOPPED" and
-# Bambu's post-cancel cache now arrive as.  Distinct from the ACTIVE
-# "cancelling", which is a cancel still in flight.
+# ``JobResult.CANCELLED``: a print the machine says ENDED without
+# completing.  Distinct from the ACTIVE "cancelling", a cancel still in
+# flight.
 _CANCELLED_STATES: frozenset[str] = frozenset({"cancelled"})
 
-# Neutral idle — could mean finished naturally, cancelled, or startup.
-# The cancel-intent table disambiguates.  Reaching this set is now the
-# fallback for firmware that names no ending, not the common path: an
-# adapter that can tell a finish from a cancel reports it above.
+# Neutral idle: finished, cancelled, or startup.  Used only for firmware
+# that names no ending; the cancel intent tells them apart.
 _IDLE_STATES: frozenset[str] = frozenset({"idle"})
 
 
@@ -197,13 +133,7 @@ def _write_durable_cancel_intent(printer: str, at: float) -> None:
 
 
 def _durable_intent_live(raw: Any) -> bool:
-    """Is a stored intent stamp inside its age bound?
-
-    Stamped with the wall clock, because a monotonic one means nothing to
-    the process that reads it.  That makes the value vulnerable to a clock
-    change in a way the in-memory half is not, so a stamp in the FUTURE is
-    treated as no intent rather than as an eternally valid one.
-    """
+    """Is a stored wall-clock intent stamp inside its age bound?  A stamp in the future reads as no intent."""
     if not raw:
         return False
     age = time.time() - float(raw)
@@ -295,13 +225,7 @@ class _HookState:
         transition after a cancel claims the intent.
 
         Checks memory first and the durable record second, and clears BOTH
-        either way.  Two backings, one intent: the process that asks for a
-        cancel is very often not the process that sees the ending — ``kiln
-        cancel`` sends the command and exits, leaving the running server to
-        watch the printer stop — and this state is per-process and stamped
-        with a monotonic clock, which is not even comparable across
-        processes.  Without the durable half the intent from that door
-        could never be found, whoever called it.
+        either way, so an intent filed by another process is found.
         """
         with self._lock:
             ts = self._cancel_intents.pop(printer, None)
@@ -324,11 +248,8 @@ class _HookState:
         _consume_durable_cancel_intent(printer)
 
     def forget_recorded(self, printer: str) -> None:
-        """A new print began on *printer*: its earlier endings are no reason to
-        refuse the next one.  The mark exists for replays of ONE ending, and a
-        replay never has a print between it and the ending it repeats; a job
-        label is the file's name, so without this a reprint's ending is
-        refused as a replay of the first print's."""
+        """A new print began on *printer*: forget its earlier recorded endings,
+        so a reprint of the same file is recorded too."""
         with self._lock:
             self._recorded = {key for key in self._recorded if key[0] != printer}
 
@@ -355,9 +276,7 @@ def register_cancel_intent(printer_name: str) -> None:
     remains for callers holding only a name.
 
     The next idle transition for that printer is then classified as a
-    cancelled outcome rather than a success.  Without it Kiln cannot tell a
-    clean finish from a cancel, because Bambu firmware exposes no
-    "cancelled" gcode_state — an idle printer looks the same either way.
+    cancelled outcome.
     """
     _HOOK_STATE.register_cancel_intent(printer_name)
 
@@ -365,24 +284,12 @@ def register_cancel_intent(printer_name: str) -> None:
 def note_cancel_requested(adapter: Any) -> None:
     """THE call for any path that deliberately ends a running print.
 
-    One helper, every door, because the two halves of this mechanism have
-    to agree on a name and they are written in different places.  The
-    intent is filed under :func:`~kiln.printers.base.outcome_printer_name`
-    — the same string the lifecycle will look it up under when the ending
-    arrives.  Passing a name instead is how the original call site went
-    wrong: it guessed one from the registry and the reader used the backend
-    family, so the flag was written where nothing would ever read it and a
-    cancelled print was recorded as a success on every install.
+    The intent is filed under :func:`~kiln.printers.base.outcome_printer_name`,
+    the name the lifecycle looks it up under when the ending arrives.
+    Every deliberate stop calls it: the cancel tool, a cancel from the CLI,
+    a stop the health monitor orders, a watchdog's emergency stop.
 
-    Every deliberate stop belongs here, not just the one tool: a cancel
-    from the CLI, a stop the health monitor orders because it SAW the print
-    fail, a watchdog's emergency stop.  Those recorded successes too, and
-    the auto-cancel ones are the worst of them — the loop was being taught
-    that the prints Kiln itself judged to be failing were the good ones.
-
-    Never raises.  A print must always be stoppable, whatever the ledger
-    thinks; an unlabelled cancel is a small loss, a cancel that did not
-    happen is a ruined plate or worse.
+    Never raises: a print must always be stoppable.
     """
     try:
         from kiln.printers.base import outcome_printer_name
@@ -395,11 +302,6 @@ def note_cancel_requested(adapter: Any) -> None:
 def clear_cancel_intent(printer_name: str) -> None:
     """Forget any pending intent — a NEW print is starting on this printer.
 
-    This is what lets the intent outlive a slow stop sequence safely.  The
-    thing a time window was guarding against is precisely this event, and
-    here it is exactly rather than estimated: whatever the last cancel did
-    or failed to do, it has nothing to say about the print starting now.
-
     Never raises.
     """
     try:
@@ -411,14 +313,9 @@ def clear_cancel_intent(printer_name: str) -> None:
 def cancel_intent_pending(printer_name: str) -> bool:
     """Is a stop Kiln asked for still in flight on ``printer_name``?
 
-    The read half of :func:`register_cancel_intent`.  It answers exactly what
-    the next terminal transition would -- a live in-memory intent, or a
-    durable one inside its age bound -- and spends nothing, because consuming
-    the intent is that transition's job.
-
-    For a caller that must not mistake the tail of a deliberate stop for a
-    fault the machine raised on its own: stopping a printer can walk its
-    firmware through a real error code.
+    The read half of :func:`register_cancel_intent`: answers what the next
+    terminal transition would, and spends nothing.  For a caller that must
+    not mistake the tail of a deliberate stop for a fault of its own.
 
     Never raises; an unreadable record reads as no stop in flight.
     """
@@ -432,18 +329,14 @@ def cancel_intent_pending(printer_name: str) -> bool:
 def _failure_mode_from_code(print_error_code: int) -> str:
     """Map a firmware HMS error code to a canonical failure_mode.
 
-    Unrecognised codes fall back to the generic "other" — the operator
+    Unrecognised codes fall back to the generic "other"; the operator
     can refine via a manual record_print_outcome call with a specific
-    failure_mode.  Common Bambu HMS codes:
-      0C00_0100_0001_* = adhesion / first-layer
-      0500_C010_*      = SD card R/W
-      0700_0200_*      = filament runout
-      0500_0400_*      = extrusion / clog
+    failure_mode.
     """
     code = int(print_error_code or 0)
     if code == 0:
         return "other"
-    # Cheap fingerprint — higher bits identify the HMS family.
+    # The higher bits name the code's family.
     family = (code >> 24) & 0xFF
     if family == 0x07:
         return "filament_runout"
@@ -451,11 +344,7 @@ def _failure_mode_from_code(print_error_code: int) -> str:
         return "adhesion"
     if family == 0x05:
         return "mechanical"
-    # Specific extruder / servo-overload code (HMS 0300-0900-...): a
-    # P2S-class closed-loop servo extruder faults here where a stepper
-    # would silently skip.  Narrow attr-prefix match (not the whole 0300
-    # family) keeps the blast radius minimal and mirrors the adapter's
-    # _classify_flow_anomaly attr-prefix convention.
+    # The extruder overload code reads as mechanical.
     if f"{code:08X}".startswith("03000900"):
         return "mechanical"
     return "other"
@@ -466,7 +355,7 @@ def _infer_outcome(
     print_error_code: int,
     printer_name: str,
 ) -> tuple[str, str | None] | None:
-    """Map a Bambu gcode_state + print_error_code to (outcome,
+    """Map a printer state + print_error_code to (outcome,
     failure_mode).  Returns ``None`` when the new state isn't a
     terminal transition we should record.
 
@@ -478,17 +367,12 @@ def _infer_outcome(
         transition.
     """
     state = new_state.lower().strip()
-    # An intent refers to the job that is ending NOW, so every terminal
-    # transition SPENDS it — including the ones that do not need it to
-    # classify.  Left unspent, an intent could linger and flip the next
-    # job's honest ending into a "cancelled".
+    # Every terminal transition spends the intent, including the ones that
+    # do not need it to classify.
     if state in _FAILED_STATES:
-        # A deliberate stop outranks the firmware's error word.  Aborting a
-        # print can ITSELF trip a fault, so a stop Kiln asked for is recorded as
-        # "cancelled", never as a machine failure, and stays out of
-        # success-rate math.  A monitor that diagnosed a REAL failure before
-        # stopping the print still refines the row through
-        # record_print_outcome, the documented path for outranking the hook.
+        # A stop Kiln asked for is recorded as "cancelled", never as a
+        # machine failure.  A monitor that diagnosed a real failure refines
+        # the row through record_print_outcome.
         if _HOOK_STATE.consume_cancel_intent(printer_name):
             return ("cancelled", None)
         return ("failed", _failure_mode_from_code(print_error_code))
@@ -496,18 +380,13 @@ def _infer_outcome(
         _HOOK_STATE.consume_cancel_intent(printer_name)
         return ("success", None)
     if state in _CANCELLED_STATES:
-        # The machine said the job ended without completing.  This needs
-        # no cancel intent and beats one: it is true for a cancel from
-        # the touchscreen, from a rival client, or from any Kiln path
-        # that isn't the one tool wired to register an intent.
+        # The machine said the job ended without completing: cancelled,
+        # with or without a cancel intent.
         _HOOK_STATE.consume_cancel_intent(printer_name)
         return ("cancelled", None)
     if state in _IDLE_STATES:
-        # Ambiguous — check cancel intent.  If someone called
-        # register_cancel_intent recently, treat as cancelled.  Else
-        # assume natural completion (Bambu reports "idle" after finish
-        # too, though most firmware versions route through "finish"
-        # first; older firmware jumps straight to idle).
+        # Ambiguous: a recent cancel intent reads as cancelled, else as a
+        # natural completion.
         if _HOOK_STATE.consume_cancel_intent(printer_name):
             return ("cancelled", None)
         return ("success", None)
@@ -516,8 +395,7 @@ def _infer_outcome(
 
 def ending_is_a_finish(new_state: Any) -> bool:
     """Whether the printer itself said the job finished: a finish word, never
-    the bare idle a success is only guessed from (a cancel from the screen on
-    firmware that skips the finish word reads the same)."""
+    a bare idle."""
     return str(getattr(new_state, "value", new_state) or "").lower().strip() in _FINISH_STATES
 
 
@@ -578,22 +456,18 @@ def fire_terminal_state_hook(
     if outcome_info is None:
         return None
 
-    # Idempotency gate — prevents double-recording when MQTT replays a
-    # terminal transition message.
+    # Idempotency gate: a replayed terminal transition is not recorded twice.
     if not _HOOK_STATE.mark_recorded(printer_name, job_id):
         return None
 
     outcome, failure_mode = outcome_info
 
-    # A job that was CANCELLING and then settled did not finish — it was
-    # cancelled, whether or not our side registered the intent (the
-    # touchscreen or another client may have issued it).
+    # A job that was CANCELLING and then settled was cancelled, with or
+    # without a registered intent.
     if outcome == "success" and prev_lc == "cancelling":
         outcome = "cancelled"
 
-    # Lazy import to avoid circulars at module load.  learning_tools
-    # depends on server which depends on many adapters, one of which
-    # (bambu) imports THIS module at its top.
+    # Lazy import to avoid an import cycle at module load.
     try:
         from kiln.plugins.learning_tools import record_print_outcome
     except Exception as exc:  # pragma: no cover
@@ -607,18 +481,14 @@ def fire_terminal_state_hook(
         "outcome": outcome,
         "printer_name": printer_name,
         "auto_recorded": True,
-        # A live process watched this terminal transition happen — the
-        # strongest of the three outcome sources.
+        # A live process watched this terminal transition happen.
         "determined_by": "observed",
         "notes": (
             f"auto-recorded on terminal state transition "
             f"({prev_lc!r} → {new_lc!r}, print_error={print_error_code})"
         ),
-        # Kept whatever the outcome word is.  The code is EVIDENCE and
-        # failure_mode is a VERDICT: a cancel withholds the verdict and keeps
-        # the evidence.  A cancel during bed levelling trips a real Z-homing
-        # fault — the row should be able to say that happened without
-        # claiming the machine failed.
+        # Kept whatever the outcome word is: the code is evidence, and a
+        # cancel keeps it while withholding a failure_mode.
         "print_error": print_error_code,
     }
     if file_name is not None:
@@ -654,46 +524,22 @@ def observe_state(
     cached state.  The returned value is the caller's previous-state
     argument to :func:`fire_terminal_state_hook`.
 
-    Watching a printer ENTER an active state also retires any pending cancel
-    intent, because a new print has begun and the last cancel cannot be about
-    it.  ``start_print`` says the same thing earlier for prints Kiln causes;
-    this is the half that covers the prints it does not — one started from
-    the printer's own touchscreen never passes through ``start_print`` at
-    all.  Both doors already call this, so the rule lives in one place
-    rather than being re-stated per door.
-
-    Without it, ``emergency_stop`` with no printer named — which sweeps every
-    registered machine, idle ones included — left an intent on a printer that
-    had no print to cancel, and the next touchscreen print to end on an
-    ambiguous idle inherited it and was recorded cancelled after finishing.
-
-    Watching a printer LEAVE a job is announced here too, through
-    :func:`kiln.printers.base.fire_print_ended_hooks`, for the same reason:
-    this is the one function both doors pass through, under the same name.
-    The edge is read from THIS table rather than from either door's own
-    previous state, because a connected Bambu's push callback writes the
-    table as each frame lands, so the polled wrap behind it usually finds no
-    edge at all.  Announced per door, a Bambu ending would arrive on the
-    push door and never on the polled one.
+    Watching a printer ENTER an active state retires any pending cancel
+    intent and its recorded endings, for prints started anywhere, the
+    printer's own screen included.  Watching a printer LEAVE a job is
+    announced through :func:`kiln.printers.base.fire_print_ended_hooks`.
+    Both read the edge from this one table.
 
     ``read_at`` is when the reading was TAKEN, on ``time.monotonic()``; a
-    door filing what it has just received leaves it out.  The two doors run
-    on different threads, so a status read that began before an ending was
-    filed can be filed after it, still saying "printing".  Taken as the
-    latest word, that stale read looked like a new print starting: it wiped
-    the cancel the ending was about to be classified by, so a cancelled print
-    was recorded a success, and it re-armed the edge, so the next read
-    announced the same ending again and recorded it a second time under the
-    other door's job name.  A reading older than the one the table holds
-    therefore changes nothing -- no write, no clear, no announcement -- and
-    reports no previous state, so its caller finds no edge either.
+    door filing what it has just received leaves it out.  A reading older
+    than the one the table holds changes nothing (no write, no clear, no
+    announcement) and reports no previous state.
     """
     taken = time.monotonic() if read_at is None else read_at
     filed, prev = _HOOK_STATE.advance(printer_name, current_state, taken)
     if not filed:
         return None
-    # Cheap string checks first: the clear touches durable storage, and this
-    # runs on every status frame, but the edge itself happens once per print.
+    # Cheap string checks first: the clear touches durable storage.
     if (
         current_state
         and current_state.lower().strip() in _ACTIVE_STATES
@@ -735,11 +581,8 @@ def open_pending_outcome(
 ) -> str | None:
     """Open a ``pending`` outcome row the moment a print starts.
 
-    Called from ``PrinterAdapter.start_print`` — the template method
-    every adapter and entry point passes through — so every print Kiln
-    initiates leaves a row whether or not anything is still alive when
-    it ends.  The job id is synthetic (the printer's own job label
-    isn't known until its firmware reports it); the resolution paths
+    Called from ``PrinterAdapter.start_print``, so every print Kiln
+    initiates leaves a row.  The job id is synthetic; the resolution paths
     match by printer + file and adopt the real id.  Never raises.
 
     *identity* is what the start knows that no later reader can recover:
@@ -747,10 +590,8 @@ def open_pending_outcome(
     and model, the nozzle in it (see ``print_identity_at_start``).
 
     *material_type* is the filament the start commanded.  When it named
-    none, the row takes the filament the sliced file names, by the one rule
-    the saved goal is told by (:func:`kiln._pro_goal_material_bridge.material_printed`):
-    the row goes to the person's account and the account tells the goal
-    from it, so the row never goes up blank where the goal would have known.
+    none, the row takes the filament the sliced file names
+    (:func:`kiln._pro_goal_material_bridge.material_printed`).
 
     :returns: The synthetic job id, or ``None`` when nothing was opened.
     """
@@ -871,9 +712,8 @@ def version_of_print_file(file_path: str | None) -> str | None:
     (:func:`print_identity_at_start`), asked BEFORE the print by a door that
     chooses a machine for it: a sliced file through the slice ledger
     (:func:`_version_of_sliced_model`), a model file through its own bytes.
-    Exactly one version or none -- a design with two versions of one model
-    is not a version, and routing by a guessed version would score machines
-    on prints of something else.  Never raises.
+    Exactly one version or none: a design with two versions of one model
+    names no version.  Never raises.
     """
     if not isinstance(file_path, str) or not file_path.strip():
         return None
@@ -955,12 +795,7 @@ def print_identity_at_start(
         from kiln.assumed_nozzle import _printer_setting_mm
         from kiln.printers.base import outcome_printer_name
 
-        # The printer's OWN setting, read locally (a Bambu answers from its
-        # push cache; a Klipper from its config), memoised two minutes.
-        # Not the account's record: that is a served consult with a 4 s
-        # budget, and this runs inside the start, before the watchdog is
-        # even attached.  Not stock or default either: those are what the
-        # model ships with, a guess wearing a fact.  Blank is honest.
+        # The printer's OWN setting, read locally; blank when it has none.
         size, _working_with = _printer_setting_mm(outcome_printer_name(adapter))
         if size:
             out["nozzle_diameter_mm"] = float(size)
@@ -979,30 +814,22 @@ def reconcile_pending_outcomes(
 ) -> list[dict[str, Any]]:
     """Settle pending outcome rows with what a reconnected printer can say.
 
-    Runs once per adapter connection.  A printer's status on reconnect
-    is CURRENT state, not history — an idle machine says nothing about
-    whether the last job finished, failed at layer 300, or was
-    cancelled at the touchscreen.  So each pending row resolves only as
-    far as the machine's testimony honestly reaches:
+    Runs once per adapter connection.  Each pending row resolves only as
+    far as the printer's current state says:
 
     - the printer still shows a TERMINAL state for the matching job →
       ``success`` / ``failed`` (``determined_by='inferred'``);
     - the printer is actively printing → every pending row is left
       alone (the live terminal-state hook owns the ending);
-    - anything else — idle, job gone, a different job's remains →
-      ``unknown``, never success.  The unknown row is excluded from all
-      success-rate and proven-settings math and surfaced next session
-      so the user, who is holding the part, can settle it.
+    - anything else (idle, job gone, a different job's remains) →
+      ``unknown``, never success.  An unknown row is excluded from
+      success-rate and proven-settings math and surfaced to the user to
+      settle.
 
-    *legacy_printer_name* sweeps rows stranded under an older name for the
-    same machine: pending rows once opened under the backend FAMILY
-    (``adapter.name`` — "bambu" for every Bambu) while every resolver
-    keys on the registered name, so an upgraded install can carry rows
-    nothing would ever look up again.
-    Legacy rows resolve by the same stem-match testimony as current
-    ones, except that a lone unlabelled row never adopts a terminal state:
-    these rows are old by definition, and a terminal state on reconnect is
-    not testimony about a days-old job unless it still NAMES it.
+    *legacy_printer_name* also sweeps pending rows filed under an older
+    name for the same machine.  They resolve by the same file-name match,
+    except that a lone unlabelled legacy row never adopts a terminal
+    state.
 
     :returns: The rows that were resolved (possibly empty).
     """
@@ -1035,11 +862,8 @@ def reconcile_pending_outcomes(
     rows = [(r, False) for r in pending] + [(r, True) for r in legacy]
     for row, is_legacy in rows:
         row_token = _file_stem_token(row.get("file_name"))
-        # The machine's terminal report is only testimony about the job
-        # it names.  A stem match ties them; a lone pending row may
-        # claim an unlabelled report (single-printer reality), but a
-        # MISmatched label means some other job ran after ours — which
-        # tells us nothing about how ours ended.
+        # A terminal report counts only for the job it names: a file-stem
+        # match, or a lone pending row with an unlabelled report.
         matches = bool(label_token) and label_token == row_token
         lone_unlabelled = (
             not is_legacy and not label_token and len(pending) == 1
@@ -1047,11 +871,8 @@ def reconcile_pending_outcomes(
 
         outcome: str
         failure_mode: str | None = None
-        # The code rides with testimony, never with a shrug.  Set only on
-        # the branches where the printer's report is about THIS job; the
-        # ``unknown`` fallback below is reached precisely because it is not,
-        # and filing a code there would attach a fault to a print nobody
-        # can say it belongs to.
+        # The error code is filed only when the printer's report is about
+        # THIS job, never on the ``unknown`` fallback.
         row_error: int = 0
         if state in _FINISH_STATES and (matches or lone_unlabelled):
             outcome = "success"
@@ -1098,13 +919,8 @@ def reconcile_pending_outcomes(
                 update["print_error"] = row_error
             db.save_print_outcome(update)
             resolved.append({**row, "outcome": outcome, "notes": note})
-            # Federate the resolution.  Watched endings and user reports
-            # already reach the community pool through their own doors;
-            # a reconciled ending that reached only the local DB would
-            # leave every print that outlived its session missing from
-            # the shared corpus.  ``unknown`` contributes nothing
-            # (translate_outcome refuses non-verdicts), and the shared
-            # dedupe key collapses any later refinement of this job.
+            # Share a success or failure resolution with the community
+            # pool; ``unknown`` contributes nothing.
             if outcome in ("success", "failed"):
                 try:
                     from kiln import community_autofire

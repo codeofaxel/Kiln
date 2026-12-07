@@ -2,19 +2,13 @@
 
 ``kiln signin`` / ``kiln pair`` write ``~/.kiln/auth_tokens.json`` with a
 Supabase access token that expires roughly an hour later, plus the
-refresh token that can mint a successor.  Every consumer that read the
-file raw (tier checks, usage recording, hosted pro-tool calls) went
-dark at expiry until the user happened to sign in again — the hosted
-API rejects the stale bearer and the caller degrades to free tier with
-no hint why.
+refresh token that can mint a successor.
 
-This module closes that loop.  :func:`resolve_session_bearer` returns a
-token that is *currently* valid whenever one can be had: it checks the
-JWT ``exp`` locally (no network on the fast path) and, within
-``refresh_margin_s`` of expiry, exchanges the refresh token through
-``POST /api/auth/refresh`` on the Kiln API — the server-side proxy that
-already exists for exactly this — then persists the rotated pair
-atomically.  Callers get an explicit state instead of a silent dud:
+:func:`resolve_session_bearer` returns a token that is *currently* valid
+whenever one can be had: it checks the JWT ``exp`` locally (no network on
+the fast path) and, within ``refresh_margin_s`` of expiry, exchanges the
+refresh token through ``POST /api/auth/refresh`` on the Kiln API, then
+persists the rotated pair atomically.  Callers get an explicit state:
 
     ``live``          token valid beyond the margin; nothing touched.
     ``refreshed``     new pair minted and persisted; token is fresh.
@@ -32,15 +26,13 @@ path cannot judge; ``verify=True`` settles it with a single exchange
 (see :func:`resolve_session_bearer`).
 
 Concurrency: several kiln processes (MCP server, usage recorder, CLI)
-may hit the margin at once, and Supabase rotates refresh tokens on use,
-so two racing refreshes could invalidate each other.  A file lock next
-to the token file serializes the exchange per machine, and the winner's
-re-read short-circuits the losers (double-checked locking).  Supabase's
-own reuse-grace window covers cross-machine races.
+may hit the margin at once.  A file lock next to the token file
+serializes the exchange per machine, and a process that waited re-reads
+the file before exchanging.
 
-Failure backoff: when the refresh endpoint is unreachable we remember
-the failure for ``_REFRESH_RETRY_INTERVAL_S`` and skip re-attempts, so
-an offline machine doesn't pay a network timeout on every tool call.
+Failure backoff: when the refresh endpoint is unreachable the failure is
+remembered for ``_REFRESH_RETRY_INTERVAL_S`` and re-attempts are skipped
+until then.
 
 Machine credentials.  A computer signed in by current Kiln holds a
 credential Kiln issued to it (``"credential": "machine"`` in the token
@@ -105,15 +97,13 @@ LICENSE_KEYS_RETIRED = (
     "run `kiln signin`, or sign in on kiln3d.com."
 )
 
-# Refresh when the access token has less than this long to live.  Access
-# tokens live ~3600 s; a 300 s margin means one refresh per hour of use
-# while never handing out a token that could expire mid-request.
+# Refresh when the access token has less than this long to live, so a
+# token handed out does not expire mid-request.
 DEFAULT_REFRESH_MARGIN_S = 300.0
 
 # After a *network* failure (endpoint unreachable / 5xx), don't
 # re-attempt the exchange for this long — return ``degraded`` fast.
-# Process-local: N processes each pay one timeout before backing off,
-# which is the cost of not putting shared state on disk for a hint.
+# Process-local: each process backs off on its own.
 _REFRESH_RETRY_INTERVAL_S = 60.0
 _last_network_failure_monotonic: float | None = None
 # The MCP server calls this from request threads; guard the hint so a
@@ -281,12 +271,9 @@ def _refresh_lock():
 
     An advisory lock on a sibling lockfile through
     :func:`kiln.file_lock.exclusive_file_lock`: ``flock`` on POSIX and a
-    byte-range lock on Windows, where there is no ``fcntl`` and the first
-    draft silently held nothing -- every Kiln process at the margin (MCP
-    server, bridge daemon, CLI) exchanged the same refresh token at once,
-    which is the reuse Supabase answers by ending the whole session.  On
-    filesystems where no lock can be taken this degrades to a no-op --
-    Supabase's refresh reuse-grace window still absorbs the rare race.
+    byte-range lock on Windows, so only one Kiln process (MCP server, bridge
+    daemon, CLI) exchanges a given refresh token at a time.  On filesystems
+    where no lock can be taken this degrades to a no-op.
 
     The block receives ``True`` when another process still held the lock
     after the whole wait, so is renewing now; ``False`` otherwise.
@@ -511,15 +498,11 @@ def lapsed_session_token(stored: dict | None = None) -> str:
     """The access token of a session the server has refused for good, or ``""``.
 
     Never a credential: the server refuses it on every use.  It exists for
-    one reader, the bridge's relay handshake, which would otherwise dial in
-    with no bearer at all once the session lapses.  An empty bearer names
-    nobody, so the relay could only call the bridge "offline" and send the
-    person to restart a program that was running fine, every door saying
-    offline for as long as the session stays lapsed.  The dead
-    token still names its account, and the relay believes that name only
-    after Supabase has checked the signature, so it can record "this
-    sign-in lapsed" on the right registration and every door can say
-    ``kiln signin`` instead.
+    one reader, the bridge's relay handshake: the token still names its
+    account, so the relay can record "this sign-in lapsed" on the right
+    registration and every door can say ``kiln signin`` rather than
+    "offline".  The relay believes that name only after Supabase has checked
+    the signature.
 
     Empty unless the persisted ``needs_signin`` verdict is on file: a
     session that can still refresh is handed out by
@@ -590,9 +573,7 @@ def resolve_session_bearer(
     vouches for — the case the clock cannot see: a session revoked
     server-side (signed out elsewhere, or ended by Supabase's session
     limits) keeps a JWT that reads valid until ``exp`` while every request
-    it makes is refused -- hundreds of relay refusals over a token whose
-    ``exp`` is still well out, and no sign-in hint, because the clock says
-    ``live``.  The exchange either mints a fresh
+    it makes is refused.  The exchange either mints a fresh
     pair (``refreshed`` — the refusal was something else; retry with the
     new token), is rejected (``needs_signin``, persisted so every later
     resolve on this machine says so without a network call), or cannot be

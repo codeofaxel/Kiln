@@ -1,30 +1,21 @@
 """Public Kiln -> kiln-pro filament-cutter bridge: report a cut, ask nothing.
 
-A machine with a filament cutter cuts on a load, on a colour change, and on
-some machines on the firmware's own cancel; no maker shows a cut counter on
-any screen.  Kiln counts, at the three events it can honestly see, and this
-file is the one place the printer doors report them:
+This file is the one place the printer doors report the events a filament
+cutter acts on:
 
-* a print STARTED -- the sliced file's own ``total filament change`` line
-  and its grams, from the chokepoint every start passes through
-  (:meth:`PrinterAdapter.start_print`), so a print counts whether or not
-  anything watches it finish;
-* Kiln's own load, unload and cancel -- one report each, from the doors
-  that send them;
-* a tray change the open connection saw that nothing Kiln did explains --
-  a load from the touchscreen, a print started from the maker's app.
+* a print STARTED -- the sliced file's planned filament changes and its
+  grams, reported from :meth:`PrinterAdapter.start_print`, so every start
+  is counted whether or not anything watches it finish;
+* Kiln's own load, unload and cancel -- one report each;
+* a tray change on the open connection that nothing Kiln did explains.
 
-What a report MEANS for a model -- whether a cancel cuts on it, whether it
-has a cutter at all -- is kiln-pro's per-model table, never decided here.
-Nothing in this file names a maker or a model.
+What a report means for a given model is decided by kiln-pro, never here;
+nothing in this file names a maker or a model.
 
-Contract, the same as the motion bridge: kiln-pro importable (a source
-install) -> local call; otherwise the signed-in user's Kiln POSTs the same
-report to the hosted service over the door every served tool uses
-(``kiln.server._pro_api_call``), off the calling thread so a print start
-never waits on the network; nothing reachable -> the report is dropped and
-nothing raises.  A counter that breaks a print is worse than one that
-misses a cut.
+kiln-pro importable (a source install) -> local call; otherwise the
+signed-in user's Kiln sends the same report to the hosted service through
+``kiln.server._pro_api_call``, off the calling thread; nothing reachable ->
+the report is dropped.  Nothing here raises or makes a print start wait.
 """
 
 from __future__ import annotations
@@ -124,16 +115,10 @@ def grams_in_file(file_path: str | None) -> float | None:
 def local_sliced_path(file_name: str | None) -> str | None:
     """The file on this disk behind a printer-side name, or ``None``.
 
-    A start names the file as the PRINTER knows it (``part.gcode.3mf``);
-    the totals line lives in the G-code Kiln sliced, which the slice
-    ledger joins back to that name (the same join the Monitor's twin and
-    the plate record use).  A full path to a file on this disk names that
-    file, and is taken as it is: the ledger joins by base name, and another
-    slice that happens to share the name is a different file.  Only when
-    the ledger records that very file (Kiln's own wrap of a slice) does its
-    G-code answer instead.  (Joining a full path by base name would count a
-    print of ``/a/part.gcode`` from an older ``/b/part.gcode`` with no
-    figures in it, so its spools are never charged.)
+    A printer-side name (``part.gcode.3mf``) is joined back to the G-code
+    Kiln sliced through the slice ledger.  A full path to a file on this
+    disk is taken as it is, unless the ledger records that very file, in
+    which case the ledger's G-code answers.
     """
     if not file_name or not isinstance(file_name, str):
         return None
@@ -193,8 +178,7 @@ def record_print_reconciliation(
 ) -> None:
     """A print Kiln started has ended: what it was charged versus what the wire showed.
 
-    Both numbers travel; kiln-pro keeps them side by side and moves the
-    answer's confidence word, never the count.  Never raises.
+    Both numbers are sent to kiln-pro as they are.  Never raises.
     """
     if not job:
         return
@@ -224,10 +208,8 @@ def record_observed_switch(
     """The machine changed its feeding slot on its own.  Never raises.
 
     ``verified`` says whether the field it was read from has been proven on
-    hardware for that backend (the MQTT stream's own tray field is; a slot
-    field discovered on a polled backend is not).  An unverified change is
-    kept apart and counted only once the machine's own prints have agreed
-    with the field.
+    hardware for that backend; kiln-pro decides what an unverified change
+    counts for.
     """
     payload: dict[str, Any] = {"observed_switches": 1} if verified else {"observed_switches_unverified": 1}
     _send(
