@@ -7,9 +7,8 @@ the pieces taken with no answer between them, and one answer at the end.  It
 checks every piece's number, offset and size and the whole file's MD5, and
 keeps what it accepted in ``files`` by name.
 
-A client that waits for an answer after a piece gets ``result -9203`` and a
-closed connection once the next piece is late, as the printers do.  The
-server takes connections one after another until :meth:`close`.
+The stand-in closes the connection if the next piece is late.  The server
+takes connections one after another until :meth:`close`.
 """
 
 from __future__ import annotations
