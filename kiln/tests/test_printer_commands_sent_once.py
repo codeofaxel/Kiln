@@ -115,28 +115,48 @@ class TestACommandThatMayHaveArrivedIsSentOnce:
 
 
 class TestKilnFindsOutWhatBecameOfIt:
-    """After no answer, Kiln reads the printer instead of asking a person."""
+    """After no answer, Kiln reads the printer, and never guesses."""
 
     @staticmethod
-    def _settle(arrived, busy, *, watch_s=10.0):
+    def _settle(arrived, busy, *, refused=None, harmless=True, watch_s=10.0):
         from kiln.printers.base import settle_unanswered
 
         sent: list[int] = []
         clock = iter(range(1000))
         outcome = settle_unanswered(
             PrinterError("No answer."), arrived=lambda: next(arrived), busy=lambda: next(busy),
-            send_again=lambda: sent.append(1), watch_s=watch_s, sleep=lambda s: None, clock=lambda: float(next(clock)),
+            refused=lambda: refused, send_again=(lambda: sent.append(1)) if harmless else None,
+            watch_s=watch_s, sleep=lambda s: None, clock=lambda: float(next(clock)),
         )
         return outcome, sent
 
-    def test_a_command_the_printer_recorded_is_not_sent_again(self):
-        assert self._settle(iter([True]), iter([True])) == ("arrived", [])
+    def test_a_command_it_got_and_finished_is_done(self):
+        assert self._settle(iter([True]), iter([False])) == ("done", [])
 
-    def test_a_command_recorded_once_the_printer_finished_it(self):
-        assert self._settle(iter([False, False, True]), iter([True, True])) == ("arrived", [])
+    def test_a_command_it_got_is_done_only_once_it_has_finished(self):
+        assert self._settle(iter([True, True, True]), iter([True, True, False])) == ("done", [])
 
-    def test_an_idle_printer_with_no_record_of_it_gets_it_once_more(self):
-        assert self._settle(iter([False]), iter([False])) == ("sent_again", [1])
+    def test_a_command_it_got_and_refused_is_said_in_its_words(self):
+        with pytest.raises(PrinterError) as said:
+            self._settle(iter([True]), iter([False]), refused="Move out of range: 300.000 0.000 0.000 [0.000]")
+        assert said.value.code == "PRINTER_REFUSED" and "Move out of range" in str(said.value)
+
+    def test_a_command_still_running_past_the_watch_is_said_and_not_sent_again(self):
+        with pytest.raises(PrinterError) as said:
+            self._settle(iter([True] * 50), iter([True] * 50), watch_s=5.0)
+        assert said.value.code == "ARRIVED_STILL_RUNNING"
+
+    def test_a_harmless_command_an_idle_printer_never_got_goes_once_more(self):
+        assert self._settle(iter([False, False]), iter([False, False])) == ("sent_again", [1])
+
+    def test_one_read_without_a_record_is_not_enough(self):
+        assert self._settle(iter([False, True]), iter([False, False])) == ("done", [])
+
+    def test_a_command_that_would_act_twice_is_never_sent_again_by_itself(self):
+        with pytest.raises(PrinterError) as said:
+            self._settle(iter([False, False]), iter([False, False]), harmless=False)
+        assert said.value.code == "SENT_ONCE_NOT_RECORDED"
+        assert "most likely never arrived" in str(said.value) and "camera" in str(said.value)
 
     @pytest.mark.parametrize(("arrived", "busy"), [([None], [False]), ([False], [None])])
     def test_a_printer_that_cannot_be_read_is_not_guessed_at(self, arrived, busy):
@@ -144,15 +164,15 @@ class TestKilnFindsOutWhatBecameOfIt:
             self._settle(iter(arrived), iter(busy))
         assert said.value.code == "SENT_ONCE_NO_ANSWER" and "camera" in str(said.value)
 
-    def test_a_printer_busy_past_the_watch_is_not_sent_it_again(self):
+    def test_a_printer_busy_with_no_record_past_the_watch_is_not_sent_it_again(self):
         with pytest.raises(PrinterError):
             self._settle(iter([False] * 50), iter([True] * 50), watch_s=5.0)
 
 
-class TestKlipperSaysWhetherItGotTheCommand:
-    """Moonraker records each script the moment it arrives; Kiln reads that."""
+class TestKlipperSaysWhatBecameOfTheCommand:
+    """Moonraker records each script the moment it arrives, and Klipper's replies after it."""
 
-    def _printer(self, *, recorded, queue_ends=None, store_fails=False):
+    def _printer(self, *, recorded, replies=(), store_fails=False):
         adapter = _moonraker()
         posts: list[str] = []
 
@@ -165,39 +185,53 @@ class TestKlipperSaysWhetherItGotTheCommand:
             if url.endswith("/server/gcode_store"):
                 if store_fails:
                     raise ReqConnectionError(ProtocolError("Connection aborted.", ConnectionResetError()))
-                rows = [{"message": posts[0], "time": 1.0, "type": "command"}] if recorded else []
+                rows = [{"message": "// earlier", "time": 0.5, "type": "response"}]
+                if recorded:
+                    rows += [{"message": posts[0], "time": 1.0, "type": "command"},
+                             *({"message": r, "time": 2.0, "type": "response"} for r in replies)]
                 resp = _ok()
-                resp.json.return_value = {"result": {"gcode_store": [{"message": "// ok", "time": 0.5, "type": "response"}, *rows]}}
+                resp.json.return_value = {"result": {"gcode_store": rows}}
                 return resp
             if url.endswith("/printer/objects/query"):
-                ends = 10.0 if queue_ends is None else queue_ends
                 resp = _ok()
-                resp.json.return_value = {"result": {"status": {"toolhead": {"print_time": ends, "estimated_print_time": 20.0}}}}
+                resp.json.return_value = {"result": {"status": {"toolhead": {"print_time": 10.0, "estimated_print_time": 20.0}}}}
                 return resp
             raise AssertionError(url)
 
         return adapter, posts, request
 
-    def _send(self, adapter, request):
+    def _send(self, adapter, request, lines=("M83", "G1 E50 F150", "M82")):
         with mock.patch.object(adapter._session, "request", side_effect=request), \
-                mock.patch.object(moonraker.time, "sleep"):
-            return adapter.send_gcode(["M83", "G1 E50 F150", "M82"])
+                mock.patch.object(moonraker.time, "sleep"), mock.patch("kiln.printers.base.time.sleep"):
+            return adapter.send_gcode(list(lines))
 
-    def test_a_script_the_printer_recorded_is_done_and_not_sent_again(self):
+    def test_a_script_the_printer_got_and_finished_is_done_and_not_sent_again(self):
         adapter, posts, request = self._printer(recorded=True)
         self._send(adapter, request)
         assert len(posts) == 1
 
-    def test_a_script_an_idle_printer_never_got_is_sent_once_more(self):
+    def test_a_script_the_printer_got_and_refused_says_why(self):
+        adapter, posts, request = self._printer(recorded=True, replies=["!! Move out of range: 300.000 0.000 0.000 [0.000]"])
+        with pytest.raises(PrinterError) as said:
+            self._send(adapter, request)
+        assert len(posts) == 1 and "Move out of range" in str(said.value)
+
+    def test_a_push_an_idle_printer_never_got_is_left_for_a_look(self):
         adapter, posts, request = self._printer(recorded=False)
-        self._send(adapter, request)
+        with pytest.raises(PrinterError) as said:
+            self._send(adapter, request)
+        assert len(posts) == 1 and said.value.code == "SENT_ONCE_NOT_RECORDED"
+
+    def test_a_temperature_an_idle_printer_never_got_is_set_again(self):
+        adapter, posts, request = self._printer(recorded=False)
+        self._send(adapter, request, lines=("M104 S210",))
         assert len(posts) == 2 and posts[0] == posts[1]
 
     def test_two_sends_of_the_same_lines_are_told_apart(self):
-        adapter, posts, request = self._printer(recorded=False)
+        adapter, posts, request = self._printer(recorded=True)
         self._send(adapter, request)
         self._send(adapter, request)
-        assert posts[0] != posts[2], "each send carries its own mark, so an earlier one is never mistaken for it"
+        assert posts[0] != posts[1], "each send carries its own mark, so an earlier one is never mistaken for it"
 
     def test_a_printer_whose_record_cannot_be_read_is_not_guessed_at(self):
         adapter, posts, request = self._printer(recorded=False, store_fails=True)

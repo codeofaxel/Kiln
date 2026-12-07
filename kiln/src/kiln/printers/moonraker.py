@@ -62,6 +62,10 @@ logger = logging.getLogger(__name__)
 
 # HTTP status codes eligible for automatic retry.
 _RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({502, 503, 504})
+#: Lines that leave the printer the same when sent twice: absolute setpoints and messages.
+_HARMLESS_TWICE = re.compile(r"(M104|M109|M140|M190|M106|M220|M221) S\d+(\.\d+)?|M107|M117( .*)?|M118( .*)?|; .*")
+#: How much of Moonraker's record of received G-code Kiln reads (Moonraker keeps 1000 rows by default).
+_STORE_ROWS = 1000
 
 _STATE_MAP: dict[str, PrinterStatus] = {
     "ready": PrinterStatus.IDLE,
@@ -803,8 +807,8 @@ class MoonrakerAdapter(PrinterAdapter):
     def _send_gcode(self, script: str) -> requests.Response | None:
         """Send a G-code script to Klipper via Moonraker, marked with a comment
         naming this send.  When Klipper holds the answer past Kiln's wait,
-        Moonraker's record of what arrived says whether to send it again;
-        ``None`` when it arrived unanswered."""
+        Moonraker's record of what arrived says what became of it; ``None``
+        when it arrived, finished and Klipper reported no error."""
         marked = f"{script}\n; kiln {secrets.token_hex(4)}"
         try:
             return self._post("/printer/gcode/script", params={"script": marked})
@@ -812,23 +816,45 @@ class MoonrakerAdapter(PrinterAdapter):
             if unanswered.code != "SENT_ONCE_NO_ANSWER":
                 raise
             answered: list[requests.Response] = []
+            harmless_twice = all(_HARMLESS_TWICE.fullmatch(line.strip()) for line in script.splitlines() if line.strip())
             settle_unanswered(
                 unanswered,
-                arrived=lambda: self._script_arrived(marked),
+                arrived=lambda: self._arrived(marked),
                 busy=self._queue_busy,
-                send_again=lambda: answered.append(self._post("/printer/gcode/script", params={"script": marked})),
+                refused=lambda: self._refusal_after(marked),
+                send_again=(lambda: answered.append(self._post("/printer/gcode/script", params={"script": marked})))
+                if harmless_twice else None,
             )
             return answered[0] if answered else None
 
-    def _script_arrived(self, marked: str) -> bool | None:
-        """Whether Moonraker's record of received G-code holds *marked*."""
+    def _store(self) -> list[dict[str, Any]] | None:
+        """Moonraker's record of the G-code it received and Klipper's replies, oldest first."""
         try:
-            rows = self._get_json("/server/gcode_store", params={"count": 200}).get("result", {}).get("gcode_store")
+            rows = self._get_json("/server/gcode_store", params={"count": _STORE_ROWS}).get("result", {}).get("gcode_store")
         except PrinterError:
             return None
-        if not isinstance(rows, list):
-            return None
-        return any(isinstance(r, dict) and r.get("type") == "command" and r.get("message") == marked for r in rows)
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
+
+    def _arrived(self, marked: str) -> bool | None:
+        """Whether Moonraker's record holds *marked*; ``None`` when it could not be read."""
+        rows = self._store()
+        return None if rows is None else any(r.get("type") == "command" and r.get("message") == marked for r in rows)
+
+    def _rows_after(self, marked: str) -> list[dict[str, Any]] | None:
+        """The record after the arrival of *marked*, or ``None`` if it is not there."""
+        rows = self._store() or []
+        for i, row in enumerate(rows):
+            if row.get("type") == "command" and row.get("message") == marked:
+                return rows[i + 1:]
+        return None
+
+    def _refusal_after(self, marked: str) -> str | None:
+        """Klipper's first error after *marked* arrived, in its own words."""
+        for row in self._rows_after(marked) or []:
+            message = str(row.get("message") or "")
+            if row.get("type") == "response" and message.startswith("!!"):
+                return message.lstrip("! ").strip() or "an error with no words"
+        return None
 
     def _queue_busy(self) -> bool | None:
         """Whether Klipper still has moves queued, from its own clock."""

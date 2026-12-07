@@ -154,7 +154,8 @@ def settle_unanswered(
     *,
     arrived: Callable[[], bool | None],
     busy: Callable[[], bool | None],
-    send_again: Callable[[], Any],
+    refused: Callable[[], str | None] = lambda: None,
+    send_again: Callable[[], Any] | None = None,
     watch_s: float = UNANSWERED_WATCH_S,
     poll_s: float = UNANSWERED_POLL_S,
     sleep: Callable[[float], None] = time.sleep,
@@ -162,22 +163,39 @@ def settle_unanswered(
 ) -> str:
     """Find out what became of a command the printer did not answer.
 
-    ``"arrived"`` when the printer's record shows it; ``"sent_again"`` when
-    the printer is idle with no record of it, so it went once more.  Raises
-    when a reader answers ``None`` or the printer stays busy past *watch_s*.
-    """
-    deadline = clock() + watch_s
+    ``"done"`` once its record shows the command and it has finished without
+    an error; ``"sent_again"`` when it stays idle with no record of it on two
+    reads and *send_again* is given (only a command that does no harm twice).
+    Every other outcome raises, saying what Kiln saw; nothing is guessed."""
+    deadline, absent = clock() + watch_s, 0
     while True:
-        seen = arrived()
-        if seen is True:
-            return "arrived"
-        working = busy()
-        if seen is False and working is False:
-            send_again()
-            return "sent_again"
+        seen, working = arrived(), busy()
         if seen is None or working is None:
             raise not_sent_again(unanswered)
+        if seen and not working:
+            said = refused()
+            if said:
+                raise PrinterError(f"The printer got it and refused it: {said}", cause=unanswered,
+                                   detail=unanswered.detail, code="PRINTER_REFUSED")
+            return "done"
+        absent = absent + 1 if not seen and not working else 0
+        if absent >= 2:
+            if send_again is None:
+                raise PrinterError(
+                    f"{unanswered} The printer has no record of getting it and is not busy, so it most likely "
+                    "never arrived. Kiln did not send it again, because sending it twice would do it twice: look "
+                    "at the printer, or its camera, and send it again if nothing happened.",
+                    cause=unanswered.cause, detail=unanswered.detail, code="SENT_ONCE_NOT_RECORDED",
+                )
+            send_again()
+            return "sent_again"
         if clock() >= deadline:
+            if seen:
+                raise PrinterError(
+                    f"The printer got it and was still doing it {watch_s:g} s later, so Kiln did not send it "
+                    "again. Check the printer before you send anything else.",
+                    cause=unanswered.cause, detail=unanswered.detail, code="ARRIVED_STILL_RUNNING",
+                )
             raise not_sent_again(unanswered)
         sleep(poll_s)
 
