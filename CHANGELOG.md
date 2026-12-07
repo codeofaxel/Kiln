@@ -15,6 +15,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **A sealed hollow that would trap support is pointed out before you print.**
 
 ### Fixed
+- **A slow printer no longer runs a command twice.** Kiln checks first instead of re-sending.
 - **A sliced file too tall or too wide for your printer is refused before it prints.**
 - **Prusa .bgcode files are size-checked too.**
 - **Fewer false alarms on hinged and print-in-place parts.**
