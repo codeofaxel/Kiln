@@ -1,35 +1,21 @@
 """Point a session that skipped onboarding at ``get_started``, once.
 
-The connect-time instructions tell every agent to call ``get_started()``
-first.  Agents skip it — measured in the wild: a whole working session
-framed a server restart as "the user must reopen their app" because the
-one tool built for it was only discoverable through onboarding that never
-happened.  The preamble cannot be enforced; what CAN be done is noticing,
-on the first tool result of the session, that onboarding was skipped, and
-riding one structured hint on that result — in the agent's working
-context at the exact moment it is composing a reply.
+On the first suitable tool result of a session that has not onboarded,
+one structured hint is attached, through the lowlevel handler via
+:func:`kiln.mcp_compat.wrap_call_tool_result`, as :mod:`kiln.update_nudge`
+does.
 
-Mechanics mirror :mod:`kiln.update_nudge`, the attach path measured to
-actually work (the tool-manager hook runs with ``convert_result=True``,
-where dict mutations are silently lost; only the lowlevel handler via
-:func:`kiln.mcp_compat.wrap_call_tool_result` sees the real result).
+Behavior contract:
 
-Behaviour contract:
-
-* at most ONE attach per process — a pointer, not a nag;
-* self-suppressing: a session that calls ``get_started`` or
-  ``get_skill_manifest`` — before or as its first call — never sees it;
-* never on a failure-shaped result (the agent should relay the error
-  undistracted) and never on an empty one (attaching would REPLACE the
-  visible result on structured-content hosts — the lesson
-  ``local_stage`` already paid for);
+* at most ONE attach per process;
+* a session that calls ``get_started`` or ``get_skill_manifest``, before
+  or as its first call, never sees it;
+* never on a failure-shaped result, and never on an empty one (attaching
+  would replace the visible result on structured-content hosts);
 * ``KILN_NO_ONBOARDING_NUDGE=1`` opts out entirely;
-* every attach records ``onboarding_nudge_shown`` via the daily stats,
-  so whether the pointer converts into ``get_started`` calls is
-  measurable against the tallies that already count every tool.
+* every attach records ``onboarding_nudge_shown`` in the daily stats.
 
-Never raises: an onboarding hint that breaks a tool result would teach
-exactly the wrong lesson about calling things.
+Never raises.
 """
 
 from __future__ import annotations

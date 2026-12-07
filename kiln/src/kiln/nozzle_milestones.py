@@ -1,21 +1,13 @@
 """Say a nozzle's wear milestone once, when it is crossed -- never per print.
 
 The pre-print capacity verdict (:mod:`kiln._pro_nozzle_bridge`) answers
-before every print, and that is right: it is one cheap question with a
-backoff, and asking every time is what makes a crossing detectable.  What
-was wrong was REPEATING the answer: a nozzle that is approaching the end
-of its life was announced on every start, which trains a person to stop
-reading.  The pattern to follow is a phone's battery health -- a figure you
-can look up any time (the pre-flight), one notice when a threshold is
-crossed (here), and an interruption only when it affects the print in
-front of you (the refusal at the budget, unchanged).
+before every print; this module turns that answer into one notice per
+milestone instead of one per start.
 
-The milestones are the rungs the verdict already has -- ``approaching``,
-``exceeded_p50`` (half of nozzles like it have worn out), ``exceeded_p90``
-(the budget) -- never a percentage invented here, so this side can never
-disagree with the words the verdict came with.  One notice per rung, per
-nozzle: the record keeps the highest rung said for each printer, and a
-notice fires only when the verdict climbs above it.
+The milestones are the rungs the verdict already has (``approaching`` and
+the verdict's later rungs), never a percentage invented here.  One notice
+per rung, per nozzle: the record keeps the highest rung said for each
+printer, and a notice fires only when the verdict climbs above it.
 
 "Per nozzle" needs an identity.  A swap resets the ladder: the verdict
 carries the nozzle's material and how many grams had gone through it
@@ -23,12 +15,8 @@ before this print, so a drop in grams or a change of material is a
 different nozzle, and the next climb is announced again.  Nothing here
 asks a server; the record is a small file under ``KILN_HOME``.
 
-On the hosted multi-tenant server one ``KILN_HOME`` serves every customer,
-and a record keyed by a caller-chosen printer name would be one tenant's
-memory read as another's -- so there nothing is remembered, and every
-crossing is said (today's behaviour).  A per-tenant memory belongs to the
-server that keeps the nozzle record; that is the follow-up, not a reason
-to share a file.
+On the hosted multi-tenant server nothing is remembered, and every
+crossing is said.
 """
 
 from __future__ import annotations
@@ -78,24 +66,11 @@ def _rank(rung: str | None) -> int:
 def _hosted() -> bool:
     """Whether this process is the shared multi-tenant deploy.
 
-    Fails CLOSED: a predicate that cannot be READ is treated as hosted, so
-    the answer to "may this machine remember something keyed by a name the
-    caller picked?" is no whenever it is unknown.  The cost of being wrong
-    that way is noise -- a local install says every crossing instead of
-    the first -- and the cost of being wrong the other way is one tenant's
-    memory read as another's, which silences the notice the second tenant
-    should have heard.
-
-    The import is guarded and the CALL is not, deliberately.  A broad
-    handler around a guard is the shape that turns a refusal back into an
-    ordinary failure, and kiln-pro's tenant-state gate rejects it on sight
-    -- with cause, since that is how a blocked write became a silent one
-    elsewhere.  A predicate that raises therefore aborts the whole notice
-    path instead of being read as an answer: the caller's own handler
-    catches it, no notice is shown and, more to the point, nothing is
-    written.  Reading an env var cannot fail in practice; if it ever does,
-    losing a notice is the acceptable half of the trade and a shared disk
-    written under a caller-chosen key is not.
+    Fails CLOSED: a predicate that cannot be imported is treated as
+    hosted, so nothing keyed by a caller-chosen name is remembered.  The
+    import is guarded and the call is not: a predicate that raises aborts
+    the notice path, the caller's own handler catches it, no notice is
+    shown and nothing is written.
     """
     try:
         from kiln.runtime_env import is_hosted_multitenant

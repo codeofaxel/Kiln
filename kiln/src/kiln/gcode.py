@@ -115,9 +115,6 @@ _DIALECT_ALLOWED: dict[GCodeDialect, set[str]] = {
 
 #: Lines a dialect's own slicer writes that are not a G/M/T command word and
 #: are passed through unjudged rather than refused as unrecognised text.
-#: Bambu Studio's machine start templates (A2L, H2C, P2S, X2D at 02.08)
-#: carry ``SYNC R0 T120`` (its time-estimate directive) and a banner line
-#: of ``=`` signs with no ``;`` in front of it; the firmware takes both.
 #: Every other dialect refuses a line it cannot read as a command.
 _DIALECT_PLAIN_LINES: dict[GCodeDialect, re.Pattern[str]] = {
     GCodeDialect.BAMBU: re.compile(r"^(?:SYNC\b.*|=+\s.*\s=+)$"),
@@ -187,8 +184,7 @@ _HEAT_COMMANDS: dict[str, str] = {
 #: The words a heat command states a target in: ``S`` (set), ``R`` (a
 #: target too: wait for it in either direction), and on M104/M109 ``B``
 #: (Marlin's autotemp ceiling, which the hotend may be driven up to).
-#: Every one on the line is judged, because a firmware takes the LAST of a
-#: repeated word and a check that read the first passed ``M104 S200 S330``.
+#: Every one on the line is judged, the last of a repeated word included.
 _HEAT_TARGET_WORDS: dict[str, str] = {"M104": "SRB", "M109": "SRB", "M143": "S", "M303": "S"}
 _HEAT_TARGET_WORDS_DEFAULT = "SR"
 
@@ -330,17 +326,13 @@ _MATERIAL_TEMPS: dict[str, tuple[float, float, float, float]] = {
 #: and an explicit plus.  No exponent form: nothing that emits G-code
 #: writes one, and an ``E`` after digits is the extruder word.  Every
 #: reader that pulls an axis value out of a line uses this ONE spelling
-#: (``axis_value`` / ``has_axis_word`` below) — a private
-#: ``E([-+]?\d+\.?\d*)`` silently drops three quarters of a plate's
-#: plastic, and a spelling stated twice drifts.
+#: (``axis_value`` / ``has_axis_word`` below).
 GCODE_NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)"
 
 #: A slicer's feature line in every spelling Kiln reads: ``;TYPE:Perimeter``
 #: (PrusaSlicer, SuperSlicer, OrcaSlicer, Cura) and ``; FEATURE: Outer wall``
 #: (Bambu Studio).  Group 1 is the label.  Every reader that asks what a
-#: stretch of G-code is uses this ONE spelling (:func:`feature_label`): a
-#: private ``;TYPE:`` answers every Bambu Studio slice with supports as
-#: carrying none.
+#: stretch of G-code is uses this ONE spelling (:func:`feature_label`).
 #: The capture is greedy because the caller strips the label after matching.
 #: A lazy capture followed by ``\s*$`` retries the end anchor at every
 #: character when a hostile line has a long run of internal whitespace.
@@ -356,9 +348,7 @@ PRINT_START_LINE = re.compile(
 
 #: A new layer, in both spellings the slicers Kiln drives write it:
 #: PrusaSlicer's ``;LAYER_CHANGE`` and Bambu Studio's / OrcaSlicer's
-#: ``; CHANGE_LAYER``.  One pattern for every reader: a wrapper counting
-#: PrusaSlicer's spelling alone tells a Bambu Studio slice it has no
-#: layers, and the printer is handed a file it cannot start.
+#: ``; CHANGE_LAYER``.  One pattern for every reader.
 LAYER_CHANGE_LINE = re.compile(r"^[ \t]*;[ \t]*(?:LAYER_CHANGE|CHANGE_LAYER)[ \t]*$", re.MULTILINE)
 
 #: The height a layer is laid at, as each family writes it beside its layer
@@ -2050,9 +2040,6 @@ def scan_gcode_file(
 
     # Past the warning cap, further warnings land in a list cleared every
     # line: the cap bounds memory, never how much of the file is judged.
-    # (A cap that ended the scan would pass a file with fifty warnings
-    # early on -- a fast part on a slow hotend warns on nearly every
-    # move -- with every later heater target unread.)
     capped = False
     spill: list[str] = []
     with open(abs_path, errors="replace", encoding="utf-8") as fh:
@@ -2109,10 +2096,8 @@ def scan_gcode_file(
 # Filament: the moves, and the slicer's own totals
 # ---------------------------------------------------------------------------
 
-#: Bambu's start sequence selects ``T255`` and ``T1000`` around its purge
-#: and unload; they are not trays.  The slicer counts what is extruded
-#: under them against the filament already selected, and so does Kiln.
-#: A real tray index is below this.
+#: A tool index at or above this (``T255``, ``T1000``) is not a tray; what
+#: is extruded under it counts against the filament already selected.
 FIRST_PSEUDO_TOOL = 255
 
 #: The command word at the head of a line: ``G1`` in ``G1X10E.5`` and in
@@ -2131,12 +2116,7 @@ def extruded_mm_per_tool(gcode: str | Iterable[str]) -> list[float]:
     Counted so it matches the slicer's own ``filament used`` total: a
     positive E delta on a move that also travels (an X, Y or Z word, or an
     arc) is plastic on the plate; an E-only line is a retract, an
-    unretract or a prime, and retract and unretract cancel by definition.
-    On 13 unmodified OrcaSlicer and Bambu Studio files it matched the
-    slicer's total exactly, extruder by extruder.  Counting the primes ran
-    11% over on a plate with 1,300 retractions; subtracting the retracts
-    ran 7% under there, and 46% under on a three-colour plate whose every
-    filament change unloads with long retracts.
+    unretract or a prime, and is not counted.
 
     Absolute E (``M82``/``G90``, the G-code default) is differenced and
     reset by ``G92``; relative E (``M83``/``G91``) is read as written, the
@@ -2326,8 +2306,7 @@ class SlicerFilamentTotals:
 #: ``;Filament used: 4.523m``, Slic3r ``; filament used = 1034.5mm
 #: (7.4cm3)`` and Simplify3D ``; Filament length: 4523.4 mm``.  Where the
 #: kind is ``None`` the unit written with the value decides it, millimetres
-#: when none is written.  A reader that keeps only the first value of a
-#: list loses a two-colour plate's second filament.
+#: when none is written.  Every value of a list is kept.
 _FILAMENT_LINES: tuple[tuple[str | None, re.Pattern[str]], ...] = (
     ("mm", re.compile(r"^;[ \t]*filament used \[mm\][ \t]*=[ \t]*(?P<v>.+?)[ \t]*$", re.I | re.M)),
     ("mm", re.compile(r"^;[ \t]*total filament length \[mm\][ \t]*:[ \t]*(?P<v>.+?)[ \t]*$", re.I | re.M)),
@@ -2382,8 +2361,8 @@ def slicer_filament_totals(text: str) -> SlicerFilamentTotals:
     and reads its numbers with :func:`filament_values`.  The first line of
     each kind wins.  Never raises.
     """
-    # Only a comment that names filament can carry a total.  Reading those
-    # alone spares an 8 MB plate a full search per spelling (278 ms -> 22).
+    # Only a comment that names filament can carry a total, so only those
+    # comments are searched.
     candidates = "\n".join(
         line
         for line in text.splitlines()

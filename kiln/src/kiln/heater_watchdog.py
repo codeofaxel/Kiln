@@ -120,11 +120,9 @@ class HeaterWatchdog:
     def stop(self) -> None:
         """Stop the watchdog gracefully.
 
-        Wakes the loop's doze instead of waiting it out: stop() sits on
-        the server's SIGTERM path, and a plain ``time.sleep(30)`` there
-        read as a wedged shutdown (measured ~50s of stall — the doze
-        plus the join timeout).  The join still carries a timeout as a
-        bound for a tick blocked mid network call.
+        Wakes the loop's doze so stop() returns promptly on the server's
+        SIGTERM path; the join carries a timeout as a bound for a tick
+        blocked mid network call.
         """
         self._running = False
         self._stop_event.set()

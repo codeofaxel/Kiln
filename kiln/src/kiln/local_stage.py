@@ -13,46 +13,24 @@ Kiln's hosted connection serves it; so does this module, from a local
 stage document comes from :mod:`kiln.stage_cache`, the geometry from
 :mod:`kiln.mesh_payload`.  A free install gets the same stage as a paid one.
 
-WHY THE GEOMETRY DOES NOT RIDE THE RESULT
------------------------------------------
-There are two ways to get a mesh into a rendered panel.  The lean one is a
-small token in the result plus a tool the panel calls back to fetch the
-geometry — that is what the hosted connector has always done, and it costs
-the conversation nothing.  The other inlines the whole mesh as base64 in
-``structuredContent``.
+THE GEOMETRY DOES NOT RIDE THE RESULT
+-------------------------------------
+The result carries a small token, and the panel fetches the mesh through
+``kiln_viewer_payload``, so the tool's own result reaches the agent intact.
+The View fetches through the host's ``tools/call`` proxy where the host
+offers one, and shows a card where it does not; the conversation's PNG
+covers that case.  The gates below decide whether the token buys a panel:
+the host supports MCP Apps, and the called tool is stamped to open the
+stage.
 
-Inlining is off by default: the result carries a token, and the panel
-fetches the mesh through ``kiln_viewer_payload``, so the tool's own result
-reaches the agent intact.
+``KILN_STAGE_INLINE_GEOMETRY=1`` puts the geometry in the result instead,
+for a host that renders panels and cannot proxy tools back.
 
-The View fetches
-through the host's ``tools/call`` proxy where the host offers one, and
-shows an honest card where it does not; the conversation's PNG carries that
-case, as it always did.  The gates below still decide whether the *token*
-buys a panel: the host has shown it supports MCP Apps, and the called tool
-is stamped to open the stage (a slicer echoing the path it just sliced must
-not pay for a panel it cannot have).
-
-``KILN_STAGE_INLINE_GEOMETRY=1`` restores the inline payload, for a host
-that renders panels, cannot proxy tools back, and whose operator has
-decided the context is worth it.  It is an opt-in to a measured cost, not a
-tuning knob.
-
-The hosted door already carries this rule in its own words, about its own
-camera frame: a base64 blob in ``structuredContent`` is a token bomb that
-says nothing.  This is the same rule, on the other door.
-
-WHAT LEAN COSTS, SAID OUT LOUD
-------------------------------
-Geometry that rode the result lived in the transcript forever; a token
-resolves only while this process holds it.  So a panel re-rendered from
-scrollback after ``_TOKENS_MAX`` further makes — or after any restart —
-fetches a dead token and shows its "preview unavailable" card over the
-PNG that is still sitting in the conversation.  That is the trade, and it
-is the right one: the alternative was truncating every make's result so a
-scrolled-back panel could redraw.  The hosted door has always paid it
-(its artifact tokens expire), and the ceiling is set high enough below
-that a live session never meets it.
+A TOKEN EXPIRES
+---------------
+A panel re-rendered from scrollback after ``_TOKENS_MAX`` further makes
+fetches a dead token and shows its "preview unavailable" card over the PNG
+still in the conversation.
 
 The still image is the floor under all of it, always.
 """
@@ -84,13 +62,11 @@ from kiln.mesh_payload import VIEWER_STRUCTURED_CONTENT_KEY, mesh_to_viewer_payl
 logger = logging.getLogger(__name__)
 
 #: Opt out of the inline stage (matches ``KILN_NO_STAGE_LINKS`` next door).
-#: The stage is ON by default: a flag that decides whether a user can turn
-#: their own part over is a two-tier experience with no second tier.
+#: The stage is ON by default.
 _OPT_OUT_ENV = "KILN_NO_LOCAL_STAGE"
 
 #: Registers the two support verbs — the panel's own fetch tool and a smoke
-#: test.  Off by default: neither is useful to a person or an agent, and a
-#: tool nobody should call does not belong on the standing tool surface.
+#: test.  Off by default.
 _DIAGNOSTICS_ENV = "KILN_LOCAL_STAGE_DIAGNOSTICS"
 
 #: Extension identifier from SEP-1865 — hosts negotiate MCP Apps under this.
@@ -107,20 +83,13 @@ MESH_VIEWER_RESOURCE_NAME = "kiln_mesh_viewer"
 
 #: What the stage document may reach beyond itself: nothing.  Its scripts,
 #: styles and model ride inside the document or the tool's reply, so the
-#: policy names no origin, and states that rather than leaving it out: a
-#: host that reviews panels reads a missing policy as an unreviewed one.
+#: policy names no origin, and says so explicitly.
 PANEL_CSP: dict[str, list[str]] = {"connectDomains": [], "resourceDomains": []}
 
 #: Appended to every stage tool's description at stamp time, so the stage is
-#: discoverable where agents actually look — the tool listing that keyword
-#: search runs over.  The stage machinery itself is invisible in schemas: it
-#: rides ``_meta`` and the result hook, so before this clause no docstring
-#: anywhere said the panel exists, and an agent that searched the tool
-#: surface for "interactive 3D viewer" concluded — reasonably, wrongly —
-#: that Kiln ends at a PNG, and shipped seven stills to a user who had asked
-#: for the stage by name.  Derived from roster membership, never hand-typed
-#: per tool: a hand-copy across ninety-odd docstrings is drift with a head
-#: start.
+#: discoverable in the tool listing agents search; the stage machinery itself
+#: rides ``_meta`` and the result hook, which no schema shows.  Derived from
+#: roster membership, never hand-typed per tool.
 STAGE_DESCRIPTION_CLAUSE = (
     "INLINE 3D STAGE: on success this tool opens Kiln's interactive 3D "
     "stage — an inline viewer panel the user can orbit, zoom, and turn over "
@@ -135,30 +104,17 @@ STAGE_DESCRIPTION_CLAUSE = (
 #:
 #: THE ONE LIST, READ BY BOTH DOORS.  A local ``kiln serve`` stamps from it
 #: below; Kiln's hosted connector imports it rather than keeping a second
-#: copy.  Two hand-typed frozensets, one per repo, have nothing to keep
-#: them identical, and a door on one list and not the other serves a
-#: perfect viewer payload into a panel no host was ever told to draw.
+#: copy.
 #:
-#: Reviewed, not derived — but the reviewing is anchored, not remembered.
 #: Every tool wired to the preview chokepoint belongs here unless the
-#: downstream stage-coverage ledger records a reason otherwise, and a new
-#: mesh-returning tool on neither list fails that coverage gate at
-#: conception.  The reasons a tool sits OUT: it is a bookkeeping act on
-#: geometry the user has already seen (branch/save/sign ceremonies keep
-#: their PNG receipt, not a panel); it is an N-result batch or a fleet
-#: door (N stages is spam, and those doors are the paid half); or the
-#: value it changes does not survive into the stage payload (a colored
-#: result shown gray reads as failure — the color tools sat out on exactly
-#: that until the encoder learned to bake per-part 3MF colors into vertex
-#: colors).
+#: stage-coverage ledger records a reason otherwise.  A tool sits OUT when
+#: it is a bookkeeping act on geometry the user has already seen
+#: (branch/save/sign keep their PNG receipt), an N-result batch or a fleet
+#: door, or a change the stage payload cannot show.
 #:
-#: THE SLICE DOORS ARE IN.  Only a token rides a result, so a slice door
-#: costs no more than a make.  What a slice decides is exactly what no
-#: design-mesh stage ever showed: the bed position (the fit gate may have
-#: moved the part), which filament each colour maps to and whether the
-#: paint survived the slicer, and the slicer's own additions — supports,
-#: brim, a prime tower.  Each of those is a decision the person should
-#: see before a start.  A slice door's result names the mesh the slicer
+#: THE SLICE DOORS ARE IN: the stage shows the bed position, which filament
+#: each color maps to, and the slicer's own additions (supports, brim, a
+#: prime tower) before a start.  A slice door's result names the mesh the slicer
 #: was handed (``stage_mesh_path``; see
 #: :func:`kiln.stage_link.find_mesh_path`), and the stage dresses it in
 #: the slice's own skirt and tower from this machine's ledger.  The start
@@ -166,18 +122,13 @@ STAGE_DESCRIPTION_CLAUSE = (
 #:
 #: ``show_on_stage`` is the one door on this list that makes nothing: it
 #: opens the stage on a file that already exists, a sliced print file
-#: included, so the print gate — which asks for the stage first — can be
-#: answered for an existing file without re-making or re-slicing it.
-#: ``visualize_model`` stays off: it is the still door, called after every
-#: make round, and a second panel of the mesh the make just opened is
-#: ceremony.
+#: included, so the print gate can be answered for an existing file.
+#: ``visualize_model`` stays off: it is the still door.
 #:
-#: The download doors are in for the same reason as a make: what arrives
-#: is a model nobody has seen yet.  ``download_model`` names the first file
-#: the stage can draw, and says where the files came from
-#: (``kiln.arrival``).  ``download_and_upload`` stays out with
-#: ``upload_file``: it hands a file to the printer, and the print gate asks
-#: to see that file before a start.
+#: The download doors are in: ``download_model`` names the first file the
+#: stage can draw, and says where the files came from (``kiln.arrival``).
+#: ``download_and_upload`` stays out with ``upload_file``: the print gate
+#: asks to see that file before a start.
 VIEWER_TOOLS: frozenset[str] = frozenset(
     {
         "add_feature_during_print",
@@ -283,13 +234,9 @@ VIEWER_TOOLS: frozenset[str] = frozenset(
 )
 
 #: token -> mesh path.  Bounded; oldest dropped first.  The fast path for
-#: the process that minted; the shared ledger under ``~/.kiln`` is the
-#: truth every OTHER Kiln server on this machine answers from, because a
-#: desktop host routes a panel's fetch over whichever session's connection
-#: it holds, not necessarily the minting one (see _ledger_write).  The
-#: ledger also survives restarts, so a scrolled-back panel redraws as long
-#: as its temp file still exists; a deleted mesh gets the honest "could
-#: not read" card, which the verb already says.  See WHAT LEAN COSTS.
+#: the process that minted; every other Kiln server on this machine answers
+#: from the shared ledger under ``~/.kiln`` (see _ledger_write), which also
+#: survives restarts.  A deleted mesh gets the "could not read" card.
 _tokens: dict[str, str] = {}
 #: How many makes back a panel can still fetch its mesh; a panel
 #: re-rendered from scrollback draws while its token is in the ledger.
@@ -298,26 +245,21 @@ _lock = threading.Lock()
 
 _MESH_SUFFIXES = frozenset({".stl", ".3mf", ".obj"})
 
-#: The encoder's budget for a payload that rides a conversation.  Lower than
-#: the encoder's own 8 MB default because this one is not a download — it is
-#: bytes inside a tool result, and a mesh past this gets the honest "too big"
-#: card plus the still image instead.
+#: The encoder's budget for a payload that rides a conversation.  A mesh
+#: past this gets the "too big" card plus the still image instead.
 _MAX_INLINE_PAYLOAD_BYTES = 6 * 1024 * 1024
 
-#: Set once a host reads the stage document — proof, not a guess, that this
-#: host renders MCP Apps.  Process-wide because a stdio server serves one
-#: host; the declared capability below is what covers the first call.
+#: Set once a host reads the stage document: this host renders MCP Apps.
+#: Process-wide because a stdio server serves one host.
 _host_read_the_stage = False
 
-#: One log line per process, so the first real run answers "did this host
-#: take the geometry?" without anyone having to instrument it.
+#: One log line per process saying what this host declared.
 _signal_logged = False
 
 #: Seconds a minted token is given for the panel's fetch to arrive before
-#: the mint counts as unfetched.  Measured hosts fetch the moment the panel
-#: renders — well under a second — so a few seconds is generous.  Never
-#: slept through: the clock is read on the NEXT result, so no tool call
-#: ever waits on a panel (see panel_fetches_stalled).
+#: the mint counts as unfetched.  Never slept through: the clock is read on
+#: the NEXT result, so no tool call ever waits on a panel (see
+#: panel_fetches_stalled).
 _FETCH_GRACE_S = 3.0
 
 #: The stage's own monotonic clock — a name, so a test can move it.
@@ -330,13 +272,7 @@ _awaiting_fetch: dict[str, tuple[str, float, float]] = {}
 
 #: The stage result just before this one: its token, the file it drew and
 #: what it drew (:func:`kiln.stage_link.stage_identity`), so the next result
-#: can say when the panel above already shows the same thing.  The HOST
-#: opens a panel for every call to a stamped tool — the server cannot keep
-#: a second panel from appearing, and a result carrying no token would open
-#: that panel on nothing — so the one decision the server owns is to say
-#: so, in the result: a slice drawn from the mesh and then shown again
-#: from the print file it wrote is the same slice twice, and the second
-#: result says so.
+#: can say when the panel above already shows the same thing.
 _last_shown: tuple[str, str, str] | None = None
 
 #: Tokens whose panel has fetched (or whose geometry rode the result): the
@@ -353,15 +289,10 @@ _fetches_stalled = False
 
 #: Set once a rendered panel has fetched geometry — from this process, or
 #: from a sibling server this process learned of through the shared record.
-#: Until then the panel is DECLARED, not proven: a host holding a tool list
-#: it cached before a restart_server declares the panel and cannot draw it,
-#: and a make whose link waits for the grace to judge the first mint is
-#: a make shown to nobody.  So the
-#: browser link rides beside the token until a fetch lands, and the result
-#: goes lean again after.  A host that draws no panel never proves one, so
-#: for it the link is simply the stage.  Never sticky across a restart: the
-#: fresh process starts unproven, and restart_server forgets it before the
-#: exec so a restart that fails to exec is not a restart that lied.
+#: Until then the browser link rides beside the token; the result goes lean
+#: again after.  A host that draws no panel never proves one, so for it the
+#: link is the stage.  Not kept across a restart; restart_server clears it
+#: before the exec.
 _panel_proven = False
 
 #: What every door says while the panel is not fetching — the make results
@@ -388,19 +319,10 @@ def enabled() -> bool:
 def inline_geometry_enabled() -> bool:
     """Whether geometry rides the RESULT, or only the token does.
 
-    Default OFF — the reasoning is in the module docstring, and it is not a
-    preference: a host that renders the panel also hands
-    ``structuredContent`` to the model, so inlining costs ~25k tokens per
-    make AND truncates the tool's own output at the client's cap, which is
-    the half that breaks the make.  The panel fetches the geometry itself
-    through ``kiln_viewer_payload``, exactly as the hosted door has always
-    served it.
-
-    ``KILN_STAGE_INLINE_GEOMETRY=1`` opts a host back in — it renders
-    panels, it cannot proxy ``tools/call`` back to this server, and its
-    operator would rather spend the context than lose the panel.  Anything
-    else reads as off, the bare-value spellings included, so ``=0`` means
-    lean too.
+    Default OFF: the result carries a token and the panel fetches the
+    geometry itself through ``kiln_viewer_payload``, so the tool's own
+    result reaches the agent intact.  ``KILN_STAGE_INLINE_GEOMETRY=1`` opts
+    a host back in; anything else reads as off, ``=0`` included.
     """
     return (os.environ.get("KILN_STAGE_INLINE_GEOMETRY") or "").strip().lower() in {
         "1",
@@ -427,16 +349,10 @@ def _token_ledger_path() -> Path:
 def _ledger_write(token: str, mesh_path: str) -> None:
     """Record a token in the shared ledger, best-effort and atomic.
 
-    WHY A FILE.  The in-memory dict assumes the panel's fetch comes back to
-    the PROCESS that minted the token.  It does not: a desktop host runs one
-    Kiln server per open session and routes a rendered panel's ``tools/call``
-    over whichever of those connections it holds, so a fetch routinely
-    reaches a server that never minted the token while the minting server
-    sits idle, and an in-memory dict answers "unknown token".  The
-    ledger makes the token machine-wide: any Kiln server on this machine can
-    resolve it to the local mesh path, which is the same trust domain the
-    mesh itself lives in.  Bounded like the dict, oldest first; 0600 because
-    a token is a capability, even a local one.
+    The ledger makes the token machine-wide: any Kiln server on this
+    machine can resolve it to the local mesh path, the same trust domain
+    the mesh lives in.  Bounded, oldest first; 0600 because a token is a
+    capability.
 
     Never raises — a mesh nobody can fetch later must not fail the make now.
     """
@@ -505,15 +421,9 @@ def _adopt(token: str, mesh_path: str) -> str:
     """Let a token minted elsewhere resolve to a local mesh on this door.
 
     A kiln-pro tool that stores its result in the cloud returns a HOSTED
-    artifact token.  The viewer presents whatever token the payload carries
-    to this door's payload verb, which knows only tokens this machine
-    minted; without adoption the fetch is refused and the stage comes up
-    grey.
-
-    The mesh is the operator's own local file either way, so the honest fix
-    is to make the hosted token resolve to it rather than to rewrite the
-    field ``keep_design`` and ``viewer_url`` read.  Recorded through the same
-    ledger as a minted token, so a sibling Kiln server answers it too.
+    artifact token; this makes that token resolve to the local mesh at this
+    door's payload verb.  Recorded through the same ledger as a minted
+    token, so a sibling Kiln server answers it too.
     """
     return _record(token, mesh_path)
 
@@ -588,11 +498,8 @@ def _fetched_by_any_server(mesh_path: str, since_wall: float) -> bool:
     """Whether SOME Kiln server on this machine served a panel fetch for
     *mesh_path* at or after the mint.
 
-    Read from the shared stage record, not this process's memory: a desktop
-    host routes a panel's fetch over whichever session's connection it
-    holds, so the minting process is routinely not
-    the one that sees the fetch.  Without this, every multi-session desktop
-    would read a working panel as broken.
+    Read from the shared stage record, so a fetch served by any Kiln server
+    on this machine counts.
     """
     try:
         from kiln.preview_evidence import evidence_for
@@ -708,19 +615,10 @@ def host_renders_apps(mcp: Any, ctx: Any = None) -> bool:
     * the host has **read the stage document** this session, which no host
       does unless it is about to render the panel.
 
-    Absent both, the result stays lean.  That is the honest default: a host
-    that does not render the panel would be handed ~1.9 MB of base64 per
-    make and nothing to show for it.  A host that renders but declares
-    nothing pays for it once — its first make is a still image, and the
-    resource read it performs to draw that first panel turns the stage on
-    for the rest of the session.
-
-    The declaration is the path that matters in practice.  Claude Desktop
-    sends it at initialize, under ``capabilities.extensions``, naming the
-    same mimetype this module serves — captured from a real handshake, not
-    assumed, and pinned in the tests.  So the first make of a session opens
-    the panel; the resource-read signal is the safety net for a host that
-    renders without saying so.
+    Absent both, the result stays lean.  A host that declares the
+    extension at initialize gets the panel on its first make, and the
+    declared form is pinned in the tests; the resource-read signal covers a
+    host that renders without saying so.
     """
     if _host_read_the_stage:
         return True
@@ -803,10 +701,8 @@ def _result_as_dict(result: Any) -> dict | None:
 def token_for_call_result(result: Any) -> str | None:
     """Mint a stage token for a finished ``CallToolResult``, or ``None``.
 
-    Reads the SERIALISED result rather than a dict, because by the time a
-    tool call reaches the one place every tool passes through, FastMCP has
-    already converted the return value into content blocks — measured, not
-    assumed.
+    Reads the SERIALIZED result, the form a tool call has where every tool
+    passes through.
 
     Never raises.
     """
@@ -1212,14 +1108,10 @@ def _tool_opens_stage(mcp: Any, name: str | None) -> bool:
     The stamp on the registered tool object is the single decision — the
     roster stamps the mesh tools, the diagnostics verbs stamp themselves at
     registration — so nothing here keeps a second list.  A host only opens
-    the panel for a stamped tool, which means geometry attached to an
-    UNSTAMPED tool's result is dead weight: ``slice_model`` echoing the path
-    it just sliced was shipping megabytes of base64 no panel would ever draw.
+    the panel for a stamped tool.
 
-    Every unreadable shape fails OPEN.  Withholding geometry from a rendered
-    panel starves it for the whole call — the panel cannot call tools back
-    on a local stdio server — while attaching to a tool nobody panels costs
-    bytes once.  Only a tool this can SEE is unstamped is withheld.
+    Every unreadable shape reads as stamped; only a tool this can SEE is
+    unstamped is withheld.
     """
     if not name:
         return True
@@ -1510,14 +1402,10 @@ def _mirror_into_text(result: Any, sc: dict) -> None:
 
     A tool's return reaches the model two ways: ``structuredContent``, and the
     same dict serialised into the first text content block.  Hosts differ in
-    which they feed the model — Claude Desktop and claude.ai read structured
-    content; Hermes, Claude Code, Codex CLI, Gemini CLI and Cursor read the
-    text.  A hook that edits only the first leaves a text-reading model
-    with the file path and nothing of ``shown``, the token or the link, so
-    nothing says a 3D view exists.
+    which they feed the model, so the hook writes its additions into both,
+    and a text-reading model still sees ``shown``, the token and the link.
 
-    The inline geometry payload is left out: it is for the panel, and in the
-    model's context it truncates the tool's own output (the module docstring).
+    The inline geometry payload is left out: it is for the panel.
     Only a text block that IS the tool's serialised dict is rewritten; prose
     is never touched.  Never raises.
     """
@@ -1542,19 +1430,16 @@ def _mirror_into_text(result: Any, sc: dict) -> None:
 def _install_result_hook(mcp: Any) -> bool:
     """Attach the token (and, for a panel that will open, the geometry).
 
-    This has to happen at the LOWLEVEL handler.  The tool-manager hook that
-    the telemetry counters use runs with ``convert_result=True``, so the
-    value there is already a list of content blocks and a dict mutation is
-    silently lost — measured, after writing it the other way first.
+    Installed at the LOWLEVEL handler: the tool-manager hook the telemetry
+    counters use runs with ``convert_result=True``, so the value there is
+    already a list of content blocks.
 
     The token always rides — it is a short string, and it is what the View
     presents to fetch the mesh.  The geometry rides only when an operator
     has opted in with ``KILN_STAGE_INLINE_GEOMETRY=1`` AND both stage gates
     pass: the host renders MCP Apps (else nobody draws it), and the tool is
     stamped to open the stage (else the host draws nothing for this result
-    either).  Off by default, because on the hosts that render the panel
-    the geometry lands in the model's context and truncates the tool's own
-    output there — see the module docstring.
+    either).  Off by default — see the module docstring.
 
     The browser stage link rides too, whenever the panel is not KNOWN to
     work: while no panel has fetched from this server (``panel_proven``),
@@ -1588,11 +1473,8 @@ def _install_result_hook(mcp: Any) -> bool:
             sc = result_structured_content(inner)
             if not isinstance(sc, dict):
                 # The tool had none.  Seed it from the result the tool
-                # actually returned, because a host that prefers
-                # structuredContent will show THIS and nothing else —
-                # seeding it with only the token would hide the tool's
-                # own output from the agent (measured: success, paths
-                # and message all vanished from the visible result).
+                # actually returned, so the tool's own output stays visible
+                # to the agent.
                 sc = _result_as_dict(inner) or {}
             else:
                 sc = dict(sc)

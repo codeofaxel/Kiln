@@ -250,16 +250,14 @@ class DiscoveryEngine:
         """Search for operators matching *query*.
 
         Filters are applied conjunctively (all specified criteria must
-        match).  Results are sorted by a composite relevance score
-        (``quality_score * success_rate``), with verified operators
-        ranked above unverified ones.
+        match).  Results are returned in relevance order.
         """
         with self._lock:
             candidates = list(self._listings.values())
 
         matched = [op for op in candidates if self._matches(op, query)]
 
-        # Sort: verified first, then by composite score descending
+        # Relevance order.
         matched.sort(
             key=lambda op: (
                 op.verified,

@@ -102,8 +102,7 @@ def _read_png_pixels(file_path: str) -> tuple[list[list[int]], int, int]:
     # Transparency carried beside the pixels rather than in them: a palette
     # image's tRNS is a per-index alpha table; a grayscale or RGB image's
     # tRNS names the one colour that is fully transparent.
-    # Pillow's own L conversion, rounded — a truncating float formula sat one
-    # level below it on flat tones, so the two doors disagreed by a pixel value.
+    # Pillow's own L conversion, rounded, so both decoders agree.
     def _lum(r: int, g: int, b: int) -> int:
         return (299 * r + 587 * g + 114 * b + 500) // 1000
 
@@ -114,9 +113,8 @@ def _read_png_pixels(file_path: str) -> tuple[list[list[int]], int, int]:
     palette_rgb: list[RGB] = [
         (palette[i], palette[i + 1], palette[i + 2]) for i in range(0, len(palette) - 2, 3)
     ]
-    # The colours themselves, kept for the colour rule below -- for the two
-    # colour types with no alpha of their own, where brightness is the only
-    # other witness and the one that loses a red mark on a green field.
+    # The colors themselves, kept for the color rule below (for the color
+    # types with no alpha of their own).
     rgb_rows: list[list[RGB]] = []
     palette_alpha = [trns[i] if i < len(trns) else 255 for i in range(len(palette_gray))]
     trns_gray = struct.unpack(">H", trns[:2])[0] & 0xFF if color_type == 0 and len(trns) >= 2 else None
@@ -244,11 +242,6 @@ _ALPHA_INK_DEADBAND = 16
 # erased by a white flatten, so the alpha channel is the only place the
 # mark exists.
 _ALPHA_INK_MIN_VISIBLE = 0.05
-# Flat artwork (a logo, a wordmark, line art) paints its opaque pixels in a
-# handful of tones; a photograph spreads them across the whole range.  When
-# this many tone clusters, each this wide, hold this much of the opaque
-# content, the colours are brand colours rather than depths — and the alpha
-# coverage IS the mark.
 #: Every ``style`` :func:`prepare_image_for_emboss` knows.  A caller that
 #: exposes the style as a parameter validates against this, so a style the
 #: engine would quietly treat as ``"default"`` is refused by name instead.
@@ -256,9 +249,8 @@ IMAGE_STYLES: tuple[str, ...] = (
     "default", "auto", "coin", "cameo", "etched", "sketch", "stencil",
 )
 #: Older names, kept so a preset, a recipe, a memory or a toggle written
-#: against them still works.  ``photo`` and ``composite`` were two worse
-#: coins; ``portrait`` was the line style; ``medallion`` is a coin with a
-#: rim ring (the engine reads the name); ``logo`` is the mark path.
+#: against them still works.  ``medallion`` is a coin with a rim ring (the
+#: engine reads the name); ``logo`` is the mark path.
 STYLE_ALIASES: dict[str, str] = {
     "photo": "coin", "composite": "coin", "portrait": "sketch",
     "medallion": "coin", "logo": "stencil",
@@ -275,9 +267,7 @@ RETIRED_STYLES: dict[str, str] = {
 #: relief here otherwise.  ``auto`` lets the photo and the part decide.
 PHOTO_STYLES: tuple[str, ...] = ("auto", "coin", "cameo", "etched", "sketch")
 
-#: A photo relief's depth when nobody states one: eight layers at the usual
-#: 0.2 mm, enough for a face's form to terrace.  A logo's default (0.6 mm
-#: in PLA) gives a photo three layers, which only its edges survive.
+#: A photo relief's depth when nobody states one.
 PHOTO_RELIEF_DEPTH_MM = 1.6
 #: ...bounded by the part: a relief never sinks past this share of the
 #: part's extent under the face, so a 2 mm lid gets 0.8 mm, not 1.6.
@@ -310,6 +300,7 @@ def resolve_style(name: str | None) -> str:
         )
     return key
 
+# The flat-artwork test (:func:`_alpha_is_the_ink`).
 _ALPHA_FLAT_ART_MAX_TONES = 4
 _ALPHA_FLAT_ART_TONE_BAND = 4
 _ALPHA_FLAT_ART_COVERAGE = 0.9
@@ -317,12 +308,8 @@ _ALPHA_FLAT_ART_COVERAGE = 0.9
 # a drop shadow, a glow, a soft halo an exporter left around the artwork.
 # Anti-aliased edges ramp through this floor in a pixel and are kept.
 _ALPHA_INK_FLOOR = 96
-# The tone decision reads the mark's INTERIOR: pixels this opaque.  An
-# anti-aliased edge pixel carries a blend of the mark's colour and whatever
-# the exporter put under it, and on thin line art edge pixels can outnumber
-# interior ones — read together they smear a two-tone logo into a "photo".
-# When too few pixels are fully opaque (hairline art), every opaque-ish
-# pixel counts, as before.
+# The tone decision reads the mark's INTERIOR: pixels this opaque, or every
+# opaque-ish pixel when too few are fully opaque.
 _ALPHA_CORE_MIN = 250
 _ALPHA_CORE_MIN_FRACTION = 0.25
 
@@ -331,29 +318,10 @@ def _alpha_is_the_ink(opaque_lum_hist: list[int]) -> bool:
     """Whether an image's alpha coverage, not its luminance, is the carve.
 
     ``opaque_lum_hist`` is the 256-bin luminance histogram of the pixels
-    the alpha channel calls opaque, in their OWN colours (before any
-    composite).  This is the one rule every alpha-bearing image meets,
-    whichever decoder read it, so the Pillow door and the pure-Python PNG
-    door cannot disagree about what a transparent logo means.
-
-    Two kinds of content carry an alpha channel, and they want opposite
-    treatments:
-
-    * FLAT ARTWORK — a logo, a wordmark, line art.  Its colours are brand
-      colours, not depths: a white stroke and an orange stroke are the
-      same mark and want the same cut.  Reading luminance here is exactly
-      wrong — a white mark composited onto a white field vanishes, a grey
-      one carves at half the depth that was asked for.  The alpha channel
-      says where the mark IS, so the coverage becomes the ink.
-    * A PHOTOGRAPH cut out with alpha (a portrait through rembg, a product
-      shot with the background removed).  Its tones are the relief; the
-      alpha only says where the subject ends.  Compositing onto white keeps
-      every tone and turns the cut-away surround into empty field.
-
-    Flat artwork is recognised by its histogram: a few narrow tone clusters
-    hold nearly all of the opaque pixels.  A photograph never fits in that
-    few.  The white-mark rescue is kept as a second trigger for content
-    that is tonal in principle but invisible against white in practice.
+    the alpha channel calls opaque, in their own colors.  The one rule
+    every alpha-bearing image meets, whichever decoder read it: flat
+    artwork (a logo, a wordmark, line art) carves from its alpha coverage;
+    a photograph cut out with alpha keeps its tones.
     """
     opaque = sum(opaque_lum_hist)
     if opaque <= 0:
@@ -377,33 +345,22 @@ def _alpha_is_the_ink(opaque_lum_hist: list[int]) -> bool:
     return False
 
 
-#: Colour clusters a flat piece of artwork may have.  Read from the alpha
-#: rule's own constant: it is the same question -- "is this a mark in a few
-#: brand colours, or a photograph?" -- asked of colour instead of tone.
+#: Color clusters a flat piece of artwork may have (the alpha rule's own
+#: constant).
 _COLOUR_FLAT_ART_MAX_CLUSTERS = _ALPHA_FLAT_ART_MAX_TONES
 
-#: Palette entries asked of the quantiser.  More than the clusters a mark
-#: may have, so anti-aliased edge pixels get entries of their own instead
-#: of pulling a real colour off its centre; the coverage test then decides
-#: whether the few big entries are the whole picture.
+#: Palette entries asked of the quantiser.
 _COLOUR_PALETTE = 8
 
 #: How far apart, in RGB (0-441), the mark and the ground must be to count
-#: as different colours.  Below this they are two shades of one colour,
-#: and a carve could not honestly tell them apart either -- that bound is
-#: stated, not hidden.  Sixty is about the distance between a colour and
-#: a clearly lighter or darker version of itself.
+#: as different colors; closer than this they are not told apart.
 _COLOUR_MIN_DISTANCE = 60.0
 
 
-#: Long edge of the sample the colour DECISION is made on.  Which colours a
-#: logo has, and which one is its background, is settled by a thumbnail;
-#: applying the answer to every pixel is the only full-size pass.
+#: Long edge of the sample the color decision is made on.
 _COLOUR_SAMPLE_EDGE = 128
 
-#: Bits dropped from each channel when counting colours, so a flat colour
-#: and its anti-aliased near-neighbours land in one bin without a
-#: clustering library: 32 levels a channel.
+#: Bits dropped from each channel when counting colors.
 _COLOUR_BIN_SHIFT = 3
 
 RGB = tuple[int, int, int]
@@ -427,11 +384,8 @@ def _colour_rule(sample: list[RGB], width: int, height: int) -> tuple[list[RGB],
     and the index of its background; or ``None`` when colour has nothing
     to add -- a photograph, a blank, or two shades of one colour.
 
-    Flat artwork is recognised the way the alpha rule recognises it: a few
-    clusters hold nearly all the pixels (the same coverage number).  The
-    GROUND is the cluster touching the border most (a logo sits on its
-    background, and the background reaches the edges), ties to the larger
-    area.  Everything else is the mark.
+    Decides which few colors the artwork is made of and which one is its
+    background; everything else is the mark.
     """
     if width < 4 or height < 4 or len(sample) != width * height:
         return None
@@ -503,24 +457,11 @@ def _colour_decision(rgb) -> tuple[Any, str] | None:
     """The colour rule over a Pillow image: ``(ink_image, said)``, or
     ``None`` when colour has nothing to add.
 
-    The alpha rule says: a logo's colours are brand colours, not depths --
-    a white stroke and an orange stroke are the same mark and want the
-    same cut, so the COVERAGE is the ink.  This is the same rule for a logo
-    with no alpha channel.  Read by brightness alone, a red mark on a green
-    field of the same brightness vanishes (the engine refuses the file as
-    blank, or carves noise).  The colours say where the mark is, so the
-    colour becomes the ink.
-
-    The decision is :func:`_colour_rule`, on plain data from a thumbnail,
-    the same function the pure-Python decoder asks -- so the two doors
-    cannot disagree about what a coloured logo means.  Applying it is the
-    only full-size pass: every pixel snaps to its nearest colour, so an
-    anti-aliased edge is ink or field and never a mid-depth ridge.
-
-    Bounds, stated: two shades of one colour closer than
-    :data:`_COLOUR_MIN_DISTANCE` are not told apart; a photograph never
-    fits in this few colours and is left to the brightness path that is
-    right for it.
+    The decision is :func:`_colour_rule`, the same function the
+    pure-Python decoder asks; every pixel then snaps to its nearest color,
+    so the result is ink or field.  Two shades of one color closer than
+    :data:`_COLOUR_MIN_DISTANCE` are not told apart; a photograph is left
+    to the brightness path.
     """
     from PIL import Image
 
@@ -618,9 +559,7 @@ def _alpha_decision(rgba) -> tuple[Any, str]:
     core = sum(a_hist[_ALPHA_CORE_MIN:])
     floor = _ALPHA_CORE_MIN if core >= opaque * _ALPHA_CORE_MIN_FRACTION else 128
     mask = alpha.point(lambda a: 255 if a >= floor else 0)
-    # The pixels' OWN tones — a composite would already have pulled every
-    # anti-aliased edge toward white and blurred the very histogram this
-    # decision reads.
+    # The pixels' OWN tones, before any composite.
     own_tones = rgba.convert("RGB").convert("L").histogram(mask)
     return alpha, ("ink" if _alpha_is_the_ink(own_tones) else "tones")
 
@@ -628,25 +567,13 @@ def _alpha_decision(rgba) -> tuple[Any, str]:
 def _flatten_alpha_on_white(img):
     """Resolve transparency BEFORE any grayscale convert.
 
-    ``convert("L")`` silently drops the alpha channel, so a transparent
-    surround decodes as BLACK — the far end of the height scale from the
-    empty field it visually is.  A brand logo ships as an opaque mark on
-    a transparent surround; decoded as black, the surround displaces the
-    surface across the mark's whole bounding box.
-
     Two outcomes, decided by :func:`_alpha_is_the_ink` on the opaque
     pixels' own colours:
 
-    * Flat artwork: the alpha coverage IS the ink — black on a white
-      field, with the alpha's own anti-aliasing as the edge.  Ink colour
-      never changes carve geometry, so a white, grey, orange or black
-      variant of the same mark all deboss identically.
-    * Tonal content (a photograph cut out with alpha): composite onto
-      WHITE — the field convention everywhere this pipeline touches pixels
-      (the pure-Python PNG decoder blends against white, the rembg step
-      composites onto white, ImageMagick SVG rasterization flattens onto
-      white).  The tones are the relief; the cut-away surround behaves
-      exactly like the same picture on white paper.
+    * Flat artwork: the alpha coverage is the ink, black on a white field;
+      every color variant of the same mark debosses identically.
+    * Tonal content (a photograph cut out with alpha): composited onto
+      white, the field convention throughout this pipeline.
 
     Covers every way a Pillow image can carry transparency: RGBA, LA
     and PA modes, plus palette/grayscale/RGB images with a transparency
@@ -661,18 +588,15 @@ def _flatten_alpha_on_white(img):
     try:
         rgba = img.convert("RGBA")
     except (ValueError, OSError):
-        # A transparency table Pillow cannot resolve for this mode (seen on
-        # some 16-bit exports).  Read the image as it is rather than fail
-        # the whole carve on the resolver.
+        # A transparency table Pillow cannot resolve for this mode: read the
+        # image as it is.
         _logger.warning("Transparency could not be resolved for %s-mode image; reading it opaque", img.mode)
         return img
 
     alpha, verdict = _alpha_decision(rgba)
     if verdict == "ink":
         return alpha.point(_alpha_ink_level)
-    # Tonal content, or nothing to decide (fully transparent: nothing to
-    # rescue; fully opaque: nothing to flatten) — the plain composite is
-    # the whole story.
+    # Tonal content, or nothing to decide: the plain composite.
     bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
     bg.paste(rgba, mask=alpha)
     return bg
@@ -683,20 +607,15 @@ def _alpha_verdict(image_path: str) -> str | None:
     or ``None`` when the image carries no transparency (or Pillow is not
     installed, in which case the heightmap probe alone decides).
 
-    Read once by :func:`prepare_image_for_emboss` so that an image whose
-    alpha coverage IS the mark is carved as a mark outright — the alpha
-    channel has already said so, and a histogram probe over a tiny or
-    sparse mark is a weaker witness than that.
+    Read once by :func:`prepare_image_for_emboss`, so an image whose alpha
+    coverage is the mark is carved as a mark outright.
     """
     try:
         from PIL import Image  # noqa: F401 -- only asks whether Pillow is installed
     except ImportError:
         return None
     try:
-        # Reduced as it opens: this probe only asks what the alpha channel
-        # SAYS, and a decision about coverage survives a smaller copy --
-        # while a full-size RGBA decode here is four bytes a pixel of a
-        # picture the carve is about to shrink to 250 px anyway.
+        # Reduced as it opens: this probe only asks what the alpha channel says.
         img = _open_reduced(image_path)
         has_alpha = img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info
         if not has_alpha:
@@ -707,23 +626,12 @@ def _alpha_verdict(image_path: str) -> str | None:
         return None
 
 
-#: The most pixels this module will decode.  A relief is carved from an
-#: image this pipeline then shrinks, so what the decode is really sized for
-#: is the machine, not the carve: a shared host must not let a small upload
-#: claim gigabytes.
-#:
-#: Eighty million clears every real photograph with room to spare -- a
-#: 50 M-pixel phone picture, a stitched panorama -- and is refused before
-#: a pixel is decoded, because an image file states its own dimensions in
-#: its header.  Pillow's own ceiling is 179 M pixels, which is above what
-#: this machine can afford and so never caught any of this.
+#: The most pixels this module will decode; a larger image is refused from
+#: the size its own header states, before a pixel is decoded.
 MAX_IMAGE_PIXELS = 80_000_000
 
-#: Longest edge kept when an image is reduced as it is opened.  The carve
-#: itself is 200-250 px, so this leaves an eightfold margin for the crop,
-#: the background cut and the LANCZOS resize to work in, and makes every
-#: copy after it cheap.  A JPEG is reduced BY THE DECODER (``draft``), so
-#: its full size is never held at all.
+#: Longest edge kept when an image is reduced as it is opened.  A JPEG is
+#: reduced by the decoder (``draft``), so its full size is never held.
 DECODE_TARGET_PX = 2000
 
 
@@ -740,11 +648,7 @@ def _webp_canvas(head: bytes) -> tuple[int, int] | None:
     """The canvas size a WebP's header declares, or ``None`` when these
     bytes are not a WebP this can read.
 
-    Read by hand because Pillow's WebP reader is NOT lazy: it decodes the
-    whole image inside ``Image.open``, so asking the opened image for its
-    size has already spent the memory the size check exists to prevent.
-    Every other format Pillow reads
-    here parses its header and decodes on demand.
+    Read from the header bytes, before any decode.
     """
     if len(head) < 30 or head[:4] != b"RIFF" or head[8:12] != b"WEBP":
         return None
@@ -1034,10 +938,9 @@ def _mask_rows(
 ) -> list[list[int]]:
     """Confine a photo heightmap to a product-matched pool, in rows space.
 
-    Pure Python on the row grid — no imaging dependency can be missing, so
-    this boundary cannot be skipped the way the in-style mask was when
-    rembg was absent.  Outside the shape maps to 0 (no displacement); the
-    shape is inset from the grid edge so the outermost ring never carves.
+    Pure Python on the row grid, so it runs on every install.  Outside the
+    shape maps to 0 (no displacement); the shape is inset from the grid
+    edge so the outermost ring never carves.
     """
     effective = mask if mask != "auto" else ("circle" if style == "coin" else "rounded_rectangle")
     inset = max(2.0, min(w, h) * 0.02)
@@ -1072,15 +975,8 @@ def _mask_rows(
 def _is_mark_on_flat_field(rows: list[list[int]], w: int, h: int) -> bool:
     """True when the image is artwork on a clean field (a logo), not a photo.
 
-    A logo carries its meaning in the MARK; the field around it is empty
-    space that should stay flush with the part. A photo carries meaning
-    everywhere, so its field is content and a coin-style carve is right.
-    Telling them apart is what stops a logo from being sunk into a
-    rectangular (or rounded, or circular) tray of its own background.
-
-    The test is deliberately conservative — a uniform border AND a
-    strongly two-tone histogram AND sparse ink — so a photo is never
-    mistaken for a mark.
+    A logo's field stays flush with the part; a photo's field is content.
+    A photo is never mistaken for a mark.
     """
     if w < 8 or h < 8:
         return False
@@ -1093,7 +989,7 @@ def _is_mark_on_flat_field(rows: list[list[int]], w: int, h: int) -> bool:
     total = w * h
     if flat / total < 0.45:
         return False  # too little empty space to be a mark on a field
-    # Bimodal: most non-field pixels sit far from the field tone.
+    # Most non-field pixels must sit far from the field tone.
     far = sum(1 for r in rows for v in r if abs(v - field) > 60)
     non_field = total - flat
     return non_field > 0 and far / max(1, non_field) > 0.5
@@ -1126,17 +1022,10 @@ def _flatten_field(rows: list[list[int]], w: int, h: int) -> list[list[int]]:
 def _shape_mask_image(img, mask: str, style: str):
     """Confine an emboss image to a product-shaped area, zeroing outside.
 
-    The area outside the mask is set to 0 — the no-carve level — so the
+    The area outside the mask is set to 0, the no-carve level, so the
     carve boundary is a deliberate shape (a circle on a round product, a
-    softened rectangle otherwise) instead of the source image's raw
-    rectangle.  A raw rectangle reads on the printed part as a sunken
-    photo frame around the artwork, which is never what anyone asked for.
-
-    Kept module-level and dependency-free (Pillow only) so EVERY path can
-    call it: the full coin pipeline, and the degraded path taken when an
-    optional dependency such as rembg is missing.  A mask that lives
-    inside the coin block alone is skipped when rembg is missing, and the
-    frame ships.
+    softened rectangle otherwise), never the source image's rectangle.
+    Needs Pillow only, so every path can call it.
     """
     from PIL import Image, ImageDraw
 
@@ -1269,13 +1158,10 @@ def prepare_image_for_emboss(
         Maximum pixel count on the longest edge (default 200).
     invert : bool
         If True, flip light/dark (switch between deboss and emboss).
-        Note the downstream contract: ``generate_emboss_scad`` inverts
-        the DAT again (``_invert_dat_heightmap``) because it expects RAW
-        LUMINANCE here — dark ink near 0, light field near 1.  A deboss
-        caller passes ``invert=True`` to put ``_flatten_field``'s output
-        back into that convention, so the ink ends up tall and gets
-        subtracted.  Do not "simplify" this into a single flip without
-        measuring the compiled STL: the two inversions are a pair.
+        Downstream, ``generate_emboss_scad`` inverts the DAT again
+        (``_invert_dat_heightmap``) and expects raw luminance here (dark
+        ink near 0, light field near 1); a deboss caller passes
+        ``invert=True``.  The two inversions are a pair.
     edge_enhance : bool
         If True, apply a sharpening kernel for crisper edges.
     mask : str
@@ -1293,10 +1179,8 @@ def prepare_image_for_emboss(
     dict
         Keys: pgm_path, width_px, height_px, aspect_ratio
     """
-    # Pre-flight: detect HEIC (iPhone default, commonly mislabeled .jpg) and
-    # auto-convert before PIL gets a chance to choke silently.  This is the
-    # earliest point the image path flows into the kiln decoration pipeline,
-    # so handling it here covers decorate_surface AND all product generators.
+    # Pre-flight: detect HEIC (often labeled .jpg) and convert it, for
+    # decorate_surface and every product generator.
     if _is_heic_container(image_path):
         os.makedirs(output_dir, exist_ok=True)
         image_path = _auto_convert_heic(image_path, output_dir)
@@ -1305,19 +1189,14 @@ def prepare_image_for_emboss(
         raise ValueError(refusal)
 
     # ---- Content decides the treatment, before any style runs ----
-    # A logo/glyph is artwork on empty space: carve the MARK, leave the
+    # A logo/glyph is artwork on empty space: carve the mark, leave the
     # field flush.  A photo is content everywhere: coin relief inside a
-    # product-shaped mask.  Deciding here, on the SOURCE image, is what
-    # makes the difference structural — the photo pipeline masks to a
-    # circle, and running it over a logo carved the whole disc away and
-    # left the mask's edge printed on the part as a ring.  Callers pass a
-    # style as a hint; the image itself is the authority.
+    # product-shaped mask.  Decided on the source image; callers pass a
+    # style as a hint and the image itself is the authority.
     _read_as = None
     _mark_mode = _alpha_verdict(image_path) == "ink"
     if not _mark_mode:
-        # The colour rule, beside the alpha rule: a logo in brand colours
-        # whose brightness says nothing.  Decided on the SOURCE, before the
-        # flat-tone check below can call a visible logo blank.
+        # The color rule, beside the alpha rule, decided on the source.
         _read_as = _colour_verdict(image_path)
         _mark_mode = _read_as is not None
     if not _mark_mode:
@@ -1332,12 +1211,9 @@ def prepare_image_for_emboss(
             _lo = min(min(r) for r in _probe_rows) if _probe_rows and _probe_rows[0] else 0
             _hi = max(max(r) for r in _probe_rows) if _probe_rows and _probe_rows[0] else 0
             if _hi - _lo <= _ALPHA_INK_DEADBAND:
-                # One flat tone end to end: nothing to carve.  A fully
-                # transparent PNG, a blank export, a colour swatch.  Carving
-                # it anyway produced a product-shaped pool with no artwork
-                # in it.  Decided on the SOURCE, before any style can mask
-                # or posterise the blank into something that looks like
-                # content.
+                # One flat tone end to end: nothing to carve (a fully
+                # transparent PNG, a blank export, a color swatch), so the
+                # image is refused, decided on the source.
                 raise ValueError(
                     f"{os.path.basename(image_path)} has no visible content to "
                     "carve — it is one flat tone from edge to edge (a fully "
@@ -1385,9 +1261,8 @@ def prepare_image_for_emboss(
 
     # style == "default" — no preprocessing, use existing behavior
 
-    # Boundary guarantee, applied on EVERY path: an image decoration must
-    # never carve its own outline into the part.  Two shapes of input, two
-    # right answers, decided here rather than per-generator:
+    # Boundary guarantee, applied on EVERY path: an image decoration never
+    # carves its own outline into the part.
     #
     #   * a MARK on a clean field (logo, glyph, traced SVG) — carve the
     #     mark, leave the field flush.  Nothing but the artwork is cut, so
@@ -1399,17 +1274,11 @@ def prepare_image_for_emboss(
 
     if _mark_mode:
         # Artwork on a clean field: the mark is the ONLY thing that may
-        # displace the surface.  No pool, no frame, no mask shape — the
-        # carve goes to zero at the artwork's own edges because the field
-        # maps to zero, not because a boundary was drawn around it.
+        # displace the surface; the field maps to zero.
         rows = _flatten_field(rows, w, h)
     elif mask != "none":
-        # A photo has content everywhere, so SOME boundary must exist; the
-        # right one matches the PRODUCT (the proven coin look: a deliberate
-        # inset pool), never the photo's own rectangle.  Enforced here in
-        # heightmap space as the belt: whatever a style did or skipped
-        # upstream — including a style that degraded because an optional
-        # dependency was missing — the boundary below is the one that ships.
+        # A photo gets a boundary that matches the PRODUCT, never the
+        # photo's own rectangle, whatever a style did upstream.
         rows = _mask_rows(rows, w, h, mask, style)
 
     if edge_enhance:
@@ -1434,14 +1303,10 @@ def prepare_image_for_emboss(
         "width_px": w,
         "height_px": h,
         "aspect_ratio": round(w / h, 4) if h > 0 else 1.0,
-        # What the engine actually did with the style it was handed.  A
-        # caller's style is a hint; when the image is a mark on a clean
-        # field the mark wins, and the caller can report that honestly
-        # instead of echoing the style it asked for.
+        # What the engine actually did with the style it was handed.
         "treatment": "mark" if _mark_mode else "relief",
         # What the image was READ as, in words, when a rule other than
-        # brightness decided it -- so a person (or a shop running a batch)
-        # can see the decision rather than infer it from the part.
+        # brightness decided it.
         "read_as": _read_as,
         "style_applied": style,
     }
@@ -1540,10 +1405,8 @@ def _floor_relief(
 ) -> dict:
     """Public Kiln's basic relief, with what every install has (Pillow, numpy).
 
-    The photo's tone, lightly sharpened, is the height, fading out towards
-    the edge because nothing here can tell the subject from its background,
-    in whole layers so every step prints.  A floor: printable, and said to
-    be the basic relief wherever it is used.
+    Printable, in whole layers, and said to be the basic relief wherever
+    it is used.
     """
     import numpy as np
     from PIL import Image, ImageFilter, ImageOps
@@ -1582,8 +1445,7 @@ def _floor_relief(
         height = lines * (vignette > 0.3)
         carve = height
     else:
-        # An unsharp mask over the smoothed tone: the standard photo
-        # relief, sharper for a small part.
+        # The standard photo relief.
         amount = 1.2 if style == "etched" else 0.6
         smooth = blur(img, max(1.0, min(w, h) * 0.008))
         height = norm(np.clip(smooth + amount * (t - blur(img, 2.0)), 0.0, 1.0)) * vignette
@@ -1625,12 +1487,9 @@ def prepare_logo_image_for_emboss(
 ) -> dict:
     """Prepare a bi-level raster logo as traced vector geometry.
 
-    The heightmap path is wrong for marks: ``surface()`` spans the whole
-    rectangular tile, so a logo picks up a background carve, a perimeter
-    frame, a pixel staircase — and, without the row flip, mirrored text.
-    Tracing the ink into native polygon() rings (see
-    :func:`kiln.mark_geometry.trace_image_to_mark`) carves ONLY the
-    strokes through the same proven boolean path SVG marks use.
+    Traces the ink into native polygon() rings (see
+    :func:`kiln.mark_geometry.trace_image_to_mark`), so only the strokes
+    are carved, through the same boolean path SVG marks use.
 
     Returns a content_info dict of type ``"svg"`` (the boolean-carve
     contract).  Raises ``ValueError`` when nothing traceable is found so
@@ -1727,11 +1586,7 @@ def _convert_strokes_to_fills(svg_content: str, min_stroke_width: float = 0.0) -
         r'<rect\s+width\s*=\s*"512"\s+height\s*=\s*"512"[^/]*/>', "", result
     )
 
-    # Strip small rects that were part of stripped <text> decoration.
-    # These are orphaned elements (e.g. the orange accent mark between K and I
-    # in "KILN") that survive text stripping because they're <rect> not <text>.
-    # Detect by: small area (< 200 sq units) AND positioned in the lower
-    # portion of the SVG (y > 60% of viewBox height) where text typically lives.
+    # Strip small rects left behind by the stripped <text> decoration.
     def _strip_orphan_rects(match: re.Match[str]) -> str:
         attrs = match.group(0)
         ry_m = re.search(r'\by\s*=\s*"([^"]+)"', attrs)
@@ -1757,9 +1612,7 @@ def _convert_strokes_to_fills(svg_content: str, min_stroke_width: float = 0.0) -
 def _svg_to_openscad_polygons(svg_content: str) -> str:
     """Convert SVG geometry to native OpenSCAD polygon() calls.
 
-    Bypasses OpenSCAD's unreliable SVG import() — native polygon()
-    calls work reliably in difference() against any mesh complexity.
-    This is the approach that made coaster v4's logo deboss work perfectly.
+    Emits native polygon() calls instead of OpenSCAD's SVG import().
 
     **Y-axis flip:** SVG Y goes down (0=top), OpenSCAD Y goes up (0=bottom).
     All Y coordinates are mirrored: ``y_scad = svg_height - y_svg``.
@@ -1786,9 +1639,8 @@ def _svg_to_openscad_polygons(svg_content: str) -> str:
         return svg_height - y
 
     # Collect all polygon geometry with flipped Y.
-    # 4-point polygons from stroke conversion → hull() pairs for clean corners.
-    # This matches the coaster v4 proven approach: hull() { square at p1; square at p2; }
-    # produces perfect tapered strokes without jagged corner overlap.
+    # 4-point polygons from stroke conversion become hull() pairs of squares
+    # at each endpoint.
     poly_fragments: list[str] = []
     all_poly_y_values: list[float] = []
 
@@ -1983,18 +1835,8 @@ def prepare_svg_for_emboss(svg_path: str, output_dir: str, *, min_physical_width
 
     aspect = round(width / height, 4) if height > 0 else 1.0
 
-    # Calculate minimum stroke width for printability.
-    # Target: each stroke should be at least 2 nozzle widths (0.8mm)
-    # when printed, for reliable visibility.
-    # min_physical_mm = 0.8 (2x nozzle for clean lines)
-    # scale_factor = face_size / svg_size (estimated)
-    # min_svg_units = min_physical_mm / scale_factor
-    # Since we don't know the face size here, use a conservative estimate:
-    # typical face coverage is 0.7 * 90mm = 63mm for a coaster
-    # For a 512-unit SVG: 0.8mm / (63/512) = 6.5 SVG units
-    # For safety, use: min_stroke = max(original * 3, svg_dimension / 80)
-    # This ensures strokes are at least 1.25% of the SVG dimension,
-    # which maps to ~0.8mm at typical print scales.
+    # Minimum stroke width, in SVG units, for a printable line: from the
+    # target size when one is given, else a share of the SVG's own size.
     if target_size_mm > 0:
         svg_size = max(width, height)
         scale = target_size_mm / svg_size if svg_size > 0 else 1.0
@@ -2004,12 +1846,9 @@ def prepare_svg_for_emboss(svg_path: str, output_dir: str, *, min_physical_width
 
     # Primary path: compile the SVG with the real parser (full path
     # command set, shapes, transforms, even-odd holes) into
-    # origin-centered native polygon() geometry — see kiln.mark_geometry.
-    # This replaces regex extraction that only understood
-    # <polygon>/<rect>/<circle> and dropped every <path>-based logo,
-    # and it centers by construction so offset-origin viewBoxes place
-    # correctly.  The legacy machinery below runs only when the parser
-    # finds no geometry (e.g. text-only SVGs).
+    # origin-centered native polygon() geometry (see kiln.mark_geometry).
+    # The fallback below runs only when the parser finds no geometry
+    # (e.g. text-only SVGs).
     try:
         from kiln.mark_geometry import parse_svg_to_mark
 
@@ -2112,9 +1951,6 @@ def prepare_svg_for_emboss(svg_path: str, output_dir: str, *, min_physical_width
                 pass
 
     # Extract native OpenSCAD polygon geometry from SVG.
-    # This bypasses OpenSCAD's unreliable SVG import() — native polygon()
-    # calls work reliably in difference() against any mesh complexity.
-    # Proven approach: coaster v4 used native square()/hull() geometry.
     openscad_polygons = _svg_to_openscad_polygons(final_svg)
 
     result = {
@@ -2162,13 +1998,10 @@ def generate_text_image(
         Output directory (unused, kept for API consistency).
     font_size : int | None
         Explicit font size for OpenSCAD text().  Default ``None`` lets
-        the emboss generator MEASURE the rendered text and size it to
-        fit the target face (the safe path).  The old default of 48 was
-        a silent overflow machine: the generator honours an explicit
-        size verbatim, and "KILN" at 48 renders 146mm wide — off both
-        edges of a 90mm coaster.  Pass a size only when the caller owns
-        the layout (multi-line typography); even then the generator
-        clamps it down if its measured bbox would overflow the face.
+        the emboss generator measure the rendered text and size it to
+        fit the target face.  Pass a size only when the caller owns the
+        layout (multi-line typography); the generator still clamps it
+        down if the text would overflow the face.
     font : str
         The face the text is drawn in, as the text engine names it
         (see :mod:`kiln.text_fonts`).
@@ -2207,11 +2040,9 @@ def rasterize_svg_to_png(
 ) -> str:
     """Rasterize an SVG file to a high-resolution PNG.
 
-    This is the fallback path for the emboss pipeline when OpenSCAD's
-    native ``import()`` of SVG produces degenerate geometry (common with
-    thin stroke-to-fill conversions).  The resulting PNG can be fed into
-    :func:`prepare_image_for_emboss` to produce a DAT heightmap that
-    OpenSCAD's ``surface()`` handles reliably.
+    The emboss pipeline's fallback for an SVG: the resulting PNG can be
+    fed into :func:`prepare_image_for_emboss` to produce a DAT heightmap
+    for OpenSCAD's ``surface()``.
 
     Tries, in order:
     1. ``rsvg-convert`` (librsvg — fast, accurate)

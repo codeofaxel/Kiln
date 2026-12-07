@@ -53,11 +53,9 @@ _PERSIST_ENABLED_ENV = "KILN_EMERGENCY_PERSIST"
 _DEFAULT_DEBOUNCE_SECONDS = 2.0
 
 #: Most printers a fleet-wide emergency stop commands at once.  Each printer's
-#: stop runs on its own worker, so a printer that is slow to confirm -- a
-#: Bambu reads back for up to five seconds -- never delays another printer's
-#: stop command, and a fleet stop takes as long as its slowest printer rather
-#: than the sum of them.  The cap only bounds how many threads one call may
-#: start; past it, the remaining stops queue behind the first to finish.
+#: stop runs on its own worker, so a printer slow to confirm never delays
+#: another printer's stop.  Past the cap, the remaining stops queue behind the
+#: first to finish.
 _FLEET_STOP_MAX_WORKERS = 32
 
 
@@ -436,19 +434,12 @@ class EmergencyCoordinator:
         try:
             gcode_sent, actions = self._send_emergency_gcode(printer_id)
         except _engagement_refusal() as exc:
-            # NOT a delivery failure.  Kiln declined to command a machine it
+            # NOT a delivery failure: Kiln declined to command a machine it
             # is not driving, so nothing was sent and the printer is still
-            # doing exactly what it was doing.  That is the opposite of the
-            # indeterminate case below, and it must not take the same path:
-            # latching this printer would tell the operator a running machine
-            # is halted, and would then block starting prints on a printer
-            # that never stopped.
-            #
-            # So this returns WITHOUT latching, WITHOUT adding to
+            # running.  Returns WITHOUT latching, WITHOUT adding to
             # _stopped_printers, and without emitting a stop event, carrying
-            # the refusal's own wording -- which names the machine's own
-            # controls -- so the person reading a fleet-stop report can see
-            # exactly which machines they still have to deal with themselves.
+            # the refusal's own wording, which names the machine's own
+            # controls.
             logger.warning(
                 "EMERGENCY STOP NOT SENT: printer=%s is not the machine Kiln "
                 "is working with; it was NOT stopped",
@@ -969,14 +960,8 @@ class EmergencyCoordinator:
                 exc,
             )
         finally:
-            # AFTER the halt is dispatched, never before it.  Noting the
-            # cancel touches the database, and the line above is the fastest
-            # path to stopping a machine that may be on fire — nothing gets
-            # to queue in front of it for the sake of a label.  The printer
-            # then takes seconds to actually stop, so the intent is still
-            # recorded long before any terminal transition can be observed.
-            # In ``finally`` because the fallback G-code below stops the
-            # print just as surely as the hardware path would have.
+            # Noted AFTER the halt is dispatched, never before it, and in
+            # ``finally`` so the G-code fallback below is noted too.
             note_cancel_requested(adapter)
 
         # Fallback: send G-code commands individually so partial
@@ -1156,11 +1141,9 @@ _coordinator_lock = threading.Lock()
 def end_pause_hold(adapter: Any) -> None:
     """End the pause hold on *adapter*'s machine before its emergency stop goes out.
 
-    The hold re-sets heater targets every two minutes while a print is
-    paused, and nothing on the stop path used to end it: a printer that
-    still read PAUSED after its stop had both heaters switched back on.
-    Called by every door that sends an emergency stop, ahead of the send,
-    so the hold cannot slip a push in between.  Never raises.
+    The hold re-sets heater targets while a print is paused, so it is ended
+    before the stop goes out and the heaters stay off afterwards.  Called by
+    every door that sends an emergency stop, ahead of the send.  Never raises.
     """
     try:
         from kiln.server import _pause_keepalive

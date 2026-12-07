@@ -128,7 +128,7 @@ def resolve_makerworld_source(file_path: str) -> dict[str, Any] | None:
         if name and text:
             meta[name] = text
 
-    # Check if this is from MakerWorld (look for telltale fields)
+    # Check if this is from MakerWorld
     design_model_id = meta.get("DesignModelId", "")
     design_profile_id = meta.get("DesignProfileId", "")
     designer = meta.get("Designer", "")
@@ -137,11 +137,8 @@ def resolve_makerworld_source(file_path: str) -> dict[str, Any] | None:
     if not design_model_id and not design_profile_id and not designer:
         return None
 
-    # Construct URLs.
-    # Empirically, the DesignProfileId maps to MakerWorld's model page
-    # URL (e.g. makerworld.com/en/models/187258518).  The DesignModelId
-    # is an opaque internal identifier (e.g. "US50765bb2a5bc94") and is
-    # used as a fallback when the profile ID is absent.
+    # Construct URLs: the model page URL is built from DesignProfileId,
+    # falling back to DesignModelId when the profile ID is absent.
     model_url = ""
     profile_url = ""
     if design_profile_id:
@@ -150,7 +147,7 @@ def resolve_makerworld_source(file_path: str) -> dict[str, Any] | None:
     if design_model_id and not model_url:
         model_url = f"{_BASE_URL}/models/{design_model_id}"
 
-    # Decode HTML entities in text fields (Bambu Studio double-encodes)
+    # Decode HTML entities in text fields
     def _decode(s: str) -> str:
         return _html.unescape(_html.unescape(s)) if s else ""
 

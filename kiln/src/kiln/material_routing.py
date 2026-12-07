@@ -380,9 +380,8 @@ def recommend_material(
             from kiln.print_dna import get_success_rate
 
             file_hash = model_fingerprint.get("file_hash", "")
-            # The fingerprint dict already carries the shape signatures, and
-            # a material recommendation should weigh how the DESIGN prints,
-            # not how one export of it did.
+            # Looks up the design's success rate using the fingerprint's
+            # shape signatures.
             signature = model_fingerprint.get("geometric_signature", "") or ""
             signature_v2 = model_fingerprint.get("geometric_signature_v2", "") or ""
             if file_hash or signature or signature_v2:

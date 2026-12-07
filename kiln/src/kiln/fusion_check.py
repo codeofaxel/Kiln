@@ -1,17 +1,11 @@
 """Fusion check — is a composed mesh actually ONE welded body?
 
-An attachment that ends flush against a curved host (a handle ending
-exactly on a lathed wall) touches it along a line, so the two shells
-share no volume.  Every classical mesh check passes it: a boolean union
-leaves it as two disconnected bodies with zero warnings, and two
-disjoint closed shells are watertight and edge-manifold.  Visually the
-part reads as detached, structurally the junction is a sub-millimeter
-air channel, and a slicer joins the two by a sliver at most.
-
+Reports whether the bodies of a composed mesh are fused into one solid, and
+names any that only touch along a line, sit near one another, or float.
 Pieces that share a surface, or where one sinks into the other, are one
 solid (:mod:`kiln.mesh_bodies`): a coat modelled on a body, letters set on
-a sign, sprinkles sunk in icing.  A slicer prints them as one part, so they
-are never a finding here and never float.
+a sign, sprinkles sunk in icing.  They are never a finding here and never
+float.
 
 This module is the shared detector every composition door calls — one
 helper, never a per-door reimplementation.  It never raises and never
@@ -19,28 +13,21 @@ blocks on its own; each door decides whether a finding is a refusal
 (``attach_part_feature``) or a structured warning (the merge tools,
 where multi-body output is often deliberate).
 
-Vocabulary matches the pairwise contact relations used elsewhere in the
-stack: ``touching`` (gap at or under ``TOUCH_GAP_MM``), ``near`` (under
-``NEAR_GAP_MM`` — an accidental near-miss or a designed clearance),
-``separated``.  Two relations are about the bed rather than a pair.  A
-plate of parts has every part on the bed; a separate body that starts
-above it is one of three things, and the geometry decides which:
+Pairwise relations: ``touching`` (gap at or under ``TOUCH_GAP_MM``),
+``near`` (under ``NEAR_GAP_MM`` — an accidental near-miss or a designed
+clearance), ``separated``.  A separate body that starts above the bed is
+one of three things:
 
 * a **void** — the inverted inner shell of a hollow part.  Part of the
   host, not a piece; never a finding.
-* a **captive** piece — a body the rest of the part holds in: the part lies
-  above and below it (a ball inside a hollow part, a print-in-place pin in
-  its knuckles), or stands in its way in all six directions along the axes,
-  so it cannot come out (a ball in a cage of bars, a link of a chain, a ring
-  on a capped post).  It prints on supports inside the part and is said as
-  a warning.
-* a **floating** piece — surrounded by air, joined to nothing, held by
-  nothing.  Scrap: it prints as a loose part on supports, or not at all, so
-  the doors that compile geometry refuse the make, name the gap to the part
-  standing on the bed, and say where each piece is.  (A honeycomb phone
-  stand whose cells sit on a tilted plane that never meets the base is
-  dozens of floating pieces; a door that reads them as merely "separated"
-  stays quiet and shows the person scrap.)
+* a **captive** piece — a body the rest of the part holds in so it cannot
+  come out (a ball inside a hollow part, a print-in-place pin in its
+  knuckles, a link of a chain).  Said as a warning.
+* a **floating** piece — joined to nothing and held by nothing.  The doors
+  that compile geometry refuse the make, name the gap to the part standing
+  on the bed, and say where each piece is.  (A honeycomb phone stand whose
+  cells never meet the base is dozens of floating pieces, and is refused
+  as such.)
 """
 
 from __future__ import annotations
@@ -54,17 +41,15 @@ from kiln import plain_words as _plain_words
 
 _logger = logging.getLogger(__name__)
 
-# Gap at or under this reads as "touching": half a typical first-layer
-# height, i.e. below anything a printer can resolve as a real clearance.
+# Gap at or under this reads as "touching".
 TOUCH_GAP_MM = 0.05
 # Under this the gap is either a designed clearance or an authoring
 # accident; for a piece that was meant to be fused it is an air channel.
 NEAR_GAP_MM = 0.8
-# Minimum overlap that makes a weld real: about two extrusion widths.
+# Minimum overlap, in mm, for an attachment to count as welded.
 EMBEDMENT_FLOOR_MM = 0.4
 # A body whose lowest point is within this of the part's floor sits on the
-# bed (one first layer, with slack for a coarse export).  Higher, and there
-# is air under it.
+# bed.  Higher, and there is air under it.
 BED_LIFT_MM = 0.3
 # The floor is the lowest point of a SUBSTANTIAL body: one stray sliver at
 # z=0 must not make the whole model read as floating.  Substantial = at
@@ -100,15 +85,8 @@ _MAX_PAIRS = 8
 
 
 def embedment_floor_mm(contact_radius_mm: float = 0.0) -> float:
-    """How deep an attachment should sink into its host to truly fuse.
-
-    For a rounded attachment (tube of radius r) meeting a curved host,
-    sinking the end by depth d turns line contact into a fused band of
-    half-width ~sqrt(2*R*d); scaling the floor with the contact radius
-    keeps that band proportionate to the attachment.  The absolute
-    floor covers thin contacts: two extrusion widths of shared
-    material.
-    """
+    """How deep an attachment should sink into its host to fuse, in mm,
+    for an attachment of the given contact radius."""
     return max(EMBEDMENT_FLOOR_MM, 0.3 * max(contact_radius_mm, 0.0))
 
 
@@ -1019,9 +997,7 @@ FLOATING_REFUSAL_CODE = "FLOATING_PIECES"
 def refuse_for_floating(response: dict[str, Any], report: dict[str, Any]) -> dict[str, Any]:
     """Turn a make with pieces in the air into a refusal, in place.
 
-    A printed part with a piece hanging free is not a part with a caveat:
-    it is scrap, and an agent that reads only the first line ships it.  So
-    a door that compiles geometry refuses it outright -- ``success`` false,
+    A door that compiles geometry refuses it outright -- ``success`` false,
     ``code`` :data:`FLOATING_REFUSAL_CODE`, the finding as ``error`` with
     the fix -- and no preview is drawn, no version recorded, nothing put in
     front of the person.  The file path stays on the response so the agent

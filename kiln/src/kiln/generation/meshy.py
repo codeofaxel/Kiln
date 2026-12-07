@@ -598,9 +598,8 @@ class MeshyProvider(GenerationProvider):
         self._fetch_asset(model_urls[ext], out_path, timeout=120)
 
         if ext == "obj":
-            # Meshy writes its OBJ in glTF's frame (+Y up), so read as
-            # written every model lies on its back.  Its GLB is turned by
-            # load_mesh; the OBJ is turned here, as it lands.
+            # The OBJ is turned to Kiln's Z-up frame here, as it lands;
+            # the GLB is turned by load_mesh.
             from kiln.mesh_frame import stand_up_gltf_frame_obj
 
             stand_up_gltf_frame_obj(out_path)

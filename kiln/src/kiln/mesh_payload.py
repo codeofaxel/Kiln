@@ -72,10 +72,8 @@ stage says "CAD facts unavailable" instead of silently passing triangles off
 as CAD.
 
 This module owns the CARRIER, not the census.  The measuring engine lives in
-kiln-pro, so an install without it simply never attaches a ``cad`` block and
-every stage renders exactly as it did before the block existed.  Keeping the
-shape here is what lets both sides agree on it: a payload is a contract, and
-a contract that only one repo can spell is not one.
+kiln-pro, so an install without it never attaches a ``cad`` block and every
+stage renders the mesh alone.  The block's shape is defined here.
 
 THE PLATE
 ---------
@@ -112,11 +110,7 @@ Pass ``include_normals=True`` for organic meshes that want smooth shading.
 
 SIZE CAPPING — HONEST, NEVER A SECRET MUTILATION
 ------------------------------------------------
-Defaults: ``max_triangles=80_000``, ``max_bytes=8_000_000``.  The
-arithmetic: an indexed mesh costs ~12 bytes/vertex for positions +
-12 bytes/triangle for indices; with the typical V≈T/2 of closed manifolds
-that is ~18 bytes/triangle raw, ~24 base64 — so 80k triangles ≈ 1.9 MB
-encoded, inside an 8 MB budget even for pathological V≈T meshes (~3.2 MB).
+Defaults: ``max_triangles=80_000``, ``max_bytes=8_000_000``.
 
 Over the cap, exactly one decimation attempt is made IF a backend is
 importable (``fast_simplification``, via trimesh's
@@ -172,7 +166,7 @@ VIEWER_PAYLOAD_KIND = "kiln.mesh.v1"
 #: ``result["structuredContent"][VIEWER_STRUCTURED_CONTENT_KEY]``.
 VIEWER_STRUCTURED_CONTENT_KEY = "kiln_viewer"
 
-#: Size-cap defaults — the arithmetic is in the module docstring.
+#: Size-cap defaults.
 MAX_VIEWER_TRIANGLES = 80_000
 MAX_VIEWER_PAYLOAD_BYTES = 8_000_000
 
@@ -569,11 +563,9 @@ def _load_3mf_stdlib(path: Path, *, process: bool = True, validate: bool = False
     its meshes) are followed into it; a part that is missing or will not
     parse costs the objects that point into it.  Parts are streamed into
     compact arrays, never into an element per vertex or triangle.  This is
-    THE 3MF path, on every install — not a fallback for
-    the ones missing trimesh's extras.  It was a fallback for a day; the
-    trouble with a fallback is that the machine running the tests has the
-    extras and the user's machine does not, so the path users run was the
-    one the suite never exercised.  One reader everywhere ends that.
+    THE 3MF path, on every install — not a fallback for the ones missing
+    trimesh's extras — so the path the tests exercise is the path a user
+    runs.
 
     *process* and *validate* reach each geometry's constructor, as they do
     through trimesh's loader.  The scene's ``metadata["units"]`` is the
@@ -950,8 +942,7 @@ def mesh_to_viewer_payload(
             pre_vertices = np.asarray(mesh.vertices, dtype=np.float32)
             pre_rgba = np.asarray(mesh.visual.vertex_colors, dtype=np.uint8)
             if painted_soup:
-                # Soup colors are per-face; transferring by face centroid
-                # avoids the coincident-copy speckle at paint boundaries.
+                # Soup colors are per-face; they transfer by face centroid.
                 pre_faces = np.asarray(mesh.faces, dtype=np.int64)
         by_run = None
         if keep_runs and not has_colors and _runs_cover(keep_runs, orig_tris):

@@ -226,10 +226,8 @@ def _extract_gcode_metadata(file_path: str) -> FileMetadata:
     """Parse a G-code file's own comments for FDM printer metadata.
 
     Reads the top and the end of the file
-    (:func:`kiln.gcode_metadata.read_head_and_tail`): Bambu Studio writes its
-    settings at the top, OrcaSlicer and PrusaSlicer write their totals and
-    settings at the end.  A top-only window returned only the slicer's name
-    for every OrcaSlicer file.
+    (:func:`kiln.gcode_metadata.read_head_and_tail`), where slicers write
+    their settings and totals.
     """
     ext = os.path.splitext(file_path)[1].lower()
     file_format = _GCODE_EXTENSIONS.get(ext, ext.lstrip("."))
@@ -439,9 +437,8 @@ def slicer_settings(file_path: str) -> dict[str, str]:
 def _parse_config_text(content: str, meta: FileMetadata) -> None:
     """Fill *meta* from one settings member, in the form its slicer wrote.
 
-    A value an earlier member gave is kept.  The XML members Bambu Studio
-    and PrusaSlicer save under the same suffix hold no settings, and give
-    none.
+    A value an earlier member gave is kept; a member holding no settings
+    gives none.
     """
     if meta.material_hint is None:
         meta.material_hint = slicer_material_label(slicer_filament_types(content))

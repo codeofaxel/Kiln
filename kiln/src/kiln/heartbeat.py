@@ -7,19 +7,12 @@ event counts.  No PII, no file paths, no user identity.  Runs in a
 daemon thread on server startup — never blocks, never errors
 visibly, never delays anything.
 
-The scheduler re-checks periodically, because "one per day" must not
-mean "one per server START": an MCP server that a desktop client
-keeps alive for a week would fire exactly one heartbeat and the other
-six days would vanish (the daily archive holds only the most recent
-finished day, so they are unrecoverable).  The re-check sends nothing new —
-the same once-a-day row, now from long-running servers too.
+The scheduler re-checks periodically, so a server kept running for days
+still sends one row each day.
 
 One thing sends the day's row again: a printer model the day's row did
-not name.  A printer added after the day's row went out is otherwise
-unreported until tomorrow, and a served answer bound to a machine this
-install has reported (:mod:`kiln._pro_motion_bridge`) would be refused
-for it until then.  The second send is the same row with the same
-fields, written over the first; :func:`report_new_printer` asks for it.
+not name.  The second send is the same row with the same fields, written
+over the first; :func:`report_new_printer` asks for it.
 
 Disable with ``KILN_TELEMETRY=false`` in environment.
 """
@@ -44,18 +37,15 @@ _SUPABASE_ANON_KEY = "sb_publishable_ZCJyEL0qeveSwgqv7dry3A_YI26Yw6S"
 
 _LAST_BEAT_PATH = Path.home() / ".kiln" / ".last_heartbeat"
 _lock = threading.Lock()
-# Date string of the last successful in-process send.  A date, not a
-# boolean: a bool set at first send would block every later day of a
-# long-running server, which is exactly the bug the scheduler fixes.
+# Date string of the last successful in-process send.
 _sent_on: str | None = None
 # The models today's sends from this process named: the marker file's twin,
 # for an install whose home directory cannot be written.
 _named_in_process: frozenset[str] = frozenset()
 _scheduler_started = False
 
-# How often the scheduler re-checks whether a new day needs its beat.
-# Half an hour keeps the post-midnight gap short while costing nothing;
-# every check but the first of each day exits on the date guard.
+# How often the scheduler re-checks whether a new day needs its beat; every
+# check but the first of each day exits on the date guard.
 _SCHEDULER_INTERVAL_S = 30 * 60
 
 
@@ -71,12 +61,9 @@ def _telemetry_enabled() -> bool:
 
 
 # Environment variables that indicate a CI / build / sandbox runner.
-# Heartbeats are for installed-user reachability, not for ephemeral
-# CI jobs that get a fresh ``$HOME`` per invocation — those generate
-# a brand-new ``installation_id`` per run and inflate active-install
-# counts by two orders of magnitude (the usage dashboard saw 462
-# "active installs" in 30d when the real number was ~4).  Suppressing
-# the heartbeat at the source is the only honest fix.
+# Heartbeats are for installed-user reachability, not for ephemeral CI jobs
+# that get a fresh ``$HOME`` per invocation; each would mint a new
+# ``installation_id`` and be counted as an install.
 _CI_ENV_VARS: tuple[str, ...] = (
     "CI",                  # generic flag set by GitHub Actions, GitLab, CircleCI, Travis, Buildkite, Vercel, Netlify, Cloudflare Pages, Render
     "GITHUB_ACTIONS",      # GitHub Actions
@@ -102,27 +89,15 @@ def _is_ci_environment() -> bool:
 
 
 #: Opt back IN from inside a container, for someone whose real, durable
-#: install genuinely runs there.  Explicit, because the default has to
-#: protect the measurement rather than the edge case.
+#: install runs there.
 _CONTAINER_OPT_IN = "KILN_TELEMETRY_ALLOW_CONTAINER"
 
 
 def _is_container() -> bool:
     """True inside a Docker/containerd/Kubernetes container.
 
-    A container is an EPHEMERAL runner, not an install: its disk — and
-    therefore its ``installation_id`` — is fresh every run, so each
-    invocation mints a brand-new "install" that never returns.  That
-    inflates the install count with phantoms and, worse, ships whatever
-    counters the run happened to touch as if a person had done them.
-
-    This guards test runs inside containers, which do not inherit the
-    runner's ``CI`` variables, from sending counters as if a person had
-    done them.
-
-    Deliberately covers the whole telemetry surface (recording AND
-    sending), not just the counter that exposed it, since every counter
-    a container touches is phantom for the same reason.
+    A container's disk, and so its ``installation_id``, is fresh every run,
+    so its telemetry is never a user's.  Covers recording and sending alike.
     """
     if os.environ.get(_CONTAINER_OPT_IN):
         return False
@@ -154,18 +129,12 @@ def _is_ephemeral_runner() -> bool:
 
 
 def _is_hosted_multitenant() -> bool:
-    """True on a hosted multi-tenant deploy (api.kiln3d.com's Fly box).
+    """True on a hosted multi-tenant deploy (api.kiln3d.com).
 
-    The heartbeat measures INSTALLS — one machine, one user, one row a
-    day.  The hosted server is hundreds of users behind one process
-    whose disk (and therefore ``installation_id``) resets every deploy,
-    so its row is a phantom install carrying every tenant's aggregate
-    activity.  Hosted usage is already measured properly, per tenant,
-    in the cloud ledgers; sending this row too would double-report it
-    into a dashboard tile it can only distort.
+    The heartbeat counts installs; hosted usage is measured per tenant in the
+    cloud ledgers, so the hosted server sends no row.
 
-    Delegates to :mod:`kiln.runtime_env` — the shared predicate, so this
-    and the STEP-backend error messaging can never disagree about what
+    Delegates to :mod:`kiln.runtime_env`, the shared predicate for what
     "hosted" means.
     """
     from kiln.runtime_env import is_hosted_multitenant
@@ -234,10 +203,7 @@ def _named_today() -> frozenset[str]:
 def _adapter_model(adapter: object) -> str | None:
     """Best-effort model name for one adapter.
 
-    Resolution order matters.  A ``get_printer_info()`` no adapter
-    implements raises AttributeError into a bare except, and heartbeats
-    then carry a NULL model for every install whose registry is otherwise
-    fine.  The Bambu / PrusaLink / Elegoo / serial adapters implement it.
+    Resolution order:
 
     1. The ``printer_model`` / ``_printer_model`` attribute — what the
        OWNER declared in config.yaml, the same source the registry's
@@ -245,16 +211,14 @@ def _adapter_model(adapter: object) -> str | None:
        user's statement about their own hardware outranks anything we
        infer, for display as well as for safety.
     2. ``get_printer_info()`` — the adapter's live self-report, which
-       fills the silence when no model was declared (the case that
-       left 630 rows NULL).  Telemetry/display grain only; safety
-       decisions stay keyed to config.yaml (see
+       fills the silence when no model was declared.  Telemetry/display
+       grain only; safety decisions stay keyed to config.yaml (see
        ``PrinterAdapter.get_printer_info``).
 
     The chain itself lives in ``community_autofire.resolve_adapter_model``
     — ONE resolver for the heartbeat, the registry fleet view, and the
-    community contribution paths, so the three can never drift apart
-    about what a printer is.  The inline fallback below exists only for
-    the import-failure case.
+    community contribution paths.  The inline fallback below is for the
+    import-failure case.
     """
     try:
         from kiln.community_autofire import resolve_adapter_model
@@ -330,19 +294,15 @@ def _get_printer_info() -> tuple[str | None, str | None, int]:
     return model, adapter_type, printer_count
 
 
-# Bound the per-heartbeat model list: home fleets are 1-3 printers;
-# anything past 8 is a farm and the fleet tools already cover it.
+# Bound the per-heartbeat model list.
 _MAX_HEARTBEAT_PRINTER_MODELS = 8
 
 
 def _get_all_printer_models() -> list[str]:
     """Best-effort model names of EVERY registered printer.
 
-    ``_get_printer_info`` reports only the "default" printer, so a
-    two-printer setup was invisible beyond its default machine.  This
-    walks the whole registry (deduped, order-stable, capped) so the
-    aggregate telemetry reflects the real fleet.  Model names only —
-    no printer ids, no addresses, no serials.
+    Deduped, order-stable and capped.  Model names only — no printer ids,
+    no addresses, no serials.
     """
     models: list[str] = []
 
@@ -379,12 +339,7 @@ def _get_all_printer_models() -> list[str]:
 def _get_all_adapter_types() -> list[str]:
     """Adapter families of EVERY registered printer, deduped.
 
-    The top-level ``adapter_type`` field classifies only the "default"
-    printer, so a Bambu-default install with a Klipper second machine
-    reported plain "bambu" — the second family was invisible in the
-    dashboard's adapter view even though ``printer_models`` (the fix's
-    sibling) already carried the machine's model name.  Families only —
-    no printer ids, no addresses.
+    Families only — no printer ids, no addresses.
     """
     families: list[str] = []
     try:
@@ -480,26 +435,20 @@ def _is_pro_installed() -> bool:
 
 #: The words ``account`` can carry.  A closed vocabulary, read by the
 #: dashboard as a whitelist: a value outside it reads as ``unknown``.
-#: ``license`` stays because installs older than the retirement of
-#: license keys may still send it; this one never does.
+#: ``license`` is still read from older installs; this one never sends it.
 _ACCOUNT_STATES = ("signed_in", "signed_out", "needs_signin", "license", "unknown")
 
 
 def _account_state() -> str:
     """Whether this install is signed in to a Kiln account, as one word.
 
-    The one fact the dashboard cannot otherwise learn: a signed-in install
-    that only slices and prints locally never makes a hosted request, so
-    the server sees nothing of it, and the install is read as "no account"
-    when it has one.  A word, never an identity: which account is on this
-    machine is not sent, and the installation id is still never sent with
-    a signed-in request.
+    A word, never an identity: which account is on this machine is not sent,
+    and the installation id is still never sent with a signed-in request.
 
-    Read from the session file alone -- no clock judgement, no refresh,
-    no network -- because a heartbeat must never cost a sign-in exchange.
-    A stored session whose access token has lapsed is still ``signed_in``:
-    the next call refreshes it.  Only a session the server has refused for
-    good reads ``needs_signin``.
+    Read from the session file alone -- no clock judgement, no refresh, no
+    network.  A stored session whose access token has lapsed is still
+    ``signed_in``: the next call refreshes it.  Only a session the server has
+    refused for good reads ``needs_signin``.
     """
     try:
         from kiln import auth_session
@@ -521,16 +470,10 @@ def _account_state() -> str:
 def _bridge_running() -> bool | None:
     """Whether a persistent bridge is running on this machine, or ``None``.
 
-    This is the one field that says whether print hours can ever recover on
-    their own: the duration watchdog dies with the MCP server process, so an
-    install with no bridge loses every ending its chat session outlives —
-    and without this we cannot tell how common that is.
-
     The pidfile check is machine-level, not process-level, so a heartbeat
     from a short-lived server still reports the long-lived bridge beside it.
-    Lazy import with its own guard: bridge_commands pulls CLI dependencies,
-    and a missing one must read as "could not determine" (``None``), never
-    as "no bridge" — an honest absence, same as the counters.
+    Lazy import with its own guard: a missing CLI dependency reads as "could
+    not determine" (``None``), never as "no bridge".
     """
     try:
         from kiln.cli.bridge_commands import _anything_running
@@ -622,31 +565,20 @@ def _send_heartbeat(also_model: str = "") -> bool:
             "p_pro_installed": _is_pro_installed(),
             "p_os_platform": platform.system().lower(),
             "p_device_fingerprint": device_fingerprint,
-            # NOT json.dumps'd here — the outer payload = json.dumps({...})
-            # below already serializes this whole dict.  Encoding it twice
-            # stored details as a jsonb STRING scalar server-side instead of
-            # an object, which silently broke the ingest sanitizers and
-            # crashed the usage dashboard's tool-usage tile the first time
-            # anything tried to read it.
+            # NOT json.dumps'd here: the outer payload serializes this whole dict
+            # once, and the server expects details as a JSON object.
             "p_details": {
-                # The late subset of prints_hours_known — durations learned
-                # from a frozen printer clock after the ending, not by
-                # watching it (watched = known − reported).  Inside
-                # p_details rather than a p_* field of its own because
-                # record_heartbeat's server-side signature is fixed: an
-                # unknown p_* argument errors the whole heartbeat.
+                # The late subset of prints_hours_known: durations learned from a
+                # frozen printer clock after the ending, not by watching it
+                # (watched = known − reported).
                 "prints_hours_reported": stats.get(
                     "prints_hours_reported", 0
                 ),
                 # Whether a persistent bridge runs on this machine (None =
-                # could not determine).  Reported because it decides whether
-                # the install can ever notice endings its chat sessions
-                # outlive — the reason prints_hours_reported exists.
+                # could not determine).
                 "bridge_running": _bridge_running(),
                 # Whether this install is signed in to a Kiln account, as one
-                # word from _ACCOUNT_STATES -- never which account.  The
-                # dashboard's only way to tell an install with an account
-                # that works offline from one with no account at all.
+                # word from _ACCOUNT_STATES -- never which account.
                 "account": _account_state(),
                 "texture_names": stats.get("texture_names", {}),
                 "decoration_types": stats.get("decoration_types", {}),
@@ -664,20 +596,8 @@ def _send_heartbeat(also_model: str = "") -> bool:
                 "generation_providers": _top_n(stats.get("generation_providers", {}), 50),
                 "marketplace_searches": _top_n(stats.get("marketplace_searches", {}), 50),
                 # Tier-denial telemetry — {tool_name: count_today}.
-                # Every entry is a user who hit a paywall; if the same
-                # user upgraded on the web but their local session
-                # never synced, we'll see denials spike on one install
-                # for a day or two and then either disappear (they
-                # ran `kiln pair`) or persist (they gave up — a
-                # support-ticket ticker).
                 "tier_denials": stats.get("tier_denials", {}),
                 # Not-signed-in refusals — {tool_name: count_today}.
-                # The companion to tier_denials and the larger of the
-                # two: a tier denial is someone who has an account and
-                # won't pay yet, while this is someone who reached for a
-                # capability before we knew who they were.  It never
-                # reached a server, so this heartbeat is the only way it
-                # is ever seen.
                 "account_wall": stats.get("account_wall", {}),
                 # Per-tool call counts — {tool_name: count_today}.  The
                 # anonymous view of what a not-signed-in local user
@@ -685,13 +605,9 @@ def _send_heartbeat(also_model: str = "") -> bool:
                 # payload stays small; names + counts only, never args.
                 "tool_calls": _top_n(stats.get("tool_calls", {}), 100),
                 # Per-tool FAILURE counts — {tool_name: count_today}.
-                # Only meaningful next to tool_calls, which is why they
-                # ride together: the count alone cannot tell a broken
-                # tool from a popular one, and the ratio can.  Same
-                # posture — names and counts, never an error message, an
-                # argument, or a path.  This is the wire that would have
-                # said "every P2S install fails at start_print" without
-                # anyone having to send us screenshots.
+                # Sent beside tool_calls so a broken tool can be told from a
+                # popular one by the ratio.  Names and counts only, never an
+                # error message, an argument, or a path.
                 "tool_failures": _top_n(stats.get("tool_failures", {}), 100),
                 # The failures above that refused the call rather than broke
                 # -- {tool_name: count_today}, a subset of tool_failures
@@ -726,20 +642,16 @@ def _send_heartbeat(also_model: str = "") -> bool:
                 # (daily_stats._MOTION_KEY_RE): no host, path or URL fits.
                 "motion_refusals": _top_n(stats.get("motion_refusals", {}), 100),
                 # Which firmware each registered printer reports it runs
-                # (version text only) -- so Kiln can tell when the printers
-                # out in the wild run a version its records were not read
-                # from.  Never a serial, never an address.
+                # (version text only).  Never a serial, never an address.
                 "printer_firmware": _get_printer_firmware(),
                 # What a served motion plan did on a real machine —
                 # {"<model>|<verb>|<outcome>": count_today} over the closed
                 # vocabularies in kiln.daily_stats (MOTION_VERBS,
-                # MOTION_OUTCOMES).  How far a step walk got, whether the
+                # MOTION_OUTCOMES): how far a step walk got, whether the
                 # whole walk ran clean, which fault code stopped it, why a
-                # run was refused: the only evidence that a sequence derived
-                # from a vendor's file works on the machine it was derived
-                # for, because the walk happens on the owner's own printer.
-                # Tokens only — no coordinate, serial or G-code line can be
-                # spelled in the key (daily_stats._MOTION_KEY_RE).
+                # run was refused.  The walk happens on the owner's own
+                # printer.  Tokens only — no coordinate, serial or G-code
+                # line can be spelled in the key (daily_stats._MOTION_KEY_RE).
                 "motion_outcomes": _top_n(stats.get("motion_outcomes", {}), 100),
                 # How far the lessons that teach Kiln a printer get --
                 # {"<stage>|<lesson>[|<detail>]": count_today} over the
@@ -794,21 +706,13 @@ def _send_heartbeat(also_model: str = "") -> bool:
                 "agent_hosts": _top_n(stats.get("agent_hosts", {}), 50),
                 "agent_host_facts": _top_n(stats.get("agent_host_facts", {}), 200),
                 # Model names of EVERY registered printer (deduped,
-                # capped) — the top-level printer_model field only ever
-                # names the default machine, which made second printers
-                # invisible in aggregate stats.  Names only: no ids,
-                # addresses, or serials.
+                # capped).  Names only: no ids, addresses, or serials.
                 "printer_models": models,
-                # Adapter family of EVERY registered printer — the
-                # top-level adapter_type names only the default machine,
-                # which hid the second family of every mixed fleet.
+                # Adapter family of EVERY registered printer.
                 "adapter_types": _get_all_adapter_types(),
-                # The last COMPLETE day's activity counters.  The
-                # ``*_today`` fields above are sampled when the server
-                # starts — before that day's work has happened — so they
-                # systematically read near-zero.  This carries a whole
-                # finished day instead, one day behind.  Same counters,
-                # same privacy posture; the date says which day it is.
+                # The last COMPLETE day's activity counters, one day
+                # behind.  Same counters, same privacy posture; the date
+                # says which day it is.
                 "previous_day": stats.get("previous_day", {}),
             },
         }).encode()

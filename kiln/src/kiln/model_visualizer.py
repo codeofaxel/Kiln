@@ -43,17 +43,9 @@ logger = logging.getLogger(__name__)
 # Bambu-wrapped 3MF thumbnail fallback
 # ---------------------------------------------------------------------------
 #
-# When Kiln wraps PrusaSlicer gcode in a Bambu-compatible 3MF for upload
-# to a Bambu printer, the archive's ``3D/3dmodel.model`` is a minimal
-# XML placeholder — the real print payload is ``Metadata/plate_1.gcode``.
-# OpenSCAD renders such a 3MF as an empty black frame because there's
-# no mesh to render, which breaks the preview gate for every Bambu
-# print (the agent can't show the user what's about to print).
-#
-# The slicer already embeds high-quality thumbnails of the sliced plate
-# in the archive.  They are the same images the Bambu LCD shows, so
-# surfacing them through ``visualize_model`` gives the user a faithful
-# preview of the physical output without needing a working mesh render.
+# A 3MF that Kiln wraps for a Bambu printer carries a placeholder model and
+# the sliced plate as gcode.  For such a file ``visualize_model`` returns the
+# plate thumbnails the slicer embedded instead of a mesh render.
 
 _BAMBU_THUMBNAIL_MAP: list[tuple[str, str, str]] = [
     # (archive_member, angle_label, description)
@@ -79,19 +71,14 @@ _BAMBU_THUMBNAIL_MAP: list[tuple[str, str, str]] = [
     ),
 ]
 
-# A real mesh embedded in 3D/3dmodel.model is usually tens to hundreds
-# of KB of XML.  The Bambu wrapper's placeholder is ~1-2 KB.  Anything
-# below this threshold triggers the embedded-thumbnail path.
+# Below this size, the archive's ``3D/3dmodel.model`` is treated as a placeholder.
 _BAMBU_PLACEHOLDER_MODEL_MAX_BYTES = 4096
 
 
 def _default_output_dir() -> str:
     """A UNIQUE output directory for one visualize call, never shared.
 
-    A fresh subdirectory per call means two sessions rendering at once never
-    write to the same path, so the render cache stores only the object it
-    was asked for, while the shared root stays the one discoverable, prunable
-    location.
+    A fresh subdirectory per call under one shared root.
     """
     from kiln.output_paths import kiln_output_dir
 
@@ -102,13 +89,8 @@ def _default_output_dir() -> str:
 def _is_bambu_wrapped_3mf(file_path: str) -> bool:
     """Return True when the 3MF at *file_path* looks like a Bambu wrapper.
 
-    Heuristic: archive contains ``Metadata/plate_1.gcode`` (the actual
-    print payload for Bambu) AND the ``3D/3dmodel.model`` entry is
-    below ``_BAMBU_PLACEHOLDER_MODEL_MAX_BYTES`` (just a format-
-    compliance stub, not real geometry).  Both signals together
-    distinguish a Kiln/BambuStudio slicer output from a geometry-
-    carrying 3MF like those produced by Fusion or exported for
-    PrusaSlicer input.
+    True when the archive holds ``Metadata/plate_1.gcode`` and its
+    ``3D/3dmodel.model`` is below ``_BAMBU_PLACEHOLDER_MODEL_MAX_BYTES``.
     """
     try:
         with UntrustedZipFile(file_path, "r") as zf:
@@ -181,13 +163,9 @@ _CAMERA_ANGLES: list[tuple[str, str]] = [
 ]
 
 # Rotation presets for each angle: (rotX, rotY, rotZ)
-# Top/bottom use 15° tilt to cast shadows on debossed/raised features.
-# Straight-down (0°) hides surface detail in mono-color rendering.
-# wedge_iso: pitched-up 3/4 view (rz=35) optimised for tilted-canvas
-# products (nameplates, awards, desk signs) — shows the angled face,
-# the slope, AND the triangular side so the user reads "this is 3D"
-# at a glance.  Default isometric (rz=25) flattens nameplates because
-# the camera is too straight-on relative to the wedge orientation.
+# Top/bottom are tilted 15° to show raised and recessed features.
+# wedge_iso: a pitched-up 3/4 view for tilted-face products (nameplates,
+# awards, desk signs).
 _ANGLE_ROTATIONS: dict[str, tuple[float, float, float]] = {
     "isometric": (55, 0, 25),
     "wedge_iso": (55, 0, 35),
@@ -202,15 +180,12 @@ _ANGLE_ROTATIONS: dict[str, tuple[float, float, float]] = {
 _DEFAULT_DISTANCE = 250
 
 
-# Aspect-ratio threshold below which a model is "flat" — for these the
-# pure-horizontal front/right/back views degenerate to a thin strip and
-# hide all top-surface decoration.  We tilt them up by FLAT_TILT_DEGREES
-# so the top face is visible from the side angle.
+# Aspect ratio below which a model is "flat": its side views are tilted up by
+# _FLAT_TILT_DEGREES so the top face shows.
 _FLAT_ASPECT_RATIO = 0.3
 _FLAT_TILT_DEGREES = 35
 
-# Aspect-ratio threshold above which a model is "tall" — we steepen the
-# top/bottom views so flat tops don't look like circles.
+# Aspect ratio above which a model is "tall": its top/bottom views are steepened.
 _TALL_ASPECT_RATIO = 1.6
 
 
@@ -219,14 +194,9 @@ def _adapt_angles_to_bbox(
 ) -> dict[str, tuple[float, float, float]]:
     """Return angle rotations adjusted for the model's aspect ratio.
 
-    - **Flat models** (z < 0.3 × max(x,y)): pure-horizontal front/right/
-      back views show only a thin strip and hide top decoration.  Tilt
-      them ``_FLAT_TILT_DEGREES`` toward the top so the decorated face is
-      visible from every angle.  Previously these rendered as
-      uninformative slabs of background color — exactly the failure the
-      jewelry-tray decoration debug session surfaced.
-    - **Tall models** (z > 1.6 × max(x,y)): steepen top/bottom to 30°
-      tilt so the cylinder caps don't appear as flat circles.
+    - **Flat models** (z < 0.3 × max(x,y)): side views tilt
+      ``_FLAT_TILT_DEGREES`` toward the top so the top face is visible.
+    - **Tall models** (z > 1.6 × max(x,y)): top/bottom steepen to 30°.
     - **Cubic-ish models**: keep the defaults.
 
     Isometric is always a 3/4 overview regardless of aspect ratio.
@@ -332,10 +302,8 @@ def _compile_scad_for_bbox(scad_path: str) -> str | None:
 class _BoundingBoxInfo:
     """Bounding box with center, optimal camera distance, and raw extents.
 
-    ``dx``/``dy``/``dz`` are the per-axis extents (max − min).  They drive
-    aspect-ratio-adaptive angle selection in :func:`_adapt_angles_to_bbox`
-    so flat models (like a jewelry tray) don't render pure-horizontal
-    views as uninformative strips.
+    ``dx``/``dy``/``dz`` are the per-axis extents (max − min), read by
+    :func:`_adapt_angles_to_bbox`.
     """
 
     center_x: float = 0.0
@@ -433,9 +401,7 @@ def _distance_from_stl(stl_path: str) -> _BoundingBoxInfo:
     cy = (min_xyz[1] + max_xyz[1]) / 2.0
     cz = (min_xyz[2] + max_xyz[2]) / 2.0
 
-    # Use the 3D diagonal (not just max single axis) so elongated shapes
-    # aren't clipped.  FOV ~22.5° → distance ≈ diagonal * 2.0 fills ~65%
-    # with comfortable margin on all sides.
+    # Distance from the 3D diagonal, so elongated shapes are not clipped.
     import math
 
     diagonal = math.sqrt(dx * dx + dy * dy + dz * dz)
@@ -457,9 +423,7 @@ def _make_scad_wrapper(
     """Create a temporary .scad file that imports the model centered at origin.
 
     For STL/OBJ: uses import() with color(), translated so the bounding
-    box center sits at the origin.  This ensures ``--viewall`` and manual
-    camera distances frame the model correctly regardless of where the
-    original geometry was placed.
+    box center sits at the origin.
 
     For SCAD: returns the file path directly (no wrapper needed).
 
@@ -543,15 +507,9 @@ def _mark_highlighted(file_path: str, color: str) -> Any | None:
         return None
 
 
-#: Wall-clock budget for a :func:`visualize_model` call made from inside
-#: an MCP tool call.  The budget covers every backend together, so the call
-#: finishes, or says it timed out, inside the host's tool-call limit.
-#:
-#: The engine itself assumes NO deadline — a caller with a window passes
-#: one (see :func:`host_window_deadline`), a caller without one (the CLI)
-#: passes none and waits.  Env-tunable; 0 disables.  The default leaves room
-#: for the one view in flight when the deadline lands, the share-link upload,
-#: and the caller's own work around the render.
+#: Wall-clock budget for a :func:`visualize_model` call made from inside an MCP
+#: tool call, covering every backend together.  Callers without a window pass
+#: no deadline.  Env-tunable; 0 disables.
 _CALL_BUDGET_S = float(os.environ.get("KILN_VISUALIZE_BUDGET_S", "40") or 0)
 
 
@@ -570,10 +528,7 @@ def _budget_skipped_view(
 ) -> dict:
     """The view entry for an angle the call's deadline left no time for.
 
-    A deadline already behind us when the call started is reported as
-    what it is.  Rounding it into "the call's 0s time budget ran out"
-    reads like a broken clock and sends the reader hunting for a bug in
-    the timer instead of for the caller that handed over a spent one.
+    A deadline already past when the call started is reported as such.
     """
     return {
         "angle": label,
@@ -590,9 +545,7 @@ def _budget_skipped_view(
 
 
 def _bbox_from_triangles(triangles: list) -> _BoundingBoxInfo:
-    """The camera framing for a parsed coloured mesh, derived the way the
-    STL path derives it — from the same bounds and distance rule — so a
-    painted part is framed exactly as its unpainted twin would be."""
+    """The camera framing for a parsed colored mesh, the same as the STL path gives its unpainted twin."""
     import struct
     import tempfile
 
@@ -690,8 +643,7 @@ def visualize_model(
     Returns:
         Dict with ``success``, ``views`` list, ``output_dir``, and metadata.
     """
-    # Seconds this call was given, for the report.  A deadline already
-    # behind us is a 0 s budget: everything skips, and the message says so.
+    # Seconds this call was given, for the report; a spent deadline is 0 s.
     budget_s = max(0.0, deadline - time.monotonic()) if deadline is not None else 0.0
 
     file_path = os.path.abspath(file_path)
@@ -712,20 +664,14 @@ def visualize_model(
         }
 
     # ------------------------------------------------------------------
-    # Colored 3MF — per-face colors, which OpenSCAD cannot render.  With
-    # the stage allowed, both stage backends get first refusal below (the
-    # payload carries vertex colours, so a painted part is photographed,
-    # or painted, in its paint); the PIL renderer is the fallback.  Returning
-    # here would keep a painted model from reaching the stage anywhere Kiln
-    # shows one, and make the sign-off picture of a painted part a flat
-    # render.
+    # Colored 3MF — per-face colors.  With the stage allowed, the stage
+    # backends draw it first; the colored renderer is the fallback.
     # ------------------------------------------------------------------
     colored_mesh = None
     mark_highlighted = False
     if ext in (".stl", ".obj"):
-        # A part with a mark cut in or raised in its own colour: the mark's
-        # faces are drawn in a darker tone, so words can be read in the
-        # picture.  Drawn by the coloured renderer; the stage draws the file.
+        # A part with a mark in its own color: the mark's faces are drawn in a darker
+        # tone so its words can be read.
         colored_mesh = _mark_highlighted(file_path, color)
         mark_highlighted = colored_mesh is not None
     if ext == ".3mf":
@@ -760,10 +706,7 @@ def visualize_model(
                     "output_dir": output_dir or _default_output_dir(),
                     "file_path": file_path,
                     "file_type": ext,
-                    # Every success envelope names its engine, or a caller
-                    # that branches on this key crashes on whichever path
-                    # forgot it.  This one is the PIL painter's-algorithm
-                    # renderer, not OpenSCAD and not the stage.
+                    # The engine that drew the pixels.
                     "renderer": "colored_mesh",
                     "rendered": len(successful),
                     "failed": len(failed),
@@ -786,12 +729,7 @@ def visualize_model(
         except Exception:  # noqa: BLE001
             logger.debug("Colored 3MF parse/render failed — falling through to OpenSCAD", exc_info=True)
 
-        # Bambu-wrapped 3MF path: the archive's 3D/3dmodel.model is a
-        # format-compliance placeholder; the real payload is gcode plus
-        # embedded thumbnails.  OpenSCAD would render a black frame, so
-        # we short-circuit to the slicer-rendered plate thumbnails —
-        # these are the same images the Bambu LCD shows the user, which
-        # is exactly what the preview gate is asking to confirm.
+        # A Bambu-wrapped 3MF shows the slicer's embedded plate thumbnails.
         if colored_mesh is None and _is_bambu_wrapped_3mf(file_path):
             logger.debug("3MF is Bambu-wrapped — extracting slicer thumbnails")
             thumb_out_dir = output_dir or _default_output_dir()
@@ -805,9 +743,7 @@ def visualize_model(
                     "output_dir": thumb_out_dir,
                     "file_path": file_path,
                     "file_type": ext,
-                    # Not a render at all — these are the slicer's own
-                    # embedded plate images, so say that rather than
-                    # claiming an engine drew them.
+                    # The slicer's own embedded plate images, not a render.
                     "renderer": "slicer_thumbnails",
                     "rendered": len(bambu_views),
                     "failed": 0,
@@ -821,9 +757,7 @@ def visualize_model(
                         "Bambu LCD shows."
                     ),
                 }
-            # Fall through — no thumbnails extractable.  OpenSCAD will
-            # produce an empty frame, but that's better than returning
-            # nothing; the caller still gets a structured response.
+            # No thumbnails: fall through to OpenSCAD, which still returns a structured response.
             logger.warning(
                 "Bambu 3MF has no usable embedded thumbnails: %s",
                 file_path,
@@ -894,17 +828,9 @@ def visualize_model(
         views: list[dict] = []
         stem = Path(file_path).stem
 
-        # Stage-look backends, in order of fidelity.  First the photograph:
-        # the same three.js stage the web viewer and inline conversation
-        # viewer render, when this machine can shoot it (a chromium-family
-        # browser + a still-capable cached stage document — see
-        # kiln.stage_still).  Then the software painter: the same stage —
-        # backdrop, plate, light rig, framing — rasterized with numpy/PIL
-        # (kiln.stage_paint), which is what a machine with no usable
-        # browser gets, macOS with plain Chrome included (auto-discovery
-        # deliberately never launches a .app browser there — Dock icon).
-        # Any miss falls through to the OpenSCAD loop below unchanged.
-        # All-or-nothing per result: one preview never mixes looks.
+        # Stage-look backends, in order: the browser photograph of the shared stage
+        # (kiln.stage_still), then the software painter (kiln.stage_paint).  A miss
+        # falls through to the OpenSCAD loop.  One result never mixes looks.
         used_stage = False
         stage_renderer = None
         from kiln.stage_still import try_render_stage_views
@@ -922,10 +848,8 @@ def visualize_model(
         if stage_views:
             stage_renderer = "stage"
         elif allow_stage:
-            # The painter paints the stage's own payload, a painted part's
-            # colours included.  For a part known to carry colours it must
-            # paint them or decline — the part in one colour is the wrong
-            # picture — and the colored renderer below draws it instead.
+            # For a part known to carry colors the painter paints them or declines, and
+            # the colored renderer below draws it instead.
             from kiln.stage_paint import try_paint_stage_views
 
             stage_views = try_paint_stage_views(
@@ -951,11 +875,7 @@ def visualize_model(
         if stage_views:
             views = list(stage_views)
             used_stage = True
-            # A backend under the deadline returns the views that fit and
-            # stops.  The angles it left are out of budget for EVERY
-            # backend, so they are reported as skipped — never handed to
-            # the OpenSCAD loop, which would mix looks inside one result
-            # and run past the window this budget exists to respect.
+            # Angles a backend left under the deadline are reported as skipped.
             done = {v["angle"] for v in views}
             for label, description in selected:
                 if label not in done:
@@ -980,17 +900,13 @@ def visualize_model(
             openscad_views = []
             used_colored = True
 
-        # Out of budget before OpenSCAD is even resolved: the honest
-        # answer is "skipped", not OPENSCAD_NOT_FOUND on a machine that
-        # never needed it.
+        # Out of budget before OpenSCAD is resolved: the remaining views are skipped.
         if openscad_views and deadline is not None and time.monotonic() >= deadline:
             for label, description in openscad_views:
                 views.append(skip_view(label, description))
             openscad_views = []
 
-        # OpenSCAD is resolved only when a view still needs it: a mesh
-        # served entirely by the stage backends never touches it, so a
-        # machine with no OpenSCAD still gets its preview.
+        # OpenSCAD is resolved only when a view still needs it.
         openscad = None
         _use_manifold = False
         if openscad_views:
@@ -1006,10 +922,7 @@ def visualize_model(
                 pass
 
         for label, description in openscad_views:
-            # The budget is checked between views, and the view in flight
-            # gets only what is left of it: a render that would outrun the
-            # caller's window is cut there, and reported as the budget's
-            # doing rather than OpenSCAD's.
+            # The view in flight gets only what is left of the budget.
             view_timeout: float = timeout
             if deadline is not None:
                 remaining = deadline - time.monotonic()
@@ -1044,9 +957,7 @@ def visualize_model(
                     cmd, timeout=view_timeout, output_path=png_path,
                 )
             except subprocess.TimeoutExpired:
-                # Logged, not just returned: the returned dict dies with
-                # the tool call, and this failure class is exactly what a
-                # later bug report needs a durable record of.
+                # Logged as well as returned.
                 logger.error(
                     "OpenSCAD render timed out after %.0fs (view %s, %s)%s",
                     view_timeout, label, scad_path,
@@ -1093,9 +1004,7 @@ def visualize_model(
                 })
                 continue
 
-            # Downscale the oversized render to the requested size for
-            # crisp edges. On the rare downscale failure (I/O fault) the
-            # oversized-but-valid image is kept rather than lost.
+            # Downscale to the requested size; on failure the oversized image is kept.
             if ss > 1:
                 downscale_png(png_path, width, height)
 
@@ -1107,9 +1016,7 @@ def visualize_model(
 
         successful = [v for v in views if v.get("path")]
         failed = [v for v in views if not v.get("path")]
-        # Skipped angles count as failed (rendered + failed spans every
-        # angle, as it always has) but are reported apart: nothing broke,
-        # the call ran out of time, and the fix is the caller's to make.
+        # Skipped angles count as failed and are also reported apart.
         skipped = [v for v in failed if v.get("skipped")]
         broken = len(failed) - len(skipped)
         if skipped:
@@ -1135,28 +1042,16 @@ def visualize_model(
                 "bottom flatness, and any artifacts before printing."
             )
 
-        # A preview is a picture of a 3D thing; the stage is the thing.  One
-        # wire here gives every caller that hands this result back the
-        # turn-it-over link instead of each tool remembering to ask.  Cost is
-        # bounded by the content-addressed cache in stage_link: a sixteen-pose
-        # inspection sheet of one mesh uploads once, and re-rendering an
-        # unchanged design uploads not at all.
-        #
-        # The link rides the ENVELOPE, not the view dicts inside it.  So a
-        # caller that keeps one entry out of ``views`` and drops the rest of
-        # this result does NOT inherit the link, and neither does one that
-        # serves a render from its own cache without calling here at all.
-        # Those attach their own by mesh path — the link is a fact about the
-        # bytes, not about any particular render of them.
+        # Every result that succeeds carries the turn-it-over stage link on its
+        # envelope (not on the view dicts inside it); uploads are cached by content
+        # in stage_link.
         result = {
             "success": len(successful) > 0,
             "views": views,
             "output_dir": output_dir,
             "file_path": file_path,
             "file_type": ext,
-            # Which engine produced the pixels — "stage" is the browser
-            # photograph of the shared three.js stage, "openscad" the
-            # canonical fallback.  Agents and tests branch on this.
+            # Which engine produced the pixels: "stage", "stage_paint", "colored_mesh" or "openscad".
             "renderer": stage_renderer if used_stage else ("colored_mesh" if used_colored else "openscad"),
             "rendered": len(successful),
             "failed": len(failed),
@@ -1173,11 +1068,8 @@ def visualize_model(
 
         attach_set_up_note(result)
         if successful:
-            # A render happened: the floor of the preview ladder, on record
-            # for the print gate.  The door writes it, not the caller — which
-            # look it drew, a hash of the pixels shown, so a token can say
-            # which pictures the person was looking at, and where the first
-            # of them is, so an ask to the account can carry that picture.
+            # Record the render for the print gate: the look drawn, a hash of the pixels
+            # shown, and the first picture.
             from kiln.preview_evidence import record as _record_evidence
 
             _record_evidence(
@@ -1186,20 +1078,14 @@ def visualize_model(
             )
 
         if not share_link:
-            # Attaching a link uploads the mesh.  A caller embedding these
-            # pixels in a file has nobody to hand a URL to, so that upload
-            # would be a network round-trip — and a copy of the user's
-            # model leaving the machine — bought for a field nothing reads.
+            # No link: attaching one uploads the mesh.
             result["shown"] = _shown_by_the_still_door(result, file_path)
             return result
 
         from kiln.stage_link import attach_stage_link
 
         result = attach_stage_link(result, file_path)
-        # The inline panel's health, read at this door too: while its
-        # fetches are not arriving the link above IS the stage, and this
-        # result says so in the same words the make results do — one
-        # flag, one sentence, whichever door the agent came through.
+        # While the inline panel's fetches are not arriving, the result says the link is the stage.
         try:
             from kiln.local_stage import panel_fetch_fallback_note
 
@@ -1338,9 +1224,7 @@ def compare_renders(
         if use_colors[idx]:
             color_kwarg["color"] = use_colors[idx]
 
-        # The SAME instant for every model: four renders under one
-        # caller's window share one clock.  A duration here would restart
-        # per model and take four windows for four models.
+        # The same deadline instant for every model.
         result = visualize_model(
             fpath,
             angles=[angle.lower()],
@@ -1358,10 +1242,7 @@ def compare_renders(
             "error": None,
         }
 
-        # A view entry, even under a failed envelope, is the truer story
-        # than the envelope's error: it says whether the angle broke or
-        # was skipped for time, and the skip rides up to this caller's
-        # own report.
+        # A view entry says whether the angle broke or was skipped for time.
         views = result.get("views") or []
         if views:
             view = views[0]

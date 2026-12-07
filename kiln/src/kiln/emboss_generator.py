@@ -94,12 +94,8 @@ def _probe_openscad_runs(path: str) -> tuple[bool, str | None]:
         return cached
 
     try:
-        # The retry matters more here than anywhere else, because this
-        # verdict is CACHED for the life of the process.  A startup
-        # segfault on --version would be filed as "this binary cannot
-        # execute", and from then on Kiln tells the user OpenSCAD is
-        # broken or missing — one unlucky launch poisoning every emboss
-        # for the rest of the session.
+        # run_openscad retries a startup crash; this verdict is cached for
+        # the life of the process.
         result = run_openscad([path, "--version"], timeout=5)
     except subprocess.TimeoutExpired:
         probed = (False, "openscad --version timed out after 5s")
@@ -238,11 +234,8 @@ def _rotation_for_normal(normal: list[float]) -> str:
     clean degree rotations.  For arbitrary normals it falls back to an
     axis-angle rotation.
 
-    The cardinal shortcut is cosmetic and only for faces that ARE cardinal.
-    A looser snap would carve a tilted face as if it stood upright: the
-    carve slab crosses the tilted plate along one band, and of a whole
-    logo only the stroke on that band is cut.  Any real tilt takes the
-    exact axis-angle path.
+    The cardinal shortcut is cosmetic and applies only to faces that are
+    cardinal; any real tilt takes the exact axis-angle path.
     """
     n = _normalize(normal)
 
@@ -257,10 +250,7 @@ def _rotation_for_normal(normal: list[float]) -> str:
         return "rotate([-90, 0, 0])\n        "  # BACK
     # A rotation of +90 about Y sends the prism's local +Z to world +X,
     # so it belongs to the face whose normal IS +X (right); -90 sends it
-    # to -X (left).  Swapping the pair points the prism INTO the body on
-    # both side faces, which swaps the roles of the cut depth and the
-    # 1.0mm outward overshoot — a side deboss then carves exactly the
-    # overshoot, 1.0mm, whatever depth was requested.
+    # to -X (left).
     if n[0] < -_CARDINAL_SNAP:
         return "rotate([0, -90, 0])\n        "  # LEFT  (+Z -> -X)
     if n[0] > _CARDINAL_SNAP:
@@ -327,15 +317,11 @@ def _apply_rotation(m: list[list[float]], v: tuple[float, float, float]) -> tupl
     )
 
 
-#: How far inside its own edge the footprint is sampled.  Absorbs the
-#: float noise between a measured glyph run and the tessellated face it
-#: was fitted to, so content sized edge-to-edge on purpose (rail text
-#: at margin 0) is not refused for a hair it never had.
+#: How far inside its own edge the footprint is sampled, so content sized
+#: edge-to-edge is not refused for float noise.
 _FOOTPRINT_EDGE_EPS_MM = 0.05
 
-#: Grid pitch for footprint samples.  Fine enough that a hole narrower
-#: than a rail cannot hide between samples; capped so a poster-sized
-#: decoration does not turn into tens of thousands of ray casts.
+#: Grid pitch for footprint samples, and the most samples along either axis.
 _FOOTPRINT_SAMPLE_PITCH_MM = 2.0
 _FOOTPRINT_MAX_SAMPLES_PER_AXIS = 15
 
@@ -551,25 +537,18 @@ def footprint_material_coverage(
 ) -> dict[str, Any]:
     """How much of the placed content has part beneath it.
 
-    Reproduces the SCAD transform exactly — outer translate to *anchor*,
-    the face rotation, inner translate by the offsets — for a grid of
-    points over the content's footprint, then casts each along the face
-    normal INTO the body.  A hit means material: the face itself, or a
-    floor below it left by an earlier deboss, which is why this is a ray
-    cast against the whole mesh and not a containment test against the
-    face's own triangles.  Chained decorations (a second line of text
-    beside a first) must not be refused for landing on a carved floor.
-    No hit means the point is over a hole or past an edge.
+    Samples the content's footprint, placed as the SCAD places it, and
+    reports where it has material beneath it (the face itself, or a floor
+    an earlier deboss left) and where it sits over a hole or past an edge.
 
     :returns: ``checked`` — False when the geometry could not be
         sampled, in which case every other field is neutral and the
         caller must not read a verdict into it; ``total`` and ``missed``
         sample counts; ``coverage`` in 0.0-1.0; and ``worst``, the
-        missing sample furthest from the content's centre (or None), in
+        missing sample furthest from the content's center (or None), in
         the content's own (x, y) frame.
 
-    A check that cannot run must not masquerade as one that passed, so
-    an unreadable mesh returns ``checked=False`` and logs why.
+    An unreadable mesh returns ``checked=False`` and logs why.
     """
     blank = {
         "checked": False, "total": 0, "missed": [],
@@ -1143,14 +1122,8 @@ def _svg_content_block(
     """Return the OpenSCAD fragment that produces the SVG extrusion shape.
 
     Uses native OpenSCAD polygon() geometry extracted from the SVG
-    (via ``openscad_polygons`` in content_info).  This is the primary
-    path because OpenSCAD 2021's SVG ``import()`` silently fails in
-    ``difference()`` operations — the boolean produces no geometry
-    change against both inline and imported STL meshes.  Native
-    polygon() calls work reliably in all OpenSCAD versions.
-
-    Falls back to SVG ``import()`` only when no extractable polygon
-    geometry was found in the SVG.
+    (via ``openscad_polygons`` in content_info); falls back to SVG
+    ``import()`` only when the SVG has no extractable polygon geometry.
 
     When *content_cx*/*content_cy* are provided (from content-bounds
     analysis), the translate centers the actual geometry instead of the
@@ -1165,13 +1138,9 @@ def _svg_content_block(
     # Use native OpenSCAD polygons when available (reliable boolean path)
     native_code = content_info.get("openscad_polygons", "")
     if native_code:
-        # On OpenSCAD 2024+, wrap the union() in fill() so that tiny gaps
-        # between adjacent hull() endpoints are closed automatically.
-        # fill() is a stable module (added in 2021.01) — no --enable flag needed.
-        #
-        # EXCEPT for mark_geometry output: fill() erases holes, and that
-        # geometry carries real even-odd holes (letter counters, outline
-        # bands).  Such content_info sets openscad_polygons_fill_safe=False.
+        # On OpenSCAD 2024+, wrap the union() in fill() to close tiny gaps
+        # between adjacent hull() endpoints, except where content_info sets
+        # openscad_polygons_fill_safe=False (geometry with real holes).
         fill_safe = content_info.get("openscad_polygons_fill_safe", True)
         try:
             use_fill = (
@@ -1218,14 +1187,9 @@ def _heightmap_content_block(
 ) -> str:
     """Return the OpenSCAD fragment for a PGM heightmap surface.
 
-    OpenSCAD's ``surface()`` builds a flat-bottomed, varying-top prism.
-    For *emboss*, we want that prism to sit ON the face and protrude
-    upward — positive Z scale, flat bottom flush with the face.  For
-    *deboss*, we want a flat-TOPPED, varying-BOTTOM prism so the flat
-    top sits flush with the face and the varying bottom extends INTO
-    the material by (depth + 0.1) * hmap — this gives a proportional
-    cut depth across all heightmap values, not a step function.  Flip
-    achieved with a negative Z scale.
+    For *emboss* the prism sits on the face and protrudes (positive Z
+    scale).  For *deboss* it is flat-topped (negative Z scale), flush with
+    the face, and cuts into the material by (depth + 0.1) * hmap.
     """
     dat_path = content_info.get("dat_path") or content_info.get("pgm_path", "")
     # DAT files use 0.0–1.0 range, so z_scale = full depth (+0.1 for overlap)
@@ -1242,13 +1206,8 @@ def _text_content_block(content_info: dict) -> str:
 
     Centering: when the caller measured the rendered text
     (``_measured_center`` — see :func:`measure_text_block_mm`), translate
-    by the MEASURED bbox center.  That is exact for any font and any
-    glyphs, and works on every OpenSCAD build.  ``textmetrics()`` is NOT
-    used: it is an experimental builtin that ships feature-flagged (e.g.
-    2026.04 builds return ``undef`` unless ``--enable=textmetrics``), and
-    an undef metric silently broke the centering translate — text drew
-    left-aligned from the face center and ran off the edge.  Without a
-    measurement, ``halign/valign="center"`` is the safe fallback.
+    by the measured bbox center; without a measurement,
+    ``halign/valign="center"`` is used.
     """
     text_str = content_info.get("text", "KILN")
     font_size = content_info.get("font_size", 10)
@@ -1299,24 +1258,10 @@ class ContentOffFaceError(ValueError):
     """The decoration would carve nothing: no part under any of it.
 
     Raised by :func:`generate_emboss_scad` after every clamp has run,
-    when NONE of the content's footprint has material beneath it — it
-    sits entirely over a hole in the face.  A frame's window is inside
-    the face's bounding box, so the offset clamp is happy and, without
-    this check, the carve reports success while producing an untouched
-    part (text landed in the window).
-
-    Why only at zero, when partial misses merely warn: measured on real
-    geometry, a decoration crossing a legitimate vent grille (40% open)
-    and one bridging a frame's window score identically — 26.7% of the
-    footprint supported in both.  No threshold above zero separates a
-    defect from a vented product, so anything above zero is disclosed as
-    a warning rather than refused, and only "carves literally nothing"
-    is treated as broken.
-
-    Content leaving the face's OUTER edge is a different failure and is
-    already impossible here: ``_clamp_offsets`` bounds every offset
-    inside the face's bbox, and that bbox is anchored on ``bbox_center``
-    so it is the right box.
+    when NONE of the content's footprint has material beneath it (it sits
+    entirely over a hole in the face).  Any partial miss is reported as a
+    warning instead.  Content leaving the face's outer edge is clamped by
+    ``_clamp_offsets``.
     """
 
 
@@ -1331,14 +1276,10 @@ def measure_text_block_mm(
 ) -> tuple[float, float, float, float]:
     """Measure the EXACT rendered mm bbox of an OpenSCAD ``text()`` block.
 
-    Compiles the text alone (a paper-thin extrude — sub-second under
-    Manifold) and reads the geometry's true bounding box, so the answer
-    is right for any font, any glyphs, any kerning — no ``char_aspect``
-    heuristics, no ``textmetrics()`` (an experimental builtin that ships
-    feature-flagged and returns ``undef`` on stock builds).  The text is
-    rendered in its DEFAULT frame (halign left, valign baseline), which
-    is the same frame the final decoration uses, so the returned offsets
-    center it exactly.
+    Compiles the text alone and reads the geometry's bounding box.  The
+    text is rendered in its DEFAULT frame (halign left, valign baseline),
+    the same frame the final decoration uses, so the returned offsets
+    center it.
 
     :returns: ``(width_mm, height_mm, min_x_mm, min_y_mm)`` at *font_size*.
     :raises TextMeasureError: when OpenSCAD is unavailable or the probe
@@ -1402,20 +1343,13 @@ def measure_text_block_mm(
 # ---------------------------------------------------------------------------
 # Inscribed-width fitting for elliptical faces
 #
-# A face dict carries only its bounding box + area, never the outline, so a
-# coaster top and a square plate look identical to bbox math — a monogram
-# auto-fit to a disc's bbox lands its corners past the rim, silently.  A full
-# ellipse is the one shape the dict CAN identify: it covers exactly pi/4 of
-# its bbox, so a face whose area sits at that signature is fitted against the
-# real inscribed width at the text's band instead of the square bbox.
+# A face whose area matches a full ellipse inscribed in its bounding box
+# (a disc, an oval) is fitted against the ellipse, not the box.
 # ---------------------------------------------------------------------------
 
 #: Area/bbox ratio of a full ellipse (disc, oval): pi/4 ~= 0.785.
 _ELLIPSE_AREA_RATIO = math.pi / 4.0
-#: Tolerance on the signature.  Wide enough to absorb tessellation loss on
-#: a 64-segment disc, narrow enough that a rectangle (1.0) or a ring face
-#: (well below pi/4 — it has LESS material than the ellipse model assumes,
-#: so pretending would lie in the unsafe direction) is never matched.
+#: Tolerance on the signature.
 _ELLIPSE_AREA_TOL = 0.06
 
 
@@ -1570,7 +1504,7 @@ def generate_emboss_scad(
         (``decoration_helpers.emboss_text_lines_on_face`` bakes its 0.85
         professional margin into the sizes it sends; ``decorate_surface``
         pre-fits its own box).  An explicit ``font_size`` whose measured
-        run fits is honoured VERBATIM; it is clamped down — always with a
+        run fits is honored VERBATIM; it is clamped down — always with a
         warning in ``result["warnings"]`` — only when it would overflow
         the face or cross an elliptical face's rim (see
         :func:`face_inscribed_profile`).  The clamp is an overflow guard,
@@ -1583,15 +1517,15 @@ def generate_emboss_scad(
         across different products.  Clamped to 95% of face width if too
         large; warns if below 5mm (near FDM detail limits).
     offset_x_mm:
-        Placement offset from the face centre along the face's own
+        Placement offset from the face center along the face's own
         WIDTH axis, in mm — positive slides the content toward the
         content's right.  Face-local on every face (cardinal or
         arbitrary): the offset rides inside the face-aligning
         rotation, so it always moves the art in the face plane.
     offset_y_mm:
         Same, along the face's HEIGHT axis — positive slides the
-        content toward the content's top.  Measured world-axis
-        mapping per face: top +y, bottom −y, front +z, back −z.
+        content toward the content's top.  World-axis mapping per
+        face: top +y, bottom −y, front +z, back −z.
     nozzle_diameter_mm:
         The nozzle a deboss's floor is judged for.  A deboss never cuts
         through the part: under every point of the content's footprint it
@@ -1636,14 +1570,9 @@ def generate_emboss_scad(
     output_stl_path = out / f"{model_name}_{mode}.stl"
 
     # Face geometry.  The placement anchor is the middle of the face's
-    # OUTLINE, because that is what the offset clamp below reasons about
-    # (±width/2, ±height/2) and what every caller means by "offset from
-    # the face centre".  ``center`` is the area centroid — the same point
-    # on a solid disc or rectangle, but on a frame, a ring with one deep
-    # rail, or any face with a hole it sits off the outline's middle by
-    # the whole asymmetry, and an offset applied from there lands off the
-    # part while the clamp reports it fine.  Older face dicts (and the
-    # hand-built ones in tests) carry only ``center``; fall back to it.
+    # OUTLINE (``bbox_center``), which the offset clamp below reasons
+    # about (±width/2, ±height/2); a face dict without it falls back to
+    # ``center``.
     cx, cy, cz = face.get("bbox_center") or face["center"]
     face_w = face["width_mm"]
     face_h = face["height_mm"]
@@ -1710,17 +1639,11 @@ def generate_emboss_scad(
         placement, face, scale, offset_x_mm, offset_y_mm,
     )
 
-    # Keep the content ON the face.  The named placements above are
-    # face-relative and safe by construction, but MANUAL offsets arrive
-    # in raw mm — from a numeric field, an agent, or an API caller — and
-    # nothing else between here and the carve checks them against the
-    # face.  Unclamped, an offset can slide the art partly (or wholly)
-    # off the face and the carve still reports success; the drag UI never
-    # hits this only because dragging is bounded by the visible face.
-    #
-    # The clamp runs AFTER the content branch below, against the content's
-    # REAL dimensions: text is clamped by its measured glyph run, not the
-    # target box, so a multi-line layout keeps its line offsets.
+    # Keep the content ON the face.  Named placements are face-relative;
+    # manual offsets arrive in raw mm and are clamped here against the
+    # face.  The clamp runs AFTER the content branch below, against the
+    # content's real dimensions (text by its measured glyph run), so a
+    # multi-line layout keeps its line offsets.
     def _clamp_offsets(content_w: float, content_h: float) -> None:
         nonlocal final_offset_x, final_offset_y
         max_off_x = max((face_w - content_w) / 2.0, 0.0)
@@ -1735,14 +1658,9 @@ def generate_emboss_scad(
             )
             final_offset_x, final_offset_y = clamped_x, clamped_y
 
-    # The clamp above keeps content inside the face's BOUNDING BOX, which
-    # since the bbox_center anchor is the right box — so leaving the
-    # face's outer edge is already impossible.  What a bbox cannot see is
-    # a HOLE inside it: a frame's window is inside its bbox, and rail
-    # text clamped to ±height/2 still landed there and carved nothing.
-    # This asks the question a bbox cannot — is there material under
-    # this footprint? — and grades the answer rather than failing it,
-    # because a vented part legitimately has none under some of it.
+    # The clamp above keeps content inside the face's bounding box; this
+    # checks for material under the footprint: a partial miss warns,
+    # none at all refuses (ContentOffFaceError).
     # Where the content touches the face: its whole box, or for a relief
     # only the rows that carve (set in the heightmap branch below).
     carve_footprint: Callable[[float, float], bool] | None = None
@@ -1787,11 +1705,7 @@ def generate_emboss_scad(
         )
 
     # A deboss is a recess, never a hole: under every point of the content
-    # the cut must leave a floor of the material it cuts into.  Nothing
-    # else between here and the carve knows how thick the part is — the
-    # depth arrives from a legibility rule or a caller, and a 1.2 mm cut
-    # into a 1.2 mm bookmark carves straight through and hands back every
-    # closed letter's middle as a loose piece.
+    # the cut must leave a floor of the material it cuts into.
     # Judged where the cut really lands: once _meet_the_surface has moved
     # the mark up to a cover over the face, its top stands surface_lift_mm
     # above the face and it reaches surface_deepen_mm further down, so the
@@ -1840,30 +1754,18 @@ def generate_emboss_scad(
         )
 
     # Offsets are FACE-LOCAL on every face: they ride an INNER translate
-    # (post-rotation), so the face-aligning rotation itself defines the
-    # in-plane axes and +offset_x/+offset_y always slide the content
-    # along its own width/height — never along the face normal.
-    # Measured through the real pipeline (image → SCAD → OpenSCAD →
-    # STL readback) the world-axis mapping per cardinal face is:
+    # (post-rotation), so +offset_x/+offset_y always slide the content
+    # along its own width/height, never along the face normal.  World-axis
+    # mapping per cardinal face:
     #
     #   top    → +x moves world +x, +y moves world +y
     #   bottom → +x moves world +x, +y moves world −y
     #   front  → +x moves world +x, +y moves world +z
     #   back   → +x moves world +x, +y moves world −z
     #
-    # The old cardinal path added offsets to the OUTER translate in
-    # world x/y instead — right for top/bottom (both world axes lie in
-    # the face plane), silently wrong for front/back (world-y is the
-    # face NORMAL there: offset_y_mm changed carve depth instead of
-    # sliding the art) and left/right (world-x is the normal).
-    #
-    # DEPTH handling splits by whether world-Z IS the face normal, not by
-    # cardinal-ness: only FLAT cardinal faces (normal ±world-Z: top/bottom)
-    # keep the tuned world-Z z_offset shift below.  Side cardinal faces
-    # (front/back/left/right) and arbitrary normals (tilted nameplate
-    # canvas, sloped trophy face) shift along the face normal via the inner
-    # translate's z component — a world-Z shift on a face whose normal
-    # isn't world-Z leaves the prism off the material, a silent no-op cut.
+    # Depth: flat cardinal faces (normal ±world-Z: top/bottom) use the
+    # world-Z z_offset shift below; side cardinal faces and arbitrary
+    # normals shift along the face normal via the inner translate's z.
     is_cardinal = (
         abs(normal[2]) > 0.9
         or abs(normal[1]) > 0.9
@@ -1986,22 +1888,12 @@ def generate_emboss_scad(
         _check_floor_under_cut(target_w, target_h)
     else:
         # openscad_text — caller can pre-set ``font_size`` in
-        # content_info to bypass auto-sizing.  Layout owners (the
-        # multi-line helper, brand-spec callers) compute their sizes from
-        # the same measured metrics, so an explicit size that fits is
-        # honoured VERBATIM — what the caller requested is what ships.
-        #
-        # Sizing + centering are MEASURED, not estimated: a probe compile
-        # gives the text's exact rendered mm bbox (see
-        # ``measure_text_block_mm``), so the font is scaled to truly fit
-        # the target box and the block is centered by its real bounds.
-        # An explicit caller size is clamped DOWN — with a warning — only
-        # when its measured bbox would overflow the face or, on an
-        # elliptical face, cross the rim: a guard against overflow, never
-        # a stylist.  Visual margins are the LAYOUT layer's job
-        # (``decoration_helpers.emboss_text_lines_on_face`` /
-        # ``decorate_surface``'s pre-fit); the engine fills exactly the
-        # box it was asked to fill.
+        # content_info to bypass auto-sizing; an explicit size that fits
+        # is honored VERBATIM.  Sizing and centering use the measured
+        # bbox (``measure_text_block_mm``).  An explicit size is clamped
+        # DOWN, with a warning, only when it would overflow the face or
+        # cross an elliptical face's rim.  Visual margins are the layout
+        # layer's job; the engine fills exactly the box it was given.
         text_str = content_info.get("text", "")
         text_font = content_info.get("font", "Liberation Sans:style=Bold")
         explicit_font_size = content_info.get("font_size", 0)
@@ -2036,8 +1928,8 @@ def generate_emboss_scad(
                 max_font_from_w = target_w / (char_count * 0.6)
                 max_font_from_h = target_h * 0.8  # leave vertical margin
                 chosen = min(max_font_from_w, max_font_from_h)
-            # Estimated extents keep the offset clamp and rim guard alive
-            # in the degraded (no-OpenSCAD) path — coarse beats blind.
+            # Estimated extents keep the offset clamp and rim guard working
+            # on the degraded (no-OpenSCAD) path.
             text_w_mm = max(1, len(text_str)) * 0.6 * chosen
             text_h_mm = chosen
 
@@ -2045,12 +1937,10 @@ def generate_emboss_scad(
         # estimated on the degraded path) — never the target box.
         _clamp_offsets(text_w_mm, text_h_mm)
 
-        # Rim guard: on an elliptical face (coaster, oval tray) the bbox
-        # lies about available width — a run that fits the box can still
-        # hang past the rim at its band.  Fit the run's corners inside
-        # the inscribed ellipse at its FINAL offsets.  Auto mode absorbs
-        # this silently (auto means "fit for me"); an explicit size that
-        # had to shrink is a changed promise, so it warns.
+        # Rim guard: on an elliptical face (coaster, oval tray), fit the
+        # run's corners inside the inscribed ellipse at its FINAL offsets.
+        # Auto mode fits silently; an explicit size that had to shrink
+        # warns.
         profile = face_inscribed_profile(face)
         if profile is not None and text_w_mm > 0 and text_h_mm > 0:
             rim_k = ellipse_fit_scale(
@@ -2134,10 +2024,7 @@ def generate_emboss_scad(
             content_info = {
                 **content_info,
                 "font_size": round(chosen, 2),
-                # Center by the MEASURED bbox — exact for any glyphs, on
-                # any OpenSCAD build (textmetrics ships feature-flagged
-                # and returns undef on stock builds, which silently broke
-                # the old centering translate).
+                # Center by the measured bbox.
                 "_measured_center": (-(f_minx + f_w / 2), -(f_miny + f_h / 2)),
             }
         else:
@@ -2151,28 +2038,12 @@ def generate_emboss_scad(
 
     # Compute translate Z component depending on mode and face orientation.
     #
-    # The content prism is created as linear_extrude(height=depth_mm + 0.1)
-    # pointing in +Z in the content's local frame.  _rotation_for_normal()
-    # then aligns the prism's +Z with the face normal direction.  This means
-    # for a FLIPPED face (normal has a strong -Z component), the prism ends
-    # up pointing in -Z in world coordinates — the OPPOSITE side of the
-    # material it should be cutting.  Previously `z_offset = -depth_mm`
-    # shifted the prism even further away from material for bottom faces,
-    # leaving it entirely outside the model (Z=[-1.7, -0.8] vs tray Z=[0,18])
-    # and producing a silent no-op subtraction.
-    #
-    # Fix: when the face normal points downward, the prism (post-rotate) lives
-    # at Z=[-h, 0] relative to the face center.  Shift it by +depth_mm so the
-    # prism's near end penetrates the material by exactly depth_mm and its far
-    # end stays 0.1mm proud of the surface.  This mirrors the top-face
-    # behavior, which shifts by -depth_mm for the same result.
-    #
-    # The shift is depth_mm, never the full extrude_height (depth_mm +
-    # 0.1): shifting by the extrude height pushes the whole 0.1mm overlap
-    # INSIDE the material, so the cut runs 0.1mm too deep and the overlap
-    # whose entire job is to stop the prism ending exactly ON the surface
-    # ends up exactly on it, leaving the bottom face zero tolerance
-    # against face-centroid drift while the top face keeps 0.1mm.
+    # The content prism is linear_extrude(height=depth_mm + 0.1) along local
+    # +Z, aligned with the face normal by _rotation_for_normal().  For a
+    # downward-facing face the rotated prism spans Z=[-h, 0] from the face
+    # center; it is shifted by +depth_mm so it cuts exactly depth_mm into
+    # the body and its 0.1mm overlap stays proud of the surface, matching
+    # the top-face case.
     extrude_height = depth_mm + 0.1
     # A cardinal face is "flat" only when its normal is ±world-Z (top /
     # bottom).  There, and ONLY there, is world-Z the face normal, so the
@@ -2240,18 +2111,10 @@ def generate_emboss_scad(
                 local_z_shift = 0.0
                 local_extrude_override = None
             else:
-                # Shift the prism INTO the body by depth_mm along the
-                # face normal (which is local +Z post-rotation), then
-                # extrude back out by (depth_mm + 1.0) so the prism
-                # robustly straddles the face surface — 1mm OUTSIDE
-                # the body, full depth_mm INSIDE.  The 1mm outward
-                # overlap (vs the cardinal-face 0.1mm) absorbs face-
-                # centroid jitter from chained deboss operations:
-                # each deboss carving subtly shifts the centroid off
-                # the actual face plane (deboss-floor pulls it
-                # inward), and a chained CEO-after-name deboss with
-                # only 0.1mm overlap silently no-ops because the
-                # prism never crosses the surface.
+                # Shift the prism into the body by depth_mm along the
+                # face normal (local +Z after rotation) and extrude it
+                # depth_mm + 1.0 so it straddles the surface: 1mm outside
+                # the body, full depth_mm inside.
                 local_z_shift = -depth_mm
                 local_extrude_override = depth_mm + 1.0
         else:
@@ -2550,10 +2413,7 @@ def openscad_version_warning() -> dict | None:
 def _find_openscad_for_svg(openscad_path: str | None = None) -> str:
     """Locate the OpenSCAD binary and hard-fail if version < 2024.
 
-    SVG ``import()`` inside ``difference()`` silently fails on OpenSCAD
-    2021, producing no geometry change.  This function rejects outdated
-    builds with an actionable upgrade message so users don't waste time
-    debugging phantom failures.
+    An outdated build is refused with an upgrade message.
 
     For operations that do not use SVG import (pure geometry, text,
     heightmaps), use :func:`_find_openscad` instead.
@@ -2640,8 +2500,8 @@ def compile_embossed_model(
     so no door needs its own recording branch.  Best-effort: a recording
     failure never fails the compile.
     """
-    # Detect whether the .scad file uses SVG import() — if so we need
-    # OpenSCAD 2024+ because 2021 silently fails SVG booleans.
+    # Detect whether the .scad file uses SVG import(); if so it needs
+    # OpenSCAD 2024+.
     _uses_svg = False
     _scad_text = ""
     try:
@@ -2697,9 +2557,8 @@ def compile_embossed_model(
             # license is told to the person in the reply, the 3MF and
             # LICENSE.txt.
             c += ["--export-format", "binstl"]
-        # Use Manifold backend on OpenSCAD 2024+ for 20-100x faster boolean ops.
-        # Manifold uses multithreaded double-precision FP instead of CGAL's
-        # exact arithmetic. Opt-out via KILN_OPENSCAD_BACKEND=cgal env var.
+        # Use the Manifold backend on OpenSCAD 2024+.  Opt out with the
+        # KILN_OPENSCAD_BACKEND=cgal env var.
         if with_manifold:
             c.append("--backend=manifold")
         elif version_year >= 2024:
@@ -2815,10 +2674,8 @@ def compile_embossed_model(
     # can be traced back to its source plus every mark since.
     _record_mark(scad_path, _scad_text, output_path)
 
-    # Face provenance: the scad's imported mesh is the pre-carve model, so
-    # this is the one moment both sides of the boolean are known.  Every
-    # decoration door funnels through this compile, which is what makes
-    # recording here the ONE shared helper instead of a per-door branch.
+    # Face provenance: the scad's imported mesh is the pre-carve model.
+    # Every decoration door funnels through this compile.
     faces_record = _record_face_provenance(
         _scad_text,
         output_path,
@@ -2947,13 +2804,9 @@ def mesh_signature(stl_path: str) -> tuple[int, float] | None:
 def meshes_geometrically_identical(input_stl: str, output_stl: str) -> bool:
     """True when two meshes have the same triangle count AND volume.
 
-    This is the honest post-carve check :func:`check_boolean_success`'s
-    file-size heuristic cannot give: a boolean whose cutter never touched
-    the body re-emits the input geometry, possibly re-tessellated into a
-    different file size, so byte deltas pass while nothing was carved.
     Identical triangle count plus identical enclosed volume (within
-    0.01mm³) means the carve was a no-op.  Parse failures return False —
-    an unreadable mesh must not be branded a no-op.
+    0.01mm³) means the carve was a no-op.  Parse failures return False:
+    an unreadable mesh is never called a no-op.
     """
     sig_in = mesh_signature(input_stl)
     sig_out = mesh_signature(output_stl)

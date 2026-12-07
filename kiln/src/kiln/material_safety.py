@@ -68,9 +68,7 @@ def food_contact_nozzle_advisory() -> str:
     """The nozzle advisory that belongs with every food-contact answer.
 
     One source, so each door that concludes food contact says the same
-    thing.  Kept as a function rather than a bare constant because the
-    callers are in different modules and a shared import is the seam that
-    keeps them from drifting into three slightly different warnings.
+    thing.
     """
     return FOOD_CONTACT_NOZZLE_ADVISORY
 
@@ -93,12 +91,8 @@ def food_contact_nozzle_advisory() -> str:
 # food safe.
 
 #: Words and phrases that put a printed part against food, drink, the mouth,
-#: or a pet's bowl.  Wide on purpose: an unneeded match narrows the material
-#: list, while a miss can hand someone a ``food_safe="no"`` material for a
-#: bowl.  Matching is whole-word, and hyphens and underscores read as spaces,
-#: so "pet_bowl", "pet-bowl" and "pet bowl" are one phrase.  Bare "glass" and
-#: "bottle" are absent because glass-filled nylon and a spray bottle are not
-#: food; the drinkware phrases carry those.
+#: or a pet's bowl.  Matching is whole-word, and hyphens and underscores read
+#: as spaces, so "pet_bowl", "pet-bowl" and "pet bowl" are one phrase.
 FOOD_CONTACT_TOKENS: frozenset[str] = frozenset({
     # Direct statements of intent
     "food", "food safe", "foodsafe", "food contact", "food grade",
@@ -140,8 +134,7 @@ FOOD_CONTACT_TOKENS: frozenset[str] = frozenset({
 #: foot, "cable feeding" is routing, a "pen cup" is one of Kiln's own
 #: generators.  A bare or food-qualified noun still fires, so "a dinner plate
 #: that sits on the build plate" is food contact and "the build plate" alone
-#: is not.  Qualifying the noun beats suppressing the brief, which would
-#: silence a real bowl.
+#: is not.
 FOOD_MECHANICAL_QUALIFIERS: frozenset[str] = frozenset({
     "top", "bottom", "base", "back", "front", "side", "wall", "face",
     "cover", "mounting", "mount", "adapter", "adaptor", "license",
@@ -228,12 +221,7 @@ def use_case_implies_food_contact(use_case: str) -> bool:
 
 
 def _word_before(text: str, end: int) -> str:
-    """The run of letters ending just before *end*, skipping whitespace.
-
-    A backward scan rather than a regex over ``text[:end]``: that regex
-    backtracks across the whole prefix at every match, which grows with the
-    square of a long brief.
-    """
+    """The run of letters ending just before *end*, skipping whitespace."""
     stop = end
     while stop > 0 and text[stop - 1].isspace():
         stop -= 1
@@ -251,11 +239,9 @@ def _materials_json_path() -> Path:
 def _food_ratings() -> dict[str, str]:
     """``{catalog key: food_safe rating}`` read from the public catalog.
 
-    Read straight from the file rather than through the design-intelligence
-    loader, because that loader merges served depth on top and this rating is
-    the one every install must agree on.  A catalog that cannot be read gives
-    an empty map, which every caller below treats as "not rated": refused for
-    food contact, never assumed safe.
+    Read straight from the public file, so every install agrees.  A catalog
+    that cannot be read gives an empty map, which every caller below treats
+    as "not rated": refused for food contact, never assumed safe.
     """
     try:
         data = json.loads(_materials_json_path().read_text(encoding="utf-8"))
@@ -477,7 +463,7 @@ _REFUSED_PAIRS: dict[frozenset, dict[str, Any]] = {
 #: Purge (mm³) between two loaded slots when Kiln's check gave no figure for
 #: them: the conservative default, never a judged one.
 _CONSERVATIVE_PURGE_MM3 = 800
-#: Purge (mm³) between two colours of one material when Kiln's check gave no
+#: Purge (mm³) between two colors of one material when Kiln's check gave no
 #: figure for them: the default a slicer's own project carries for a change
 #: of filament, never a judged one.
 _COLOUR_CHANGE_PURGE_MM3 = 280
@@ -572,7 +558,7 @@ def check_material_compatibility(materials: list[str]) -> dict[str, Any]:
         reads ``"caution"`` with the conservative purge and a warning saying
         what the nozzle temperature ranges alone show, the same material in
         two slots reads ``"ok"`` with a slicer's default purge between its
-        colours, and ``caution`` says why the check is
+        colors, and ``caution`` says why the check is
         missing and how to get it, with ``why`` / ``why_code`` /
         ``why_detail`` beside it.
     """
@@ -713,7 +699,7 @@ def _basic_mix_check(clean: list[str], miss: Any) -> dict[str, Any]:
     floor, the enclosure line for a material the catalog says needs
     ventilation (:func:`needs_ventilation`), and a warning per other pair
     from :func:`basic_pair_finding`.  The same material in two slots is
-    ``"ok"`` with a slicer's default purge between its colours
+    ``"ok"`` with a slicer's default purge between its colors
     (:data:`_COLOUR_CHANGE_PURGE_MM3`).  With one material loaded there is
     no pair of different materials, and ``caution`` speaks of its hardware
     alone."""
@@ -745,7 +731,7 @@ def _basic_mix_check(clean: list[str], miss: Any) -> dict[str, Any]:
                 }
             elif same_material_spelling(clean[i], clean[j]):
                 # One material in two slots: it shares its own temperature and
-                # bonds to itself; only the purge between colours is unjudged.
+                # bonds to itself; only the purge between colors is unjudged.
                 entry = {
                     "level": "ok",
                     "warning": basic_pair_finding(clean[i], clean[j])[0]
@@ -861,14 +847,9 @@ _FILLERS = (
     r"|WOOD|TIMBER|BAMBOO|HEMP|CORK|STONE|MARBLE|MINERAL|CERAMIC|GLASS|CARBON|GLOW"
 )
 
-#: Fill wording in a filled filament's own name.  Whole words, because
-#: "CARBON" as a bare substring reads POLYCARBONATE as carbon-filled, and
-#: "GLASS" alone reads a sea-glass colourway as glass fibre; "carbon black"
-#: is a pigment, not a filler.  Metal fill is matched with its "fill":
-#: "Copper" on a spool is far more often a colour than a filler, but
-#: "Copperfill" never is.  "Fill" on its own is a product word ("Refill", or
-#: the name of a product line or a maker), so it counts only after a filler
-#: or as "filled".
+#: Fill wording in a filled filament's own name, matched as whole words.
+#: Metal fill counts only with its "fill" ("Copperfill"); "fill" alone counts
+#: only after a filler or as "filled"; "carbon black" is not a filler.
 _ABRASIVE_FILL_PATTERNS = (
     r"\bCARBON\b(?!\s*-?\s*BLACK)",
     r"\bWOOD\b",

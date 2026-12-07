@@ -51,10 +51,8 @@ def intent_sidecar_path(mesh_path: str) -> Path | None:
 def _intent_sidecar_exists(mesh_path: str) -> bool:
     """True when a declared-intent sidecar sits next to *mesh_path*.
 
-    Judging the declared intent needs kiln-pro; seeing that it exists does
-    not, and that is the whole point — an install that cannot verify a
-    declared intent can still tell the user one was declared instead of
-    going quiet.
+    Seeing that one exists needs no kiln-pro, so an install that cannot
+    verify a declared intent still says one was declared.
     """
     sidecar = intent_sidecar_path(mesh_path)
     try:
@@ -743,8 +741,7 @@ def audit_original_design(
     # when that turn gains something measurable (kiln.auto_orient
     # .worth_turning): less support, fewer overhangs, more bed contact or a
     # lower part.  The bed-contact scores stay in the details for comparing
-    # versions; they are not the measure of a turn, since Kiln Pro's ranking
-    # orders the poses without a score of its own.
+    # versions; they are not the measure of a turn.
     turn_it = orientation is not None and worth_turning(orientation)
     if orientation is not None:
         gates.append(
@@ -854,14 +851,10 @@ def audit_original_design(
                             )
                         )
 
-    # Say so when the intent check did not run.  Leaving it out of the
-    # gate list made the audit report a clean bill of health over checks
-    # that were never executed, which is the one direction that hurts.
-    # Two different silences, and the difference matters to the reader:
-    # a design with nothing declared has nothing to verify, while a
-    # design that DOES carry a declared intent this install cannot read
-    # is a real unknown.  Public Kiln can tell them apart, because the
-    # sidecar is a file it can see even when it cannot interpret it.
+    # Say so when the intent check did not run.  A design with nothing
+    # declared has nothing to verify; a design that DOES carry a declared
+    # intent this install cannot read is a real unknown, and the sidecar file
+    # tells the two apart.
     if not intent_verification_ran:
         has_intent_sidecar = _intent_sidecar_exists(file_path)
         gates.append(
@@ -931,11 +924,8 @@ def audit_original_design(
     if turn_it:
         score -= 5
         reasons.append(describe_orientation_change(orientation))
-    # Structural risk penalty, once per KIND of risk at its worst severity:
-    # six identical peg roots are one thing to round, and one narrow neck
-    # read at twenty heights is one neck.  Different kinds add up, so a part
-    # that gains a new kind of risk never scores higher; a critical risk is
-    # heavy, a warning lighter.  The gate above still counts every risk.
+    # Structural risk penalty, counted once per kind of risk at its worst
+    # severity.  The gate above still counts every risk.
     critical_kinds = {r.risk_type for r in structural_risks if r.severity == "critical"}
     warning_kinds = {r.risk_type for r in structural_risks if r.severity == "warning"} - critical_kinds
     score -= len(critical_kinds) * 15
@@ -977,9 +967,7 @@ def audit_original_design(
             if desc:
                 next_actions.append(desc)
     if turn_it:
-        # The turn and what it gains, in measured units: the line this
-        # replaced promised less support, which a tall part laid down does
-        # not get (it stands lower).
+        # The turn and what it gains, in measured units.
         next_actions.append(describe_orientation_change(orientation))
     if feedback:
         next_actions.append(
@@ -997,18 +985,11 @@ def audit_original_design(
         if gate.severity == "critical"
     ) and score >= 75
 
-    # Optional kiln-pro printability overlay: when installed AND the
-    # overlay has material-aware data for the requested material, run
-    # the printability report through ``enrich_printability_report`` to
-    # extract the structured ``recommended_actions`` list (each entry
-    # carries a rule_id + design/slicer auto-fix hints).  Surface those
-    # as candidate ``recommended_remedies`` so the caller sees what the
-    # overlay would do.  When ``apply_remedies=True``, dispatch them
-    # via ``apply_printability_remedies`` — the result lands in
-    # ``applied_remedies`` and the caller can read which fixes ran vs
-    # which need manual action.  Free / public installs and meshes
-    # without an overlay match see the audit unchanged.  See
-    # https://kiln3d.com for tier details.
+    # Optional kiln-pro printability overlay: when installed and it has data
+    # for the requested material, its candidate fixes are surfaced as
+    # ``recommended_remedies``, and applied when ``apply_remedies=True`` (the
+    # result in ``applied_remedies``).  Free / public installs see the audit
+    # unchanged.  See https://kiln3d.com for tier details.
     recommended_remedies: dict[str, Any] | None = None
     applied_remedies: dict[str, Any] | None = None
     try:
@@ -1031,7 +1012,7 @@ def audit_original_design(
                     **({"nozzle_diameter_mm": checked_for} if checked_for else {}),
                 )
             except TypeError:
-                # A kiln-pro from before the overlay took a nozzle size.
+                # An older kiln-pro whose overlay takes no nozzle size.
                 enriched = overlay.enrich_printability_report(
                     {**printability.to_dict(), "layer_height_mm": layer}, material, printer_model,
                 )

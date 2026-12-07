@@ -57,9 +57,8 @@ LOG_TAIL_OPT_OUT_ENV = "KILN_REPORT_NO_LOG"
 def log_tail_opted_out() -> bool:
     """True when the user has declined log attachment on bug reports.
 
-    Deliberately its OWN switch, not a mode of ``KILN_LLM_PRIVACY_MODE``:
-    one env var governing two unrelated privacy surfaces is what made
-    disabling LLM redaction silently disable report redaction.
+    Its OWN switch, independent of ``KILN_LLM_PRIVACY_MODE``: changing LLM
+    redaction never changes whether logs are attached to reports.
     """
     raw = (os.environ.get(LOG_TAIL_OPT_OUT_ENV) or "").strip().lower()
     return raw in {"1", "true", "yes", "on"}

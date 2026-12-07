@@ -13,24 +13,14 @@ Import server-API names from here, never from ``mcp.server.fastmcp`` or
 ``mcp.server.mcpserver`` directly — this module is the only place in
 either repo that knows which SDK is installed.
 
-``mcp.server.fastmcp`` does not merely move under SDK 2, it stops existing,
-so a direct import of it is an ImportError on every install that resolves
-``mcp>=1.0`` to the 2.x major.  A module that imported ``FunctionResource``
-from that path inside a registration wrapped in ``except Exception`` would
-lose the whole 3D stage quietly — ``install()`` returning every flag False
-and logging one warning.  That is why ``FunctionResource`` lives here, and
-why ``tests/test_mcp_compat_is_the_only_door.py`` fails any new direct
-import rather than trusting the next author to remember this paragraph.
+``mcp.server.fastmcp`` does not exist under SDK 2, so ``FunctionResource``
+is imported from here too, and ``tests/test_mcp_compat_is_the_only_door.py``
+fails any new direct import.
 
-The host capability read lives here too (``client_capabilities``), because
-the majors disagree about where the request context IS: 1.x parks it on the
-lowlevel server (``request_context``), and SDK 2 removed that attribute
-outright and passes a ``ServerRequestContext`` as the handler's first
-argument instead.  Reading the 1.x attribute directly raises on SDK 2,
-and a caught raise reads as "the host declared nothing" — so
-``host_renders_apps`` would always be False and geometry never attached,
-even with the resource registered and the token hook installed.
-``wrap_call_tool_result`` hands the handler's ctx
+The host capability read lives here too (``client_capabilities``): 1.x
+keeps the request context on the lowlevel server (``request_context``),
+and SDK 2 passes a ``ServerRequestContext`` as the handler's first
+argument instead.  ``wrap_call_tool_result`` hands the handler's ctx
 down to the mutate callback so the stage can ask about the caller that is
 actually on the wire.
 """
@@ -904,26 +894,14 @@ def wrap_list_tools_result(mcp: Any, mutate: Any) -> bool:
 # ---------------------------------------------------------------------------
 # A restart that keeps the connection
 # ---------------------------------------------------------------------------
-#
-# ``restart_server`` re-execs over the running process, and ``os.execve``
-# keeps the stdio pipe: the host sees no disconnect and never repeats the
-# ``initialize`` handshake, so its next request lands on a fresh process
-# that has not been initialized.  Both SDK majors refuse that with the
-# JSON-RPC boilerplate "Invalid request parameters", which reads as a bad
-# argument: an agent blames a parameter it passed and drops it.  The refused
-# state never clears on its own: the same call retried on the same
-# connection is refused again (reproduced against a real ``kiln serve`` and
-# ``restart_server``).
-#
-# The handshake belongs to the pipe, not to the process: the host made it,
-# once, with this connection.  So the process that owns the pipe records it
-# (the client's ``initialize`` params and the negotiated version),
-# ``restart_server`` hands it to the process it execs, and that process
-# takes it up on the first request — as if it had answered ``initialize``
-# itself, capabilities included, so a host that can put a consent dialog in
-# front of the person still can.  A request that arrives before any
-# handshake and with none handed down is still refused, in words that name
-# the restart when there was one.  One place for both majors, like
+# ``restart_server`` re-execs over the running process and keeps the stdio
+# pipe, so the host does not repeat ``initialize``.  The process that owns
+# the pipe records the handshake (the client's ``initialize`` params and the
+# negotiated version), ``restart_server`` hands it to the process it execs,
+# and that process takes it up on the first request, capabilities included.
+# A request with no handshake made or handed down is refused, in words that
+# name the restart when there was one.  The server installs this once at
+# startup, for both SDK majors.
 # everything else in this module; the server installs it once at startup.
 
 #: Set in the environment ``restart_server`` hands its child (an ISO time),

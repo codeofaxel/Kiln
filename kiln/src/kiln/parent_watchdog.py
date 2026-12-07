@@ -9,10 +9,8 @@ adopted by ``launchd`` (PPID becomes 1), stdin stays open from
 launchd's perspective, and ``mcp.run()`` blocks forever waiting for
 JSON-RPC traffic that will never arrive.
 
-Result: zombie ``kiln serve`` processes that hold open file
-descriptors, network connections, and event-loop state for hours or
-days until the user notices.  Field reports of 24+ accumulated
-zombies in 2.5 days, eating 15,000+ ephemeral TCP ports.
+Result: orphaned ``kiln serve`` processes that keep file descriptors,
+network connections and event-loop state open until the user notices.
 
 This watchdog runs as a daemon thread and exits the process when
 ``getppid()`` transitions from "real parent" to ``1`` (orphaned by
