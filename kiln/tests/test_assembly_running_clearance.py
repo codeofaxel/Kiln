@@ -148,8 +148,7 @@ class TestDerivedForMovingJoints:
             assert r["running_clearance"] == {}, f"{joint} was treated as moving"
 
     def test_an_unspecified_shape_assumes_the_demanding_one(self, derived):
-        """With no geometry stated the joint is treated as a bore, the
-        conservative assumption that can only give a joint more room."""
+        """With no geometry stated the joint is treated as a bore."""
         assumed = A.get_clearance_recommendation(
             "clearance_fit", "PETG", "PETG", printer_id="bambu_a1"
         )

@@ -322,9 +322,9 @@ def _support_ends(gcode: str) -> list[tuple[float, float, float]]:
 def test_a_piece_that_starts_right_over_the_first_layer_stands_on_a_pad_joined_to_it(
     tmp_path: Path, monkeypatch, slicer: str,
 ):
-    """A piece that starts just above the first layer gets a pad under it and
-    nowhere else, laid in the first layer with the gap closed, and the answer
-    says the two are joined.  A piece with room under it keeps its gap.
+    """A piece that starts just above the first layer gets supports under it
+    and nowhere else, and the answer says the two are joined.  A piece with
+    room under it keeps its gap.
     """
     from kiln import monitor_twin
     from kiln.slicer import slice_file

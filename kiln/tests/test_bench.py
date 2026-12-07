@@ -709,8 +709,8 @@ class TestTheConversation:
         assert doc["points"][0] == [30.0, 30.0, 1.0] and doc["points"][-1] == [-48.0, 180.0, 11.0]
 
     def test_a_printer_that_reports_its_extruder_is_read_from_where_the_head_stopped(self, server, monkeypatch):
-        """Position lines from the square that land after the pause was sent
-        are not counted as the pause's path; the session leaves them out."""
+        """Readings that belong to the test print are left out of the
+        pause's result."""
         from kiln import plate_state
 
         m = server.machine

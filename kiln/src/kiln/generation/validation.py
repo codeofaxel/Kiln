@@ -2803,9 +2803,7 @@ def optimize_orientation(
             else:
                 rotated = _rotate_triangles(triangles, rx, ry)
 
-            # Score: minimize overhangs, maximize bed contact.  Bed contact
-            # is measured from the lowest point this rotation produces,
-            # where the model is dropped onto the plate below.
+            # Score this rotation with the model resting on the plate.
             rot_bed_z = _mesh_bed_z(rotated)
             overhang_count = 0
             bed_contact = 0.0

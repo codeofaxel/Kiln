@@ -646,8 +646,7 @@ class TestAlphaEdgeCases:
         )
 
     def test_tiny_alpha_mark_is_still_a_mark(self, tmp_path):
-        """When the alpha channel shows a mark, even a tiny image is
-        treated as a mark."""
+        """A small logo with a transparent surround carves as a mark."""
         from PIL import Image
 
         from kiln.image_to_surface import prepare_image_for_emboss
@@ -796,8 +795,8 @@ class TestToneDecisionReadsTheInterior:
         assert rows[0][0] == 255
 
     def test_five_close_tones_are_relief_not_a_silhouette(self, tmp_path):
-        """Closely spaced flat tones are posterized shading (tonal content),
-        not a logo in several brand colors."""
+        """A posterized photograph carves as relief, not as a
+        multi-color logo."""
         from PIL import Image
 
         from kiln.image_to_surface import _alpha_verdict, _load_image_as_grayscale

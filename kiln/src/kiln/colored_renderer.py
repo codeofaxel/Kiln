@@ -730,8 +730,8 @@ def render_colored_mesh(
 
     img.save(output_path, "PNG")
 
-    # Quality score for each view: views showing more distinct colors rank
-    # higher; contrast separates views showing the same number.
+    # Quality score for each view, which the agent can use to pick or
+    # reorder angles.
     _pixel_lums = [_luminance(f) for _, f in face_data]
     contrast = (max(_pixel_lums) - min(_pixel_lums)) if _pixel_lums else 0.0
     _COLOR_WEIGHT = 100.0

@@ -1803,9 +1803,7 @@ class TestPerModelTemplateSelection:
             assert gcode != a1, f"{model} still gets the A1 sequence"
 
     def test_enclosed_models_make_no_negative_x_move(self):
-        """No other printer is wrapped in the A1's start sequence, which travels
-        outside other machines' beds.
-        """
+        """No other printer is wrapped in the A1's start sequence."""
         from kiln.printers.bambu_3mf import _select_start_gcode
 
         for model in ("bambu_p2s", "bambu_p1s", "bambu_p1p", "bambu_x1c", "bambu_x1e",
