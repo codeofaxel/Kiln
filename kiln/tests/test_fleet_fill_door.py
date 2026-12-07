@@ -532,11 +532,11 @@ class TestHowLongTheRunTakes:
         return sliced
 
     def test_each_model_is_sliced_once_and_every_printer_s_time_goes_with_the_readings(self, world, monkeypatch):
-        """One copy 1000 s, two copies 1600 s on an A1: each copy adds 600 s
-        and each plate costs 400 s once, and B is still printing for an hour.
+        """The stand-in slicer's times for this part on an A1 become the job figures
+        the plan shows, and B is still printing for an hour.
 
-        A/B: with the plate's fixed part dropped (each copy counted at the
-        one-copy time), A reads 1000 a copy -- "assert {... 1000.0 ...} == {... 600.0 ...}"."""
+        A/B: with the fix reverted, A's per-copy figure is wrong -- see the assertion.
+        """
         sliced = self._fake_slicer(monkeypatch, {("bambu_a1", False): 1000.0, ("bambu_a1", True): 1600.0})
         world.printers["B"].get_job.return_value = JobProgress(print_time_left_seconds=3600)
         out = _plan(world, 40, A=(10, 0, 0, "clear"), B=(6, 4, 1, "occupied"))
@@ -624,9 +624,7 @@ class TestHowLongTheRunTakes:
         assert gone["error"]["code"] == "FILE_NOT_FOUND" and world.q.list_jobs() == []
 
     def test_asking_again_for_the_other_share_does_not_slice_again(self, world, monkeypatch):
-        """The lap found every plan sliced every model afresh, so switching
-        to share="even" right after seeing the plan paid the whole slicing
-        time again.  The suite missed it because each test planned once."""
+        """Switching to share="even" right after seeing the plan does not slice the models again."""
         sliced = self._fake_slicer(monkeypatch, {("bambu_a1", False): 1000.0, ("bambu_a1", True): 1600.0})
         _plan(world, 40, A=(10, 0, 0, "clear"), B=(6, 4, 1, "occupied"))
         _plan(world, 40, share="even", A=(10, 0, 0, "clear"), B=(6, 4, 1, "occupied"))
@@ -634,8 +632,7 @@ class TestHowLongTheRunTakes:
         assert world.sent[-1]["times"] == world.sent[-2]["times"] and world.sent[-1]["share"] == "even"
 
     def test_with_no_slicer_the_plan_says_why_it_shared_evenly(self, world, monkeypatch):
-        """The lap found a plan with no slicer time at all shared the copies
-        evenly and said nothing about it, though the soonest was asked for."""
+        """A plan with no slicer time at all says why it shared the copies evenly."""
         self._fake_slicer(monkeypatch, {})
         out = _plan(world, 40, None, "even", ("A", "B"))
         assert out["finish"] is None
@@ -645,8 +642,7 @@ class TestHowLongTheRunTakes:
         )
 
     def test_the_no_time_sentence_names_models_as_people_say_them_and_printers_with_none(self, world, monkeypatch):
-        """The lap found the sentence naming raw model ids (``bambu_p1s``) and
-        "a printer with no model set" without saying which printer."""
+        """The no-time sentence names models as people say them and names a printer with no model set."""
         world.printers["B"].declared_printer_model.return_value = "bambu_p1s"
         world.printers["B"]._printer_model = "bambu_p1s"
         world.printers["C"].declared_printer_model.return_value = None
@@ -660,9 +656,7 @@ class TestHowLongTheRunTakes:
         assert out["finish"]["no_model_printers"] == ["C"]
 
     def test_a_printer_whose_time_left_could_not_be_used_is_named_for_that(self, world, monkeypatch):
-        """The lap found a printer the servers left untimed for an odd
-        time-left reading would have been named as a model the slicer could
-        not do, though its model sliced fine."""
+        """A printer whose time-left reading could not be used is named for that, not as a model the slicer could not do."""
         self._fake_slicer(monkeypatch, {("bambu_a1", False): 1000.0, ("bambu_a1", True): 1600.0})
         world.printers["B"].get_job.return_value = JobProgress(print_time_left_seconds=-5)
         finish = {"seconds": 6400.0, "busiest": "A", "printers_seconds": {"A": 6400.0}, "plates": 2, "other": None}
@@ -673,8 +667,7 @@ class TestHowLongTheRunTakes:
         assert out["finish"]["untimed_models"] == []
 
     def test_a_model_only_on_printers_the_plan_does_not_use_is_not_named(self, world, monkeypatch):
-        """The lap found the sentence naming every registered model the slicer
-        could not do, including ones on printers the plan left out entirely."""
+        """The sentence names only models on printers the plan uses."""
         world.printers["C"].declared_printer_model.return_value = "bambu_p1s"
         world.printers["C"]._printer_model = "bambu_p1s"
         self._fake_slicer(monkeypatch, {("bambu_a1", False): 1000.0, ("bambu_a1", True): 1600.0})

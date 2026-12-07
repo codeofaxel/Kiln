@@ -1,23 +1,13 @@
 """A finished print must not read the same as an idle printer.
 
-Regression cover for the state collapse found on real hardware: a print
-ran to completion on a Bambu A1 (``gcode_state: FINISH``, layer 35/35,
-100 %) and Kiln handed the web ``state: "idle"`` — the same value it
-gives a printer nobody has touched all week, and the same value it gave
-after a cancel.  Three different endings, one word.
-
-Every adapter had its own spelling of the same fold: Bambu ``finish``,
+A finished print keeps state idle (ready to print) but carries a separate
+ending field, so it never reads the same as an untouched printer or a
+cancelled one.  Every adapter's own spelling of an ending (Bambu ``finish``,
 Moonraker ``complete``/``cancelled``, Prusa Link ``FINISHED``/``STOPPED``,
-and Marlin's M27 byte counter reaching the file size.  So the tests below
-are written against the maps and the shared plumbing rather than against
-one adapter.
-
-The fix is a second field, not a new :class:`PrinterStatus` member:
-``IDLE`` is load-bearing as "ready to print" in the pre-print gate, the
-CLI preflight, ``registry.get_idle_printers`` and both fleet routers, and
-a printer that just finished IS ready.  ``test_preflight_contract`` pins
-that half — several of those gates compare the raw string, where nothing
-else would catch a regression.
+Marlin's M27 byte counter reaching the file size) is mapped, so the tests
+below are written against the maps and the shared plumbing rather than one
+adapter.  ``test_preflight_contract`` pins that a finished printer is still
+ready to print.
 """
 
 from __future__ import annotations
@@ -32,7 +22,7 @@ from kiln.printers.base import (
 )
 
 # ---------------------------------------------------------------------------
-# The incident, at the layer it happened
+# The adapter layer
 # ---------------------------------------------------------------------------
 
 
@@ -49,20 +39,15 @@ def _bambu_state(gcode_state: str, print_error: int | None = None) -> PrinterSta
 
 
 def test_finished_print_is_not_the_same_as_an_idle_printer():
-    """The measured bug: FINISH and IDLE were indistinguishable.
-
-    This is the assertion that fails against the unfixed adapter, where
-    both sides of the comparison were ``PrinterStatus.IDLE`` and nothing
-    else was carried.
-    """
+    """FINISH and IDLE are distinguishable."""
     finished = _bambu_state("FINISH")
     untouched = _bambu_state("IDLE")
 
-    # Both are genuinely idle machines — that part was never wrong.
+    # Both are idle machines.
     assert finished.state is PrinterStatus.IDLE
     assert untouched.state is PrinterStatus.IDLE
 
-    # But they are no longer the same answer.
+    # But they are not the same answer.
     assert finished.last_job_result is JobResult.COMPLETED
     assert untouched.last_job_result is None
     assert finished.to_dict() != untouched.to_dict()
@@ -71,9 +56,8 @@ def test_finished_print_is_not_the_same_as_an_idle_printer():
 def test_cancelled_print_is_not_the_same_as_a_finished_one():
     """A cancel and a completion stay two values.
 
-    After a cancel the Bambu MQTT cache sticks on ``failed`` with
-    ``print_error == 0``.  That downgrades to IDLE so preflight passes, and
-    the ending is kept: a cancel and a completion are never one value.
+    A cancelled job downgrades to IDLE so preflight passes, and its ending is
+    kept as cancelled: a cancel and a completion are never one value.
     """
     cancelled = _bambu_state("failed", print_error=0)
     finished = _bambu_state("FINISH")
@@ -113,13 +97,7 @@ def test_all_three_endings_are_mutually_distinguishable():
 
 
 def test_preflight_contract_a_finished_printer_is_still_ready():
-    """A printer that just finished must still pass every idle gate.
-
-    This is why the fix is a field and not a new enum member.  These four
-    gates are the load-bearing ones, and two of them compare the raw
-    string, so a new ``PrinterStatus`` member would have sailed past every
-    type checker and quietly refused the next print.
-    """
+    """A printer that just finished must still pass every idle gate; two of them compare the raw string."""
     finished = _bambu_state("FINISH")
 
     # kiln/src/kiln/server.py — the pre-print gate
@@ -133,19 +111,11 @@ def test_preflight_contract_a_finished_printer_is_still_ready():
 
 
 def test_printer_status_carries_no_ending():
-    """The blast-radius argument, pinned as the RULE rather than a list.
+    """The rule, pinned rather than a list: no ``PrinterStatus`` member means "a job ended".
 
-    The set is allowed to grow — ``stale`` and the two split-out
-    unreachable causes were added deliberately, and every gate that reads
-    this enum was updated with them.  What may never happen is a member
-    meaning "a job ended": ``IDLE`` is load-bearing as "ready to print" in
-    the pre-print gate, the CLI preflight, ``registry.get_idle_printers``
-    and the fleet routers, two of which compare the raw string.  A printer
-    that just finished IS ready, so the ending lives on :class:`JobResult`
-    and nowhere else.
-
-    Pinning the rule instead of the membership is what makes this test
-    survive a legitimate addition while still catching "just add FINISHED".
+    The set may grow.  ``IDLE`` means "ready to print" in the pre-print gate,
+    the CLI preflight, ``registry.get_idle_printers`` and the fleet routers, so
+    the ending lives on :class:`JobResult` and nowhere else.
     """
     ending_words = {m.value for m in JobResult} | {"finished", "complete", "done"}
     assert not ending_words & {m.value for m in PrinterStatus}
@@ -198,7 +168,7 @@ def test_job_result_wire_values(result, expected):
 
 
 # ---------------------------------------------------------------------------
-# Every adapter, not just the one the bug was found on
+# Every adapter
 # ---------------------------------------------------------------------------
 
 
@@ -208,7 +178,7 @@ def test_moonraker_distinguishes_complete_from_cancelled():
         _map_moonraker_state,
     )
 
-    # Klipper is explicit about both, and both used to arrive as IDLE.
+    # Klipper names both endings.
     assert _map_moonraker_state("ready", "complete") is PrinterStatus.IDLE
     assert _map_moonraker_state("ready", "cancelled") is PrinterStatus.IDLE
     assert _map_moonraker_job_result("complete") is JobResult.COMPLETED
@@ -243,13 +213,7 @@ def test_bambu_job_result_map_leaves_idle_alone():
 
 
 def test_adapters_without_a_completion_signal_report_none():
-    """OctoPrint / Duet / Elegoo answer ``None``, and that is correct.
-
-    Their protocols name no ending in the payload Kiln polls, so ``None``
-    is the honest report.  The test exists so that stays a decision: if
-    someone later teaches one of them to answer, this is where they will
-    notice the claim needs updating.
-    """
+    """OctoPrint / Duet / Elegoo answer ``None``: their protocols name no ending in the payload Kiln polls."""
     from kiln.printers.duet import _RRF2_STATUS_MAP, _RRF3_STATUS_MAP
     from kiln.printers.elegoo import _PRINT_STATUS_MAP
     from kiln.printers.octoprint import _map_flags_to_status
@@ -274,15 +238,9 @@ def test_adapters_without_a_completion_signal_report_none():
 
 
 def test_outcome_loop_reads_the_ending_not_the_idle_it_hides_behind():
-    """The collapse did not merely starve the learning loop — it fed it
-    a wrong answer.
-
-    ``_feed_outcome_lifecycle`` passes the adapter's normalized value into
-    the outcome hook, and ``_infer_outcome`` resolves a bare ``"idle"`` to
-    ``success`` unless our own side registered a cancel intent in the last
-    five seconds.  Only the ``cancel_print`` MCP tool registers one, so a
-    cancel from the touchscreen, from a rival client, or from any Kiln
-    path that is not that tool was recorded as a SUCCESS.
+    """The outcome fed to the learning loop follows the ending the printer
+    reported, so a cancel from any source is recorded as a cancel, never as a
+    success.
     """
     # Without an intent, an idle ending still reads as a success (a known
     # limit of this path):
@@ -314,17 +272,16 @@ def test_a_named_cancel_does_not_burn_an_unrelated_cancel_intent():
 def test_finished_state_reaches_the_loop_as_completed():
     """End to end through the shared feed, for every adapter at once.
 
-    ``base._feed_outcome_lifecycle`` is the adapter-generic path, so this
-    is the assertion that the fix is engine-level: the token it derives
-    is the ending when the printer named one, and the status otherwise.
+    ``base._feed_outcome_lifecycle`` is the adapter-generic path: the token it
+    derives is the ending when the printer named one, and the status otherwise.
     """
     finished = _bambu_state("FINISH")
     result = getattr(finished, "last_job_result", None)
     token = getattr(result, "value", None) or finished.state.value
     assert token == "completed", "a finished print must not reach the loop as 'idle'"
 
-    # And the reconcile path — the one that settles a print nobody was
-    # watching — can now resolve it instead of giving up.
+    # And the reconcile path, which settles a print nobody was watching,
+    # resolves it.
     assert token in arh._FINISH_STATES
     assert "idle" not in arh._FINISH_STATES
 

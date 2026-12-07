@@ -1,11 +1,8 @@
 """The objects a sliced file prints, read as the file names them.
 
-Four slicer dialects write object markers four ways.  Before this reader,
-Kiln's motion safety read three of them for footprints (and missed Bambu
-Studio's current "unique label id" line), and the mid-print planner in
-kiln-pro read only Bambu's for layer spans, so a Voron's or a Prusa's print
-had no objects at all.  One reader now answers both, and the identity it
-gives each object is the one that printer's own skip-object command takes.
+Four slicer dialects write object markers four ways.  This reader reads
+all of them, and the identity it gives each object is the one that printer's
+own skip-object command takes.
 """
 
 from __future__ import annotations

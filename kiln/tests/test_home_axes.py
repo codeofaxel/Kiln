@@ -1,16 +1,10 @@
 """``home_axes`` -- the Home button, from Kiln, on every backend.
 
-A head left low over the plate corner and powered off in fear needs a
-Home button from Kiln, not "through a purge, or with a raw command".
-Every printer screen has a Home button; so does Kiln.
-
 Three tiers, each pinned here:
 
-* a model with a vendor-cited sequence runs it (the A1: raise FIRST, then
-  X, then Z on the strip after heating, then park over the chute);
+* a model with a vendor-cited sequence runs it;
 * a backend without one sends the generic G28 and says the path is unknown;
-* a Bambu model without a record refuses -- its own family never sends a
-  bare G28 from an unknown height, so neither does Kiln.
+* a Bambu model without a record refuses.
 """
 
 from __future__ import annotations

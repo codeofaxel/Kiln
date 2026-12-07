@@ -1,13 +1,8 @@
 """A modified machine resolves to a CURATED number, or to the stock one.
 
-A curated profile describes a printer as shipped.  A modification describes
-one person's machine.  Before this existed the only way to say "my hotend is
-upgraded" was to type a ceiling into a local file, which meant the enforced
-number was whatever the user believed rather than anything Kiln had vetted.
-
-The variant block closes that: the operator selects a NAME and Kiln supplies
-the number.  These tests pin the four properties that make the escape hatch
-unnecessary, and therefore safe to have deleted:
+A curated profile describes a printer as shipped; a modification describes
+one person's machine.  The operator selects a variant NAME and Kiln supplies
+the curated number.  These tests pin four properties:
 
 1. Selecting a variant yields exactly the curated variant number.
 2. An undeclared, unknown, or stale-labelled machine yields the BASE number —
@@ -162,12 +157,9 @@ class TestAnUndeclaredMachineGetsTheConservativeNumber:
         """The CR-10 case: a near relative is NOT the machine that got upgraded.
 
         Carrying the VARIANT across that edge would claim the owner's upgrade
-        is fitted to a machine they do not own (the vendor compatibility
-        lists for the real upgrade explicitly exclude the later CR-10
-        revisions).  A relative with no row of its own does not take the
-        base row's ceiling either: a name that names no printer
-        is held to the generic floor, never another machine's limits by
-        prefix, and the floor is below the base ceiling.
+        is fitted to a machine they do not own.  A relative with no row of
+        its own is held to the generic floor, never another machine's limits
+        by prefix, and the floor is below the base ceiling.
         """
         sp.select_printer_variant(_PRINTER, _VARIANT)
         assert sp.get_profile(_PRINTER).variant == _VARIANT

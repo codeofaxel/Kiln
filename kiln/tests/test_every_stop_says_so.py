@@ -1,31 +1,19 @@
 """A print that was STOPPED is not a print that succeeded.
 
-Bambu firmware has no "cancelled" gcode_state: a cancelled print reports
-the same ``idle`` a finished one does.  ``register_cancel_intent`` exists to
-tell them apart — the next ending after a cancel was asked for is a cancel.
+A stopped print is recorded as cancelled, not as a success.
+``register_cancel_intent`` marks the next ending after a cancel request as a
+cancel, and every path that stops a print calls it:
 
-It had exactly ONE caller, ``cancel_print``, and that call filed the flag
-under a name the reader never looked up (see
-:mod:`test_outcomes_name_the_machine`).  Five other paths end a print and
-registered nothing at all:
-
+* ``cancel_print``;
 * ``kiln cancel`` — the CLI;
 * the health monitor's auto-cancel;
 * ``watch_print``'s cancel-at-percent;
 * the print watchdog's emergency stop;
 * the emergency coordinator's.
 
-Every one of them recorded a SUCCESS.  The auto-cancel pair are the ones
-that matter most: Kiln stops those prints precisely because it has judged
-them to be failing, so the loop was being taught that the runs Kiln flagged
-were its best ones — the exact inversion of the signal.
-
-Two things had to be true for one helper to serve all six.  It keys off the
-ADAPTER, so the writer and the reader cannot disagree about the printer's
-name.  And the intent is DURABLE, because ``kiln cancel`` sends the stop and
-exits — the ending is seen by whatever is left watching, in another process
-entirely, where an in-memory flag stamped with a monotonic clock means
-nothing.
+The helper keys off the adapter, so the writer and the reader agree on the
+printer's name, and the intent is stored durably, so a process other than
+the one that sent the stop still sees it.
 """
 
 from __future__ import annotations
@@ -37,11 +25,8 @@ from types import SimpleNamespace
 
 import pytest
 
-# Imported at module scope on purpose.  Importing it inside a test would load
-# the tool plugins for the first time while the fixture below has KILN_DB_PATH
-# pointed at a throwaway database, and a plugin that registers under that never
-# registers again — which silently drops tools from the schema for every later
-# test in the run.
+# Imported at module scope so the tool plugins load before the fixture below
+# points KILN_DB_PATH at a throwaway database.
 import kiln.server  # noqa: F401  (registers the tool plugins)
 from kiln import auto_record_hook as hook
 from kiln.printers import progress_motion as pm
@@ -151,12 +136,7 @@ def test_a_stop_from_any_door_is_recorded_as_a_cancel(_no_db_writes, monkeypatch
     ],
 )
 def test_every_stop_path_notes_the_cancel(module, symbol):
-    """Pinned by source, because what regressed is a call site going missing.
-
-    A door that stops a print without this call is the bug, and it is
-    invisible from the outcome alone — an unnoticed cancel looks exactly
-    like a print that finished.
-    """
+    """Pinned by source: every stop path carries the call."""
     import importlib
     import inspect
 
@@ -167,10 +147,7 @@ def test_every_stop_path_notes_the_cancel(module, symbol):
         fn = getattr(mod, symbol)
         source = inspect.getsource(getattr(fn, "fn", getattr(fn, "callback", fn)))
 
-    # The CALL, with its bracket — not the bare name, which the import line
-    # also carries.  Checking for the name alone passed on a module whose
-    # call had been deleted and whose import was left behind, which is the
-    # same "looks wired" shape this whole area keeps producing.
+    # The CALL, with its bracket — not the bare name, which the import line also carries.
     assert "note_cancel_requested(" in source, (
         f"{module}{'.' + symbol if symbol else ''} ends a print without "
         "noting the cancel — its stops will record as successes"
@@ -252,14 +229,7 @@ def test_the_durable_intent_is_single_use(_no_db_writes, monkeypatch):
 
 
 def test_a_new_print_clears_a_stale_intent(monkeypatch):
-    """What replaces guessing at how long a stop takes.
-
-    The in-memory TTL is five seconds — a guess at how long a printer needs
-    to stop moving, retract, park and report idle, and short enough that a
-    real cancel can outlive it.  Rather than guess a bigger number, the
-    intent now lives until the event the window was standing in for: the
-    next print starting on that machine.
-    """
+    """The intent lives until the next print starts on that machine."""
     adapter = _bambu(monkeypatch)
     hook.note_cancel_requested(adapter)
 
@@ -323,11 +293,8 @@ def test_resuming_a_paused_print_does_not_retire_the_intent(monkeypatch):
 
 
 def test_a_slow_stop_still_counts(_no_db_writes, monkeypatch):
-    """The five-second window is no longer what decides this.
-
-    A printer that takes a full minute to finish its stop sequence must not
-    have its cancel recorded as a success because the intent expired before
-    the ending arrived.
+    """A printer that takes a full minute to finish its stop sequence still has
+    its cancel recorded as a cancel.
     """
     adapter = _bambu(monkeypatch)
     _push(adapter, "RUNNING")
@@ -510,14 +477,10 @@ def test_a_bambu_emergency_stop_files_its_ending_before_it_waits(_no_db_writes, 
 
 
 def test_pending_rows_open_under_the_registered_name():
-    """The identity fix moved every RESOLVER to the registered name.
+    """Pending rows are opened under the registered name every resolver looks up.
 
-    Both reconcile doors and save_print_outcome's pending-row adoption key
-    on outcome_printer_name — but the row was still OPENED under self.name,
-    the backend family.  Opened under a name no resolver looks up, every
-    print left one more forever-pending row, and its real ending was
-    inserted as a second row beside it.  Pinned by source because what
-    regressed is which name a call site passes.
+    Both reconcile doors and save_print_outcome's pending-row adoption key on
+    outcome_printer_name.  Pinned by source.
     """
     import inspect
 
@@ -533,20 +496,17 @@ def test_pending_rows_open_under_the_registered_name():
 def test_reconcile_sweeps_rows_stranded_under_the_family_name(
     _no_db_writes, monkeypatch
 ):
-    """Rows opened before the identity fix are keyed by the family name.
+    """Rows keyed by the backend family name are swept too.
 
-    A resolver that only queries the registered name leaves them pending
-    FOREVER — 693 of them on the install this was found on.  On the first
-    status after connect, the sweep settles them with exactly the honesty
-    the reconciler already promises: a row today's testimony cannot reach
-    resolves to unknown, never success.
+    On the first status after connect, the sweep settles them: a row today's
+    testimony cannot reach resolves to unknown, never success.
     """
     from kiln.persistence import get_db
 
     db = get_db()
     db.open_pending_outcome(
         job_id="start:bambu:1691000000000",
-        printer_name="bambu",              # the family name, as before the fix
+        printer_name="bambu",              # the backend family name
         file_name="old-part.gcode",
     )
 
@@ -566,12 +526,7 @@ def test_reconcile_sweeps_rows_stranded_under_the_family_name(
 
 
 def test_the_polled_door_sweeps_the_family_name_too(_no_db_writes, monkeypatch):
-    """The other door to the same reconciler, with its own cheap gate.
-
-    The gate only calls reconcile when a pending row exists — and it asked
-    under the registered name alone, so a backlog stranded under the family
-    name never even triggered the sweep on polled backends.
-    """
+    """The polled door's gate also asks under the family name, so such rows trigger the sweep."""
     from kiln.persistence import get_db
     from kiln.printers.base import (
         JobProgress,
@@ -670,12 +625,8 @@ def _job(layer, completion):
 
 
 def test_the_window_is_read_from_the_job_not_the_state():
-    """The state word cannot tell levelling from printing.
-
-    An A1 reports "printing" throughout bed levelling exactly as it does
-    mid-part.  What separates them is that nothing has been laid down yet:
-    across six cancels, every one that tripped the fault read layer 0 at 0%,
-    and the run that cancelled cleanly had reported 1%.
+    """The state word alone cannot tell levelling from printing; Kiln reads the
+    levelling window from the printer's reported layer and progress.
     """
     from kiln.printers.base import in_calibration_window
 
@@ -704,12 +655,7 @@ def test_nothing_is_sent_to_the_printer_for_the_window():
 
 
 def test_cancelling_in_the_window_says_what_to_expect(monkeypatch):
-    """The guidance that IS supported: wait before power-cycling.
-
-    Four of six cancels in this window cleared themselves inside about a
-    minute, so telling the user to wait is right two times in three — and it
-    is the difference between a minute of patience and a walk to the machine.
-    """
+    """After a cancel in the levelling window, the user is told to wait before power-cycling."""
     from unittest.mock import MagicMock
 
     from kiln import server

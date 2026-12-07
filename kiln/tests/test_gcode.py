@@ -759,9 +759,8 @@ class TestScanGcodeFileMissingTemps:
 
 class TestAxisWords:
     """The one number spelling every G-code reader shares (``axis_value`` /
-    ``has_axis_word``).  OrcaSlicer and Bambu Studio write no leading zero
-    on most lines; a reader that wanted a digit first read a quarter of a
-    plate."""
+    ``has_axis_word``): numbers with or without a leading zero (``.5``,
+    ``-.5``) are read the same."""
 
     @pytest.mark.parametrize(
         ("line", "letter", "expected"),
@@ -816,9 +815,8 @@ class TestAxisWords:
 
 
 class TestExtrudedMmPerTool:
-    """Counted the way slicers count their own total: positive E on a move
-    that travels, per selected tool; retract, unretract and prime are not
-    plastic; Bambu's pseudo-tools keep the current filament."""
+    """Extruded filament is totalled per tool and matches the slicer's own
+    reported total."""
 
     def _count(self, text):
         from kiln.gcode import extruded_mm_per_tool
@@ -848,10 +846,8 @@ class TestExtrudedMmPerTool:
         assert self._count(text) == [pytest.approx(15.0)]
 
     def test_per_tool_and_pseudo_tools_keep_the_current_filament(self):
-        # Bambu's start sequence purges under T1000 and unloads under T255;
-        # the slicer counts those moves against the filament already
-        # selected, and so does Kiln.  A reader that dropped them read a
-        # Bambu Studio plate at 9% of its filament.
+        # Extrusion under a tool number with no filament of its own counts
+        # against the filament already selected.
         text = (
             "M83\nT0\nG1 X1 Y1 E100\nT1000\nG1 X240 E15 F4800\nG1 E7\n"
             "T1\nG1 X2 Y2 E50\nT0\nG1 X3 Y3 E25\nT255\nG1 X65 F12000\n"

@@ -389,13 +389,10 @@ class TestTheStatusRefusalIsUnwrappedFromTheRealShape:
     """The failure axis, driven through the REAL ``_direct_status`` against
     ``printer_status``'s REAL refusal shape.
 
-    The composition test above stubs ``_direct_status`` wholesale, which is
-    precisely how the nesting bug reached a live machine: ``_error_dict``
-    returns ``{"success": false, "error": {code, message, retryable}}``,
-    the door read ``error`` as a string, and the panel — which tells "no
-    printer configured" from "printer offline" by reading ``code`` and
-    ``message`` — got a dict and a fallback word.  A user with no printer
-    set up was shown the remedy for an unplugged one.
+    ``_error_dict`` returns ``{"success": false, "error": {code, message,
+    retryable}}``; the panel tells "no printer configured" from "printer
+    offline" by reading ``code`` and ``message``, so the door must hand that
+    nested dict through intact.
     """
 
     #: Captured before the autouse stub replaces the module attribute.
@@ -707,8 +704,8 @@ class TestThePayloadRidesTheResult:
         assert payload["printer_name_arg"] == "workshop-a1"
 
 
-#: A frame the size of the real one: 147,000 JPEG bytes encode to 196,000
-#: base64 characters, which is what one A1 frame measured on the wire.
+#: A camera frame of realistic size: 147,000 JPEG bytes, 196,000 base64
+#: characters.
 _FRAME = __import__("base64").b64encode(b"\xff" * 147_000).decode("ascii")
 
 
@@ -786,8 +783,8 @@ class TestTheResultIsLean:
 
     @pytest.mark.parametrize("value", ["0", "false", "no", "", "  "])
     def test_the_old_off_spellings_still_read_as_lean(self, value, monkeypatch):
-        """An install carrying the old ``=0`` must not be surprised into the
-        inline path by the inversion."""
+        """An install carrying ``=0`` or another off spelling stays off the
+        inline path."""
         monkeypatch.setenv(local_monitor._INLINE_CAMERA_ENV, value)
         assert "camera" not in self._payload()
 
@@ -887,10 +884,9 @@ class TestTheControlVerbStandsFromInstall:
 
     def test_a_confirmation_the_panel_cannot_give_is_a_refusal_not_an_accept(self, monkeypatch):
         """Under KILN_CONFIRM_MODE, cancel_print answers with a token for
-        confirm_action instead of cancelling.  The verb read that as
-        "accepted": the pill said "Stopping…" over a print that kept going.
-        The real gate on the real tool: nothing reaches the adapter, and the
-        panel is told to ask the agent."""
+        confirm_action instead of cancelling, and the verb must not report
+        that as accepted.  The real gate on the real tool: nothing reaches
+        the adapter, and the panel is told to ask the agent."""
         from kiln import server
 
         reached: list = []
@@ -1119,9 +1115,8 @@ class TestARepeatWhileThePanelIsLive:
         assert "show_panel=True" in note
 
     def test_the_clause_says_the_panel_polls_itself(self):
-        """The old clause told agents the panel refreshes with each call, so
-        keep watching through this tool -- the exact guidance that littered a
-        chat with panels."""
+        """The clause must not tell agents to keep calling this tool to
+        refresh the panel; the panel polls for itself."""
         clause = local_monitor.MONITOR_DESCRIPTION_CLAUSE
         assert "polls the printer itself" in clause
         assert "printer_status" in clause and "first_layer_status" in clause
@@ -1205,8 +1200,8 @@ class TestTheResultSaysWhetherAPanelIsReallyThere:
         assert monitor_payload.MONITOR_STRUCTURED_CONTENT_KEY not in sc
 
     def test_a_declaration_alone_earns_attached_never_open(self):
-        """The grade the measured defect ran under: the client said it draws
-        panels and nothing has proven it.  Both halves are said."""
+        """The client says it draws panels and nothing has proven it: the
+        panel is attached, never open, and both halves are said."""
         result = _run_hook_result(_apps_host(), "monitor_print", text=_REPORT)
         text = _report_text(result)
         sc = _sc(result)

@@ -606,8 +606,8 @@ class TestTheHostDialogDoor:
 class TestTheSwitchIsOneDoor:
     """``sync`` and ``answer_question`` are what every caller reaches -- the
     tool's reply, the command, the host's dialog, ``answer_identity`` -- so
-    the switch is read THERE, before any bearer or request.  (Found by a
-    security review of public 33449de5, where only ``push_soon`` read it.)"""
+    the switch is read THERE, before any bearer or request.
+    """
 
     @pytest.fixture
     def never_sent(self, monkeypatch):

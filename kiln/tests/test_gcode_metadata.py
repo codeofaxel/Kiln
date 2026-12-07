@@ -29,7 +29,7 @@ from kiln.printers.base import PrinterFile
 # ===================================================================
 
 class TestGCodeMetadataDataclass:
-    """Verify the metadata dataclass defaults and to_dict behaviour."""
+    """Verify the metadata dataclass defaults and to_dict behavior."""
 
     def test_defaults_are_none(self) -> None:
         meta = GCodeMetadata()
@@ -185,8 +185,8 @@ class TestExtractMetadataCura:
         assert meta.printer_model == "Ender-3 V2"
 
     def test_two_filaments_are_summed(self) -> None:
-        # OrcaSlicer lists one value per extruder; a reader that kept the
-        # first lost the second filament of a two-colour plate.
+        # OrcaSlicer lists one value per extruder; every extruder's
+        # filament is read.
         content = "; filament used [mm] = 11040.26, 584.30\n"
         meta = extract_metadata_from_content(content)
         assert meta.filament_used_mm == pytest.approx(11624.56)
@@ -405,11 +405,9 @@ class TestEdgeCases:
     def test_metadata_beyond_max_lines(self) -> None:
         """Metadata in the MIDDLE of a long file is not picked up.
 
-        The scan reads two windows — the header (Bambu/Orca style) and the
-        footer (PrusaSlicer writes its totals at the END, ~350 lines above
-        EOF under its config dump; a header-only scan answered "unknown"
-        for time and filament on every PrusaSlicer file).  A value outside
-        both windows stays invisible.
+        The scan reads two windows, the header and the footer, so totals
+        written at either end are found.  A value outside both windows
+        stays invisible.
         """
         lines = ["; unrelated comment\n"] * 1100
         lines.append("; filament_type = PLA\n")
@@ -498,8 +496,8 @@ class TestPrinterFileToDict:
 
 
 class TestTheWindowCoversBambuStudio:
-    """Bambu Studio writes its settings block at the top and it runs past
-    line 500; a 200-line window read the material and stopped."""
+    """The header window is long enough to cover a settings block that
+    runs past line 500."""
 
     def _studio_shaped(self) -> str:
         head = "; model printing time: 14m 49s; total estimated time: 21m 5s\n; total filament length [mm] : 1227.58\n; HEADER_BLOCK_END\n; CONFIG_BLOCK_START\n"

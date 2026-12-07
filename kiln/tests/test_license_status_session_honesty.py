@@ -1,15 +1,10 @@
-"""``license_status`` must not report a live licence off a dead sign-in.
+"""``license_status`` must not report a live license off a dead sign-in.
 
-When the tier is resolved from a paired session, the licence IS that
-session. Once it can no longer be refreshed every hosted call fails —
-so answering "Enterprise, valid" points the user at the wrong problem
-when the real fix is a single ``kiln signin``.
-
-The fix is deliberately narrow. It changes what a human is TOLD; it
-does not touch entitlement (tier decisions route through
-``check_tier`` / ``check_pro``), and it leaves an operator-supplied
-licence key alone, because a key in the environment or on disk does not
-depend on any session.
+When the tier is resolved from a paired session, the license IS that
+session; one that can no longer be refreshed is reported as needing
+``kiln signin``.  This changes what a human is TOLD, not entitlement (tier
+decisions route through ``check_tier`` / ``check_pro``), and an
+operator-supplied license key is left alone, since it depends on no session.
 """
 
 from __future__ import annotations
@@ -57,7 +52,7 @@ EXPIRED = (
 
 
 def test_expired_session_is_not_reported_valid(monkeypatch):
-    """The incident, pinned."""
+    """An expired session is not reported valid."""
     _install_session(monkeypatch, state="needs_signin", detail=EXPIRED)
     payload = {"source": "oauth", "tier": "enterprise", "is_valid": True}
     _annotate_session_liveness(payload)
@@ -77,11 +72,8 @@ def test_a_working_session_is_never_called_invalid(monkeypatch, state):
     """Every state that still holds a token is a working session.
 
     ``refreshed`` is a session that just renewed itself and ``degraded``
-    is one serving on offline grace — both authenticate fine. The first
-    draft of this helper asked ``state == "live"`` and flagged a
-    freshly-refreshed Enterprise session as invalid, which is the same
-    lie as the bug it was written to fix, pointing the other way. Caught
-    by running the real tool, not by any assertion here — hence this.
+    is one serving on offline grace; both authenticate, so neither is
+    reported as invalid.
     """
     _install_session(monkeypatch, state=state)
     payload = {"source": "oauth", "tier": "pro", "is_valid": True}
@@ -148,13 +140,11 @@ def test_a_state_with_no_detail_still_says_what_to_do(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# The `kiln serve` start-up banner: the same lie, one line earlier.
+# The `kiln serve` start-up banner.
 #
-# A session the server has refused to renew (``needs_signin`` on disk,
-# every hosted call in the process answering "signed out") must not launch
-# as "✓ Signed in" — a banner that reads the email straight off the token
-# file and the tier off the free-tier stub consults neither the resolver's
-# verdict nor the file's own ``tier``.
+# A session the server has refused to renew (``needs_signin`` on disk) must
+# not launch as "✓ Signed in": the banner follows the resolver's verdict and
+# the file's own ``tier``.
 #
 # These run against real token files and the real ``kiln.auth_session``
 # (its file-only reading never touches the network), so they fail if the
@@ -186,9 +176,9 @@ def _banner(monkeypatch, capsys) -> str:
 def test_banner_says_expired_not_signed_in_when_the_session_needs_signin(
     tmp_path, monkeypatch, capsys
 ):
-    """The incident, pinned: the verdict on disk wins over the email beside
-    it.  The file is exactly what the resolver leaves after a rejected
-    refresh — email and tier kept, refresh token gone, the stamp set."""
+    """The verdict on disk wins over the email beside it.  The file is what
+    the resolver leaves after a rejected refresh — email and tier kept,
+    refresh token gone, the stamp set."""
     _write_token_file(
         tmp_path, monkeypatch, refresh_token="", refresh_rejected_at="2026-09-27T20:40:00Z",
     )

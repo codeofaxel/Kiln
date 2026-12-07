@@ -708,11 +708,8 @@ class TestBambuLoad:
             bambu.load_filament(slot=3, temperature=200)
 
     def test_the_wizards_fault_is_read_in_plain_language(self, bambu, monkeypatch):
-        """The measured case: the load's purge step raises 1200-8007.
-
-        It is a print_error, not an HMS code — it appears nowhere in
-        Bambu's HMS index — so the reading must carry NO wiki link.
-        """
+        """A print_error code such as 1200-8007 is not an HMS code, so the
+        reading must carry no wiki link."""
         _status_after_sleep(bambu, monkeypatch, print_error=0x12008007)
         result = bambu.load_filament(slot=0)
         assert result.success is False
@@ -940,9 +937,8 @@ class TestBambuFaultReadings:
         assert '"print_error"' in source and '"hms"' in source
 
     def test_the_namespace_collisions_are_recorded_not_reclassified(self):
-        """Four checked against the maker's fault-code index; 0300-4000 against
-        the vendor's own sentence table, when its print_error reading (a
-        failed Z home) joined the table."""
+        """Each of these readings is pinned so it cannot drift from the
+        meaning Kiln reports."""
         from kiln.printers.bambu import (
             _BAMBU_PRINT_ERROR_FAULTS,
             _HMS_NAMESPACE_COLLISIONS,

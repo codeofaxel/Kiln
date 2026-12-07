@@ -1,7 +1,7 @@
 """Every Bambu model Kiln knows has a decided camera door.
 
-A Bambu camera is read on port 6000 (A1, A2, P1) or over RTSPS (X1, X2, H2,
-P2, H3C) when the printer has not said which.  Snapshots, live video and the
+Kiln reads a Bambu camera through one of two transports when the printer
+has not said which.  Snapshots, live video and the
 setup check all follow these two sets, so a model Kiln can name, by serial,
 by firmware product name or in its catalogue, fails here until it is placed
 in exactly one of them.

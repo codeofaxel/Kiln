@@ -1,19 +1,11 @@
-"""Telling one print from the next, on backends that mostly refuse to help.
+"""Telling one print from the next, on every backend.
 
 A printer-slot rule needs to know when the print that justified a hold has
-ended.  No two backends answer that the same way, and one of them answers it
-misleadingly: Bambu reports ``task_id`` and ``subtask_id``, and on a LAN
-print Kiln itself publishes both as the literal ``"0"``.  Trusting that
-field would give every job on the machine the same identity, which is worse
-than having no identity at all -- a hold would survive every reprint forever
-and no test would notice, because the field was populated the whole time.
-
-So the ladder is: a native id when it is really unique, a derived
+ended.  The ladder is: a native id when it is really unique, a derived
 (label, start-instant) pair when it is not, and nothing when neither can be
-had.  These tests pin all three rungs, and -- more importantly -- pin the
-DIRECTION of error, because that is the part a future change is most likely
-to quietly flip.  Uncertainty must resolve to "different print, release
-what you were holding", never to "same print, keep holding".
+had.  These tests pin all three rungs and the DIRECTION of error:
+uncertainty resolves to "different print, release what you were holding",
+never to "same print, keep holding".
 """
 
 from __future__ import annotations
@@ -80,12 +72,8 @@ class TestDerivedRung:
         assert ident.started_at == _NOW - 120
 
     def test_start_is_recomputed_from_the_printers_own_elapsed(self):
-        """The same instant is derived before and after a restart.
-
-        This is the whole reason the anchor is ``now - elapsed`` off the
-        PRINTER's counter rather than a stamp Kiln keeps in memory: a
-        process-local stamp reads as "no job" after a bounce, which would
-        make restarting the server a way to shrug off the hold.
+        """The same instant is derived before and after a restart, so restarting
+        the server never releases a hold.
         """
         early = resolve(_job(file_name="bracket.gcode", print_time_seconds=100), now=_NOW)
         # ...600s later, the printer has counted 600s more.
@@ -189,10 +177,10 @@ class TestPersistence:
 
 
 class TestAdaptersSurfaceWhatTheyActuallyHave:
-    """The two claims that sent this design one way rather than another."""
+    """Each adapter surfaces the job identity it really has."""
 
     def test_prusalink_surfaces_its_real_job_id(self):
-        """It was throwing away the same handle its own cancel endpoint takes."""
+        """PrusaLink surfaces the job id its own cancel endpoint takes."""
         from unittest.mock import patch
 
         from kiln.printers.prusalink import PrusaLinkAdapter
@@ -208,11 +196,7 @@ class TestAdaptersSurfaceWhatTheyActuallyHave:
         assert resolve(job) == JobIdentity(native="4171")
 
     def test_bambu_lan_print_reports_no_usable_id(self):
-        """task_id/subtask_id are "0" on LAN -- Kiln publishes them that way.
-
-        If this ever starts returning "0" as an identity, every print on the
-        machine becomes the same print and a hold outlives its job silently.
-        """
+        """A Bambu LAN print's task_id/subtask_id of "0" is never an identity."""
         from kiln.printers.bambu import _first_real_job_id
 
         assert _first_real_job_id("0", "0") is None

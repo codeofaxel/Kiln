@@ -418,10 +418,8 @@ def test_an_order_whose_checkout_adds_shipping_and_tax_is_not_a_price_change(
     registered_tools, tmp_path, monkeypatch,
 ):
     """A quote's price is the printing alone; the placed order states the
-    checkout's total, which adds shipping and sales tax.  Compared as they
-    were, a 16.58 quote and a 27.55 checkout read as a 66% price jump and the
-    order -- already placed -- was reported blocked, its pay link never
-    shown.  Like with like: 16.58 + 8.85 shipping against 25.43 before tax."""
+    checkout's total, which adds shipping and sales tax.  The check compares
+    like with like: 16.58 + 8.85 shipping against 25.43 before tax."""
     compared: list[tuple[float, float]] = []
 
     def record_drift(quoted, placed):

@@ -183,10 +183,7 @@ class TestEstimatorBrandIntegration:
 class TestProductSettingsReachTheSlice:
     """A product's own temperatures are what a slice for it is set to.
 
-    These figures used to be produced by ``brand_overrides_for_slicer``, a
-    helper no slicing door ever called: a slice declared for a product got
-    the printer profile's PLA temperatures.  The same expectations now run
-    through the resolver the slicing chokepoint uses.
+    These expectations run through the resolver the slicing chokepoint uses.
     """
 
     def test_generic_material_is_not_a_product(self):

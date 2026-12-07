@@ -1,36 +1,13 @@
 """A fault is reported the way the printer's own screen reports it.
 
-The printer's screen shows a fault as a code plus the vendor's sentence;
-Kiln reports it in the same form so the person can match the two.
-
-What the two halves of the screen are, verified against the vendor's own
-client (BambuStudio, GitHub master):
-
-* The code.  ``print_error`` is one integer on the wire (``DeviceManager.cpp``
-  parses it with ``jj["print_error"].get<int>()`` and nothing beside it but
-  a snapshot id under ``err2.img_id``).  The screen's ``1200-8001`` is
-  ``get_error_code_str``: ``%08X`` with a dash after the fourth digit --
-  ``format_error_code`` already produces exactly that.  An ``hms`` array
-  entry is ``attr`` then ``code``, eight hex digits each
-  (``DevHMSItem::get_long_error_code``), shown in four groups.
-* The six digits after it.  Not on the wire.  BambuStudio stamps the wall
-  clock into that position at display time (``DeviceErrorDialog.cpp``:
-  ``wxDateTime::Now().Format("%H%M%d")``, ``"[%S %S]"``), and two
-  occurrences of one code on one night carried two different numbers,
-  which is what a clock stamp does and a sub-code does not.  So Kiln does
-  not show one, and does not invent one.
-* The sentence.  Not on the wire either.  The vendor's client asks Bambu's
-  HMS text service for a per-device-type table (``HMS.cpp``,
-  ``query.php?lang=en&d=<serial prefix>``; rows ``{"ecode", "intro"}``) and
-  keeps a copy on disk.  The service answers without credentials, and its
-  row for ``12008001`` on device type ``039`` (the A1) is the sentence
-  above, word for word.  Kiln asks the same service the same way, never
-  ships the table, names the source beside every sentence, and leaves the
-  field ABSENT where the vendor has nothing.
-
-The ``hms`` entries below are the SHAPE the existing filament tests use
-(``{"attr": 0x12002000, "code": 0x00020006}``); tonight's report was not
-captured with its ``hms`` array, so no test here claims one was.
+A fault is shown as the screen shows it: the code from ``print_error``
+formatted by ``format_error_code`` (eight hex digits, dash after the fourth),
+and ``hms`` entries as ``attr`` then ``code``.  The six digits the screen
+shows after the code are not on the wire, so Kiln neither shows nor invents
+them.  The sentence comes from the vendor's own fault-text service for the
+printer's device type; Kiln never ships the table, names the source beside
+every sentence, and leaves the field absent where the vendor has nothing.
+The ``hms`` entries below use the shape the existing filament tests use.
 """
 
 from __future__ import annotations
@@ -49,24 +26,23 @@ from kiln.printers.base import JobProgress, PrinterState, PrinterStatus
 
 HOST = "192.0.2.10"
 ACCESS_CODE = "12345678"
-#: An A1-shaped serial: the vendor keys its tables by the first three.
+#: An A1-shaped serial; its device type is the first three characters.
 SERIAL = "039TEST34567890"
 DEVICE_TYPE = "039"
 
-#: Tonight's numbers.  302022657 == 0x12008001.
+#: A fault code and its screen spelling.  302022657 == 0x12008001.
 MEASURED_PRINT_ERROR = 302022657
 MEASURED_CODE = "1200-8001"
-#: The two clock stamps the screen showed beside the one code.
+#: Two trailing numbers the screen showed beside the one code.
 MEASURED_STAMPS = ("290420", "390434")
-#: The vendor's sentence for the code on device type 039, as served
-#: (table version 202609171044) and as the screen showed it.
+#: The vendor's sentence for the code on device type 039.
 VENDOR_SENTENCE = (
     "Cutting the filament failed. Please check to see if the cutter is "
     "stuck. Refer to the Assistant for solutions."
 )
 
-#: The status dict as the A1 pushed it under the paused print, and again
-#: when its own Unload failed -- the same code both times.
+#: A status dict carrying the code under a paused print, and again after a
+#: failed unload -- the same code both times.
 TONIGHT_PAUSED: dict[str, Any] = {
     "gcode_state": "PAUSE",
     "print_error": MEASURED_PRINT_ERROR,
@@ -120,9 +96,8 @@ def _seed_vendor_table(
 ) -> Path:
     """Put a table on disk where the lookup keeps the vendor's copy.
 
-    Written, not injected: the disk file is the vendor-client contract, and
-    a test that only poked the in-memory dict would pass with the disk
-    reader broken.  ``HOME`` is the suite's relocated one (conftest).
+    Written to disk, so the disk reader is exercised.  ``HOME`` is the
+    suite's relocated one (conftest).
     """
     from kiln.printers import bambu_hms_text
 
@@ -191,9 +166,9 @@ class TestTheCodeInTheScreensSpelling:
         )
 
     def test_the_screens_trailing_number_is_not_invented(self) -> None:
-        """The six digits are a clock stamp the vendor's client draws at
-        display time.  They are not on the wire, so they are not here --
-        and nothing else is made up to stand in for them."""
+        """The six digits the screen shows after the code are not on the
+        wire, so they are not here -- and nothing else is made up to stand
+        in for them."""
         from kiln.printers.bambu import compose_bambu_faults
 
         faults = compose_bambu_faults(WITH_AN_HMS_ENTRY)
@@ -491,8 +466,8 @@ class TestTheLookupPlumbing:
         assert asked == []
 
     def test_the_request_names_the_device_type_and_no_credentials(self) -> None:
-        """The vendor's client sends ``lang`` and the serial's first three,
-        and nothing that identifies the unit or the account."""
+        """The request names the language and the device type, and nothing
+        that identifies the unit or the account."""
         from kiln.printers.bambu_hms_text import _QUERY_URL
 
         url = _QUERY_URL.format(device_type="039")
