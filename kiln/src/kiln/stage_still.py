@@ -2,15 +2,11 @@
 
 WHAT THIS IS
 ------------
-The beauty backend for :func:`kiln.model_visualizer.visualize_model`.
-Kiln has exactly one calibrated "look" — the three.js stage the web
-viewer, the inline conversation viewer, and the ``/view`` page all
-render.  When this machine has a chromium-family browser and a cached
-copy of that stage document, a still image is produced by *photographing
-the stage itself*: load the document headlessly, hand it the mesh
-payload, screenshot the settled frame.  The lighting recipe is never
-re-implemented here — a still is a picture of the stage, so stills can
-never drift from what users see in the viewer.
+The stage backend for :func:`kiln.model_visualizer.visualize_model`.
+When this machine has a chromium-family browser and a cached copy of the
+three.js stage document the viewers render, a still is a screenshot of
+that stage with the mesh loaded, so stills match what users see in the
+viewer.
 
 WHEN IT RUNS (and when it must not)
 -----------------------------------
@@ -19,38 +15,27 @@ Everything here is best-effort and silent.  The OpenSCAD renderer in
 backend runs only when EVERY precondition holds:
 
 * a chromium-family binary is discoverable (``KILN_STAGE_BROWSER``
-  override, else Playwright's chrome-headless-shell; on non-macOS also
-  Playwright's Chromium, a system Chrome/Chromium/Edge/Brave, or PATH —
-  on macOS a full ``.app`` browser is never auto-picked, because
-  launching one headlessly bounces a Dock icon; see
-  ``_browser_candidates``) — never downloaded, never required;
+  override, else the candidates in ``_browser_candidates``; on macOS a
+  full ``.app`` browser is never auto-picked), never downloaded, never
+  required;
 * the cached stage document (``kiln.stage_cache``) is present AND
-  still-capable (carries the ``__KILN_STILL__`` still-mode block — an
-  older cached document simply means OpenSCAD until the next refresh);
-* the mesh converts to a full-fidelity viewer payload within generous
-  caps (a mesh too large to inline honestly falls back rather than
-  shipping a downgraded ghost);
+  still-capable (carries the ``__KILN_STILL__`` still-mode block);
+* the mesh converts to a full-fidelity viewer payload within the caps;
 * every requested view screenshots successfully AND passes the
   blank-frame guard below.
 
-Any miss returns ``None`` and the caller runs OpenSCAD exactly as it
-always has.  ``KILN_NO_STAGE_STILLS=1`` opts out entirely.
+Any miss returns ``None`` and the caller runs OpenSCAD.
+``KILN_NO_STAGE_STILLS=1`` opts out entirely.
 
 THE BLANK-FRAME GUARD
 ---------------------
-A headless browser that half-works is worse than one that is absent: it
-exits 0 and writes a picture of an empty stage.  The stage's still mode
-deliberately hides its own waiting/error cards so a failed render reads
-as a near-empty frame, and this module refuses any frame whose largest
-per-channel variation is below ``_MIN_STDDEV`` (an empty stage measures
-~10; a real still measures 40+).  Per-CHANNEL, because a vivid dark
-colour barely varies in brightness against the stage's dark background
-— grading by luminance discarded a correct red render as blank.
-Without Pillow the guard degrades to a bytes-floor heuristic — a blank
-dark PNG compresses far below any real still.
+A frame whose largest per-channel variation is below ``_MIN_STDDEV`` is
+refused as blank.  Per-CHANNEL, so a vivid dark color against the
+stage's dark background still counts as a real still.  Without Pillow
+the guard falls back to a minimum file size.
 
 All-or-nothing: if ANY view fails, every view is discarded and the
-OpenSCAD path renders the full set — one result must not mix two looks.
+OpenSCAD path renders the full set.
 """
 
 from __future__ import annotations
@@ -84,66 +69,43 @@ _BROWSER_ENV = "KILN_STAGE_BROWSER"
 _DOC_ENV = "KILN_STAGE_DOC"
 _OPT_OUT_ENV = "KILN_NO_STAGE_STILLS"
 
-#: The still-mode marker in the stage document.  A cached document from
-#: before still mode shipped renders interactively but cannot pose or
-#: self-deliver a payload — detect that HERE and fall back, instead of
-#: screenshotting a stage that never got the memo.
+#: The still-mode marker in the stage document; a document without it
+#: falls back to OpenSCAD.
 _STILL_MARKER = "__KILN_STILL__"
 
-#: Colour support arrived one release AFTER still mode, so a cached stage
-#: document can honestly support stills and ignore a colour — and ignoring
-#: it means rendering the caller's red part in default grey and calling it
-#: done.  A wrong colour is worse than an old look, so a colour request
-#: against a stage that cannot honour it declines to OpenSCAD.
+#: The color marker in the stage document: a color request against a
+#: document without it declines to OpenSCAD.
 _STILL_COLOR_MARKER = "STILL.color"
 
-#: Capability sniff for the batch still mode, same pattern as the colour
-#: marker above: the cached stage document either carries the pose-grid
-#: driver or it predates it, and a document that predates it gets the
-#: per-angle loop it has always understood.  Tile composition is entirely
-#: the DOCUMENT's business — it lays each tile out as canvas over its own
-#: 56px rail strip, so a cropped tile is byte-for-byte a single-shot
-#: still; this side only cuts rectangles of ``tile_w x tile_h``.
+#: The batch still-mode marker: a document that carries it shoots every
+#: pose in one grid, which this side cuts into rectangles of
+#: ``tile_w x tile_h``; one without it gets the per-angle loop.
 _STILL_POSES_MARKER = "STILL.poses"
 
-#: Tiles per grid row in batch mode.  Three keeps a six-angle set at a
-#: window SwiftShader is comfortable rasterising (4800x2400 at the
-#: default supersample) rather than one enormous strip.
+#: Tiles per grid row in batch mode.
 _STILL_GRID_COLS = 3
 
-#: Payload caps for a LOCAL render.  The inline-conversation caps
-#: (80k triangles) exist to protect chat transport and model context;
-#: a headless browser on this machine has neither constraint.  Meshes
-#: beyond even these caps fall back to OpenSCAD rather than rendering
-#: a silently decimated ghost of the user's part.
+#: Payload caps for a LOCAL render.  Meshes beyond them fall back to
+#: OpenSCAD, never a decimated copy of the user's part.
 _STILL_MAX_TRIANGLES = 600_000
 _STILL_MAX_BYTES = 64 * 1024 * 1024
 
 #: Frame-pixel ceiling for a whole photograph SET, supersample included.
-#: The browser's cost against frame size is a CLIFF, not a slope: past the
-#: cap a set cannot come back inside its time budget, and the seconds spent
-#: finding that out are taken from the painter, which would spend them
-#: drawing angles the user keeps.  A cheap arithmetic check up front beats
-#: an expensive runtime discovery.  Env-tunable; 0 disables.
+#: A set over the cap is declined up front, before any browser launches.
+#: Env-tunable; 0 disables.
 _STILL_MAX_SET_PIXELS = int(
     float(os.environ.get("KILN_STAGE_STILL_MAX_MEGAPIXELS", "40") or 0) * 1_000_000
 )
 
-#: Virtual-time budget handed to the browser.  Virtual time fast-forwards
-#: timers and animation frames deterministically, so this is generous
-#: headroom, not wall-clock waiting.
+#: Virtual-time budget handed to the browser (not wall-clock waiting).
 _VIRTUAL_TIME_MS = 9_000
 
-#: Wall-clock ceiling per view — SwiftShader on a big mesh is CPU-bound
-#: and a hung browser must never hang a preview call.
+#: Wall-clock ceiling per view: a hung browser never hangs a preview call.
 _VIEW_TIMEOUT_S = 60
 
-#: Wall-clock budget for the whole photograph SET, not one view.  MCP
-#: clients bound the tool CALL, and each angle here is its own browser
-#: launch, so a multi-angle autofire must not spend the client's whole
-#: budget photographing.  Spending past this budget declines the SET
-#: (all-or-nothing) and the software painter takes every angle.
-#: Env-tunable; 0 disables.
+#: Wall-clock budget for the whole photograph SET, not one view.  Past
+#: it the SET is declined (all-or-nothing) and the software painter takes
+#: every angle.  Env-tunable; 0 disables.
 _STILL_SET_BUDGET_S = float(os.environ.get("KILN_STAGE_STILL_BUDGET_S", "20") or 0)
 
 #: Blank-frame guard threshold, measured as the LARGEST per-channel
@@ -162,21 +124,10 @@ _MAC_DOCK = sys.platform == "darwin"
 def _browser_candidates() -> list[Path]:
     """Chromium-family binaries this machine might have, best first.
 
-    Playwright caches lead (headless-shell is purpose-built and has no
-    profile/UI baggage), newest build first.  Nothing is ever downloaded.
-
-    ON macOS, AUTO-DISCOVERY OFFERS headless-shell ONLY -- never a full
-    ``.app`` browser.  Launching a ``.app``-bundled Chromium headlessly
-    puts a second browser icon in the user's Dock for the life of the
-    process.  chrome-headless-shell carries no app bundle and no GUI code,
-    so it never touches the Dock.  A machine with Chrome but no Playwright
-    cache therefore gets the OpenSCAD look; anyone who wants stage stills
-    through a full browser anyway can say so explicitly with
-    ``KILN_STAGE_BROWSER``, which is honored unchanged.
-
-    Elsewhere (Linux: no Dock, and the PATH binaries are bare
-    executables) the wider search stays: Playwright's Chromium, system
-    installs, then PATH.
+    Playwright caches lead, newest build first.  Nothing is ever
+    downloaded.  On macOS auto-discovery offers headless-shell only, never
+    a full ``.app`` browser (``KILN_STAGE_BROWSER`` is honored unchanged).
+    Elsewhere: Playwright's Chromium, system installs, then PATH.
     """
     out: list[Path] = []
     caches = (
@@ -217,9 +168,7 @@ def find_browser() -> Path | None:
     """The browser to photograph with, or ``None`` for "use OpenSCAD".
 
     An explicit ``KILN_STAGE_BROWSER`` that does not exist returns
-    ``None`` rather than silently scanning on — a stated override that
-    is wrong should surface as "stills stopped being stage-look", not
-    as a mystery browser being used instead.
+    ``None``; it never falls through to another browser.
     """
     if os.environ.get(_OPT_OUT_ENV, "").strip():
         return None
@@ -337,14 +286,8 @@ def _build_harness(
         still["grid"] = grid
     if color:
         still["color"] = color
-    # JSON inside a <script> block: json.dumps does NOT escape "</script>",
-    # so any string in the payload that contains it would close our tag and
-    # let the rest run as markup.  No CURRENT field can: the only
-    # caller-influenced string is the mesh's basename, and terminating the
-    # block needs a "/", which no filesystem allows in one.  This is
-    # therefore defence in depth against a field added later (a label, a
-    # note, a downgrade reason) rather than a live hole — it costs one
-    # string pass, is inert inside JSON, and removes the whole class.
+    # JSON inside a <script> block: "<", ">" and "&" are escaped so no
+    # string in the payload can close the tag.
     config = (
         json.dumps(still)
         .replace("<", "\\u003c")
@@ -357,17 +300,11 @@ def _build_harness(
 
 
 #: Every flag a headless still launch needs that does not depend on the shot.
-#: Exported because anything else that drives the same browser -- a test, a
-#: sibling harness -- must launch it the SAME way, and the only way to
-#: guarantee that is to read this list rather than retype it.  A hand copy is
-#: how the keychain flag below came to be missing from one caller and present
-#: in the other: two lists claiming to describe one launch, free to disagree.
+#: Exported so anything else that drives the same browser (a test, a sibling
+#: harness) launches it the same way.
 STILL_BROWSER_FLAGS: tuple[str, ...] = (
-    # Deliberately NOT "--headless=new": the mode spelling was measured to
-    # make no difference to the macOS Dock-icon problem (see
-    # _browser_candidates), and on current Chrome the two spellings select
-    # the same mode anyway.  Bare --headless is the one every
-    # chromium-family binary accepts, chrome-headless-shell included.
+    # Bare --headless: the spelling every chromium-family binary accepts,
+    # chrome-headless-shell included.
     "--headless",
     "--hide-scrollbars",
     # WebGL in CLI screenshot mode needs the software rasterizer
@@ -375,12 +312,8 @@ STILL_BROWSER_FLAGS: tuple[str, ...] = (
     "--use-angle=swiftshader",
     "--enable-unsafe-swiftshader",
     "--no-first-run",
-    # The throwaway --user-data-dir has no encryption key, so Chrome reaches
-    # for the OS keyring to mint one.  A headless run has no keyring session
-    # to reach, so macOS throws a modal "a keychain cannot be found to store
-    # Chrome" at whoever is sitting at the machine -- once per still, in
-    # front of a user who never asked for a browser.  A disposable
-    # screenshot has nothing worth encrypting, so it stays out entirely.
+    # Keeps the throwaway profile off the OS keychain, so no keychain
+    # prompt appears.
     "--use-mock-keychain",
     "--disable-extensions",
     "--disable-crash-reporter",
@@ -393,11 +326,8 @@ def _shoot(browser: Path, harness_path: Path, png_path: str,
            timeout_s: float = _VIEW_TIMEOUT_S) -> bool:
     """One headless screenshot.  True only for exit 0 + a written file.
 
-    *timeout_s* is the file-poll ceiling for THIS shot.  The batch path
-    tightens it to the set budget: its one launch IS the whole set, so a
-    browser hung past the budget must fail here rather than spend the
-    per-view ceiling and hand the painter a bill the client call cannot
-    pay.
+    *timeout_s* is the file-poll ceiling for THIS shot; the batch path
+    tightens it to the set budget.
     """
     cmd = [
         str(browser),
@@ -460,10 +390,8 @@ def _shoot_batch(
 ) -> list[dict] | None:
     """Every angle from ONE browser launch, or ``None`` to fall back.
 
-    The document renders each pose off a single model build and lays the
-    shots out as a zero-gap grid; this side shoots the grid once and
-    crops the tiles back apart, so the browser launch, document load and
-    parse are paid once per set rather than once per angle.
+    The document lays the poses out as a zero-gap grid; this side shoots
+    the grid once and crops the tiles back apart.
 
     Every guard the single-shot path applies to a still applies to a
     TILE here — the blank-frame check runs per crop, and any miss
@@ -566,25 +494,19 @@ def try_render_stage_views(
 
     ``None`` — never a partial list, never an exception — means "run the
     OpenSCAD path"; the two renderers must not mix inside one result.
-    Arguments mirror the caller's own angle machinery: ``selected`` is
-    its ``(label, description)`` list, ``rotations`` its aspect-adapted
-    ``label → (rx, ry, rz)`` map, so the stage inherits the exact same
-    angle intelligence the OpenSCAD path has always had.
+    ``selected`` is the caller's ``(label, description)`` list and
+    ``rotations`` its ``label → (rx, ry, rz)`` map, the same angles the
+    OpenSCAD path uses.
 
-    ``color`` is the caller's requested filament colour.  A hex value is
-    handed to the stage; any other spelling declines to OpenSCAD, which
-    accepts colour names this renderer does not — a render must never
-    quietly come back in a colour nobody asked for.
+    ``color`` is the caller's requested filament color.  A hex value is
+    handed to the stage; any other spelling declines to OpenSCAD.
 
     ``deadline`` is the caller's whole-call ceiling as a
     ``time.monotonic()`` instant (:func:`kiln.model_visualizer.visualize_model`
-    hands every backend the one it was given).  It is the outer envelope:
-    the set budget below still declines the set on its own, and whichever
-    of the two lands first is the one that counts.  Every shot's poll
-    ceiling is clamped to what is left before the nearer of the two, so a
-    browser hung past it fails here rather than spend the per-view
-    ceiling — and since a set that cannot FINISH is discarded whole, no
-    shot starts unless the remaining angles are expected to fit.
+    hands every backend the one it was given).  The nearer of it and the
+    set budget counts; every shot's poll ceiling is clamped to what is
+    left, and no shot starts unless the remaining angles are expected to
+    fit.
     """
     call_deadline = deadline
     try:
@@ -651,10 +573,8 @@ def try_render_stage_views(
         shot_w, shot_h = width * ss, height * ss
 
         stem = Path(file_path).stem
-        # The front door pre-creates output_dir; a direct caller may not,
-        # and a missing directory here fails as a silent per-view decline
-        # that reads like a browser problem (it cost two misdiagnoses in
-        # one afternoon).  Same line stage_paint carries.
+        # The front door pre-creates output_dir; a direct caller may not.
+        # Same line stage_paint carries.
         os.makedirs(output_dir, mode=0o700, exist_ok=True)
         views: list[dict] = []
         # The photograph runs inside a live tool call, and MCP clients
@@ -699,20 +619,9 @@ def try_render_stage_views(
                     batch_cost,
                 )
 
-            # This set is all-or-nothing, so a shot the REST of the set
-            # cannot follow is guaranteed waste: a loop can spend eleven
-            # seconds on a photograph that passes every check and then
-            # discard it with the set, because the remaining angles could
-            # never fit the seconds left.  So the
-            # check before each shot is predictive — the time left must
-            # cover every angle still to shoot at the last measured cost
-            # of one.  The batch attempt, when it ran, is the first
-            # measurement: one browser launch + document load + three.js
-            # parse is most of a lone shot's cost too, so it over-
-            # estimates, and for a backend that must finish or decline
-            # that is the safe direction (the painter gets the remainder
-            # whole).  No measurement yet — a lone angle, an older
-            # document — shoots once to take one.
+            # Before each shot, the time left must cover every angle still
+            # to shoot at the last shot's cost (the batch attempt's cost
+            # when it ran); with no cost known yet, one shot is taken.
             shot_cost = batch_cost
             for label, description in selected:
                 if deadline is not None:

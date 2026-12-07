@@ -2,30 +2,9 @@
 
 Everything ``kiln serve`` does before ``mcp.run()`` — loading config,
 opening the database, registering printers, discovering plugins — runs
-with no client attached.  Nothing has been written to stdout yet, so a
-crash anywhere in that stretch closes the JSON-RPC pipe before a single
-byte crosses it.  The MCP host has nothing to show but "server failed to
-start".
-
-Measured against a database that predates a column the server's schema
-requires:
-
-    exit code 1
-    stdout    0 bytes          <- the client sees EOF, and says so
-    stderr    a 30-line Python traceback ending in
-              "sqlite3.OperationalError: no such column:
-              geometric_signature_v2"
-    on disk   nothing
-
-Most MCP hosts discard or bury stderr, so in practice the user's whole
-signal is: Kiln stopped existing.  A ``kiln doctor`` — the one place a
-stuck user is likely to look — whose check opens the file with raw
-``sqlite3`` and never asks :class:`~kiln.persistence.KilnDB` to open it
-reports ``✓ Database: writable``: a confident all-clear on the exact
-thing that is broken.
-
-Any one schema bug gets fixed.  The silence around it is what this
-module is for, because every startup-time exception inherits it.
+with no client attached, so a crash there would otherwise reach the user
+only as "server failed to start".  This module records such a crash and
+says what happened.
 
 Three doors read from here, one helper behind them:
 
@@ -37,12 +16,9 @@ Three doors read from here, one helper behind them:
   real open, not a writability poke) and :func:`read` (last crash, if
   any).
 
-Nothing in here may raise.  It runs on the failure path, where the
-process has already proven it is having a bad day; a diagnostic that
-throws would replace a legible failure with a worse one.  It also stays
-deliberately free of Kiln's own machinery — no ``tool_results``
-envelopes, no persistence layer at import time — because the thing that
-just crashed may well be that machinery.
+Nothing in here may raise.  It runs on the failure path, and it stays
+free of Kiln's own machinery (no ``tool_results`` envelopes, no
+persistence layer at import time).
 """
 
 from __future__ import annotations
@@ -227,14 +203,10 @@ def explain(exc: BaseException) -> Diagnosis:
                 ],
             )
 
-        # Another Kiln process is holding the database.  Worth naming the
-        # holder rather than leaving "database is locked" to be solved by
-        # guesswork: left to guess, an agent clears this lock by reading
-        # raw PIDs out of lsof and killing the ones that look stale, and
-        # one of them can be the user's BRIDGE — the process that connects
-        # their printer to kiln3d.com — after which the web monitor shows
-        # the never-installed onboarding prompt.  Kiln writes the bridge's
-        # own PID to ~/.kiln/bridge.state and can read it back.
+        # Another Kiln process is holding the database.  Name the holder,
+        # including the bridge whose PID Kiln records in ~/.kiln/bridge.state,
+        # so the user or agent knows which process holds the lock and does
+        # not stop the bridge by mistake.
         if "database is locked" in low or "database table is locked" in low:
             return Diagnosis(
                 kind="database_locked",

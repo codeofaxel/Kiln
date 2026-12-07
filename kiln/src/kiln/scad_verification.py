@@ -1,17 +1,12 @@
-"""Pre-print SCAD verification — catch text-orientation bugs before they
-burn hours of print time.
+"""Pre-print SCAD verification — catch text-orientation mistakes before a print.
 
-The original Fig-the-dog jewelry tray session surfaced a whole class
-of bugs where text() engraved on an exterior bottom face prints
-reversed (rubber-stamp orientation) because the author forgot a
-``mirror([1, 0, 0])`` transform.  Kiln now ships the fix in every
-product generator, but user-authored SCAD and third-party decoration
-paths can still produce the same bug.
+Text engraved on an exterior bottom face prints reversed unless it is
+mirrored.  Kiln's product generators already mirror it, but user-authored
+SCAD and third-party decoration paths may not.
 
-This module provides a fast, dependency-free static analyzer that
-inspects SCAD source for known failure modes and returns structured
-warnings / errors so the caller can abort the print BEFORE sending
-gcode to a 3D printer.
+This module is a fast, dependency-free static analyzer that inspects SCAD
+source for these issues and returns structured warnings / errors, so the
+caller can stop before G-code is sent to a printer.
 
 Usage::
 
@@ -37,9 +32,7 @@ from kiln import plain_words as _plain_words
 _logger = logging.getLogger(__name__)
 
 
-# Regex patterns for the SCAD fragments we care about.  These are
-# deliberately loose — a strict parser would be nicer but Python's
-# regex is enough to catch the specific bugs the session surfaced.
+# Regex patterns for the SCAD fragments this analyzer reads.
 
 # translate([..., ..., Z]) where Z is negative or <= 0 (bottom-face marker)
 _TRANSLATE_BOTTOM_RE = re.compile(
@@ -55,17 +48,13 @@ _TEXT_CALL_RE = re.compile(
 # mirror([1, 0, 0]) — the fix for bottom-face text
 _MIRROR_X_RE = re.compile(r"mirror\(\s*\[\s*1\s*,\s*0\s*,\s*0\s*\]\s*\)")
 
-# rotate([180, 0, 0]) — alternative fix (flips Y and Z; works for
-# top/bottom symmetry but NOT for bottom-face engravings that need
-# to read when flipped around Y axis)
+# rotate([180, 0, 0]) — recognized but not accepted as the bottom-face fix.
 _ROTATE_180X_RE = re.compile(r"rotate\(\s*\[\s*180\s*,\s*0\s*,\s*0\s*\]\s*\)")
 
 # linear_extrude(height=H) — gives us the text's physical depth
 _LINEAR_EXTRUDE_RE = re.compile(r"linear_extrude\(\s*height\s*=\s*([\d.]+)")
 
-# Proven depth floor for FDM PLA engraving (see Ash coaster lessons).
-# Anything below this gets partially filled by first-layer squish and
-# reads faint under normal indoor light.
+# Minimum engraving depth; shallower text is reported as a warning.
 _FDM_MIN_ENGRAVING_DEPTH_MM = 1.0
 _FDM_RECOMMENDED_DEPTH_MM = 1.2
 

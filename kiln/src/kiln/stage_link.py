@@ -1,46 +1,23 @@
 """Turn a mesh on this machine into a link to Kiln's 3D stage.
 
-WHY THIS EXISTS
----------------
-Kiln's interactive stage — drag to rotate, look underneath, check the back —
-was reachable only through Kiln's hosted connection.  A locally installed
-Kiln, which is how nearly every user runs it, ended a design at a flat PNG:
-the mesh was right there on disk and there was no way to turn it over.
-
-The stage capability itself cannot be minted here.  It is scoped to a
-verified account and signed with a key that only Kiln's API holds, so a
-client can never mint its own.  What a client CAN do is hand the bytes over
-and be given a link back, which is all this module does:
+The stage link is minted by Kiln's API for a verified account; this module
+hands the bytes over and returns the link:
 
     stage_link_for("/path/to/part.stl") -> {"viewer_url": ..., "expires_at": ...}
 
-DESIGN NOTES
-------------
-* **Never raises, never blocks for long.**  A preview that would otherwise
-  have shipped must still ship if the network is down, the user is signed
-  out, or the API is having a bad day.  Every failure returns ``None``.
+* **Never raises, never blocks for long.**  Every failure returns ``None``.
 
 * **The wait is the door's, not the caller's.**  The upload runs on its own
   thread and a caller waits :data:`_INLINE_WAIT_S` for it at most, counted
-  from when the upload STARTED — so every caller in one tool call shares
-  one wait and one upload, however many of them ask.  An upload that
-  outlasts the wait keeps going and its link is in the cache for the next
-  result that names the same bytes.  (Otherwise two doors inside the same
-  tool call each upload the mesh and each sit out the full transfer
-  timeout while the servers are slow — long enough, past the minute an
-  MCP client allows a call, that a make that built and rendered in
-  seconds is thrown away with its pictures.  The bound belongs on the
-  door, not on one caller of it.)
+  from when the upload started, so every caller in one tool call shares one
+  wait and one upload.  An upload that outlasts the wait keeps going and
+  its link is cached for the next result that names the same bytes.
 
-* **Content-addressed cache.**  A single tool call can render the same mesh
-  from sixteen camera angles.  Keying on the file's own bytes means that
-  costs one upload, not sixteen, and re-rendering an unchanged design costs
-  none at all.  Bytes are the key rather than the path because a design
-  iterated in place keeps its filename while becoming a different object.
+* **Content-addressed cache.**  Keyed on the file's own bytes, so the same
+  mesh uploads once.
 
-* **Signed out is not an error.**  There is no account to scope a link to,
-  so there is no link — and no scary message about it either.  The preview
-  image is still there.
+* **Signed out is not an error.**  There is no link, and the preview image
+  is still there.
 """
 
 from __future__ import annotations
@@ -77,19 +54,13 @@ _TIMEOUT_S = 60.0
 #: back well inside this; a large one's lands in the cache afterwards.
 _INLINE_WAIT_S = 8.0
 
-#: After a wait has run out, the servers are known to be slow: for
-#: :data:`_SLOW_MEMORY_S` a NEW upload is waited on only this long, so a tool
-#: call that makes several meshes pays the full wait once rather than once
-#: per mesh.  The uploads still run, and an upload that comes back quickly
-#: ends the memory early.  Time-bounded on purpose — a bad minute must not
-#: switch links off for the rest of the process.
+#: After a wait has run out, for :data:`_SLOW_MEMORY_S` a new upload is waited
+#: on only this long.  The uploads still run.
 _SLOW_WAIT_S = 1.0
 _SLOW_MEMORY_S = 90.0
 
-#: Uploads allowed to be running at once.  Past this a new mesh gets no
-#: upload (reason ``busy``) rather than another thread holding megabytes:
-#: someone iterating a large design while the servers crawl would otherwise
-#: stack one transfer per revision.
+#: Uploads allowed to be running at once; past this a new mesh gets no upload
+#: (reason ``busy``).
 _MAX_IN_FLIGHT = 3
 
 #: Extensions the stage can open.  Checked before reading the file so an
@@ -158,13 +129,9 @@ def _api_base() -> str:
 def _cache_get(sha: str, min_life_s: float = _REUSE_FLOOR_S) -> tuple[str, float] | None:
     """The live entry for these bytes, or ``None``.
 
-    Returns the whole entry rather than just the URL so a caller never has to
-    read ``_cache`` a second time: tools run in a thread pool, and a second
-    lookup can find the key already evicted by another thread.
-
-    *min_life_s* is how long the link must still have for THIS caller.  An
-    entry below :data:`_REUSE_FLOOR_S` is no use to anyone and is dropped;
-    one merely short of a longer ask is left for the callers it still suits.
+    Returns the whole entry.  *min_life_s* is how long the link must still have
+    for this caller.  An entry below :data:`_REUSE_FLOOR_S` is dropped; one
+    merely short of a longer ask is left for the callers it still suits.
     """
     hit = _cache.get(sha)
     if not hit:
@@ -188,13 +155,11 @@ def _cache_put(sha: str, url: str, expires_at: float) -> None:
 
 
 def _stage_printer_id() -> str | None:
-    """The canonical printer id this install can honestly claim, or ``None``.
+    """The canonical printer id this install can claim, or ``None``.
 
-    Routed through :mod:`kiln.stage_plate` — the same resolver the inline
-    stage's payload uses — so the two surfaces can never disagree about whose
-    bed a design stands on.  ``None`` covers every unknown (no configured
-    model, unrecognised model, hosted process), and none of them are worth a
-    log line: the generic plate is the designed answer there.
+    Routed through :mod:`kiln.stage_plate`, the same resolver the inline
+    stage's payload uses.  ``None`` covers every unknown (no configured model,
+    unrecognized model, hosted process); the generic plate is the answer there.
     """
     try:
         from kiln.stage_plate import resolve_stage_plate
@@ -574,12 +539,8 @@ def stage_link_for(
         )
         return None
     if token == _REFUSED_BEARER:
-        # The server already refused THIS bearer this process (expired or
-        # revoked session).  Without this memory every render re-uploads
-        # the full mesh just to collect the same 401 — several
-        # multi-megabyte uploads refused inside one decorate call, each
-        # spending upload time inside a live tool request.  A fresh
-        # sign-in mints a different token and clears the skip by value.
+        # The server already refused this bearer in this process; a fresh sign-in
+        # mints a different token and clears the skip.
         _refused(path, "session_refused", evidence)
         return None
 
@@ -790,9 +751,7 @@ _INPUT_MARKERS = (
 _OUTPUT_MARKERS = (
     "output", "result", "produced", "final", "new", "repaired", "decorated",
     "textured", "merged", "split", "generated", "exported", "written",
-    # A preview is something the tool MADE, and the stage exists to show
-    # what was made.  Without this a preview-only paint named only its
-    # input, and the panel showed a grey jar beside a painted PNG.
+    # A preview is something the tool made.
     "preview",
 )
 
@@ -804,24 +763,13 @@ def _looks_like_mesh_key(key: str) -> bool:
     parts = k.split("_")
     if any(seg == part for part in parts for seg in _MESH_KEY_SEGMENTS):
         return True
-    # A key that names itself the PRODUCT does not also have to say "stl".
-    # Every caller checks the value's suffix against _MESH_SUFFIXES, and that
-    # suffix is ground truth — the key name only disambiguates WHICH mesh a
-    # result means, so letting it veto a verified .stl is backwards.  Without
-    # this, a tool reporting its mesh under a generic ``output_path`` is
-    # invisible here: no token is minted, no geometry reaches the inline
-    # stage, and because the tool is still stamped as stage-bearing the panel
-    # opens EMPTY.
+    # A key that names itself the product does not also have to say "stl"; the
+    # value's suffix is checked against _MESH_SUFFIXES by every caller.
     return any(part in _OUTPUT_MARKERS for part in parts)
 
 
-#: ...and a key that names THE STAGE says exactly which file the stage
-#: shows, over any inference from the rest.  A slice result names the mesh
-#: it was handed (an input, disqualified) and the file it wrote — raw
-#: G-code, or a Bambu ``.gcode.3mf`` that ranks as the product — and
-#: neither is the plate as it will print: that is the sliced mesh, dressed
-#: in the slice's own skirt and tower.  So ``slice_file`` says which
-#: (``stage_mesh_path``), and the door that knows is believed.
+#: ...and a key that names the stage (``stage_mesh_path``) says exactly which
+#: file the stage shows, over any inference from the rest.
 _STAGE_MARKERS = ("stage", "staged")
 
 
@@ -836,13 +784,12 @@ def _key_rank(key: str) -> int | None:
 
 
 def _stage_named(d: dict) -> tuple[bool, str | None]:
-    """``(named, file)``: whether *d* names the stage's file outright, and
-    that file when the stage can draw it.  A named file the stage cannot
-    draw (a STEP the slicer took as-is) answers ``(True, None)``: nothing
-    else in the result may stand in for it.  A wrapped ``.gcode.3mf`` is a
-    print artifact, not the part the person is deciding about — and on a
-    Bambu it can carry a 1 mm placeholder cube where the picture goes, so
-    falling through to it stages a cube and calls the panel proven."""
+    """``(named, file)``: whether *d* names the stage's file outright, and that
+    file when the stage can draw it.  A named file the stage cannot draw
+    answers ``(True, None)``: nothing else in the result may stand in for it.
+    A wrapped ``.gcode.3mf`` is a print artifact, not the part the person is
+    deciding about, so it never stands in for the named file.
+    """
     for key, value in d.items():
         if not (isinstance(value, str) and value):
             continue
@@ -854,13 +801,10 @@ def _stage_named(d: dict) -> tuple[bool, str | None]:
 def find_mesh_path(result: Any) -> str | None:
     """The renderable mesh a tool result points at, if any.
 
-    Looks one level into nested dicts (a produced file is often reported
-    under ``artifact`` or ``preview``) but no deeper — a deep crawl starts
-    finding inputs and neighbours rather than the thing just made.
-
-    A result that names the stage's file (``stage_mesh_path``) is believed
-    absolutely, including when the file it names cannot be staged: see
-    :func:`_stage_named`.
+    Looks one level into nested dicts (a produced file is often reported under
+    ``artifact`` or ``preview``) but no deeper.  A result that names the
+    stage's file (``stage_mesh_path``) is believed absolutely, including when
+    the file it names cannot be staged: see :func:`_stage_named`.
     """
     if not isinstance(result, dict):
         return None
@@ -902,14 +846,8 @@ def find_mesh_path(result: Any) -> str | None:
 def attach_stage_link(result: Any, mesh_path: str | os.PathLike[str] | None = None) -> Any:
     """Attach ``viewer_url`` to a dict tool result, in place.  Never raises.
 
-    Idempotent: a result that already carries a ``viewer_url`` is left alone,
-    so a tool that attached its own is never second-guessed and a backstop
-    caller costs nothing.
-
-    Returns ``result`` for chaining.  Non-dict results pass through
-    untouched — by the time the MCP layer has serialised a result into
-    content blocks there is no dict left to add a key to, and rewriting
-    serialised text to sneak one in is how a wire format gets corrupted.
+    Idempotent: a result that already carries a ``viewer_url`` is left alone.
+    Returns ``result`` for chaining.  Non-dict results pass through untouched.
     """
     try:
         if not isinstance(result, dict) or result.get("viewer_url"):
@@ -939,16 +877,10 @@ def attach_stage_link(result: Any, mesh_path: str | os.PathLike[str] | None = No
 async def attach_stage_link_async(
     result: Any, mesh_path: str | os.PathLike[str] | None = None
 ) -> Any:
-    """``attach_stage_link`` for a caller that is already on an event loop.
+    """``attach_stage_link`` for a caller that is already on an event loop; the
+    blocking upload runs on a thread.
 
-    The upload is a blocking socket call.  Run straight from a coroutine it
-    would stall the loop for as long as the transfer takes — on a local
-    stdio server that is the WHOLE server: no other tool call, no
-    heartbeat, nothing, while a mesh uploads.  So the work goes to a
-    thread and the loop keeps serving.
-
-    ``mesh_path`` names the mesh when the caller already knows it (the
-    stage's result hook does — it just minted a token for it); otherwise
+    ``mesh_path`` names the mesh when the caller already knows it; otherwise
     the result is searched, as ``attach_stage_link`` searches it.
 
     Never raises.  Returns ``result`` for chaining.

@@ -1543,17 +1543,14 @@ def _model_part_members(zf: zipfile.ZipFile) -> list[str]:
 def _scan_color_constructs(zf: zipfile.ZipFile) -> tuple[bool, bool]:
     """Byte scan: ``(has_palette_or_sidecar_color, has_paint)``.
 
-    Every 3MF headed for the stage passes through the colour readers, and
-    an XML parse is real money on a large mesh — this turns away the files
-    that carry no colour construct at all before one is spent.  It looks in
-    every model part, not just the root: a painted MakerWorld model keeps
-    its ``paint_color`` attributes in ``3D/Objects/object_N.model``.
+    Turns away files that carry no color construct at all before any XML
+    parse.  It looks in every model part, not just the root.
     """
     has_palette = False
     has_paint = False
     for member in _model_part_members(zf):
-        # A chunk at a time (:func:`_member_tokens`): a whole read of a large
-        # part held ~2-3x its XML just to look for a word.
+        # A chunk at a time (:func:`_member_tokens`), so memory stays bounded
+        # however large the part.
         try:
             found = _member_tokens(zf, member, _SCAN_TOKENS)
         except KeyError:

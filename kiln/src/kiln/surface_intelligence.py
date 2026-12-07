@@ -262,7 +262,7 @@ def _face_bounds(
 ) -> tuple[float, float, float, float, float, float]:
     """Measure *group* in its own frame: the 2D face plane, and its thickness.
 
-    Returns (u_min, u_max, v_min, v_max, n_min, n_max) in millimetres.
+    Returns (u_min, u_max, v_min, v_max, n_min, n_max) in millimeters.
 
     ``u``/``v`` are the in-plane extents — how WIDE and TALL the face is.
     ``n`` is the extent along the NORMAL — how far the group's vertices
@@ -326,9 +326,7 @@ def _face_centroid(group: dict[str, Any]) -> tuple[float, float, float]:
 # Parallel-plane sub-grouping (bowl floor vs rim, outer vs interior wall)
 # ---------------------------------------------------------------------------
 
-# Minimum plane-offset gap (mm) to consider two surfaces as distinct.
-# 1.5mm is safe: tessellation wobble is ±0.1mm, FDM layer height is 0.2mm,
-# so anything >1mm apart is definitely a separate surface.
+# Minimum plane-offset gap (mm) for two parallel surfaces to count as distinct.
 _Z_GAP_THRESHOLD_MM = 1.5
 
 
@@ -431,10 +429,8 @@ def _select_decoratable_plane(
 ) -> dict[str, Any]:
     """Pick which of several parallel same-facing planes to decorate.
 
-    Every door that resolves a face funnels through here, so the rule
-    cannot drift between ``find_named_face`` and ``find_largest_flat_face``
-    (two copies of it let the auto door keep a bug the named door had
-    lost).
+    Every door that resolves a face funnels through here, so
+    ``find_named_face`` and ``find_largest_flat_face`` apply one rule.
 
     * ``top`` — lowest plane: a bowl's or tray's interior FLOOR, which is
       the surface a user means by "the top of this", not the rim.
@@ -508,10 +504,7 @@ def _dominant_plane_offset(
         samples.append((_vec_dot(mid, normal), _triangle_area(v1, v2, v3)))
     samples.sort(key=lambda s: s[0])
 
-    # Cluster at the flatness tolerance, not the subgrouper's 1.5mm gap:
-    # here we are separating planes the subgrouper deliberately kept
-    # together, so the split has to be finer than the thing that merged
-    # them.
+    # Cluster at the flatness tolerance, finer than the subgrouper's gap.
     clusters: list[list[tuple[float, float]]] = [[samples[0]]]
     for i in range(1, len(samples)):
         if samples[i][0] - samples[i - 1][0] > _PLANE_FLATNESS_TOLERANCE_MM:
@@ -534,31 +527,15 @@ def _build_face_dict(group: dict[str, Any]) -> dict[str, Any]:
     )
     center = _face_centroid(group)
 
-    # Two different "centres", and they are not interchangeable.
-    #
-    # ``center`` is the AREA CENTROID — where the face's material
-    # balances.  ``bbox_center`` is the middle of its OUTLINE — the
-    # point ``width_mm``/``height_mm`` are symmetric about.  On a solid
-    # disc or rectangle they coincide.  On anything with a hole or an
-    # uneven distribution of material — a frame, a ring with one rail
-    # deeper than the rest, an L — they do not, and the gap is the whole
-    # asymmetry.
-    #
-    # Anything that PLACES content by an offset must use ``bbox_center``:
-    # an offset of +y is a promise about where the art lands relative to
-    # the face's outline, and the placement clamp reasons in ±width/2,
-    # ±height/2 — i.e. about this point, so the clamp and the translate
-    # agree.
+    # ``center`` is the AREA CENTROID; ``bbox_center`` is the middle of the
+    # OUTLINE, the point ``width_mm``/``height_mm`` are symmetric about.
+    # Anything that PLACES content by an offset uses ``bbox_center``, the
+    # point the placement clamp reasons about.
     u_mid = (u_min + u_max) / 2.0
     v_mid = (v_min + v_max) / 2.0
-    # ACROSS the face, the middle of the outline is what an offset is a
-    # promise about (see above).  ALONG the normal it is not: a face is a
-    # PLANE, and its position there is one value, not a range to average.
-    # They differ only when the group spans more than one parallel plane —
-    # a previous carve's glyph tops merged in under the subgrouper's gap
-    # threshold — and the midpoint then floats half a relief off the real
-    # surface, which an emboss (zero penetration, exact contact) reads as
-    # a gap.  Take the plane the material is actually on.
+    # Across the face, use the outline's middle (see above); along the
+    # normal, use the single plane the material is actually on, so an
+    # emboss lands in exact contact with the surface.
     n_mid = _dominant_plane_offset(group, normal, n_min, n_max)
     bbox_center = _vec_add(
         _vec_add(_vec_scale(x_axis, u_mid), _vec_scale(y_axis, v_mid)),
@@ -622,8 +599,7 @@ def find_largest_flat_face(stl_path: str, tolerance_deg: float = 10.0) -> dict[s
     for g in groups:
         expanded.extend(_subgroup_by_parallel_planes(g))
 
-    # Among faces of similar area (within 5%), prefer top > front > sides
-    # because users almost always want to decorate the top/visible face.
+    # Among faces of similar area (within 5%), prefer top > front > sides.
     _FACE_PREFERENCE = {"top": 0, "front": 1, "right": 2, "left": 3, "back": 4, "bottom": 5}
     max_area = max(g["area_mm2"] for g in expanded)
     candidates = [g for g in expanded if g["area_mm2"] >= max_area * 0.95]
@@ -633,10 +609,8 @@ def find_largest_flat_face(stl_path: str, tolerance_deg: float = 10.0) -> dict[s
         ))
 
     # Area picked the DIRECTION; the shared selector picks WHICH parallel
-    # plane facing that direction is the decoratable one.  Skipping this
-    # is how the auto door kept the interior-wall bug after the named door
-    # was fixed: on a hollow body the biggest same-facing plane can be an
-    # interior surface, and decorating it carves nothing.
+    # plane facing that direction is the decoratable one, so a hollow
+    # body's interior wall is never chosen.
     winning_name = _name_from_normal(candidates[0]["normal"])
     same_facing = [
         g for g in expanded if _name_from_normal(g["normal"]) == winning_name
@@ -727,22 +701,15 @@ def resolve_decoratable_face(
     things depending on who is asking:
 
     ``"top_first"`` (default) — prefer the top face, fall back to the
-    largest flat one only when the mesh has no top-facing geometry.  This
-    is what a user decorating an OBJECT means; bare largest-flat picked a
-    tray's UNDERSIDE, its biggest flat face, and carved where nobody looks.
+    largest flat one only when the mesh has no top-facing geometry.  For
+    decorating an object.
 
-    ``"largest"`` — the biggest flat face, full stop.  This is what a
-    product BUILT AROUND a canvas means: a wedge nameplate's angled face
-    is its whole point and is the largest by area, while its literal top
-    is a millimetre-tall edge that cannot hold text.  Callers in that
-    position are not falling back to this rule, they are choosing it.
+    ``"largest"`` — the biggest flat face, full stop.  For a product built
+    around a canvas, such as a wedge nameplate's angled face.
 
-    Every consumer of "which face would the tool decorate?" must go
-    through here: the decoration tools when they carve, and anything that
-    records or displays the choice.  The rule once lived as a copied
-    branch at each tool, and independent copies drift — one door learns a
-    fix while its siblings keep the bug.  A single door can't drift from
-    itself.
+    Every consumer of "which face would the tool decorate?" goes through
+    here: the decoration tools when they carve, and anything that records
+    or displays the choice.
 
     Raises FileNotFoundError or ValueError exactly as the underlying
     resolvers do; callers keep their own error envelopes.
@@ -783,9 +750,9 @@ def compute_face_transform(face: dict[str, Any]) -> dict[str, Any]:
         - ``height_mm``: face height.
     """
     normal = face["normal"]
-    # The outline's centre, not the centroid — ``width``/``height`` are
-    # symmetric about THIS point, so the corner below is only a corner
-    # when measured from it.  Older face dicts carry only ``center``.
+    # The outline's center, not the centroid: ``width``/``height`` are
+    # symmetric about this point.  A face dict without it falls back to
+    # ``center``.
     center = face.get("bbox_center") or face["center"]
     width = face["width_mm"]
     height = face["height_mm"]

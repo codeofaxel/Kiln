@@ -684,21 +684,10 @@ def ensure_runtime_config() -> None:
     """Load ``.env`` files, then resolve the printer + env-backed globals.
 
     **Every entry point that runs a tool function must call this first.**
-    Module-level env reads happen at import time, before any ``.env`` is
-    loaded, and ``~/.kiln/config.yaml`` is only read by
-    :func:`_reload_env_config` — so an entry point that merely imports this
-    module and calls ``tool.fn(...)`` runs every printer tool against an
-    unconfigured adapter and answers "No printer configured" no matter what
-    the user has set up.
-
-    That is not hypothetical.  The web->printer bridge
-    (:mod:`kiln.bridge_client`) does exactly that import-and-call, and
-    because it called neither ``main()`` nor the REST API's ``create_app()``
-    it could not see the user's printer at all — nine of the twelve
-    relay-safe tools failed on a correctly configured machine.  The two
-    older entry points each carried their own copy of this two-step, which
-    is why adding a third one silently skipped it.  One helper, called by
-    every door, so the next door inherits it.
+    Every door that runs a tool function, including the web->printer bridge
+    (:mod:`kiln.bridge_client`), calls this one helper first, so each sees
+    the user's configured printer (``~/.kiln/config.yaml`` is read by
+    :func:`_reload_env_config`).
 
     Idempotent and safe to call repeatedly: ``load_dotenv`` does not
     override already-set environment variables, and re-resolving the config
@@ -1195,14 +1184,9 @@ def _record_local_tool_call(name: str, result: Any = None) -> None:
 
         record_tool_event(name, result)
 
-    # The other half of that judgment: a tool that failed is counted AS a
-    # failure, not merely skipped.  Every counter on this machine records
-    # things going right, so a tool that broke for every user on a printer
-    # model we have never seen produced silence indistinguishable from
-    # nobody using it — which is how seven defects in one real session
-    # reached us by screenshot instead of by wire.  Same chokepoint, same
-    # anonymous name-and-count posture as tool_calls.  A failure that
-    # refused the call is counted apart from one that broke.
+    # A tool that failed is counted as a failure, not merely skipped, with
+    # the same anonymous name-and-count posture as tool_calls.  A failure
+    # that refused the call is counted apart from one that broke.
     with contextlib.suppress(Exception):
         from kiln.daily_stats import _result_looks_failed, failure_was_refused, record_tool_failure
 
@@ -1699,24 +1683,11 @@ def _install_mcp_request_context_capture() -> None:
             # result and cannot raise.  The result rides along so mapped
             # outcome counters can skip failure-shaped returns.
             _record_local_tool_call(name, result)
-            # Backstop for the turn-it-over link: the render path already
-            # attaches one (model_visualizer), which covers every tool that
-            # shows a preview.  This catches the rest — a tool that produces
-            # a mesh without rendering it — so the capability is not a
-            # per-tool branch anybody can forget.  The content-addressed
-            # cache makes the already-attached case free.  Only a dict
-            # result can carry a new key; once the MCP layer has serialised
-            # a result into content blocks there is nothing left to attach
-            # to, and rewriting serialised text to sneak one in is how a
-            # wire format gets corrupted.
             # NOTE: no stage wiring here.  This hook runs with
             # convert_result=True, so `result` is already a list of content
-            # blocks and any dict mutation is silently dropped — measured,
-            # after first writing it here and watching it do nothing.  The
-            # turn-it-over link is attached inside the render path
-            # (model_visualizer), where the value is still a dict; the
-            # inline-stage token is attached at the lowlevel CallToolRequest
-            # handler (kiln.local_stage), where the result object is real.
+            # blocks.  The turn-it-over link is attached inside the render
+            # path (model_visualizer); the inline-stage token is attached at
+            # the lowlevel CallToolRequest handler (kiln.local_stage).
             return result
         finally:
             if consent_token is not None:
@@ -2409,14 +2380,9 @@ def _get_temp_limits(printer_name: str | None = None) -> tuple:
             profile = get_profile(_resolved)
             max_tool = profile.max_hotend_temp
             max_bed = profile.max_bed_temp
-            # PTFE clamp — look up hotend_type from printer_intelligence.
-            # ``get_printer_intel`` returns a ``PrinterIntel`` DATACLASS, not
-            # a dict — the original ``(intel or {}).get(...)`` raised
-            # AttributeError silently inside the bare ``except Exception``
-            # below, so the clamp never fired for any PTFE-lined hotend
-            # (Ender 3, Ender 5, etc.) and users were getting the profile's
-            # raw 260°C ceiling instead of the PTFE-safe 240°C.  Fix:
-            # use ``getattr`` against the dataclass attribute.
+            # PTFE clamp: read hotend_type from the ``PrinterIntel``
+            # dataclass attribute; a PTFE-lined hotend caps the temperature
+            # ceiling at the PTFE-safe limit.
             if os.environ.get("KILN_OVERRIDE_PTFE_LIMIT", "").strip() not in ("1", "true", "yes"):
                 try:
                     from kiln.printer_intelligence import get_printer_intel
@@ -5693,9 +5659,9 @@ _CONFIRM_TOKEN_TTL: float = 300.0  # 5 minutes
 # A paused print can only be resumed while it is still stuck to the bed, so
 # the bed is held at its pre-pause target for the whole pause.  The nozzle is
 # the other way round: a hot nozzle sitting over a part nobody is watching is
-# the risk.  A printer that lowers it itself when it pauses (a Bambu A1 sets
-# about 90 °C) keeps its own choice; one that would keep it at full heat has
-# it switched off once the pause has lasted Marlin's own park timeout.  A
+# the risk.  A printer that lowers it itself when it pauses keeps its own
+# choice; one that would keep it at full heat has it switched off once the
+# pause has lasted Marlin's own park timeout.  A
 # pause where someone will work the filament (a runout, a clog) leaves the
 # nozzle to them.  Resume heats the nozzle back to its pre-pause target and
 # waits for it (:func:`_reheat_before_resume`), on every printer.
@@ -5709,15 +5675,10 @@ _CONFIRM_TOKEN_TTL: float = 300.0  # 5 minutes
 #     printer skips the round, and a target someone else set is followed.
 #
 # Every entry point takes the adapter it is actually driving, and the
-# thread acts on THAT adapter.  A process-wide singleton bound to
-# ``_get_adapter()`` was the earlier shape, and on two machines it meant
-# pausing the second one spawned a thread that pushed the second one's
-# targets onto the FIRST — reheating an idle printer, or fighting a
-# running print's own temperatures, for as long as the pause lasted.
+# thread acts on that adapter only, so a pause on one machine never changes
+# another's temperatures.
 
-# Two minutes between bed re-sends.  On Klipper each one also restarts the
-# printer's own 600 s idle timeout, which would otherwise switch the heaters
-# and motors off and leave the print unable to resume.
+# Seconds between bed re-sends during a pause.
 _PAUSE_KEEPALIVE_INTERVAL_S: float = 120.0
 
 # A target read back within this of what the hold last asked for is the
@@ -6362,11 +6323,9 @@ _stream_proxy: MJPEGProxy | None = None
 _cloud_sync: CloudSyncManager | None = None
 
 
-# Materials that readily absorb moisture from the air.  A loaded filament whose
-# type matches any of these tokens (case-insensitive substring) is treated as
-# physically plausible for a wet-filament failure or pre-print drying nudge;
-# anything else is non-hygroscopic and a wet-filament finding requires stronger
-# symptom evidence.  Shared by preflight_check and analyze_print_failure.
+# Materials that readily absorb moisture from the air, matched as
+# case-insensitive substrings of the loaded filament's type.  Shared by
+# preflight_check and analyze_print_failure.
 _HYGROSCOPIC_MATERIAL_HINTS: tuple[str, ...] = (
     "nylon", "pa6", "pa11", "pa12", "paht", "pa-",
     "pva", "tpu", "tpe", "pc", "polycarbonate",
@@ -6374,12 +6333,9 @@ _HYGROSCOPIC_MATERIAL_HINTS: tuple[str, ...] = (
     "pps", "ppa", "peek", "pekk", "pvb", "bvoh",
 )
 
-# Wet-filament keyword bar: a non-hygroscopic material needs at least this many
-# distinct symptom keywords (popping/stringing/oozing/etc.) in the failure text
-# before wet filament is added to the possible-causes list.  Hygroscopic
-# materials trip the flag on a single symptom because moisture is physically
-# plausible there; an explicit moisture mention ("wet", "humid", "damp",
-# "moisture") always trips the flag regardless.
+# Wet-filament keyword bar: the number of distinct symptom keywords a
+# non-hygroscopic material needs in the failure text before wet filament is
+# listed as a possible cause.
 _WET_MIN_HITS: int = 2
 
 
@@ -6900,21 +6856,15 @@ def _material_match_report(
 ) -> dict[str, Any]:
     """Turn the material store into a sentence — in ONE place.
 
-    Kiln's material store holds what somebody TOLD Kiln is loaded.  That is
-    a useful fact and a weaker one than a measurement, and the two doors that
-    reported it (``preflight_check`` and ``check_material_match``) each
-    decided for themselves how to say so.  Both said it wrong the same way:
-    a store with no row for the printer produced "Loaded material matches
-    expected (PETG)", a confident sentence about a spool nobody had looked
-    at.  An agent repeated it as ground truth to a first-time user whose
-    printer had something else in the extruder.
-
-    So the wording lives here, next to the provenance it depends on:
+    Kiln's material store holds what somebody TOLD Kiln is loaded, which is
+    weaker than a measurement.  ``preflight_check`` and
+    ``check_material_match`` both take their wording from here, so neither
+    claims a match the record does not support, and a printer with no
+    recorded material is reported as unknown.
 
     * ``verdict`` — ``"match"`` / ``"mismatch"`` / ``"unknown"``.
     * ``sensed`` — whether a machine reported this material, read off the
-      record's own ``determined_by``.  Not hardcoded: the day a sensor
-      writes a row, this says ``True`` without touching this function.
+      record's own ``determined_by``.
     * ``message`` — the sentence, which never claims more than the record
       carries and says plainly when nothing is recorded at all.
     """
@@ -8815,30 +8765,12 @@ def monitor_print(
         )
 
         # --- Telemetry staleness and stalled motion ---
-        # Three independent signals, because each is blind where the others
-        # see.
-        #
-        # (1) The reading's own age, from the adapter.  This is the only
-        #     signal available at 0% / layer 0 — where a printer paused at
-        #     layer 0 with an error was once reported as printing, off a cache
-        #     that had stopped advancing.
-        #
-        # (2) Printer-reported elapsed failing to advance across calls, which
-        #     catches a cache that keeps arriving but stops moving — a shape
-        #     signal (1) cannot see, since any push refreshes the age.
-        #     NOTE: this does not apply to Bambu.  That adapter reports a
-        #     measured wall clock, which advances whatever the machine is
-        #     doing (an elapsed EXTRAPOLATED from percentage and remaining
-        #     would freeze exactly when they did and turn this check into
-        #     an accidental progress detector).  The adapters this speaks
-        #     for are the ones whose elapsed is genuinely printer-reported.
-        #
-        # (3) The progress axes themselves failing to advance — signal (2)
-        #     done deliberately instead of by accident, on the two fields
-        #     that actually mean progress, over a window calibrated against
-        #     a measured legitimate slow first layer.  This is the one that
-        #     covers the stalled-print shape: fresh telemetry, RUNNING state,
-        #     frozen layer and percent for many minutes.
+        # Three independent signals:
+        # (1) the reading's own age, from the adapter;
+        # (2) printer-reported elapsed failing to advance across calls (not
+        #     used for Bambu, whose adapter reports a wall clock);
+        # (3) layer and percent failing to advance over a fixed window while
+        #     telemetry is fresh and the state is RUNNING: a stalled print.
         import time as _time_mod
         _now = _time_mod.time()
         _stale_warning = describe_stale_state(
@@ -8982,10 +8914,8 @@ def monitor_print(
         if _stale_warning:
             comment = f"{_stale_warning} {comment}"
         # While a Bambu is still in its own start block (layer 0), one line
-        # saying which stage the nozzle target suggests -- 250 C on an A1 is
-        # the AMS load and flush -- so a move that looks wrong is read as the
-        # routine it is.  One line, in the comment, never a paragraph; absent
-        # off Bambu and once the first layer is down.  See
+        # naming the stage of that routine the printer appears to be in.
+        # Absent off Bambu and once the first layer is down.  See
         # kiln.start_narrative.
         if state_str in ("printing", "preparing") and not print_error:
             try:
@@ -10383,13 +10313,8 @@ def _resolve_spools(
             "ambiguous": True,
         }
 
-    # Check if AMS exists.  Bambu's MQTT can return zeroed AMS state for
-    # a few seconds after a cancel / disconnect / adapter reconnect —
-    # the AMS is still physically attached but the cached state hasn't
-    # repopulated yet.  Retrying once picks up the republished state
-    # and prevents a silent external-spool fallthrough that would route
-    # every post-cancel reslice to the wrong filament path (the rule:
-    # always route to the AMS when the printer has one).
+    # Check if AMS exists; when the first read reports no units, read once
+    # more before falling back, so a printer with an AMS is routed to it.
     units = ams_info.get("units", [])
     ams_exist_bits = str(ams_info.get("ams_exist_bits", "0")).strip()
     tray_exist_bits = str(ams_info.get("tray_exist_bits", "0")).strip()
@@ -10449,12 +10374,8 @@ def _resolve_spools(
 
     # Collect loaded trays through the one reader every AMS door uses, so a
     # spool on a second unit (or an AMS HT) is routed by the printer's own
-    # id for it -- sending the unit's slot (0-3) as the mapping would name
-    # unit 0's tray instead.  ``tray_type`` is the
-    # loaded-indicator: the A1/AMS Lite reports ``remain: 0`` even for full
-    # spools (RFID capacity is only tracked on Bambu-branded spools with tag
-    # readers), so requiring ``remain > 0`` would reject valid trays and
-    # force a broken external-spool route.
+    # id for it.  ``tray_type`` is the loaded-indicator: a tray with a type
+    # set counts as loaded whatever its remaining amount reads.
     from kiln.ams_routing import empty_slots as _empty_slots
     from kiln.ams_routing import loaded_trays as _loaded_trays
     from kiln.ams_routing import plan_ams_mapping, read_file_filaments, spool_miss
@@ -10821,22 +10742,19 @@ def start_print(
             printer reports a paused job; on any other printer the start
             is a new print and needs the person's yes and a preview.
             The file is treated as
-            a fresh print from the firmware's POV — the resume gcode
-            carries its own preamble (heat → safety lift → home X/Y →
-            travel → descend to resume Z).  Default ``False``.
+            a fresh print from the firmware's POV — the resume file
+            carries its own start-up moves that bring the head back
+            safely to the resume height.  Default ``False``.
 
             Auto-detected for files whose name contains ``_resume_``
             (case-insensitive) or starts with ``transformed_resume`` /
             ``original_resume`` — these are the conventional names
             produced by ``decorate_during_print`` and ``get_print_before_edit``.
         skip_preheat_reassert: When the file is a resume-mode 3MF, the
-            tool re-asserts the printer's pre-start hotend + bed targets
-            immediately after the MQTT start command, because Bambu's
-            resume 3MFs strip the M140/M190 pre-heat block (the original
-            print already heated the bed) and the firmware's
-            cool-on-new-job policy will otherwise drop the bed to 0
-            before the resume preamble executes.  Set ``True`` to
-            disable this safety net.  Default ``False``.
+            tool re-asserts the printer's pre-start hotend and bed targets
+            right after the start command, so the part stays heated for
+            the resume.  Set ``True`` to disable this safety net.
+            Default ``False``.
         printer_name: Which printer to start the job on.  Omit for the
             default printer.  Everything the start decides — the pre-flight
             verdict, the preview token's printer, the emergency latch,
@@ -10987,13 +10905,8 @@ def start_print(
         # describe moves that file will not make.
         is_quiet_file = quiet_start_contract_for(file_name) is not None
 
-        # Snapshot pre-start temperature targets BEFORE the cancel/start
-        # so we can re-assert them after the MQTT start command kicks
-        # off the cool-on-new-job sequence.  Bambu resume-mode 3MFs
-        # omit the M140/M190 pre-heat block (the original print
-        # already heated the bed), so without this re-assert the bed
-        # drops to 0 before the resume preamble runs and adhesion
-        # fails.  Only relevant for resume-mode 3MFs.
+        # Snapshot the temperature targets before the start so they can be
+        # re-asserted after it.  Only for resume-mode 3MFs.
         pre_start_targets: dict[str, float] | None = None
         if is_resume_3mf and not skip_preheat_reassert:
             try:
@@ -11138,28 +11051,14 @@ def start_print(
             print_kwargs["plate_number"] = plate_number
 
         # -- Independent nozzle capacity check -----------------------------
-        # Consult kiln-pro's nozzle wear model for the active printer
-        # against the planned print's filament weight.  Free-tier
-        # installs without kiln-pro silently skip via the bridge's
-        # available() guard.
+        # Asks the nozzle-wear check about the planned print's filament,
+        # read from the adapter's file listing; runs even when
+        # KILN_SKIP_PREFLIGHT bypasses the preflight gate.
         #
-        # Why run this here separately from preflight: preflight's
-        # nozzle check only fires when planned_grams > 0, and
-        # preflight's planned_grams source (local file_result) is only
-        # populated for local file_path inputs.  start_print works with
-        # a remote file_name, so we look up filament_used_mm directly
-        # from the adapter's file listing.  This also keeps the
-        # consultation alive when KILN_SKIP_PREFLIGHT bypasses the
-        # full preflight gate.
-        #
-        # Verdict handling:
-        # - exceeded_p90 -> refuse the print unless
-        #   KILN_SKIP_NOZZLE_CHECK=1 (matches KILN_SKIP_PREFLIGHT's
-        #   override convention).
-        # - approaching / exceeded_p50 -> advisory only, attached to
-        #   the success response under "nozzle_advisory" so the agent
-        #   can surface it without blocking.
-        # - unknown_* or absent -> silent skip.
+        # Verdict handling: a verdict that the nozzle is past its budget
+        # refuses the print unless KILN_SKIP_NOZZLE_CHECK=1; a wearing
+        # verdict is attached under "nozzle_advisory" without blocking; an
+        # unknown or absent verdict is skipped silently.
         nozzle_advisory: dict[str, Any] | None = None
         nozzle_unchecked_line: dict[str, Any] | None = None
         try:
@@ -11303,11 +11202,9 @@ def start_print(
         except Exception as exc:
             logger.debug("start_print: keep-alive stop failed (best-effort): %s", exc)
 
-        # Re-assert the pre-start temperature targets immediately after
-        # the start command so the firmware's cool-on-new-job sequence
-        # doesn't drop the bed/tool to 0 before the resume preamble
-        # runs.  Only fires for resume-mode 3MFs (which strip M140/M190)
-        # AND when the caller hasn't opted out via skip_preheat_reassert.
+        # Re-assert the snapshotted temperature targets right after the
+        # start command; only for resume-mode 3MFs, and only when the
+        # caller has not opted out via skip_preheat_reassert.
         reasserted: dict[str, float] | None = None
         if (
             is_resume_3mf
@@ -11452,19 +11349,10 @@ def _cancel_print_on(
     except Exception as exc:
         logger.debug("cancel_print: keep-alive stop failed (best-effort): %s", exc)
 
-    # Bug #10: register the cancel intent BEFORE issuing the cancel
-    # command.  Bambu firmware has no "cancelled" gcode_state — a
-    # successful cancel transitions the printer to "idle", which
-    # looks identical to a natural finish.  The intent flag lets
-    # auto_record_hook classify the next idle transition as a
-    # cancel rather than a success, so the learning DB gets
-    # ``outcome="cancelled"`` instead of a bogus ``"success"``.
-    #
-    # The name comes off the adapter we are about to cancel, not off
-    # "which printer is the default" — those are the same string only
-    # on a one-machine bench.  File it under the wrong machine and the
-    # cancelled print is recorded a success while some other printer's
-    # honest finish is recorded cancelled.
+    # Register the cancel intent BEFORE issuing the cancel command, so
+    # auto_record_hook records the next idle transition as
+    # ``outcome="cancelled"`` rather than a success.  The intent is filed
+    # under the adapter being cancelled, not the default printer.
 
     # Layer 6: if the print is being cancelled very early (before
     # layer 5), auto-capture an incident envelope to ~/.kiln/incidents/.
@@ -11624,11 +11512,7 @@ def _cancel_print_on(
     if _cancel_lines:
         out["what_you_will_see"] = list(_cancel_lines)
     if in_calibration:
-        # Measured on an A1 across six cancels in this window: every one
-        # tripped a Z-homing fault, and four of the six cleared themselves
-        # inside about a minute.  So the useful thing to say is not "you
-        # may be stuck" — it is "wait before you power-cycle", which is
-        # right two times in three.
+        # A cancel during bed levelling: advise waiting before a power-cycle.
         out["note"] = (
             "Cancelled while the printer was still levelling the bed. On "
             "this printer that sometimes leaves a fault that refuses new "
@@ -12315,8 +12199,7 @@ def pause_print(
       - The bed stays at its pre-pause target for the whole pause, so the
         part stays stuck down and can be resumed.
       - The nozzle is not left sitting hot over the part.  If the printer
-        lowers it by itself (a Bambu A1 sets about 90°C at once), Kiln leaves
-        that alone.  If the printer would keep it at full heat, Kiln switches
+        lowers it by itself, Kiln leaves that alone.  If the printer would keep it at full heat, Kiln switches
         it off 45 seconds into the pause, so a quick look costs nothing.
       - ``resume_print`` heats the nozzle back to the print's temperature and
         waits for it before the print continues, so a resume never pushes
@@ -12842,9 +12725,8 @@ def ams_status() -> dict:
     ``None`` when nothing feeds -- and ``feeding_source`` says which field
     of the printer's report it came from.  The raw ``tray_now`` is kept as
     sent: ``"254"`` is the external spool,
-    ``"255"`` no tray.  A1 / AMS Lite reports may keep ``tray_now`` at
-    ``"255"`` while exposing loaded AMS trays and selected/target tray
-    fields such as ``tray_pre`` or ``tray_tar``.  The ``ams_exist_bits`` and
+    ``"255"`` no tray; ``feeding`` names the tray that is feeding.  The
+    ``ams_exist_bits`` and
     ``tray_exist_bits`` fields are bitmasks showing which AMS units and
     trays are physically present.
 
@@ -13947,16 +13829,12 @@ def preflight_check(
 
         # -- Nozzle clumping detection (advisory) --------------------------
         # The printer's own switch, read off the machine.  ON carries the
-        # printer's own warning -- the probe leaks onto the model unless the
-        # slice has a purge tower -- and what to do about it; OFF says the
-        # probe will not run; a model the read is unverified on says so and
-        # is never reported as off.  Advisory at every state: the switch is
-        # the user's choice and the print is not unsafe either way.
-        # With a local file and a switch that is not OFF, the file is read
-        # too: a tower or not, the mode, where the part sits -- and kiln-pro,
-        # when installed, judges those against the model's detection area
-        # and the modes the probe does not run in.  An OFF switch reads no
-        # file: there is nothing to warn about.
+        # printer's own warning and what to do about it; OFF says the probe
+        # will not run; a model the read is unverified on says so and is
+        # never reported as off.  Advisory at every state.  With a local
+        # file and a switch that is not OFF, the file is read too, and
+        # kiln-pro, when installed, adds its own judgment of it.  An OFF
+        # switch reads no file.
         try:
             from kiln import _pro_nozzle_bridge
             from kiln.nozzle_clumping_detection import (
@@ -14754,11 +14632,8 @@ def send_gcode(commands: str, dry_run: bool = False, past_the_melt_limit: bool =
         _live_model = _resolve_printer_model_live() or _PRINTER_MODEL
         validation = validate_commands(cmd_list, _live_model or None)
 
-        # Incident #0 hardening: promote bounds-violation warnings to
-        # blockers.  Before this, "G1 X-50 Y-50" passed through with a
-        # build-volume warning but executed anyway, risking nozzle
-        # crash into the printer frame.  Negative/out-of-bounds X/Y
-        # moves are now refused unless KILN_SKIP_BOUNDS_CHECK=1.
+        # Out-of-bounds X/Y moves (including negative coordinates) are
+        # refused as blockers unless KILN_SKIP_BOUNDS_CHECK=1.
         _skip_bounds = os.environ.get("KILN_SKIP_BOUNDS_CHECK", "").strip() in (
             "1", "true", "yes",
         )
@@ -15540,14 +15415,9 @@ def register_printer(
         tier_label = str(
             getattr(current_tier, "value", current_tier) or "free"
         ).title()
-        # Registering a printer is FREE at every tier — what the fleet tier
-        # sells is running printers in PARALLEL, and that is enforced at
-        # print start (``printers/print_gate._concurrent_fleet_verdict``),
-        # the one chokepoint every entry point reaches.  Refusing the
-        # registration here instead would be both too strict and too loose:
-        # it would block a user who simply owns two machines and uses them
-        # one at a time, while `kiln config add-printer` and config.yaml
-        # auto-load register as many printers as they like, uncapped.
+        # Registering a printer is free at every tier; running printers in
+        # parallel is a Business feature, checked when a print starts
+        # (``printers/print_gate._concurrent_fleet_verdict``).
         #
         # tier-claims: business — the note names the tier being RECOMMENDED.
         fleet_note: str | None = None
@@ -16332,18 +16202,14 @@ def _annotate_session_liveness(payload: dict) -> None:
     # Usability is the EMPTY TOKEN, not a list of state names.
     # ``SessionBearer`` documents that the token is empty only for
     # ``needs_signin`` / ``signed_out``; ``refreshed`` (just renewed) and
-    # ``degraded`` (serving on offline grace) are working sessions.
-    # Reading it this way also means a state added later is judged by
-    # whether it can actually authenticate, not by whether someone
-    # remembered to add it here — the first draft tested
-    # ``state == "live"`` and declared a freshly refreshed session
-    # invalid, which is the same false alarm in the other direction.
+    # ``degraded`` (serving on offline grace) are working sessions, and a
+    # state added later is judged by whether it can authenticate.
     if session.token:
         return
     # The tier stays reported — it is what the account holds once the
     # user signs back in.  Validity is the part that actually changed.
     payload["is_valid"] = False
-    # ``action_required`` is read by a person looking at their own licence
+    # ``action_required`` is read by a person looking at their own license
     # status, so it names the situation and not the command.  The command
     # rides alongside for the agent, which can just do it.
     payload["action_required"] = session.detail or session_expired_message()
@@ -17301,12 +17167,8 @@ def _resolve_target_printer_type(
 ) -> str:
     """The connection TYPE (``"bambu"``, ``"octoprint"`` …) of the target.
 
-    Type decides more than tuning: it decides whether a slice is given
-    relative extrusion and an empty start block for a Bambu 3MF wrap.
-    Reading the default connection's type while aimed elsewhere either
-    strips homing and heat-up from a slice bound for a machine that
-    needed them, or hands a Bambu a file wrapped against the opposite
-    contract.
+    Type decides how a slice is prepared and packaged for the machine, so
+    it is read for the printer the call is aimed at.
 
     A live *adapter* answers for itself (``adapter.name`` is the type it
     declares); otherwise the named entry's ``type`` in config.yaml.
@@ -17474,15 +17336,13 @@ async def check_orientation(
 ) -> dict:
     """Check if a model's orientation is stable for printing.
 
-    Analyzes the height-to-base ratio and warns if the model is likely to
-    wobble or fail mid-print.  Suggests reorientation if needed.
+    Judges whether the model is likely to wobble or fail mid-print and
+    suggests reorientation if needed.
 
     :param model_path: Path to the STL or OBJ model file.
     :returns: Dict with stability assessment.
     """
-    # STEP in, mesh out — the one shared door, never a per-tool branch, so
-    # the CAD format engineering customers actually send works here instead
-    # of failing several layers down.
+    # STEP in, mesh out, through the shared door.
     from kiln.step_import import resolve_mesh_input
 
     model_path, _conversion, _refusal = resolve_mesh_input(model_path)
@@ -19016,28 +18876,21 @@ def analyze_print_failure(job_id: str) -> dict:
                 causes.append("Late-print failure — possibly cooling or overhang issue")
                 recommendations.append("Review slicer support settings for the model")
 
-        # Wet-filament check: moisture in the spool causes popping, stringing,
-        # rough surfaces, and weak layers.  Uses the kiln-pro fingerprint when
-        # installed (https://kiln3d.com), else a lightweight in-tree heuristic;
-        # either way points at the Pro drying advisor for the safe recipe.
-        # Symptom keywords that point at moisture but each has other plausible
-        # causes (stringing -> retraction, oozing -> temperature, etc.) — a
-        # single hit is circumstantial, multiple hits are corroborating.
+        # Wet-filament check: flags a failure whose symptoms suggest a damp
+        # spool.  Uses the kiln-pro fingerprint when installed
+        # (https://kiln3d.com), else a lightweight in-tree check; either way
+        # points at the Pro drying advisor.
         _wet_symptom_terms = (
             "popping", "crackling", "stringing", "oozing", "bubbles", "steam",
             "rough surface", "weak layer", "delamination",
         )
-        # Explicit mentions that name moisture directly — these trip the flag
-        # on a single hit regardless of material, because the user (or another
-        # tool in the pipeline) has already named the cause.
+        # Phrases that name moisture directly.
         _wet_explicit_terms = ("moisture", "wet", "humid", "damp")
         haystack = " ".join([error.lower(), *(s.lower() for s in symptoms)])
         symptom_hits = sum(1 for t in _wet_symptom_terms if t in haystack)
         explicit_mention = any(t in haystack for t in _wet_explicit_terms)
 
-        # Best-effort: read the printer's currently-loaded material to gate the
-        # symptom bar.  May differ from what was loaded during the failed print
-        # (the user could have swapped since); treated as a hint, not a fact.
+        # The printer's currently loaded material, read as a hint.
         loaded_material: str | None = None
         try:
             loaded = _get_material_tracker().get_material(job.printer_name)
@@ -19049,12 +18902,8 @@ def analyze_print_failure(job_id: str) -> dict:
             tok in loaded_material for tok in _HYGROSCOPIC_MATERIAL_HINTS
         ))
 
-        # Material-aware rule:
-        #   - explicit moisture mention -> flag (always)
-        #   - hygroscopic material -> 1 symptom suffices (moisture is the
-        #     physically plausible default for these filaments)
-        #   - non-hygroscopic / unknown material -> _WET_MIN_HITS (=2)
-        #     distinct symptoms required (single keyword is too noisy)
+        # Decide whether the symptoms and the loaded material point at a
+        # damp spool.
         wet = explicit_mention or (
             (hygroscopic and symptom_hits >= 1)
             or symptom_hits >= _WET_MIN_HITS
@@ -19373,7 +19222,7 @@ def visualize_model(
 
     FOR THE PERSON'S LOOK BEFORE A PRINT, OPEN THE STAGE: ``show_on_stage(file_path)`` puts a file that already exists — a mesh, or the sliced print file — on Kiln's interactive 3D stage, which the print gate asks for first (``issue_preview_token(door="stage")``). These renders are for checking a model yourself. When the user is signed in the result also carries a browser stage link (``viewer_url``), the door for a host with no stage of its own. In a chat app connected to Kiln's servers, the answer carries the picture itself.
 
-    INSPECTION-ONLY UNLESS THE STAGE DREW IT: the result's ``renderer`` says which look these pixels are. ``stage`` (the stage photographed) and ``stage_paint`` (the stage's look painted) are accepted by ``issue_preview_token(door="png")`` for print sign-off; a raw ``openscad`` render is not — it has no plate and none of the stage's lighting, and a person once approved the wrong colours from one. Use it to inspect, and sign off from the stage, the viewer link, or a stage still.
+    INSPECTION-ONLY UNLESS THE STAGE DREW IT: the result's ``renderer`` says which look these pixels are. ``stage`` (the stage photographed) and ``stage_paint`` (the stage's look painted) are accepted by ``issue_preview_token(door="png")`` for print sign-off; a raw ``openscad`` render is not — it has no plate and none of the stage's lighting. Use it to inspect, and sign off from the stage, the viewer link, or a stage still.
 
 
     Universal visualization tool that works with ANY 3D file — STL, 3MF,
@@ -19575,10 +19424,7 @@ def _overridden_fastener_params(tpl: dict, parameters: dict | None) -> list[str]
     Fastener-critical is DECLARED, never inferred: a parameter carries
     ``"fastener": true`` in ``data/design_templates.json`` when the number
     sizes a hole a real piece of hardware goes into or through — a screw
-    or bolt hole, a bore, a dowel or pin hole, a magnet pocket.  Matching
-    on the parameter's NAME instead would be a rule hidden in a regex,
-    silently wrong for ``nozzle_dia`` (a nozzle) and ``cable_slot_width``
-    (a cable), and silently blind to ``screw_hole``.
+    or bolt hole, a bore, a dowel or pin hole, a magnet pocket.
 
     Returns the names in the template's own parameter order, so the
     result is stable for a caller passing a dict in any order.
@@ -20085,15 +19931,10 @@ def print_plate_object(
     extracted_path = extract_result["output_path"]
     matched_object = extract_result["matched_object"]
 
-    # Step 1b: For Bambu printers, wrap extracted gcode in a 3MF container.
-    # Bambu firmware ignores the ``gcode_file`` MQTT command for raw .gcode
-    # files — it only responds to ``project_file`` which requires a .3mf.
-    # Wrapping also avoids false-positive safety blocks (e.g. M500 in the
-    # standard Bambu start gcode) since the scanner skips 3MF archives.
+    # Step 1b: For Bambu printers, wrap the extracted gcode in a 3MF
+    # container, the format their print command accepts.
     upload_path = extracted_path
-    # Wrap for the machine this job is aimed at.  Reading the default
-    # connection's type sent a raw .gcode to a named Bambu (whose firmware
-    # ignores it) or a Bambu-wrapped 3MF to a printer that cannot open one.
+    # Wrap for the machine this job is aimed at.
     if _resolve_target_printer_type(printer_name) == "bambu":
         try:
             from kiln.printers.bambu_3mf import repackage_gcode_as_bambu_3mf
@@ -21054,12 +20895,8 @@ def _normalize_hms_code(raw: str) -> str:
     8-hex module/attr prefix (e.g. ``0300_1A00``), usually the full 16 hex
     digits.
     """
-    # The printer's screen shows a print_error as the code, a space, then a
-    # per-occurrence decimal serial ("1200-8007 031520").  A user pastes what
-    # they see.  Every digit of that serial is valid hex, so folding it in
-    # made the code LONGER — which is what the namespace check reads, and
-    # what the echoed code shows back to the user.  The serial is a separate
-    # whitespace token, so dropping it is exact, not a guess.
+    # A trailing whitespace-separated token after the code is dropped, so
+    # only the code is normalized and echoed back.
     head = raw.split()[0] if raw.split() else ""
     hex_only = "".join(c for c in head.upper() if c in "0123456789ABCDEF")
     if len(hex_only) < 8:
@@ -21070,25 +20907,14 @@ def _normalize_hms_code(raw: str) -> str:
 def _hms_reference(code: str) -> tuple[str | None, str, Any]:
     """``(best wiki link or None, namespace, reading)`` for a normalized Bambu code.
 
-    Bambu keeps two code namespaces and publishes pages for only one of
-    them, so a single template produces links that 404 (measured):
+    A full 16-hex HMS code gets the path recorded in ``kiln.printers.bambu``,
+    or else the searchable index.  An 8-hex ``print_error`` code gets no
+    link.  Returns ``None`` for the link when Kiln knows no page for the
+    code.  The third element is the ``BambuFaultReading`` every other fault
+    door also reads, so the tool can carry kiln-pro's decoded block when
+    kiln-pro answered in-process.
 
-    * A full 16-hex code is an HMS code and has a page — but the page's
-      model segment is part of its address, so ``/x1/`` is wrong for every
-      A1-only code. The exact paths Kiln has harvested live in
-      ``kiln.printers.bambu``; anything else gets the searchable index.
-    * An 8-hex code is a ``print_error``, a different namespace with no
-      published page at all. ``1200-8007`` appears nowhere in the 402-entry
-      HMS index and ``/hmscode/1200_8007`` is a 404.
-
-    Returns ``None`` for the link rather than offering a page that does not
-    exist.  The third element is the ``BambuFaultReading`` itself -- the
-    same read every other fault door makes -- so the tool can carry
-    kiln-pro's decoded block when kiln-pro answered in-process.
-
-    The page address is not rebuilt here.  ``kiln.printers.bambu`` is the
-    one place that knows which model path serves which code, and a second
-    copy of that mapping is how the two drift apart.
+    Page addresses are built only in ``kiln.printers.bambu``.
     """
     from kiln.printers.bambu import read_bambu_fault
 
@@ -21144,10 +20970,9 @@ def troubleshoot_printer(
     response says so in ``codes_without_a_playbook`` rather than answering
     the codes with word matches alone.
 
-    A step number is the most useful sentence a user can offer about a load
-    failure: the response's ``load_step_reading`` says whether that step is
-    upstream of the melt zone, which rules a nozzle clog in or out before
-    anyone unscrews anything.
+    A step number the user names is read too: the response's
+    ``load_step_reading`` says where that step sits in the printer's load
+    sequence.
 
     Args:
         printer_id: Printer model identifier.
@@ -21173,20 +20998,9 @@ def troubleshoot_printer(
         )
         # The nudge, and WHEN it fires matters more than what it says.
         #
-        # A user who typed a wizard step or a fault code has just handed over
-        # the two most precise things they can say about a load failure, and
-        # on a free install nothing reads either one. That is the honest
-        # moment to mention Pro — not because the moment is persuasive, but
-        # because it is the moment the difference is real and specific.
-        #
-        # It names the SHAPE of the paid answer, never the answer: leaking
-        # "step 5 is upstream of the melt zone" into the upsell would be
-        # selling something while giving it away, and doing neither well.
-        #
-        # Gated on Bambu because that is where the codes and the load
-        # sequences actually exist in the paid data. Telling a Prusa owner
-        # that Pro reads their fault code would be a nudge Pro cannot honour,
-        # and a promise the product does not keep costs more than the sale.
+        # When the user named a wizard step or a fault code, the nudge names
+        # the shape of the paid answer, never the answer, and fires only for
+        # printers the paid answer covers.
         named_signals = bool(
             extract_codes(symptom) or extract_load_step(symptom) is not None
         )
@@ -21261,17 +21075,9 @@ def troubleshoot_printer(
 
             firmware = intel.firmware if intel.id != "default" else (roster_firmware(printer_id) or intel.firmware)
             if named_signals and firmware == "bambu" and not private_reading_attached:
-                # Leads with what the free tier does NOT do, then what it
-                # still DOES, then what Pro adds. That order is deliberate:
-                # opening by telling users they did something clever and
-                # then putting a wall behind it is praise-then-withhold,
-                # which is felt even when it is true. Naming the free floor
-                # is what makes this a door rather than a wall.
-                #
-                # It names the SHAPE of the paid answer, never the answer —
-                # "which side of the hot end", not "step 5 is upstream of
-                # the melt zone", which would sell it and give it away at
-                # once.
+                # Leads with what the free tier does not do, then what it
+                # does, then what Pro adds; it names the shape of the paid
+                # answer, never the answer.
                 subject = "Reading this printer's fault codes"
                 text = (
                     "Kiln's free tier can't read a fault code or a wizard "
@@ -21358,11 +21164,8 @@ def troubleshoot_printer(
                     f"repair_guide(printer_id={printer_id!r}, hms_code={code!r}, step={start}) after step 0, "
                     "the maker's power-off warning."
                 )
-        # Which wizard step failed is the strongest thing a user can tell us
-        # about a load failure, and until now Kiln had no way to hear it. The
-        # reading is free-tier: it is arithmetic over the printer's own load
-        # sequence, not curated advice, and it is what stops someone
-        # replacing a nozzle to fix a fault upstream of the nozzle.
+        # The user can say which wizard step failed; the reading is
+        # free-tier and points at the stage of the load that failed.
         step = extract_load_step(symptom)
         if step is not None:
             reading = read_load_step(printer_id, step)
@@ -22019,9 +21822,7 @@ def multi_copy_print(
             # The bed the copies are laid out on: the one helper every bed
             # reader uses (the record, else the roster's rated bed, else
             # the owner's stated one), never the generic profile's 200 mm
-            # cube -- which is what a roster printer with no record in hand
-            # was answered with, so two copies were arranged for a bed the
-            # machine does not have.
+            # cube.
             bed_w = 256.0
             bed_d = 256.0
             if printer_id:
@@ -22739,10 +22540,8 @@ def _pro_api_call(
         # release reads and can hold a minimum-version floor.
         headers = client_headers({"Content-Type": "application/json"})
         headers["Authorization"] = f"Bearer {bearer}"
-        # Name this device so the hosted activation cap can count it: a
-        # license-key bearer on a metered tool is metered per-device, and
-        # the server rejects a card-less license-bearer call once the cap
-        # is enforced.  Harmless on the paired-OAuth (JWT) path.
+        # Name this device; the hosted activation cap needs it for
+        # license-key callers.  Harmless on the paired-OAuth (JWT) path.
         headers.update(device_fingerprint_headers())
         # Name the device the way this install's heartbeat names it, so a
         # served answer bound to a machine this install has reported (a
@@ -23359,13 +23158,9 @@ def _register_pro_tool_stubs(mcp_instance) -> None:
         sig_params = []
         for pname, pschema in properties.items():
             # Resolve type.  An Optional parameter (``float | None``) has no
-            # top-level "type" at all -- only an anyOf of the concrete type
-            # and null -- so anyOf is consulted whenever "type" is absent,
-            # never only when a defaulted value happens to be unknown.  The
-            # first concrete non-null variant wins; str stays the fallback.
-            # (Defaulting the missing "type" to "string" first meant this
-            # branch could never run, and every optional non-string
-            # parameter was published as str.)
+            # top-level "type", only an anyOf of the concrete type and null,
+            # so anyOf is consulted whenever "type" is absent.  The first
+            # concrete non-null variant wins; str stays the fallback.
             json_type = pschema.get("type")
             if json_type is None and "anyOf" in pschema:
                 for variant in pschema["anyOf"]:
@@ -24879,9 +24674,8 @@ def build_material_overrides(
     ``reslice_with_overrides``, ``run_quick_print``, ``run_reslice_and_print``
     and ``kiln slice`` -- so naming the material is all a slice needs.  This
     tool shows what that will be and why, from the same resolver
-    (:mod:`kiln.slicer_material`): a product's own figures when you name one
-    (``"bambu_tpu_95a"``), else Kiln's settings for the material on this
-    printer, else the middle of the material's range, never above what the
+    (:mod:`kiln.slicer_material`); naming a product (``"bambu_tpu_95a"``)
+    uses that product's own figures, and no setting goes above what the
     printer is rated for.  The melt-rate ceiling
     (``filament_max_volumetric_speed``) slows every feature of the print to
     suit the material, the outer wall and the first layer included.
@@ -25785,12 +25579,9 @@ def multi_material_print(
             return refusal
 
         # Step 3: One set of settings for the plate.  Every slot shares one
-        # nozzle and one bed, so the plate prints at the hottest material's
-        # temperatures -- and at the SLOWEST material's melt rate and the
-        # gentlest cooling, because a ceiling one material needs is a
-        # ceiling for the whole file.  (The hottest material's own set used
-        # to be applied whole: TPU beside PETG printed at PETG's pace.)
-        # From the one resolver every slice uses (kiln.slicer_material).
+        # nozzle and one bed, so a ceiling one material needs is a ceiling
+        # for the whole file.  From the one resolver every slice uses
+        # (kiln.slicer_material).
         from kiln.slicer_material import material_needs as _material_needs
 
         per_material = {m: _material_needs(m, printer_id=plate_printer) for m in unique_mat_ids}
@@ -27898,10 +27689,8 @@ def decorate_surface(
                 code="VALIDATION_ERROR",
             )
         # One shared door for auto AND named: auto prefers the visible top
-        # face and only falls back to largest-flat when the mesh has no
-        # top-facing geometry.  This door used bare largest-flat for years,
-        # which picks a tray's UNDERSIDE — its biggest flat face — while
-        # every texture tool had already learned better.
+        # face and falls back to the largest flat face only when the mesh has
+        # no top-facing geometry.
         if is_inlay and face_lower == "auto":
             face_lower = "bottom"
         face_info = resolve_decoratable_face(model_path, face_lower)
@@ -28051,9 +27840,8 @@ def decorate_surface(
             # same monthly allowance, at every plan.
             from kiln.image_to_surface import prepare_svg_for_emboss
 
-            # Pass face size so SVG strokes scale to printable widths.
-            # Minimum stroke = 1.5mm physical (v4 coaster used size*0.04 = 1.92mm
-            # on a 48mm logo — thick enough for clean FDM lines).
+            # Pass face size so SVG strokes scale to printable widths, never
+            # below a minimum physical stroke width.
             target_mm = face_width_mm * scale if face_width_mm > 0 else 0
             content_info = prepare_svg_for_emboss(
                 content,
@@ -28124,11 +27912,8 @@ def decorate_surface(
                         flip_rows=True,
                     )
             else:
-                # The pool a photo sits in follows the FACE, never the
-                # bitmap: a square photo's rounded rectangle on a round
-                # coaster would carve clean through the rim.  A disc
-                # fills ~78.5% of its bounding box; anything under 0.9 is
-                # round enough to want a circle.
+                # The pool a photo sits in follows the face's shape, never
+                # the bitmap's, so it stays inside a round face's rim.
                 _fw = float(face_info.get("width_mm", 0) or 0)
                 _fh = float(face_info.get("height_mm", 0) or 0) or _fw
                 _fa = float(face_info.get("area_mm2", 0) or 0)
@@ -28139,16 +27924,13 @@ def decorate_surface(
                     max_resolution=600,
                     invert=(mode == "deboss"),
                     style=effective_style,
-                    # surface() reads rows bottom-to-top; EVERY heightmap
-                    # style needs the row flip or the relief renders
-                    # upside-down (only the coin path had this right).
+                    # surface() reads rows bottom-to-top, so every heightmap
+                    # style flips the rows to keep the relief upright.
                     flip_rows=True,
                     mask="circle" if _round_face else "rounded_rectangle",
                     canvas_mm=(_fw * scale) if _fw > 0 else None,
-                    # A photo is not a logo: left to the material's logo
-                    # depth (0.6 mm in PLA) it got three layers and only
-                    # its edges survived.  Its own depth, bounded by the
-                    # part under the face.
+                    # A photo relief is carved at its own depth, not the
+                    # material's logo depth, bounded by the part under the face.
                     depth_mm=depth_mm if depth_mm > 0 else _photo_relief_auto_depth(model_path, face_info),
                     mode=mode,
                 )
@@ -28237,17 +28019,9 @@ def decorate_surface(
                 if done:
                     result_dict["changed_for_you"] = done
                 return _finish_decoration_result(result_dict, content=content, before=as_given)
-            # Size the text to the face with MEASURED metrics so it can
-            # never run off the edges.  Kiln knows the face parametrically
-            # and can measure the exact rendered text width (probe
-            # compile), so the fit is math, not a heuristic — the old
-            # baked size=48 rendered "KILN" 146mm wide on a 90mm coaster.
-            #
-            # Round faces (coaster/tray tops — detected by the face's
-            # real area: a disc fills ~78.5% of its bbox) get the
-            # inscribed-circle treatment: the text BLOCK's diagonal must
-            # sit inside the usable radius, with an ample margin, so no
-            # letter corner ever kisses the rim.
+            # Size the text to the face from its measured rendered width so
+            # it never runs off the edges; on a round face the text block's
+            # diagonal stays inside the usable radius with a margin.
             fit_w = face_width_mm if face_width_mm > 0 else 50.0
             fit_h = face_info.get("height_mm", 0) or fit_w
             face_area = face_info.get("area_mm2", 0.0)
@@ -28515,13 +28289,9 @@ def decorate_surface(
         abs_model = os.path.abspath(model_path)
         boolean_ok = check_boolean_success(abs_model, output_stl_path)
 
-        # More aggressive check for SVGs: OpenSCAD's import() + difference()
-        # can produce an output that's slightly different in size but has NO
-        # visible geometry change.  If output < input + 1000 bytes, treat as
-        # failed and trigger the heightmap fallback.
-        # Sizes compare only within one STL format: the compile writes binary,
-        # a third the size of a text input, so a text part's carve would
-        # otherwise always read as "too small".
+        # For SVG marks, an output not measurably larger than the input is
+        # treated as a failed carve and falls back to the heightmap.  Sizes
+        # compare only within one STL format.
         from kiln.emboss_generator import _stl_is_text
 
         if boolean_ok and ctype == "svg" and _stl_is_text(abs_model) == _stl_is_text(output_stl_path):

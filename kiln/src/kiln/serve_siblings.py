@@ -1,66 +1,24 @@
-"""Detect accumulated ``kiln serve`` processes on this machine.
+"""Detect and trim accumulated ``kiln serve`` processes on this machine.
 
-Every MCP client session (Claude Code, Claude Desktop, Codex, …)
-spawns its own ``kiln serve``.  That is correct while the session is
-alive — but client hosts do not reliably kill the server when a
-session ends, and the orphan watchdog (:mod:`kiln.parent_watchdog`)
-only fires when the parent process *dies*.  The common leak is a
-parent that stays alive as an idle husk: the session is gone, the
-helper process isn't, and the server it spawned idles forever.
-Field report: 18 accumulated servers (~0.9 GB RSS) against a single
-active session.
+Leftover servers accumulate over time and each holds memory, and on printers
+that ration LAN connections, a connection slot as well.
 
-Memory is the cheaper half of the cost.  A Bambu or Elegoo printer
-rations LAN connection slots, so a leftover server that ever touched
-the printer also holds one — and enough of them lock the user out of
-their own machine: printer pingable and powered on, every call timing
-out with an error that blames the vendor's own software.  The adapters
-hand the slot back when idle (``KILN_BAMBU_IDLE_DISCONNECT_S``), which
-fixes the accrual at its source; this module is what makes the pile-up
-visible and names it as a cause when a connection does fail.
+This module is the one shared detector and janitor for that condition.
+``health_check``, ``kiln_health``, ``get_started``, ``kiln doctor``/``verify``
+and ``kiln serve`` startup all report through it.  ``plan_trim`` names the
+leftovers and ``perform_trim`` shuts them down, behind the
+``trim_serve_processes`` MCP tool and the ``kiln trim`` CLI command.
 
-This module is the ONE shared detector AND janitor for that
-condition.  Every surface that reports health wires through here —
-``health_check``, ``kiln_health``, ``get_started``, ``kiln doctor``/
-``verify``, and ``kiln serve`` startup — so the count and the advice
-never drift between doors.  ``plan_trim`` names the leftovers and
-``perform_trim`` shuts them down, behind the ``trim_serve_processes``
-MCP tool and the ``kiln trim`` CLI command.
+Detection reads the process table (``ps`` on POSIX, CIM through PowerShell on
+Windows), limited to this user's own processes and to servers of the same
+Kiln home.  Each server notes the home it serves when it starts, so a Kiln
+run with another home never counts or stops the owner's servers.  Nothing
+here runs in the background; a scan happens only when asked.
 
-Detection is a process-table scan (``ps`` on POSIX, a CIM query
-through PowerShell on Windows), restricted to this user's own
-processes, and to the servers of this install: the ones serving the
-same Kiln home.  Each server notes the home it serves when it starts
-(one small file per server, outside every home, removed when it
-exits), so a Kiln run with another home (a sandboxed run, a test, a
-second install) never counts or stops the owner's servers, nor they
-its.  A server with no note is counted only by a Kiln serving the
-account's own home.  Nothing here runs in the background: no threads,
-no per-request bookkeeping.  A scan happens only when a health surface
-asks or the user runs a trim.
-
-WHY TRIMMING IS SAFE, AND WHERE IT ISN'T
-----------------------------------------
-Killing a ``kiln serve`` process never stops a physical print — the
-printer does not care that a laptop process exited.  What a kill can
-end is *monitoring*: a watcher loop that would have reported progress
-or raised an alert.  So the one genuinely harmful case is trimming a
-server while a print is running, because the user goes on believing
-Kiln is watching when it is not.  Everything else a killed server was
-doing is recoverable by reconnecting or re-running the command.
-
-Hence the guard: :func:`printing_now` asks every registered printer
-whether it is mid-job, and a trim refuses while any of them is unless
-explicitly forced.  That single machine-wide question replaces any
-need for per-server liveness bookkeeping — if nothing is printing,
-no monitoring can be lost, so trimming costs at most a reconnect.
-
-Which servers are leftovers is then a ranking problem, answered
-without any always-on machinery: process start time, plus (far
-better) the user's own count of how many agent sessions they truly
-have open.  The user is the one source of truth for that, so
-``open_sessions`` keeps the N most recently started servers and
-proposes the rest.
+Trimming never stops a physical print; it can end monitoring.  A trim
+refuses while any registered printer is mid-job (:func:`printing_now`)
+unless forced.  ``open_sessions`` keeps that many of the most recently
+started servers and proposes the rest.
 """
 
 from __future__ import annotations
@@ -82,55 +40,34 @@ from kiln.cli_command import kiln_command
 
 logger = logging.getLogger(__name__)
 
-# Warn when the total number of ``kiln serve`` processes (including
-# the one doing the asking) reaches this many.  A user juggling
-# Claude Code, Claude Desktop, and another MCP host legitimately runs
-# a few; double digits means husks are piling up.  Override with
-# ``KILN_SERVE_SIBLING_WARN_THRESHOLD``.
+# Warn when the total number of ``kiln serve`` processes (including the one
+# asking) reaches this many.  Override with ``KILN_SERVE_SIBLING_WARN_THRESHOLD``.
 _DEFAULT_WARN_THRESHOLD = 5
 
-# Without the user's own session count, a trim only proposes servers
-# older than this.  Six hours keeps a session parked over lunch safe
-# while still catching overnight leftovers.
+# Without the user's own session count, a trim only proposes servers older than this.
 _DEFAULT_IDLE_HOURS = 6.0
 
-# How long a SIGTERM'd server gets to actually exit before the kill is
-# escalated, and how long a SIGKILL gets to land before the PID is
-# declared unkillable.  Short on purpose: candidates are idle husks, a
-# healthy one exits in milliseconds, and the wedged ones (see
-# ``perform_trim``) never exit on SIGTERM no matter how long the wait.
+# How long a SIGTERM'd server gets to exit before the kill is escalated, and
+# how long a SIGKILL gets before the PID is declared unkillable.
 _TERM_GRACE_S = 2.0
 _KILL_GRACE_S = 2.0
 _EXIT_POLL_INTERVAL_S = 0.1
 
 
-# Printer families that ration LAN connection slots: a Bambu accepts only a
-# few simultaneous MQTT clients, an Elegoo only a few websockets.  For these,
-# a pile-up of servers is not merely a memory cost — each server holds a slot
-# from first use, so enough of them starve the printer and the next call times
-# out.  The symptom is indistinguishable from a powered-off printer, which is
-# why it has to be named rather than left to the user to deduce.
+# Printer types that ration LAN connection slots; a leftover server that
+# touched one may hold a slot.
 _SLOT_RATIONED_TYPES = frozenset({"bambu", "elegoo"})
 
 
 def _bare_host(value: str) -> str:
-    """Reduce a configured host to the bare name lsof matches on.
-
-    Config stores a bare IP for Bambu/Elegoo but a full URL for the HTTP
-    backends, and the same normalisation has to hold for both or the scan
-    silently matches nothing.
-    """
+    """Reduce a configured host (a bare address or a full URL) to the bare name lsof matches on."""
     return value.split("//")[-1].split("/")[0].split(":")[0].strip()
 
 
 def slot_rationed_hosts() -> list[str]:
     """Hosts of configured printers that ration connection slots.
 
-    Deliberately cheap and side-effect-free — one env read plus one small
-    YAML parse, no adapters built and no network touched — because the
-    startup door calls this before the server is serving anything.  An
-    unreadable config answers "none": a warning that overstates the stakes on
-    every install would be its own kind of wrong.
+    No adapters built and no network touched.  An unreadable config answers "none".
     """
     hosts: list[str] = []
     if os.environ.get("KILN_PRINTER_TYPE", "").strip().lower() in _SLOT_RATIONED_TYPES:
@@ -138,9 +75,7 @@ def slot_rationed_hosts() -> list[str]:
         if env_host:
             hosts.append(env_host)
         else:
-            # Type says it rations, but we cannot name the machine.  Recorded
-            # as an unnamed host so callers still know the stakes are higher,
-            # even though there is nothing to scan.
+            # Type says it rations, but the machine has no host: recorded as unnamed.
             hosts.append("")
     try:
         from pathlib import Path
@@ -184,11 +119,7 @@ def _warn_threshold() -> int:
 
 
 def _humanize_etime(etime: str) -> str:
-    """Turn ps etime ([[dd-]hh:]mm:ss) into plain English ("about 2 days").
-
-    The warning is read by people who don't know what an etime — or a
-    PID — is.  Falls back to the raw string on anything unparseable.
-    """
+    """Turn ps etime ([[dd-]hh:]mm:ss) into plain English ("about 2 days"); the raw string when unparseable."""
     try:
         days = 0
         clock = etime
@@ -229,9 +160,8 @@ def _process_table_kind() -> str:
     return ""
 
 
-# A server's note is believed only while its start agrees with the
-# process's own age by this much: a PID the system handed to a new server
-# after the noting one exited is not the server the note is about.
+# A server's note is believed only while its start agrees with the process's
+# own age by this much.
 _NOTE_SLACK_S = 120.0
 
 
@@ -357,24 +287,15 @@ def _every_serve_process() -> list[dict] | None:
         if len(parts) < 4:
             continue
         pid_str, uid_str, etime, args = parts
-        # Only this user's servers: on a shared machine, counting —
-        # let alone signalling — someone else's processes is wrong,
-        # and SIGTERM would fail with EPERM anyway.
+        # Only this user's servers.
         try:
             if int(uid_str) != my_uid:
                 continue
         except ValueError:
             continue
-        # The server's argv is ``<path>/kiln serve …`` (or the kiln3d
-        # alias), ``<python> <path>/kiln serve …``, or ``<python> -m
-        # kiln serve …`` — every launch shape pyproject's
-        # [project.scripts] and kiln/__main__.py support.  Require the
-        # ``kiln`` token to be the executable itself, the script an
-        # interpreter is running, or the -m module — a mention deeper
-        # in the args is not a server.  This also skips wrappers that
-        # repeat the server's command line in their own args (macOS
-        # spawns ``…/Helpers/disclaimer <real command>`` around each
-        # server; counting those would double-count every one).
+        # A ``kiln serve`` launch: the ``kiln`` token is the executable itself, the
+        # script an interpreter runs, or the -m module, and ``serve`` follows it.  A
+        # mention deeper in the args (a wrapper repeating the command) is not a server.
         tokens = args.split()
         if not any(
             os.path.basename(tok) in ("kiln", "kiln3d")
@@ -396,14 +317,9 @@ def _every_serve_process() -> list[dict] | None:
     return procs
 
 
-# The one query Windows answers with a command line.  ``tasklist`` has no
-# command line at all, and ``wmic`` is gone from Windows 11 24H2 onward, so
-# the CIM class behind it is asked through PowerShell (measured at 0.6 s).
-# ``Name`` is the image name, so the filter keeps every interpreter (the
-# ``py.exe`` launcher too) and every ``kiln.exe`` entry point and the
-# matcher below does the rest.  The output is asked for as UTF-8, and read
-# as UTF-8 with replacement, so a command line with a non-ASCII path (a
-# user named Jörg) cannot make the scan fail forever on a decode error.
+# The Windows scan: the CIM ``Win32_Process`` class through PowerShell,
+# filtered to interpreters and ``kiln.exe`` entry points; the matcher below
+# does the rest.  Output is read as UTF-8 with replacement.
 _WINDOWS_SCAN = (
     "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
     "Get-CimInstance Win32_Process "
@@ -425,12 +341,9 @@ def _etime_from_seconds(seconds: float) -> str:
 
 
 def _windows_command_is_kiln_serve(command_line: str) -> bool:
-    """Whether a Windows command line is a ``kiln serve`` launch, by the
-    same rule the ``ps`` branch applies: the ``kiln`` token must be the
-    executable itself, the script an interpreter runs, or the ``-m``
-    module, and ``serve`` must follow it.  Windows spells the executable
-    ``kiln.exe`` / ``python.exe`` in any case and quotes paths with
-    spaces, so names are lowered and stripped of ``.exe`` first."""
+    """Whether a Windows command line is a ``kiln serve`` launch, by the same rule
+    the ``ps`` branch applies.  Names are lowered and stripped of ``.exe`` first.
+    """
     try:
         tokens = [tok.strip('"') for tok in shlex.split(command_line, posix=False)]
     except ValueError:
@@ -454,18 +367,8 @@ def _list_serve_processes_windows() -> list[dict] | None:
     ``kiln serve`` process from ``Win32_Process``, or ``None`` when
     PowerShell is missing, fails, or does not answer in time.
 
-    Age comes from ``CreationDate``, which ``ConvertTo-Json`` writes as
-    ``/Date(<milliseconds since the epoch>)/``, and is spelled like a
-    ``ps`` etime so the ranking and the warning text need no second path.
-
-    There is no owner filter here, and this is the bound that stands in
-    for one: CIM shows a non-administrator only their own processes, so
-    the scan is already this user's.  Run elevated it would count every
-    user's servers, and a trim would then end them; killing a server never
-    stops a print (see the module docstring), so that costs another user a
-    reconnect, not a job.  ``os.kill`` with ``SIGTERM`` is
-    ``TerminateProcess`` on Windows, which is how the trim path ends a
-    server there.
+    Age is spelled like a ``ps`` etime.  CIM shows a non-administrator only
+    their own processes.
     """
     try:
         out = run_program.run(
@@ -517,10 +420,9 @@ def _parse_windows_scan(out: str) -> list[dict] | None:
 
 
 def _creation_epoch(value: object, fallback: float) -> float:
-    """Epoch seconds from a ``ConvertTo-Json`` date: Windows PowerShell
-    writes ``/Date(ms)/``, PowerShell 7 an ISO-8601 string.  *fallback*
-    when the field is missing or in some other shape, so an unreadable age
-    reads as "just started" rather than dropping the pid."""
+    """Epoch seconds from a ``ConvertTo-Json`` date (``/Date(ms)/`` or ISO-8601);
+    *fallback* when the field is missing or in another shape.
+    """
     if isinstance(value, (int, float)):
         return float(value) / 1000.0 if value > 1e11 else float(value)
     if not isinstance(value, str):
@@ -573,18 +475,9 @@ def check_serve_siblings() -> dict:
     }
     threshold = _warn_threshold()
     if len(procs) >= threshold:
-        # Plain English, and never a PID the reader has to handle: the
-        # offer is "Kiln cleans this up" and the fallback is the one that
-        # needs no tools at all (leftovers die with their app).
+        # Plain English, never a PID: the offer is "Kiln cleans this up".
         #
-        # How urgent this is depends on what is plugged in, so the stakes
-        # sentence is not a constant.  On an HTTP-polled printer the mild
-        # line holds: leftovers cost memory, not correctness.  On a Bambu or
-        # an Elegoo it is FALSE — those ration LAN connection slots, each
-        # server holds one from first use, and enough of them lock the user
-        # out of their own printer.  Saying "nothing is broken" to someone
-        # whose printer has just stopped answering sends them to
-        # power-cycle the printer instead of running `kiln trim`.
+        # The stakes sentence depends on whether a slot-rationing printer is configured.
         if slot_rationed_printers():
             stakes = (
                 "On your printer this one does bite: Bambu and Elegoo "
@@ -616,11 +509,6 @@ def check_serve_siblings() -> dict:
 def printer_connection_holders(host: str) -> dict:
     """Name this machine's processes currently connected to *host*.
 
-    The process count alone is a proxy: a server that never touched the
-    printer holds no slot.  This asks the kernel the exact question instead —
-    which local processes have a socket open to the printer right now —
-    because that is the number that decides whether the next call gets in.
-
     Returns::
 
         {
@@ -629,9 +517,7 @@ def printer_connection_holders(host: str) -> dict:
             "kiln_count": int,          # holders that are Kiln's own servers
         }
 
-    ``supported: False`` means "could not tell", never "none" — a diagnostic
-    that reports a clean bill of health because its tool was missing is worse
-    than one that admits it does not know.
+    ``supported: False`` means "could not tell", never "none".
     """
     unknown = {"supported": False, "holders": [], "kiln_count": 0}
     if not host or os.name != "posix" or _on_shared_server():
@@ -683,9 +569,8 @@ def printer_connection_holders(host: str) -> dict:
 def printer_slot_report() -> dict:
     """Are this machine's own servers using up a printer's connection slots?
 
-    The ONE answer to that question, so the terminal (``kiln doctor``) and the
-    agent-facing health tools cannot give a user different stories about the
-    same printer.  Returns::
+    The one answer shared by ``kiln doctor`` and the agent-facing health
+    tools.  Returns::
 
         {
             "checked": bool,           # False = nothing to check / cannot tell
@@ -693,12 +578,8 @@ def printer_slot_report() -> dict:
             "warning": str | None,     # set when Kiln holds more than one slot
         }
 
-    Only runs the socket scan for printers that actually ration connections,
-    so installs with an HTTP-polled printer pay nothing for it.
-
-    ``warning`` is user-facing text.  Agents seeing it set should relay it —
-    it names the one cause of a printer timeout that the user cannot guess and
-    would otherwise "fix" by power-cycling hardware that was never at fault.
+    Scans only printers that ration connections.  ``warning`` is user-facing
+    text; agents seeing it set should relay it.
     """
     hosts = [h for h in slot_rationed_hosts() if h]
     if not hosts:
@@ -753,12 +634,7 @@ def _etime_seconds(etime: str) -> float | None:
 
 
 # Printer states that mean "a job is in flight, monitoring matters".
-#
-# "stale" belongs here, and its absence was the dangerous case: a printer
-# whose reading has expired is not a printer known to be idle, and reading
-# it as idle would let a trim kill the very server that was watching a live
-# print.  Asked through the shared classifier so this set cannot drift from
-# the rest of the product.
+# "stale" counts as active.
 _ACTIVE_PRINT_STATES = frozenset(
     {"printing", "paused", "cancelling", "busy", "stale"}
 )
@@ -767,19 +643,15 @@ _ACTIVE_PRINT_STATES = frozenset(
 def printing_now() -> dict:
     """Ask every registered printer whether a job is in flight.
 
-    This is the whole safety story for trimming (see module docstring):
-    a kill can only cost the user *monitoring*, and monitoring only
-    matters while something is printing.  Returns::
+    Returns::
 
         {
             "active": [ "name (printing)", ... ],   # jobs in flight
             "unknown": [ "name: <error>", ... ],    # could not ask
         }
 
-    Never raises and never blocks for long — each adapter is asked
-    once, failures are recorded as ``unknown`` rather than propagated,
-    and an install with no printers configured trivially returns empty
-    lists (nothing to lose, so nothing to guard).
+    Never raises; each adapter is asked once and failures are recorded as
+    ``unknown``.  No printers configured returns empty lists.
     """
     active: list[str] = []
     unknown: list[str] = []
@@ -801,20 +673,11 @@ def printing_now() -> dict:
         try:
             from kiln.printers.engagement import internal_read
 
-            # This answers "is anything actually printing?" before trimming
-            # sibling servers, so a refusal must never be able to disguise a
-            # RUNNING machine as unknown.  Kiln is asking about its own
-            # hardware here; nobody is commanding a printer.
+            # A refusal must never disguise a running machine as unknown.  Kiln is
+            # reading its own hardware here; nobody is commanding a printer.
             with internal_read():
                 reading = adapter.get_state()
-            # ``is_occupied`` rather than a word against a set kept here.
-            # This function holds the whole state, and the object can see
-            # what the word cannot: a promoted headline -- ``stale`` over a
-            # print, or ``error`` over one that raised a code mid-job -- is
-            # not in this module's active-word set, and a live print that
-            # falls out of it is a live print whose watching servers get
-            # SIGTERMed.  That is exactly the case the note above calls
-            # dangerous, arriving by a second route.
+            # ``is_occupied`` judges the whole state, headline and job together.
             from kiln.printers.base import effective_state_of
 
             state = effective_state_of(reading)
@@ -832,22 +695,15 @@ def printing_now() -> dict:
 def plan_trim(open_sessions: int | None = None) -> dict:
     """Decide which sibling servers look like leftovers — without killing.
 
-    This process is NEVER a candidate.  Beyond that, ranking is by
-    process start time (most recently started first), which stands in
-    for "most likely to back a session the user still has open":
+    This process is NEVER a candidate.  Ranking is by process start time,
+    most recent first:
 
-    * ``open_sessions=K`` — the user told us how many agent sessions
-      they truly have open, and they are the one source of truth for
-      it.  Keep the K most recently started servers (this process
-      counts toward K when it is itself one of them) and propose the
+    * ``open_sessions=K`` — keep the K most recently started servers (this
+      process counts toward K when it is itself one of them) and propose the
       rest.
-    * ``open_sessions=None`` — no count given, so fall back to the
-      conservative default: propose servers older than
+    * ``open_sessions=None`` — propose servers older than
       ``_DEFAULT_IDLE_HOURS``, plus anything beyond the
-      ``_warn_threshold()`` most recently started — the same "more
-      copies than any plausible number of live sessions" line the
-      pile-up warning draws, so the default trim can always get back
-      under it (age alone no-opped on same-day pile-ups).
+      ``_warn_threshold()`` most recently started.
 
     Returns::
 
@@ -882,12 +738,8 @@ def plan_trim(open_sessions: int | None = None) -> dict:
 
     if open_sessions is not None:
         sessions = max(0, int(open_sessions))
-        # Inside a server (the MCP tool path) this process already
-        # consumed one of the user's session slots; from a plain
-        # terminal (``kiln trim``) the caller is not a server, so all
-        # K slots still have to be filled from the scanned pool.
-        # Getting this backwards would let ``--open-sessions 1`` kill
-        # the server backing the user's only session.
+        # Inside a server this process already fills one of the user's session
+        # slots; from a plain terminal (``kiln trim``) it does not.
         keep_slots = max(0, sessions - 1) if self_is_a_server else sessions
         plural = "session" if sessions == 1 else "sessions"
         for rank, proc in enumerate(others):
@@ -914,18 +766,9 @@ def plan_trim(open_sessions: int | None = None) -> dict:
                     }
                 )
     else:
-        # Two conditions propose a server, either alone sufficient.  Age
-        # alone cannot be the whole default: it no-ops in exactly the
-        # pile-up case this module exists for (a dozen servers holding a
-        # gigabyte, every one under six hours old, and a default plan of
-        # "nothing to trim").  So
-        # the warn threshold caps the default keep too: it is the same
-        # line ``check_serve_siblings`` already draws for "more copies
-        # than any plausible number of live sessions", and a janitor
-        # whose default cannot get back under the line its own warning
-        # fires at is theater.  Worst case is unchanged from the module
-        # doctrine: nothing is printing (``perform_trim`` guards that),
-        # so an over-trim costs a still-open session one reconnect.
+        # Two conditions propose a server, either alone sufficient: older than
+        # ``_DEFAULT_IDLE_HOURS``, or beyond the warn threshold's count of the most
+        # recently started.
         idle_limit_s = _DEFAULT_IDLE_HOURS * 3600
         threshold = _warn_threshold()
         keep_slots = max(0, threshold - 1) if self_is_a_server else threshold
@@ -960,14 +803,7 @@ def plan_trim(open_sessions: int | None = None) -> dict:
 
 
 def _is_zombie(pid: int) -> bool:
-    """True when *pid* has exited and only awaits its parent's reap.
-
-    A zombie holds a process-table slot but no memory, so for trimming
-    purposes it is dead — reporting it as a survivor would tell the
-    user a cleanup failed when everything reclaimable was reclaimed.
-    ``kill(pid, 0)`` cannot make this distinction (it succeeds on
-    zombies), so ask ps for the state.
-    """
+    """True when *pid* has exited and only awaits its parent's reap; asked of ``ps``."""
     try:
         out = run_program.run(
             ["ps", "-o", "stat=", "-p", str(pid)],
@@ -983,23 +819,15 @@ def _is_zombie(pid: int) -> bool:
 def _still_running(pid: int) -> bool:
     """True while *pid* is a live, non-zombie process.
 
-    Asked through the shared probe, which never signals on Windows: an
-    ``os.kill(pid, 0)`` is ``CTRL_C_EVENT`` there, and its failure reads
-    as "running", so every pid a trim has just ended is reported as a
-    survivor.  A process that exists but is no longer ours
-    to probe reads as running, so the caller reports a failure instead of
-    a phantom success.  The zombie question is ``ps``'s and is asked only
-    where ``ps`` is.
+    Asked through the shared probe.  A process that exists but is no longer
+    ours to probe reads as running.  The zombie question is asked only where
+    ``ps`` is.
     """
     return proc_alive.pid_alive(pid, unknown=True) and (os.name == "nt" or not _is_zombie(pid))
 
 
 def _await_exit(pids: list[int], deadline_s: float) -> set[int]:
-    """Poll until every pid is gone or *deadline_s* passes; return survivors.
-
-    Returns as soon as the set is empty, so the healthy case (servers
-    that honor SIGTERM) costs milliseconds, not the full grace window.
-    """
+    """Poll until every pid is gone or *deadline_s* passes; return survivors."""
     remaining = set(pids)
     deadline = time.monotonic() + deadline_s
     while remaining:
@@ -1013,31 +841,15 @@ def _await_exit(pids: list[int], deadline_s: float) -> set[int]:
 def perform_trim(open_sessions: int | None = None, force: bool = False) -> dict:
     """Shut down the leftover servers ``plan_trim`` identified.
 
-    Refuses while any printer has a job in flight unless *force* is
-    set — that is the one case where a kill costs the user something
-    they cannot trivially recover (see module docstring).  Re-plans
-    against a fresh process scan immediately before signalling, so a
-    recycled PID can never be hit: every target is matcher-verified as
-    a ``kiln serve`` at kill time.  Never this process.
+    Refuses while any printer has a job in flight unless *force* is set.
+    Re-plans against a fresh process scan immediately before signalling, and
+    every target is verified as a ``kiln serve`` at kill time.  Never this
+    process.
 
-    ``trimmed`` means VERIFIED gone — a delivered signal is not an
-    exited process, and nothing enters ``trimmed`` unmeasured.
-    (``kiln serve`` installs a SIGTERM handler that runs several
-    ``.stop()`` calls before exiting; Python signal handlers need the
-    main thread at a bytecode boundary, so a wedged main thread ignores
-    SIGTERM forever, and a server counted trimmed the moment ``os.kill``
-    didn't raise can be alive a minute later.)  So: SIGTERM first (a
-    healthy server exits cleanly in milliseconds), poll for actual exit,
-    escalate the
-    survivors to SIGKILL — which no handler can ignore — and re-verify.
-    A PID still alive after both lands in ``failed`` with the reason,
-    never in ``trimmed``.  Zombies count as gone: their memory is
-    already reclaimed and only a parent's reap is pending.
-
-    On Windows ``os.kill`` with any signal but the two console events
-    is ``TerminateProcess``, so the SIGTERM step already ends a server
-    there (there is no SIGKILL to escalate to; the same signal is sent
-    again).  Killing a server never stops a print on either platform.
+    ``trimmed`` means verified gone: SIGTERM first, poll for exit, escalate
+    survivors to SIGKILL, and re-verify.  A PID still alive after both lands
+    in ``failed`` with the reason.  Zombies count as gone.  On Windows the
+    same terminate signal is sent twice.
     """
     printing = printing_now()
     if printing["active"] and not force:
@@ -1116,13 +928,7 @@ def perform_trim(open_sessions: int | None = None, force: bool = False) -> dict:
 
 
 def log_sibling_warning_at_startup() -> None:
-    """Best-effort startup door: warn on stderr when servers have piled up.
-
-    Called from ``kiln serve`` before ``mcp.run()``.  stderr reaches
-    the MCP host's log, so a user (or an agent reading server logs)
-    sees the pile-up at the moment one more server joins it.  Never
-    raises — startup must not fail on a diagnostic.
-    """
+    """Startup door: warn on stderr when servers have piled up.  Never raises."""
     try:
         report = check_serve_siblings()
         if report["warning"]:

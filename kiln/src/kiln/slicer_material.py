@@ -1,9 +1,7 @@
 """What a material asks of the slicer: temperatures, melt rate and cooling.
 
-A slice declared for TPU must not be a PLA slice with TPU's density: a
-slicing door that took ``material`` for the weight alone would send the
-printer profile's PLA temperatures, cooling and speeds out under a TPU
-label.  The material's settings come from the curated material ranges,
+A slice declared for a material carries that material's settings, not
+only its density.  The material's settings come from the curated material ranges,
 Kiln's settings per printer, or a product's own figures through the
 filament resolver, and each must reach the slice, every speed the material
 limits included.
@@ -20,11 +18,8 @@ chokepoint every slice passes through
   gate itself gives (:func:`kiln.printers.print_gate.check_material_temp`).
 * **Melt rate** -- ``filament_max_volumetric_speed``, the most plastic a
   second the material can be pushed through a nozzle.  PrusaSlicer holds
-  every extruding move under it -- measured on 2.9.4 at 3.6 mm³/s: outer
-  walls, bridges, overhangs, infill and the first layer all came out at 3.6
-  or under -- and OrcaSlicer takes it as its filament's own ceiling
-  (:mod:`kiln.slicer_orca`).  One number slows a whole print to suit the
-  material, with no second speed table to keep in step with the profile's.
+  every extruding move under it, and OrcaSlicer takes it as its filament's
+  own ceiling (:mod:`kiln.slicer_orca`).
 * **Cooling** -- the part fan's ceiling.
 
 Three rules keep it honest:
@@ -33,12 +28,9 @@ Three rules keep it honest:
   concept (:data:`CONCEPT_KEYS`) owns the concept, and the response names it
   as kept.
 * A printer profile's own numbers stand for the material it was tuned for
-  (:data:`PROFILE_MATERIAL`) wherever they sit inside that material's range:
-  they are its author's tuning for that machine, and a generic figure is not
-  better than a measured one.
-* A profile that is the caller's own file is never edited -- every value in
-  it is the author speaking -- only compared, and the response says where it
-  differs from what the material needs.
+  (:data:`PROFILE_MATERIAL`) wherever they sit inside that material's range.
+* A profile that is the caller's own file is never edited, only compared,
+  and the response says where it differs from what the material needs.
 """
 
 from __future__ import annotations
@@ -58,8 +50,7 @@ PROFILE_MATERIAL = "pla"
 #: Each thing a material decides, and the slicer keys that carry it.  The
 #: hotend's own ceiling (``max_volumetric_speed``, written for every printer
 #: profile) is in the flow concept so that a caller who states it is heard as
-#: speaking about flow; the material writes only its own key, and both
-#: slicers take the lower of the two.
+#: speaking about flow; the material writes only its own key.
 CONCEPT_KEYS: dict[str, tuple[str, ...]] = {
     "nozzle": ("temperature", "first_layer_temperature"),
     "bed": ("bed_temperature", "first_layer_bed_temperature"),
@@ -356,8 +347,7 @@ def _resolve(word: str, *, printer_id: str | None, label: str | None, nozzle_mm:
     )
 
 
-#: How a printer's own figure was established, in a slice note's words.  The
-#: printer maker's slicer is never named: the class is the provenance.
+#: How a printer's own figure was established, in a slice note's words.
 BASIS_WORDS = {
     "maker": "the figure the printer's maker gives",
     "slicer_presets": "the figure slicer presets give",
@@ -483,9 +473,8 @@ def apply_material_needs(
         return unknown_material_report(needs.label)
     native = needs.material_id == PROFILE_MATERIAL and not needs.product and _within(settings, needs)
     if native:
-        # The profile's tuning stands where it speaks.  Where it is silent the
-        # slicer's own default answers -- for the melt rate, no limit at all,
-        # tuned for no machine -- so the material's figure is written there.
+        # The profile's tuning stands where it speaks; where it is silent the
+        # material's figure is written.
         silent = tuple(n for n in needs.needs if not settings.get(CONCEPT_KEYS[n.concept][0]))
         own = (
             f"{needs.label}: the printer profile's own temperatures, cooling and speeds, "
@@ -561,10 +550,8 @@ def _accepted(span: tuple[int, int] | None, chosen: str | None) -> tuple[int, in
     """The temperatures a profile may hold without being called wrong.
 
     The material's range, widened to take in Kiln's own setting for it on
-    this printer: a maker tunes its machines outside a datasheet's band
-    (Kiln prints ABS at 260 °C on Bambu machines, against a 230-255 °C
-    material range), and a comparison that flagged Kiln's own number in
-    someone's profile would be advice Kiln does not follow.
+    this printer, so a profile that holds Kiln's own number is never flagged
+    as wrong.
     """
     value = _number(chosen)
     if span is None or value is None:

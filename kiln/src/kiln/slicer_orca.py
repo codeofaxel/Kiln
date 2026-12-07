@@ -113,12 +113,8 @@ _MACHINE_LIMITS: dict[str, str] = {
 }
 
 # PrusaSlicer acceleration key -> (Orca key, the PrusaSlicer key a zero falls
-# back to).  The fallbacks are PrusaSlicer's own documented rules: an outer
-# wall with no acceleration of its own uses the perimeters', solid infill
-# uses infill's, the top surface uses solid infill's, and every other role
-# uses the default.  Orca's own per-role defaults differ (inner walls and
-# travel at 10000, outer walls at 500), so an unstated role is written out
-# with PrusaSlicer's answer rather than left for Orca to fill.
+# back to), following PrusaSlicer's documented fallbacks.  An unstated role
+# is written out with the acceleration PrusaSlicer would use for it.
 _PROCESS_ACCELERATION: dict[str, tuple[str, str]] = {
     "perimeter_acceleration": ("inner_wall_acceleration", "default_acceleration"),
     "external_perimeter_acceleration": ("outer_wall_acceleration", "perimeter_acceleration"),
@@ -234,10 +230,7 @@ _FILAMENT_PER_EXTRUDER: dict[str, str] = {
     "max_fan_speed": "fan_max_speed",
     "bridge_fan_speed": "overhang_fan_speed",
     "disable_fan_first_layers": "close_fan_the_first_x_layers",
-    # Nearest equivalent, not a measured 1:1.  PrusaSlicer's fan_always_on
-    # keeps the fan running below the slow-down threshold; Orca's
-    # reduce_fan_stop_start_freq keeps it running rather than cycling it.
-    # Same intent — "don't let the fan stop" — different mechanism.
+    # Nearest equivalent: both keep the fan from stopping.
     "fan_always_on": "reduce_fan_stop_start_freq",
     # Flow and pressure advance, as a caller states them.  PrusaSlicer's
     # extrusion multiplier is Orca's flow ratio, the same number with the
@@ -437,8 +430,8 @@ _LINE_WIDTH_KEYS = (
     "support_line_width",
 )
 
-#: Prime (wipe) tower geometry for multicolor slices — the measured
-#: working values: a 30 mm tower with 30 mm³ prime volume and a 3 mm brim.
+#: Prime (wipe) tower geometry for multicolor slices: a 30 mm tower with
+#: 30 mm³ prime volume and a 3 mm brim.
 PRIME_TOWER_WIDTH_MM = 30.0
 PRIME_VOLUME_MM3 = 30.0
 _PRIME_TOWER_BRIM_MM = 3.0
@@ -769,9 +762,8 @@ def settings_to_orca_presets(
             plus the prime-tower and line-width process keys the painted
             path needs — see the multicolor block comment above.  ``None``
             or a single entry emits the classic single filament.
-        wipe_tower_xy: Prime tower corner position in bed coordinates,
-            required in practice for multicolor (Orca's default placement
-            can land off the plate and fail the slice).  Ignored for
+        wipe_tower_xy: Prime tower corner position in bed coordinates;
+            multicolor slices place it explicitly.  Ignored for
             single-filament.
         wipe_tower_width_mm: The tower's width along X when the placement
             chose one; :data:`PRIME_TOWER_WIDTH_MM` otherwise.
@@ -815,8 +807,8 @@ def settings_to_orca_presets(
     machine: dict[str, Any] = {
         "type": "machine",
         "name": machine_name,
-        # "system", not "User" — measured: with "User" every process is
-        # rejected as incompatible regardless of its contents.
+        # Written as "system" so Orca accepts the generated process and
+        # filament presets as compatible with this machine.
         "from": "system",
         "instantiation": "true",
         "printer_technology": "FFF",
@@ -833,9 +825,8 @@ def settings_to_orca_presets(
         if src in settings:
             machine[dst] = _unescape_gcode(str(settings[src]))
 
-    # PrusaSlicer defaults absolute-E when the key is absent; Orca defaults
-    # relative.  State it either way so the two slicers cannot disagree about
-    # a profile that never mentioned it.
+    # Stated either way, so both slicers read a profile that never
+    # mentioned it alike.
     machine.setdefault("use_relative_e_distances", str(settings.get("use_relative_e_distances", "0")))
 
     if "bed_shape" in settings:
@@ -845,8 +836,7 @@ def settings_to_orca_presets(
             machine["printable_area"] = corners
 
     # Limits the settings state are translated, and they reach the
-    # G-code only when the settings say so -- PrusaSlicer's default.  Stated
-    # either way, because Orca's own default writes its generic ones.
+    # G-code only when the settings say so; stated either way.
     for src, dst in _MACHINE_LIMITS.items():
         if src in settings:
             machine[dst] = [p.strip() for p in str(settings[src]).split(",") if p.strip()]
@@ -912,11 +902,9 @@ def settings_to_orca_presets(
     for src, (dst, _fallback) in (*_PROCESS_ACCELERATION.items(), *_FAMILY_ACCELERATION.items()):
         process[dst] = f"{role_accels[src]:g}"
     if default_accel:
-        # Orca clamps every M204 to its machine limits even when it does not
-        # emit them -- measured: 5500 and 8000 came out as 1500, its default,
-        # where PrusaSlicer wrote them as asked.  A limit the settings do not
-        # state is set to the highest acceleration they ask for, so the clamp
-        # changes nothing; the printer's firmware stays the real ceiling.
+        # A machine limit the settings do not state is set to the highest
+        # acceleration they ask for, so every stated acceleration reaches
+        # the G-code as asked; the printer's firmware stays the real ceiling.
         ceiling = f"{max(default_accel, *role_accels.values()):g}"
         for key in _ACCELERATION_CLAMP_LIMITS:
             if key not in settings:
@@ -946,14 +934,9 @@ def settings_to_orca_presets(
         width = f"{nozzle * _LINE_WIDTH_NOZZLE_FACTOR:.2f}"
         for key in _LINE_WIDTH_KEYS:
             process.setdefault(key, width)
-        # Prime tower — enabled ONLY together with a placement (finding
-        # 3).  Both halves measured: with a placement the slice is clean;
-        # enabled without one, Orca's default spot can sit off the plate
-        # and fail the whole slice; and omitted entirely the file still
-        # slices with every color intact (3 tools, 232 changes), just
-        # purging into the object rather than a tower.  So a caller that
-        # cannot say where the tower goes gets the colors it asked for
-        # instead of an error about an area it never chose.
+        # Prime tower: enabled only together with a placement.  A caller
+        # that states no placement gets no tower, and every color still
+        # prints, purged into the object.
         if wipe_tower_xy is not None:
             process["enable_prime_tower"] = "1"
             process["prime_tower_width"] = f"{wipe_tower_width_mm or PRIME_TOWER_WIDTH_MM:g}"
@@ -987,18 +970,11 @@ def settings_to_orca_presets(
     if "pressure_advance" in settings and "enable_pressure_advance" not in settings:
         filament["enable_pressure_advance"] = ["1"]
 
-    # Stated outright, exactly like use_relative_e_distances above and for
-    # the same reason: omitted, this key means "unlimited" to PrusaSlicer
-    # and "about 2 mm³/s" to Orca, which throttles the print to a tenth of
-    # the profile's speeds.  A profile that names a limit gets that limit;
-    # one that says nothing gets 0, which is what PrusaSlicer has always
-    # done with these same profiles — so the two slicers agree instead of
-    # silently disagreeing, and no material figure is invented here.
-    #
-    # PrusaSlicer also takes a print-level ceiling -- the hotend's, which
-    # kiln.slicer_profiles._ensure_flow_ceiling states -- and uses the lower
-    # of the two.  Orca has only the filament's, so it carries that lower
-    # value.
+    # Stated outright, like use_relative_e_distances above: a profile that
+    # names a limit gets that limit, and one that says nothing gets 0 (no
+    # limit), so both slicers slice it alike.  The value carried is the
+    # lower of the filament's limit and the hotend's print-level ceiling
+    # (kiln.slicer_profiles._ensure_flow_ceiling).
     limits = [
         value
         for key in (_FILAMENT_MAX_VOLUMETRIC_SPEED, "max_volumetric_speed")
@@ -1048,9 +1024,8 @@ def settings_to_orca_presets(
 
     # One preset per slot, identical but for identity, color, and any
     # filament value the settings state once per slot (_per_slot_filament).
-    # Every per-filament vector stays one item long WITHIN each file — Orca
-    # sums the slots across the loaded files and cross-checks the vector
-    # lengths, so each file must also state filament_is_support.
+    # Every per-filament vector stays one item long within each file, and
+    # each file states filament_is_support.
     own = _per_slot_filament(settings, len(filament_colors), keep=served_filament)
     filaments: list[dict[str, Any]] = []
     for i, color in enumerate(filament_colors, start=1):

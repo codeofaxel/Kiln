@@ -582,10 +582,8 @@ def _fetch_profile(spelling: str) -> SlicerProfile | None:
 # Profile invariants
 # ---------------------------------------------------------------------------
 
-# The reset PrusaSlicer demands of a relative-E profile, and the form it
-# looks for.  Measured against PrusaSlicer 2.9.4: the check is a
-# whitespace-insensitive, case-insensitive search for "G92 E0" anywhere in
-# layer_gcode, so "G92E0" and "g92 e0" both satisfy it.
+# The reset PrusaSlicer requires in layer_gcode for a relative-E profile,
+# and the form Kiln writes to satisfy it.
 _E_RESET = "G92 E0"
 _E_RESET_NEEDLE = "g92e0"
 
@@ -593,27 +591,14 @@ _E_RESET_NEEDLE = "g92e0"
 def ensure_layer_e_reset(settings: dict[str, str]) -> None:
     """Give a relative-E profile the per-layer E reset, in place.
 
-    PrusaSlicer refuses to slice a Marlin-flavour profile that uses relative
-    extruder addressing without resetting E at every layer.  The refusal is
-    the quiet kind: it writes the reason to stderr, produces no gcode, and
-    still **exits 0** — so the caller sees none of that and reports only
-    "Slicer completed but output file was not created."
+    PrusaSlicer refuses to slice a Marlin-flavor profile that uses relative
+    extruder addressing without resetting E at every layer.  So every door
+    that turns settings into an ``.ini`` gives such a profile a per-layer
+    ``G92 E0`` when it declares no ``layer_gcode`` reset of its own.
 
-    Every bundled Bambu profile sets ``use_relative_e_distances=1`` and
-    ``gcode_flavor=marlin``, but only ``bambu_a1`` and ``bambu_a2l`` declared
-    a ``layer_gcode``.  The other seven — including the P2S — could not slice
-    at all through a bundled profile.  The multi-extruder builder had been
-    carrying its own copy of this rule for the AMS path, which is why an
-    AMS-routed job on those machines sliced while the same printer's ordinary
-    single-material job did not.
-
-    So it lives here instead, applied at every door that turns settings into
-    an ``.ini``: a profile author cannot forget it, and a tenth Bambu profile
-    cannot reintroduce it.
-
-    Absolute-E profiles are deliberately left alone.  A per-layer ``G92 E0``
-    there resets the extruder counter mid-print, and the next absolute E value
-    would extrude the whole layer's filament in one move.
+    Absolute-E profiles are left alone: a per-layer ``G92 E0`` there resets
+    the extruder counter mid-print, and the next absolute E value would
+    extrude the whole layer's filament in one move.
     """
     if str(settings.get("use_relative_e_distances", "0")).strip() != "1":
         return
@@ -629,15 +614,8 @@ def ensure_layer_e_reset(settings: dict[str, str]) -> None:
     settings["layer_gcode"] = f"{_E_RESET}\\n{existing}" if existing else _E_RESET
 
 
-# The warm-up floor, and the form both slicers agree on.
-#
-# Literal temperatures, not placeholders, and that is deliberate.  Kiln authors
-# a profile once in PrusaSlicer's vocabulary and :mod:`kiln.slicer_orca`
-# translates the KEYS -- but it passes G-code VALUES through untouched, so a
-# placeholder is read by whichever slicer runs and the two spell their
-# variables differently.  ``klipper_generic`` is the standing proof: its
-# ``{temperature}`` is a vector in both dialects, and both refuse to slice.
-# A number means the same thing to both.
+# The warm-up floor, written with literal temperatures so the same start
+# sequence means the same thing to every slicer Kiln drives.
 _START_FLOOR_BED = "M190 S{bed}"
 _START_FLOOR_HOME = "G28"
 _START_FLOOR_HOTEND = "M109 S{hotend}"
@@ -646,55 +624,19 @@ _START_FLOOR_HOTEND = "M109 S{hotend}"
 def _ensure_start_temperatures(settings: dict[str, str]) -> None:
     """Give a profile with no start routine the warm-up floor, in place.
 
-    A profile that declares no ``start_gcode`` leaves the start of the print
-    entirely to the slicer's own defaults, and the two slicers disagree about
-    what those are.  Measured, slicing the same profile through both command
-    lines:
+    A profile that declares no ``start_gcode`` is given a floor that runs
+    before any extrusion: ``M190`` (bed, wait), ``G28``, then ``M109``
+    (hotend, wait).  ``G28`` is part of the floor because a stated
+    ``start_gcode`` replaces the slicer's own homing.
 
-    * PrusaSlicer, marlin flavour, emits ``M190`` (bed, wait), ``M104``
-      (hotend, set), ``G28``, then ``M109`` (hotend, wait) -- safe.  Its
-      reprapfirmware flavour stops short of the ``M109``, so the one RRF
-      profile gained its hotend wait from the floor on BOTH slicers.
-    * OrcaSlicer, for a **klipper**-flavour profile, emits no temperature
-      command at all before the first extrusion.  It homes at line 18 and
-      extrudes at line 39, while ``M104``/``M140`` do not appear until line
-      151.  The machine is asked to push filament through a cold nozzle.
-      At that measurement thirty-one bundled profiles were klipper-flavour --
-      every K1, K2, QIDI, Voron and Ender V3 Kiln ships -- and four more
-      arrived the next day, covered by this floor without being touched.
-    * OrcaSlicer, for a marlin-flavour profile, waits on the bed but only
-      *sets* the hotend, so the first extrusion can begin while the nozzle is
-      still climbing.
+    A profile that states a ``start_gcode``, including the empty string, is
+    left alone; the Bambu profiles rely on this, because
+    :mod:`kiln.printers.bambu_3mf` adds Bambu's own initialization
+    afterwards.
 
-    So the floor is applied to every profile that does not state a start
-    routine, whatever its flavour: the klipper profiles gain the temperature
-    commands they had none of, and the marlin ones gain the hotend wait.
-
-    ``G28`` is part of the floor and must be.  Both slicers stop emitting
-    their own homing move the moment a custom ``start_gcode`` exists, so a
-    floor of ``M190``/``M109`` alone buys a temperature guarantee at the cost
-    of never homing -- the printer would start from wherever it believed it
-    was.  Measured both ways; the three-line form is the one that homes.
-
-    The order is bed to temperature, home, then bring the nozzle up and
-    hold before any extrusion.  It is PrusaSlicer's own order minus one line,
-    deliberately: PrusaSlicer also *sets* the hotend (``M104``) before homing
-    so the nozzle warms during the ``G28``.  The floor omits that, trading a
-    few seconds of overlap for a nozzle that is still cold while it travels
-    over the plate and cannot ooze onto it -- the same bed/home/nozzle
-    sequence most vendor ``PRINT_START`` macros use.
-
-    A profile that *states* a ``start_gcode`` is left alone, including one
-    that states the empty string.  That is not an oversight to be repaired:
-    the nine Bambu profiles set it empty on purpose, because
-    :mod:`kiln.printers.bambu_3mf` injects Bambu's own initialisation into the
-    3MF afterwards, and a floor prepended here would fight it.  Key present is
-    the author speaking; key absent is the author never having been asked.
-
-    This is a floor, not a vendor start routine.  It does not heat a chamber,
-    run a bed mesh, or purge -- those live in the manufacturer's own macro and
-    Kiln cannot know whether the machine in front of it defines one.  What it
-    guarantees is the part that is unsafe to get wrong.
+    The floor does not heat a chamber, run a bed mesh, or purge; it
+    guarantees a homed printer and a nozzle at temperature before the first
+    extrusion.
     """
     if "start_gcode" in settings:
         return
@@ -1022,9 +964,8 @@ def _fit_nozzle(
 ) -> dict[str, Any] | None:
     """Slice for the nozzle that is fitted, in place, and say which.
 
-    A bundled profile is written for its model's stock nozzle.  A machine
-    with another size fitted was sliced at the stock size anyway: the
-    plastic was laid out for a hole the printer does not have.  The size
+    A bundled profile is written for its model's stock nozzle; a machine
+    with another size fitted is sliced for the size fitted.  The size
     comes from :func:`kiln.assumed_nozzle.nozzle_for_profile` -- the nozzle
     on record for the machine, else the machine's own setting -- and only
     those two replace the profile's: a stock size or a default is the
@@ -1038,11 +979,9 @@ def _fit_nozzle(
     * the layer heights -- held inside the window the nozzle lays well
       (:func:`_layer_window_mm`); a 0.2 mm layer through a 0.2 mm nozzle
       is not a layer.
-    * the first layer's line width -- no bundled profile states one, and
-      the slicer's own is twice the first layer's height whatever the
-      nozzle: 0.4 mm through a 0.8 mm nozzle (measured).  Where
-      that would be narrower than the nozzle it is set to the slicer's
-      automatic width, like every other line.
+    * the first layer's line width -- no bundled profile states one; where
+      the slicer's own would be narrower than the nozzle it is set to the
+      slicer's automatic width, like every other line.
     * a first-layer line width or spread compensation the profile states
       (:data:`_FIRST_LAYER_NOZZLE_TUNED`) -- tuned for the profile's own
       nozzle (*profile_nozzle_mm*, before any caller override), so a slice
@@ -1616,10 +1555,8 @@ def _apply_printer_invariants(settings: dict[str, str], profile_id: str) -> None
     _ensure_acceleration_coverage(settings, profile_id)
 
 
-#: How thin walls are laid, stated on every profile Kiln writes instead of
-#: left to the slicer that reads it: the slicers Kiln drives do not share a
-#: default, so the same part could keep a thin wall in one and lose it in
-#: another.  The thin-wall check in :mod:`kiln.printability` judges a part
+#: How thin walls are laid, stated on every profile Kiln writes.  The
+#: thin-wall check in :mod:`kiln.printability` judges a part
 #: against this mode, and ``test_printability_matches_the_slicer`` slices
 #: test shapes to hold the two together.  A mode the caller states is kept.
 WALL_MODE: Mapping[str, str] = {
@@ -2194,10 +2131,9 @@ def resolve_multiextruder_profile(
     semicolon-separated values.
 
     .. note::
-        ``single_extruder_multi_material`` is intentionally **not** set here.
-        On PrusaSlicer 2.9 CLI, enabling that flag causes the slicer to produce
-        an empty output file (silent failure).  Bambu AMS tool-change sequences
-        (M620/M621) are injected later by :func:`~kiln.printers.bambu_3mf.build_bambu_3mf`.
+        ``single_extruder_multi_material`` is not set here; Bambu AMS
+        tool-change sequences (M620/M621) are injected later by
+        :func:`~kiln.printers.bambu_3mf.build_bambu_3mf`.
 
     The output profile is suitable for slicing a model whose objects carry
     per-volume extruder assignments (as produced by
@@ -2227,8 +2163,7 @@ def resolve_multiextruder_profile(
         if key in merged:
             merged[key] = ";".join([merged[key]] * num_extruders)
 
-    # Set extruder count.  Do NOT set single_extruder_multi_material=1 —
-    # PrusaSlicer 2.9 CLI silently produces no output with that flag.
+    # Set extruder count; single_extruder_multi_material is left unset.
     # Bambu AMS purging is handled by the bambu_3mf wrapping step.
     merged["extruder_count"] = str(num_extruders)
 
@@ -2242,9 +2177,8 @@ def resolve_multiextruder_profile(
         profile_nozzle_mm=next(iter(_numbers(profile.settings.get("nozzle_diameter"))), None),
         nozzles=block,
     )
-    # Setting layer_gcode unconditionally would be right for the Bambu
-    # profiles this builder is used with and wrong for anything with
-    # absolute E.  The shared invariants check before they write.
+    # The shared invariants check a profile's E mode before they write
+    # layer_gcode.
     _apply_printer_invariants(merged, profile.id)
 
     stated = sorted(overrides or ())

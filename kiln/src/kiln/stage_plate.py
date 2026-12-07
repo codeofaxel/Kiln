@@ -229,11 +229,9 @@ def occupancy_for_plate(plate: dict[str, Any] | None = None) -> dict[str, Any] |
 
 
 #: A print on the plate is drawn from its own files -- the model it was
-#: printed from, and the slicer's additions from its G-code -- never from
-#: the clearance engine's height grid, which is sized for checking where a
-#: head can go and reads as blocks when drawn.  Capped per print so a busy
-#: plate cannot swell the stage past what a panel will carry; a model over
-#: the cap is thinned by the mesh builder, never dropped silently.
+#: printed from, and the slicer's additions from its G-code.  Capped per print
+#: so a busy plate cannot swell the stage past what a panel will carry; a
+#: model over the cap is thinned by the mesh builder, never dropped silently.
 OCCUPANT_MAX_TRIANGLES = 40_000
 _OCCUPANT_MAX_PRINTS = 4
 _MODEL_SUFFIXES = (".3mf", ".stl", ".obj")

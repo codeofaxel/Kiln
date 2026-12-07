@@ -64,7 +64,7 @@ from kiln import run_program
 
 logger = logging.getLogger(__name__)
 
-#: Digits in a code.  Four is enough once guessing is bounded below.
+#: Digits in a code; guessing is bounded below.
 CODE_DIGITS = 4
 #: How long a shown code can be answered.
 CODE_TTL_S = 600.0
@@ -284,14 +284,11 @@ def _applescript_string(text: str) -> str:
 
 #: The name Windows files Kiln's pop-ups under.  Registered for the current
 #: user (no administrator, no prompt) with Kiln's name and icon, so a toast
-#: reads "Kiln" — not "Windows PowerShell", and not silently dropped, which
-#: is what an unregistered name gets on current Windows.
+#: reads "Kiln".
 _WINDOWS_APP_ID = "Kiln3D.Kiln"
 _PACKAGED_PNG = Path(__file__).parent / "data" / "notifier" / "Kiln.png"
-#: Windows draws the small icon beside the app name only from a real .ico
-#: with small entries (16/24/32/48 px).  A PNG at any size, a PNG-in-ICO,
-#: and a single 64 px .ico all fall back to the generic app glyph (measured
-#: on Windows 10 22H2), so the icon Kiln registers is this file.
+#: Windows draws the small icon beside the app name from a multi-size .ico
+#: (16/24/32/48 px), so the icon Kiln registers is this file.
 _PACKAGED_ICO = Path(__file__).parent / "data" / "notifier" / "Kiln.ico"
 #: Every character PowerShell reads as a single quote.  Inside a
 #: single-quoted string each is escaped by doubling it; missing one is a
@@ -337,14 +334,11 @@ def _windows_toast_script(issued: Issued) -> str:
     from xml.sax.saxutils import escape
 
     title, subtitle, message = banner_text(issued)
-    # A reminder: Windows keeps it on the screen, every word showing, until
-    # the person presses its button -- a plain toast slides away after a few
-    # seconds, and a click on it closes it with nothing to read.  The
-    # reminder scenario holds only when the toast has an
-    # action, so it carries one: a Dismiss the system handles itself.  No
-    # click opens anything: Kiln installs no program Windows could launch,
-    # and the code never travels by a command line or a file.  A toast that
-    # was closed is shown again when the agent asks again.
+    # A reminder: Windows keeps it on the screen, every word showing, until the
+    # person presses its button, a Dismiss the system handles itself.  No click
+    # opens anything: Kiln installs no program Windows could launch, and the
+    # code never travels by a command line or a file.  A toast that was closed
+    # is shown again when the agent asks again.
     toast = (
         '<toast scenario="reminder"><visual><binding template="ToastGeneric">'
         f"<text>{escape(title)}</text><text>{escape(subtitle)}</text><text>{escape(message)}</text>"
@@ -363,13 +357,10 @@ def _windows_toast_script(issued: Issued) -> str:
         "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]|Out-Null",
     ]
     if icon:
-        # Windows caches the icon it first resolved for this name.  When the
-        # registered icon changes (a PNG an older install registered, or a
-        # newer .ico), the cache is dropped only by clearing
-        # this name's notification history — removing and re-creating the
-        # registry key is not enough (measured on Windows 10 22H2).  Kiln's
-        # own toasts are print codes that expire in minutes, so clearing them
-        # once, on the icon's change, loses nothing worth keeping.
+        # Windows caches the icon it first resolved for this name, so when the
+        # registered icon changes Kiln clears this name's notification history
+        # once.  Kiln's own toasts are print codes that expire in minutes, so this
+        # loses nothing worth keeping.
         steps += [
             "$old=(Get-ItemProperty -Path $k -Name IconUri -ErrorAction SilentlyContinue).IconUri",
             f"New-ItemProperty -Path $k -Name IconUri -Value {_ps_literal(icon)} -PropertyType String -Force|Out-Null",

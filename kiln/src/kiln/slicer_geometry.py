@@ -1,67 +1,21 @@
 """Slicer-added geometry for Kiln's 3D stage — what prints that the model never contained.
 
-WHY THIS EXISTS
----------------
-The stage renders the user's model.  The printer prints the model PLUS
-whatever the slicer added around it: a skirt loop, a brim, a prime (wipe)
-tower on multi-colour jobs, supports, a raft.  On a three-colour print the
-first layer can carry a skirt wider than the part and a prime tower the
-size of a small part, neither of which appears on a stage that draws only
-the model — so the user looks at shapes on the plate with no idea what
-they are.  The tower can also be the single biggest line in the print
-time.  Seeing it has real value beyond curiosity.
-
-WHERE THE TRUTH IS
-------------------
-This geometry only exists after slicing, and the sliced G-code is the ONLY
-honest source for it.  Every slicer Kiln drives labels its toolpaths by
-feature — ``;TYPE:Skirt`` / ``;TYPE:Prime tower`` (OrcaSlicer, Bambu
-Studio), ``;TYPE:Skirt/Brim`` / ``;TYPE:Wipe tower`` / ``;TYPE:Support
-material`` (PrusaSlicer, SuperSlicer), ``;TYPE:SKIRT`` / ``;TYPE:PRIME-TOWER``
-/ ``;TYPE:SUPPORT`` (Cura), ``; feature skirt`` / ``; feature prime pillar``
-(Simplify3D) — so this module reads those labels and hands the stage the
-real extrusion segments, classified.  Re-deriving the shapes from the
-slicer config (``skirt_distance``, ``wipe_tower_x``…) would be a second
-implementation of the slicer's own maths, and it WOULD drift; nothing here
-predicts, it only reports what a slice already decided.
-
-The labels are matched by KEYWORD, not by an exact table, so a slicer that
-spells a feature its own way still lands in the right class, and a label
-nobody has seen is treated as part of the model — the conservative reading,
-because hiding real part geometry under an "extras" toggle would be worse
-than showing an extra as part.  The raw label always rides along, so a
-consumer can see what the file actually said.
+The stage renders the user's model; the printer also prints what the slicer
+added around it, such as a skirt, brim, raft, prime tower or supports.  This
+module reads those from the sliced G-code's own feature labels and hands the
+stage the real extrusion segments, classified.  Nothing here predicts; it
+only reports what a slice already decided.  A label nobody has seen is
+treated as part of the model, and the raw label always rides along.
 
 ALIGNMENT — THE SAME FRAME AS THE PART
 --------------------------------------
-G-code lives in printer-bed coordinates; the model on the stage lives in
-its file's coordinates, then gets centred on the plate.  The two are joined
-by the MODEL's own toolpaths: the footprint of every extrusion that is not
-an extra is the part as the slicer placed it, so its centre maps to the
-mesh's bounding-box centre and the first layer rests on the mesh's floor.
-The join is checked before it is believed — a footprint whose size does
-not match the model's means the slice is of something else (a scaled,
-re-arranged, or different part), and the block says so instead of drawing
-a skirt around the wrong object.
-
-A slicer may also TURN the part: OrcaSlicer's arrange is free to rotate a
-plate a quarter turn while it packs it, 90 degrees from the placement the
-person approved.
-A footprint whose width and depth are the model's depth and width is that
-turn, not a different part, and the block says so with a ``pose`` — the
-rotation about Z the slicer applied — so the stage can draw the part the
-way it will print.  Which way it turned (90 or 270) cannot be read off a
-bounding box, so it is settled by the first layer: the printed first
-layer's footprint is rasterised against the mesh's own floor turned each
-way, and the turn whose floor it matches wins.  A part whose floor looks
-the same both ways is drawn the same both ways, so the tie is harmless.
-A mismatch is still refused: a 180-degree turn of an asymmetric floor is
-recognised the same way, and a plate whose objects were re-packed
-individually matches no turn at all.
-
-A zero-length ``G1 E0.8`` (an unretract at a travel destination) is not a
-toolpath and is never counted: measured on the jar, those alone pushed the
-"outer wall" footprint 35 mm into the prime tower.
+The block is placed in the model's frame from the model's own toolpaths.  A
+footprint whose size does not match the model's means the slice is of
+something else, and the block says so instead of drawing a skirt around the
+wrong object.  A part the slicer turned about Z is reported with a ``pose``
+so the stage can draw it the way it will print.  A zero-length ``G1 E0.8``
+(an unretract at a travel destination) is not a toolpath and is never
+counted toward any footprint.
 
 THE BLOCK
 ---------
@@ -101,8 +55,8 @@ or, when the G-code cannot honestly be drawn around this model::
     {"kind": "kiln.slicer_features.v1", "available": false,
      "reason": "…", "source": {...}}
 
-An unavailable block still rides: a stage that sees one can say "no slicer
-geometry for this model" instead of silently showing nothing.
+An unavailable block still rides, so a stage can say "no slicer geometry
+for this model".
 
 FRAMES
 ------
@@ -110,19 +64,16 @@ FRAMES
 coordinates (the mesh bbox the block was aligned to).  The hosted /view
 page loads the mesh file itself, so this is the frame it needs.  ``"viewer"`` is the same geometry rotated the way
 :mod:`kiln.mesh_payload` rotates positions — ``(x, y, z)_mesh → (x, z,
--y)_viewer`` — which is what the inline panel reads, because its positions
-already arrive that way.  :func:`to_viewer_frame` is the one converter;
-:func:`shift_block` moves a block by the plate-centring offset so it can
-never end up describing the part somewhere its vertices are not.
+-y)_viewer`` — which is what the inline panel reads.
+:func:`to_viewer_frame` is the one converter; :func:`shift_block` moves a
+block by the plate-centring offset.
 
 BUDGET
 ------
-A prime tower is a few hundred layers of dense fill; supports can be more.
 The block carries at most :data:`MAX_EXTRA_SEGMENTS` segments: over that,
 whole layers are dropped at a uniform stride (the first layer of every
-class always survives — that is the plate story) and the stride is
-recorded, so a stage can label what it shows as sampled rather than pass
-it off as complete.
+class always survives) and the stride is recorded, so a stage can label
+what it shows as sampled.
 
 Stateless: path in, dict out.  No disk writes, no network.
 """
@@ -151,14 +102,10 @@ FEATURE_KIND = "kiln.slicer_features.v1"
 #: Where the block rides on a ``kiln.mesh.v1`` payload.
 PAYLOAD_KEY = "slicer"
 
-#: Segment budget for one block — the arithmetic: 24 bytes raw per segment,
-#: 32 base64, so 60k segments is ~1.9 MB encoded, comfortably inside the
-#: inline panel's 6 MB budget beside an 80k-triangle mesh.
+#: Segment budget for one block.
 MAX_EXTRA_SEGMENTS = 60_000
 
-#: Collection stops here regardless of budget — a pathological support job
-#: must not turn a stage payload into a memory event.  Recorded as
-#: ``truncated`` when it fires.
+#: Collection stops here regardless of budget; recorded as ``truncated`` when it fires.
 _HARD_SEGMENT_CEILING = 1_500_000
 
 #: The extras, in the order a stage lists them (plate-first, then what
@@ -178,13 +125,9 @@ CLASS_LABELS: dict[str, str] = {
     "shield": "Shield",
 }
 
-#: The SCAFFOLDING — what the printer builds to hold or seat the part and
-#: what comes off afterwards.  A stage draws these in a fixed identity
-#: colour, never the filament: scaffolding is shape information ("where
-#: will supports stand, what will they touch"), and painted in the part's
-#: own filament a dense support reads as a block of the part.  The legend
-#: still names the filament each prints in.  Skirt, brim and the prime
-#: tower keep their filament colours — there the colour IS the information.
+#: The scaffolding classes: drawn in a fixed identity color, never the
+#: filament; the legend still names the filament each prints in.  Skirt, brim
+#: and the prime tower keep their filament colors.
 SCAFFOLD_CLASSES: tuple[str, ...] = ("support", "support_interface", "raft", "shield")
 
 #: Keyword → class, first match wins, checked in this order.  "skirt"
@@ -268,9 +211,7 @@ def classify_feature(label: str | None) -> str:
     """Slicer feature label → ``"skirt" | "brim" | "raft" | "prime_tower" |
     "support" | "shield" | "model" | "ignore"``.
 
-    Keyword-matched and case-insensitive, so every slicer dialect lands
-    without a per-slicer table.  An unrecognised label is ``"model"`` on
-    purpose — see the module docstring.
+    Keyword-matched and case-insensitive.  An unrecognized label is ``"model"``.
     """
     text = (label or "").strip().lower()
     if not text:
@@ -331,9 +272,7 @@ class ParsedFeatures:
     first_layer_segments: list[tuple[float, float, float, float]] = field(default_factory=list)
 
 
-#: Comment lines kept from below the header that may carry the slicer's
-#: signature: a file Kiln packaged for a Bambu printer carries it some 640
-#: lines down, under the Bambu header Kiln writes.
+#: Comment lines kept from below the header that may carry the slicer's signature.
 _SIGNATURE_LINES_KEPT = 4
 
 
@@ -345,14 +284,10 @@ def _slicer_from_header(lines: list[str]) -> str | None:
 
 
 def _split_raft(buckets: dict[str, _ClassBucket], model_zmin: float) -> None:
-    """Support laid entirely BELOW the part's first layer is the raft the
-    part stands on.  Orca, Bambu Studio and PrusaSlicer label raft layers
-    as support (Cura numbers them as negative layers), so the label alone
-    never says which is which; the height does.  Moved segment by segment
-    with its layer and tool, so a raft is drawn as the slab it is and the
-    supports above it as the lattice they are.  Nothing moves for a job
-    with no raft: the first support layer stands at the part's own first
-    layer, never under it."""
+    """Support laid entirely below the part's first layer is moved, segment by
+    segment with its layer and tool, into the raft class.  Nothing moves for a
+    job with no raft.
+    """
     floor = model_zmin - 1e-3
     for cls in ("support", "support_interface"):
         bucket = buckets.get(cls)
@@ -465,20 +400,13 @@ def _split_brim(
     footprint: tuple[float, float, float, float],
     first_layer_pts: list[tuple[float, float]] | None = None,
 ) -> None:
-    """PrusaSlicer and SuperSlicer write one label for both loops
-    ("Skirt/Brim"); Cura writes SKIRT for a brim too.  A slicer that
-    names its brim needs nothing.  Otherwise the loops say what the label
-    cannot: a brim hugs the part — its first loop stands one line out
-    from the outline, and each loop one line out from the last — while a
-    skirt stands off, past a gap no brim loop ever has.  Loops are walked
-    outward from the part; the first gap wider than a few lines ends the
-    brim, and everything past it is the skirt.  A skirt with no loop
-    against the part moves nothing, whatever its distance.
+    """Tell a brim from a skirt when one label covers both.
 
-    Distances are to the part's FIRST-LAYER OUTLINE (its convex hull — the
-    shape a slicer offsets a skirt from), not to its bounding box: a skirt
-    hugging two round parts cuts across the box's empty corners and would
-    read as touching."""
+    A slicer that names its brim needs nothing.  Otherwise loops that hug the
+    part are the brim and loops past them are the skirt; a skirt with no loop
+    against the part moves nothing.  Distances are to the part's first-layer
+    outline (its convex hull), the shape a slicer offsets a skirt from.
+    """
     skirt = buckets.get("skirt")
     if skirt is None or "brim" in buckets or not skirt.segments:
         return
@@ -542,14 +470,11 @@ def _split_brim(
 
 
 def _drop_unload_strokes(buckets: dict[str, _ClassBucket]) -> None:
-    """A solid's layers standing on air ABOVE its top are not the solid:
-    they are the end-of-print filament unload — Orca rams the filament
-    out over the tower spot at the print's final height, and writes the
-    ram as an extrusion under the tower's label.  The slicer's own
-    preview draws that stroke floating over the tower; a person asks what
-    it is.  It is dropped here, before any stage sees it: a run of fewer
-    than three layers past a gap of several layers, above the last run
-    that is a solid.  Gaps INSIDE a tower (sparse layers) are kept."""
+    """A solid's layers standing on air above its top are not part of the solid
+    and are dropped here, before any stage sees it: a run of fewer than three
+    layers past a gap of several layers, above the last run that is a solid.
+    Gaps inside a tower (sparse layers) are kept.
+    """
     for cls in ("prime_tower", "raft"):
         bucket = buckets.get(cls)
         if bucket is None or not bucket.segments:
@@ -867,12 +792,7 @@ def _arc_points(
     i: float | None, j: float | None, r: float | None,
     *, clockwise: bool,
 ) -> list[tuple[float, float, float]]:
-    """Chords along a G2/G3 arc, start and end included.
-
-    ``I``/``J`` (centre offset from the start) is what slicers emit; an
-    ``R``-form arc, or one with no centre at all, degrades to its chord —
-    a straight line is a smaller lie than a guessed circle.
-    """
+    """Chords along a G2/G3 arc, start and end included; an ``R``-form arc, or one with no center, becomes its chord."""
     if i is None and j is None:
         return [(x0, y0, z0), (x1, y1, z1)]
     cx = x0 + (i or 0.0)
@@ -1078,24 +998,17 @@ def align_pose(
     ``rotation_deg`` is the turn about Z the slicer applied to the part
     (0, 90, 180 or 270; counter-clockwise seen from above), ``offset`` the
     ``(dx, dy, dz)`` that carries bed coordinates into the mesh's frame
-    once the mesh has been turned that way about its own bbox centre.
+    once the mesh has been turned that way about its own bbox center.
 
-    Lateral: the model toolpaths' footprint centre → the mesh bbox centre.
-    Vertical: the bed (``z = 0``) → the mesh floor.  The footprint SIZE
-    must agree with the mesh's — as it is, or turned a quarter — within a
-    line width and a little: an extrusion centreline sits half a line
-    inside the surface, so the toolpath box is always a hair smaller than
-    the mesh, never larger.  A 3 % tolerance on the mesh's own extent never
-    turns a quarter turn into a match, because the jar-and-lid plate that
-    taught this was 114.5 × 52.7 mm: its turned footprint missed by 60 mm
-    on each axis, and the check said "different part" — which it was not.
+    The footprint size must agree with the mesh's (as it is, or turned a
+    quarter) within a line width and a little; the toolpath box is a hair
+    smaller than the mesh, never larger.
 
     *mesh_floor* is ``(vertices, faces)`` of the mesh in its own frame;
-    with it, the way a turn went is settled against the printed first
-    layer (see the module docstring), and ``resolved`` says whether that
-    layer recognisably matched the floor turned the chosen way.  Without
-    it a quarter turn is reported as 90 with ``resolved`` false; 0 and 180
-    are told apart only with a floor, and default to 0.
+    with it, the way a turn went is settled against the printed first layer,
+    and ``resolved`` says whether that layer matched.  Without it a quarter
+    turn is reported as 90 with ``resolved`` false; 0 and 180 are told apart
+    only with a floor, and default to 0.
     """
     if not parsed.labelled:
         return None, (
@@ -1204,12 +1117,7 @@ def _decode_f32(b64: str) -> Any:
 
 
 def _sample_stride(parsed: ParsedFeatures, max_segments: int) -> int:
-    """The smallest layer stride that brings the block under *max_segments*.
-
-    Counted per LAYER, not per segment: a million-segment support forest
-    is tallied once into a few hundred layer counts, and each candidate
-    stride then costs a pass over those counts, not over the segments.
-    """
+    """The smallest layer stride that brings the block under *max_segments*, counted per layer."""
     total = sum(b.count for b in parsed.buckets.values())
     if total <= max_segments:
         return 1
@@ -1284,11 +1192,8 @@ def _feature_entry(
         # The width the stage draws these paths at: the ``;WIDTH:`` the
         # slicer wrote for most of them, else a common default.
         "line_width_mm": width,
-        # What this class costs: the path length laid, and the filament it
-        # takes at that width and this file's layer height (a PLA-density
-        # estimate — the legend says "≈").  A person deciding whether to
-        # keep supports wants the grams, the way the slicer's own legend
-        # gives them.
+        # What this class costs: the path length laid, and the filament it takes at
+        # that width and this file's layer height (a PLA-density estimate).
         "length_mm": round(length, 1),
         "filament_g_est": round(length * width * _layer_height(tops) * FILAMENT_DENSITY_G_CM3 / 1000, 2),
         "z_min": round(zmin, 4),
@@ -1497,9 +1402,8 @@ def shift_block(block: dict[str, Any], dx: float, dy: float) -> dict[str, Any]:
 # Sidecar door — the block as a file, for a stage that loads the mesh itself
 # ---------------------------------------------------------------------------
 
-#: Ceiling for a sidecar that rides a 30-minute link upload.  The mesh
-#: itself may be 64 MB; the extras must never cost more than a fraction of
-#: it, and a block over this is re-budgeted rather than dropped.
+#: Ceiling for a sidecar that rides a link upload; a block over this is
+#: re-budgeted rather than dropped.
 MAX_SIDECAR_BYTES = 2 * 1024 * 1024
 
 
@@ -1508,10 +1412,7 @@ def mesh_geometry(
 ) -> tuple[tuple[float, float, float], tuple[float, float, float], Any, Any] | None:
     """Mesh-space ``(min, max, vertices, faces)`` of a mesh file, or ``None``.
 
-    Reads the file the same way the payload encoder does — a 3MF through
-    Kiln's own standard-library reader, everything else through trimesh —
-    so the bbox a sidecar is aligned to is the bbox the stage will measure,
-    and the floor a turn is settled against is the floor the stage draws.
+    Read the same way the payload encoder reads it.
     """
     try:
         import numpy as np
@@ -1553,14 +1454,10 @@ def sidecar_for_mesh(
 ) -> bytes | None:
     """The MESH-frame block for *mesh_path* as JSON bytes, or ``None``.
 
-    What a local install sends beside the mesh when it stages a 30-minute
-    link: the hosted page loads the mesh file itself, so it wants the
-    block in the file's own frame.  Resolves the slice through the same
-    door the payload uses (:func:`kiln.stage_plate.resolve_sliced_gcode`),
-    so the link and the inline panel can never disagree about which slice
-    belongs to the part.  Over :data:`MAX_SIDECAR_BYTES` the block is
-    rebuilt at a tighter budget; an unavailable block is NOT sent — a
-    link with no extras is the ordinary case, not a report.
+    What a local install sends beside the mesh when it stages a link.
+    Resolves the slice through :func:`kiln.stage_plate.resolve_sliced_gcode`,
+    the same door the payload uses.  Over :data:`MAX_SIDECAR_BYTES` the block
+    is rebuilt at a tighter budget; an unavailable block is not sent.
     """
     import json
 

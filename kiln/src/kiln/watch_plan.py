@@ -1,54 +1,31 @@
 """The watch plan: what the agent does after a print starts, said on every door.
 
-Why this exists.  A print start told the agent "monitor_printer shows it from
-here" and nothing else, so whether anyone watched the print depended on the
-person remembering to ask.  The machines already watch: Kiln's own watchdog
-polls every print it starts and stops a heater fault, the inline panel and
-the web Monitor keep a person's picture current.  The one layer that can
-JUDGE a print -- the agent, with the camera -- was the only one that stayed
-idle unless asked.  So every start now hands the agent a plan: when to look,
-how to wait between looks, when to speak, what it costs, and how the person
-changes it.
+Every print start hands the agent a plan: when to look, how to wait between
+looks, when to speak, what it costs, and how the person changes it.
 
 The plan is DATA.  The loop is one blocking tool the agent calls again and
 again (``await_print_completion`` on a local install, ``watch_printer`` on
 the hosted connector): each call waits up to ``wait_s`` and returns when
-something changed or the time is up.  A chat app cannot wake an agent by
-itself; this is the only way an agent keeps watching between its turns.
-A host that runs tools in the background (MCP tasks, see
-:mod:`kiln.mcp_tasks`) is the exception: there a wait costs nothing while it
-runs, so the plan waits from one checkpoint to the next (``background``).
+something changed or the time is up.  A host that runs tools in the
+background (MCP tasks, see :mod:`kiln.mcp_tasks`) waits from one checkpoint
+to the next (``background``).
 
-What watching COSTS.  A host cuts one tool call off after a few minutes, so
-``wait_s`` is bounded and every wait is a wake-up the person is billed for:
-watching continuously costs about ``3600 / wait_s`` wake-ups an hour.  The
-cadence sets how often the agent LOOKS and SPEAKS, not how often it wakes.
-The plan spends where failures concentrate and says the price of the rest:
+Every wait is a wake-up the person is billed for: watching continuously
+costs about ``3600 / wait_s`` wake-ups an hour.  The cadence sets how often
+the agent LOOKS and SPEAKS, not how often it wakes.
 
-* The early window is watched on every print.  Most prints that fail have
-  failed by the first layers, so two camera looks there (at three minutes,
-  past a Bambu's own start sequence, and at ten) catch the failure before
-  the second layer buries it.  That is about five wake-ups, once.
-* A short print is watched to the end: the cost is small and the person is
-  usually still there.
-* A long print is handed off after the early window: Kiln's watchdog, the
-  printer's own detectors and the live monitor have it from there, the
-  person can ask for a look any time, and the plan states what watching to
-  the end would cost so "keep watching" is an informed choice, never a
-  surprise on the bill.  A print nobody told Kiln the length of is treated
-  as long, because the cheap mistake is to watch too little, never to
-  spend someone's plan unasked.
-* Hardware stops are watched up to the stop regardless: the parts go in by
-  hand, and a stop nobody noticed is a print that cools on the bed.
+* The early window is watched on every print, with two camera looks (at
+  three minutes and at ten): about five wake-ups, once.
+* A short print is watched to the end.
+* A long print is handed off after the early window, and the plan states
+  what watching to the end would cost.  A print nobody told Kiln the length
+  of is treated as long.
+* Hardware stops are watched up to the stop regardless.
 
 This module is the FLOOR: checkpoints by elapsed time and the stops the
-print carries, the same for every part.  Kiln Pro (https://kiln3d.com)
-replaces it with a plan read from the part itself -- where its risky
-features are and what the printer's own detectors already watch -- through
-one door, ``pro_features.watch_plan`` (see
-:func:`kiln.print_start_verdict._watch_plan`); when that door is not there
-the floor is the whole answer, and it is enough to catch a first layer
-that let go.
+print carries, the same for every part.  Kiln Pro (https://kiln3d.com) can
+serve a plan read from the part itself; without it the floor is the whole
+answer.
 """
 
 from __future__ import annotations
@@ -72,17 +49,14 @@ LOCAL_WAIT_TOOL = "await_print_completion"
 #: knows them, and read by nothing but the agent: the loop is the agent's.
 STOP_PHRASE = "stop watching"
 
-#: Seconds after the start for the first look: past a Bambu's own start
-#: sequence (homing, load, calibration, two to three minutes) and into the
-#: first layer, which is where most prints that fail have already failed.
+#: Seconds after the start for the first look, timed to land in the first
+#: layer once the printer's start sequence is done.
 FIRST_LAYER_AT_S = 180
 
-#: The second look, once the early layers have had time to let go of the
-#: bed if they are going to.  The early window ends here.
+#: The second look.  The early window ends here.
 EARLY_LAYERS_AT_S = 600
 
-#: A print this short is watched to the end: the person is usually still
-#: there, and the whole watch costs about as much as the early window twice.
+#: A print this short is watched to the end.
 SHORT_PRINT_S = 30 * 60
 
 #: On a print watched to the end, how often the agent looks after the early
@@ -151,12 +125,9 @@ def build_watch_plan(
     ]
     stops = sorted(float(s) for s in (hardware_stops_s or ()) if s is not None and s > 0)
     for s in stops:
-        # A moment that matters gets a look before it, at it, and after it:
-        # the approach (be at the printer), the stop itself (the parts go
-        # in), and the first layer laid over the parts once the print
-        # resumes, which is the layer that fails when a part sits proud.
-        # The after-look is timed from the RESUME, not the start, because
-        # how long the person takes is theirs.
+        # A hardware stop gets a look before it, at it, and after it (the
+        # first layer laid over the parts).  The after-look is timed from
+        # the RESUME, not the start.
         checkpoints.append(
             {"at_s": max(0, int(s) - STOP_APPROACH_S), "look": "the hardware stop is close: be at the printer", "camera": False}
         )

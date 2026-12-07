@@ -60,9 +60,7 @@ _LOCAL_DIR = Path.home() / ".kiln"
 _LOCAL_OVERRIDE_FILE = _LOCAL_DIR / "local_printer_overrides.json"
 
 #: The file's former name.  Still READ so existing installs lose nothing;
-#: never written.  The old name claimed the file was
-#: shared with everyone when it never left the disk, which is the kind of
-#: name a future engineer wires federation to by mistake.
+#: never written.
 _LEGACY_OVERRIDE_FILE = _LOCAL_DIR / "community_profiles.json"
 
 #: Reserved key inside the local file holding ``{profile_id: variant_id}``.
@@ -497,16 +495,14 @@ def _resolve_variant(base: SafetyProfile, variant_id: str | None) -> SafetyProfi
     """Apply a CURATED variant to a curated base profile.
 
     This is the one place in the module where a limit may come out HIGHER
-    than the bundled base, and it is why the escape hatch it replaced could
-    be deleted.  The operator supplies a NAME; every number comes from
+    than the bundled base.  The operator supplies a NAME; every number comes from
     ``safety_profiles.json``, vetted and cited the same way the base numbers
     are.  There is no code path from a user-supplied value to this function.
 
     An unrecognised variant resolves to the BASE profile, not to an error and
     not to nothing.  A machine whose declared variant Kiln no longer curates
     (a renamed entry, a downgrade, a typo) must still print under the
-    conservative as-shipped ceiling — silently dropping the limit because the
-    label went stale is the failure this module exists to prevent.
+    conservative as-shipped ceiling; a stale label never drops the limit.
 
     Fields the variant does not restate are inherited from the base, so a
     curated variant only has to say what physically changed.
@@ -941,18 +937,12 @@ def match_display_name(name: str) -> str | None:
 
 
 # Last-resort limits for when even the `default` profile cannot be loaded.
-# The generic floor is BELOW every catalogued printer's ceiling, so a printer
-# Kiln has not been told the model of -- or has not been able to fetch the
-# record for -- is treated as the weakest machine rather than the strongest.
-# The previous literals here were 300/130 — described in the docstring as
-# "conservative generic limits" while actually being the LOOSEST ceiling in
-# the file, which would have let an unknown (possibly PTFE-lined) hotend be
-# driven to 300C.  The hotend floor is the PTFE-safe 240 C (the same margin
-# ``server._PTFE_SAFE_MAX`` applies to a lined hotend): whether a machine's
-# hotend is lined is part of its catalogue record, so an install that could
-# not fetch the record cannot know, and the floor assumes it is.  PLA and
-# PETG print under it.  Named, and named honestly, so the next reader does
-# not have to guess whether the number means anything.
+# The generic floor is below every catalogued printer's ceiling, so a printer
+# whose record is unknown or unfetched is treated as the weakest machine.
+# The hotend floor is the PTFE-safe 240 C (the same margin
+# ``server._PTFE_SAFE_MAX`` applies to a lined hotend), because an install
+# without the record cannot know whether the hotend is lined.  PLA and PETG
+# print under it.
 _UNKNOWN_PRINTER_MAX_HOTEND_C = 240.0
 _UNKNOWN_PRINTER_MAX_BED_C = 80.0
 

@@ -7,10 +7,8 @@ spool's remaining figure, so this module is what moves the figure:
 
 * a print Kiln STARTS takes what the sliced file says each filament uses
   from the spool that prints it.  Counted at the start, from the one door
-  every start passes through (:meth:`PrinterAdapter.start_print`): it is the
-  event Kiln causes and so cannot miss, where an ending is only seen when
-  something happens to be watching.  A print that finishes on its own keeps
-  its whole charge;
+  every start passes through (:meth:`PrinterAdapter.start_print`).  A print
+  that finishes on its own keeps its whole charge;
 * a print Kiln itself CANCELS gives back the share it did not print, when
   the printer said how far it had got (:func:`before_cancel` /
   :func:`after_cancel`, around every backend's ``cancel_print``).  A cancel
@@ -25,10 +23,9 @@ start's own slot mapping when it carries one, else the matcher the print
 gate uses, :func:`kiln.ams_routing.plan_ams_mapping`), then the recorded
 spool in that tray: the one linked to it (``set_material(..., spool_id=...,
 tool_index=<tray id>)``) unless the tray plainly holds something else, else
-the one paired with it by colour and material, by the same pairing
+the one paired with it by color and material, by the same pairing
 :mod:`kiln.colour_availability` uses.  Two recorded spools that fit a tray
-equally: the one with least left is taken, because a part-used spool is the
-one a person loads before opening a new one.  A printer with no
+equally: one is chosen by a fixed rule, the same every time.  A printer with no
 multi-material unit has one feed per tool, and only a linked spool is
 charged there: nothing says what colour is in it.
 
@@ -406,8 +403,7 @@ def _spools_in_trays(trays: list[Any], labels: list[str], tracker: Any) -> dict[
     taken_ids = {h.spool.id for h in held.values()} | _linked_elsewhere(labels)
     shelf = sorted(
         (s for s in spools if s.id not in taken_ids and colour_of.get(s.id) is not None),
-        # Least left first, so two spools that fit a tray equally resolve to
-        # the opened one; then the older, then the id, so it never varies.
+        # Ties between equally fitting spools resolve in a fixed, repeatable order.
         key=lambda s: (float(s.remaining_grams or 0.0), float(s.purchase_date or 0.0), s.id),
     )
     unlinked = [t for t in trays if t.tray_id not in held and t.hex6 is not None]

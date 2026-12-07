@@ -269,12 +269,10 @@ _NAMES_A_PLACE = re.compile(r"://|\bhost\b|\d{1,3}(?:\.\d{1,3}){3}|[a-z0-9-]+\.(
 _MAX_SPOOL_COLOURS = 16
 _COLOUR_TEXT_LIMIT = 40
 #: What of a Klipper printer's configuration ever leaves this computer: the
-#: sections and settings the served power-loss check reads (whether the
-#: probe can re-find Z on a bare spot, and the bed's size), and nothing
-#: else.  A printer.cfg also holds the controller's serial port and CAN id,
-#: macro bodies that may run shell commands or carry tokens, and include
-#: paths; none of it is sent.  A probe or homing section is sent as present
-#: even when none of its settings here are set.
+#: sections and settings the served power-loss check reads, and nothing
+#: else.  The controller's serial port and CAN id, macro bodies and include
+#: paths are never sent.  A probe or homing section is sent as present even
+#: when none of its settings here are set.
 KLIPPER_CONFIG_FACTS: dict[str, tuple[str, ...]] = {
     "force_move": ("enable_force_move",),
     "probe": ("z_offset",),
@@ -316,10 +314,10 @@ def klipper_config_fact(config: Any) -> dict[str, Any] | None:
 
 
 #: What of an AMS report a served drying check is sent: per unit, which unit
-#: and its model (the firmware module name, "n3f/0", which says AMS 2 Pro and
-#: so the dryer's ceiling), its humidity and its dryer's state; per tray,
-#: which tray and what material it holds.  Never a spool's RFID tag, its
-#: colour or how much is left, and nothing the report adds beside these.
+#: and its model (the firmware module name), its humidity and its dryer's
+#: state; per tray, which tray and what material it holds.  Never a spool's
+#: RFID tag, its color or how much is left, and nothing the report adds
+#: beside these.
 _AMS_TEXT = {
     "name": re.compile(r"[A-Z0-9-]{1,8}"),
     "module_name": re.compile(r"[a-z0-9_]{1,16}/\d{1,3}"),

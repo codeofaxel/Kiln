@@ -1,26 +1,14 @@
 """Creality Print as a slicer Kiln drives.
 
-Creality Print is built on OrcaSlicer and takes the same command line
-(``--slice``, ``--outputdir``, ``--load-settings``, ``--load-filaments``, JSON
-presets), so :func:`kiln.slicer.slice_file` drives it on the Orca path.  This
-module holds the five ways it differs, in one place:
-
-* its command line runs only after ``--cli``; without it the program opens
-  its window (:func:`command_for`);
-* it writes G-code only when asked with ``--need-gcode-file``
-  (:func:`command_for`);
-* it has no ``--arrange``, ``--orient`` or ``--export-3mf`` and refuses a
-  command naming them, and it moves and turns every plate that is not a
-  project file.  A project is sliced where its parts are placed, with the
-  settings inside it, so a plate goes to it as a project carrying Kiln's
-  settings (:func:`as_project`).  A plate of several objects is joined into
-  one object first (:func:`kiln.multicolor_3mf.one_object_copy`), and where
-  the plate landed is read back from the G-code (:func:`plate_placed`);
-* a project file another slicer saved carries that slicer's settings
-  (:func:`is_project_3mf`), and any 3MF may carry settings of its own, so
-  a plate goes over rebuilt as Kiln's own, carrying none of them;
-* its G-code's accelerations are brought in line with the settings it
-  states (:func:`settle_accelerations`).
+:func:`kiln.slicer.slice_file` drives Creality Print on the Orca path.
+This module holds what Creality Print needs that the Orca path does not:
+the flags it requires (:func:`command_for`), the plate sent as a project
+carrying Kiln's settings (:func:`as_project`, after
+:func:`kiln.multicolor_3mf.one_object_copy` for a plate of several
+objects), where the plate landed read back from the G-code
+(:func:`plate_placed`), which 3MF files it opens as projects
+(:func:`is_project_3mf`), and its accelerations brought in line with its
+stated settings (:func:`settle_accelerations`).
 """
 
 from __future__ import annotations

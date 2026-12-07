@@ -5,28 +5,16 @@ printer — each is a ZIP a stranger produced, and nothing in the format bounds
 how large it unpacks.  Where one process serves many people, an in-process
 blow-up is an outage, not one slow request.
 
-**The primitive.**  ``zipfile``'s whole-member ``read()`` decompresses the
-REAL stream regardless of the size the central directory declares, so a member
-whose header LIES — declares 1 KB, holds 400 MB of deflated zeros — peaks
-~800 MB read whole on Python 3.12 (measured).  A whole ``read()``
-with no length decompresses in steps of ``ZipExtFile.MAX_N`` (its default is
-~1 GiB), handing that value to the decompressor as the per-step ceiling;
-shadowing it with a small PER-INSTANCE value caps each step, so the same bomb
-peaks ~33 MB and an honest member reads BYTE-IDENTICAL — the output is
-truncated to the declared size either way.  Setting it in :meth:`open` covers
-``zf.read(name)``, ``zf.open(name).read()`` and ``ET.parse(zf.open(name))``
-with no change at any read site, because ``ZipFile.read`` itself goes through
-``self.open``.
+**The read ceiling.**  Every whole-member ``read()`` through
+:meth:`open` (``zf.read(name)``, ``zf.open(name).read()``,
+``ET.parse(zf.open(name))``) decompresses in steps no larger than the
+per-member read ceiling, whatever size the member's header declares; an
+honest member reads byte-identical.
 
 **The shape pre-check** at open refuses, before a byte is decompressed: too
-many members (a central-directory flood), a compression method where ``read(n)`` does NOT
-bound the decompressor (bzip2 / lzma), and an absurd declared total.  The caps
-are deliberately GENEROUS: this guard sits in front of EVERY untrusted archive,
-a large sliced print included, so it must never refuse a real file; the upload
-doors already cap a file at 64-256 MB.  What a reader then HOLDS of an honest
-file is the reader's own business: the 3MF readers stream their model parts
-rather than building a tree per vertex (``kiln.threemf_parser``, "Streaming
-model parts"), so an honest file of any real size keeps every feature.
+many members, a compression method other than stored or deflated, and an
+absurd declared total.  The caps are generous, so a real file of any size
+the upload doors accept is never refused.
 
 **Honest bounds.**  The read ceiling bounds a whole ``read()``; a reader that
 asks for an explicit length (``read(n)``) or streams in blocks (``ET.parse``,
@@ -51,20 +39,12 @@ _MiB = 1024 * 1024
 #: large read costs nothing extra.
 _MEMBER_READ_CEILING = 8 * _MiB
 
-#: Generous shape caps — a backstop against the absurd, never the primary
-#: memory defense (the read ceiling is).  Upload doors cap a file at
-#: 64-256 MB; 1 GiB total and 100k members clear every real file with wide
-#: margin.
+#: Generous shape caps, a backstop against the absurd; the per-member read
+#: ceiling is the primary memory defense.  1 GiB declared total and 100k
+#: members.
 #
-# Deliberately NO compression-ratio cap.  A ratio cap cannot tell a bomb from
-# a real file: a legitimate Cura UFP compresses ~693x (a 3 MB comment line
-# plus repetitive toolpath — public Kiln's own
-# ``test_a_member_is_never_unpacked_past_the_budget`` fixture), and DEFLATE's
-# own maximum is ~1032x, so any threshold low enough to catch a zeros bomb
-# also refuses real G-code.  The memory a bomb could cost is bounded instead
-# where it is actually spent: the per-member read ceiling caps a whole read
-# however much a header lies, and the total cap bounds the sum — neither
-# depends on the ratio.
+# There is no compression-ratio cap: the read ceiling bounds each whole read
+# and the total cap bounds the sum.
 _MAX_MEMBERS = 100_000
 _MAX_UNCOMPRESSED_BYTES = 1024 * _MiB
 _SAFE_COMPRESSIONS = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
@@ -73,14 +53,9 @@ _SAFE_COMPRESSIONS = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 class UntrustedArchiveError(zipfile.BadZipFile, ValueError):
     """An untrusted ZIP refused before it could exhaust memory.
 
-    Subclasses BOTH :class:`zipfile.BadZipFile` and :class:`ValueError` on
-    purpose: a bomb-shaped archive is a bad archive, so every reader that
-    already turns a corrupt ZIP into its own decline — a handler catching
-    ``BadZipFile``, one catching ``ValueError``, or a broad ``except
-    Exception`` — catches an oversized one in the SAME place, with the SAME
-    wording and return, and no handler has to be widened to know this type
-    exists.  A site with no handler lets it propagate exactly as a corrupt
-    ZIP already does there.
+    Subclasses BOTH :class:`zipfile.BadZipFile` and :class:`ValueError`, so
+    every handler that already catches a corrupt ZIP catches this one in the
+    same place.
     """
 
 

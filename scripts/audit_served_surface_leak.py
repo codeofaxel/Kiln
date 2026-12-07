@@ -6,10 +6,7 @@ resource descriptions, and the server instructions verbatim; ``kiln --help``
 prints every command docstring; the bundled paid-tool manifest registers a
 discovery stub on every free install; and the ``_meta`` notes in the shipped
 knowledge files ride along in the wheel.  None of that is source code, so the
-comment-and-docstring gates never saw it — which is how tool descriptions
-shipped with internal patent docket numbers, private module paths, the
-research bibliography behind curated values, and the internal label for the
-paid data.
+comment-and-docstring gates do not read it; this gate does.
 
 This gate builds the FREE-install view of the server in-process (kiln-pro
 blocked, so the discovery stubs appear exactly as a free user gets them),

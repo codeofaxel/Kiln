@@ -1,89 +1,35 @@
-"""Stage-look still renders painted in software — no browser, no GL, no GPU.
+"""Stage-look still renders painted in software: no browser, no GL, no GPU.
 
-WHY THIS EXISTS
----------------
-:mod:`kiln.stage_still` photographs the real three.js stage through a
-headless browser, and on macOS the only browser that can do that without
-bouncing a Dock icon is Playwright's ``chrome-headless-shell`` — a binary
-essentially no real install has (Playwright is not a Kiln dependency and
-nothing in Kiln downloads browsers).  So on the machines that matter the
-photograph path declines, and until this module existed every still fell
-all the way back to the OpenSCAD look: a competent render that shares
-nothing with the product's calibrated stage.
+:mod:`kiln.stage_still` photographs the stage through a headless browser,
+which most installs do not have; when it declines, this module paints the
+same stage (its backdrop, its print bed with the grid and center cross, its
+contact shadow, its light rig and studio) with numpy and Pillow, both core
+Kiln dependencies, instead of falling back to the OpenSCAD look.
 
-This module paints the SAME stage — its backdrop, its print bed with the
-grid and centre-cross, its contact shadow, its light rig and studio — with
-numpy and Pillow, both of which are core Kiln dependencies.  Pillow became one FOR this module: it shipped believing
-that was already true, and it was not.  On 1.4.1 a default
-``pip install kiln3d`` carried no Pillow, so ``_deps()`` returned None,
-this painter declined, and the preview fell back to the OpenSCAD look
-with nothing said — the module was inert for every user who installed
-the documented way.  It is not a new look, and it is not a copy of one
-either: the look is READ, at paint time, out of the stage document the
-browser path photographs (:func:`_look`), which carries it as data -- the
-lamps, the sky and its bounce card, the dark-part rule, the material, the
-crease, the camera, the bloom, the plate.  Kiln's servers serve that
-document and :mod:`kiln.stage_cache` keeps it; a machine with no cached
-document paints nothing, exactly as it photographs nothing.  So when the
-stage's look changes, this painter changes with it, and this file holds
-no number of the stage's own to fall behind.  What it does hold is
-three.js's arithmetic -- the material model, the PMREM blur plan, the
-bloom pass -- which is three's.
+The look is READ, at paint time, out of the stage document the browser path
+photographs (:func:`_look`): the lamps, the sky and its bounce card, the
+dark-part rule, the material, the crease, the camera, the bloom, the plate.
+Kiln's servers serve that document and :mod:`kiln.stage_cache` keeps it; a
+machine with no cached document paints nothing, as it photographs nothing.
+This file holds three.js's own arithmetic (the material model, the PMREM
+blur plan, the bloom pass) and no number of the stage's own.
 
-WHERE IT SITS
--------------
 ``visualize_model``'s backend chain, in order of fidelity:
 
-1. ``stage_still`` — a photograph of the stage itself.  Pixel-exact.
-2. ``stage_paint`` (this) — the stage repainted in software.  Same
-   geometry, same rig, approximated shading.
+1. ``stage_still`` — a photograph of the stage itself.
+2. ``stage_paint`` (this) — the stage repainted in software.
 3. OpenSCAD — the always-available floor.
 
 The geometry is the stage's own payload (``kiln.local_stage.
-_payload_for_mesh``), a painted part's colours included, so a painted
-part on a machine with no usable browser keeps the stage look.  A reader
-that drops a file's colours would skip this module for every painted
-part and send those previews to the grey per-face renderer, which no
-person is meant to be shown.
+_payload_for_mesh``), a painted part's colors included.  Everything here is
+best-effort and silent, like the photograph path: any miss returns ``None``
+and the caller falls through.  The same ``KILN_NO_STAGE_STILLS=1`` opt-out
+disables both stage-look backends.
 
-Everything here is best-effort and silent, exactly like the photograph
-path: any miss returns ``None`` and the caller falls through.  The same
-``KILN_NO_STAGE_STILLS=1`` opt-out disables both stage-look backends —
-it means "give me the OpenSCAD look", not "avoid browsers".
-
-WHAT IS APPROXIMATED, HONESTLY
-------------------------------
-Nothing in the light rig is fitted.  The stage renders with three r160,
-whose units ARE pixel units once you follow its pipeline to the end:
-a light hands the shader ``color * intensity`` (no PI, the page leaves
-``useLegacyLights`` off), the material is MeshPhysicalMaterial's own
-lobe, and the FRAME is not tone-mapped: with the bloom composer present
-the page sets ``renderer.toneMapping = NoToneMapping``, and three's
-OutputPass tone-maps only when the renderer does.  The PART is: the
-stage runs three's ACES filmic curve inside the part's own shader
-(the document's ``stageFilmicPart``), so a light part's lit face rolls
-off instead of clipping, and :func:`_filmic` does the same here on the
-part's pixels alone.  The stage's key light also casts a shadow, onto
-the plate and the part itself; this painter casts none -- the one term
-of the stage's look it leaves out, and the one its fidelity pins (in
-kiln-pro, beside the stage) allow for.
-
-The rest of the frame is three's too: the environment through the
-generator's own PMREM blur chain (:func:`_build_env_tables`), the
-shader's specular anti-aliasing (:func:`_geometry_roughness`), and the
-composer's UnrealBloomPass (:func:`_unreal_bloom`), which reproduces
-three's pass to a byte on a frame three ran.
-
-What remains approximate: PMREM runs on a lat-long grid rather than
-cube faces, and the frame is supersampled where the browser
-multisamples.  Shading normals are creased as the stage creases them
-(:func:`_creased_normals`).  Hidden surfaces are resolved by a true
-z-buffer with perspective-correct interpolation, so composed and
-interpenetrating bodies (``compose_models`` output) draw correctly.  The
-camera math, plate, palette, and letterbox are the recipe's, not
-approximated.  Fidelity tests beside the stage (kiln-pro) pin the painter
-against photographs of the served document; the tests here hold the
-contract and prove the look is read from the document rather than kept.
+The painter casts no shadow from the key light.  Fidelity tests beside the
+stage (kiln-pro) pin the painter against photographs of the served document;
+the tests here hold the contract and prove the look is read from the
+document rather than kept.
 """
 
 from __future__ import annotations
@@ -275,9 +221,7 @@ _PMREM_AXES = (
 )
 # textureCubeUV's roughness -> mip knots (`cubeUV_r0/m0` .. `cubeUV_r6/m6`).
 _CUBEUV_KNOTS = ((1.0, -2.0), (0.8, -1.0), (0.4, 2.0), (0.305, 3.0), (0.21, 4.0))
-#: The lat-long grid the blur chain runs on.  128 x 64 lands within
-#: 0.002 (linear) of a 512 x 256 run at a sixteenth of the cost -- under a
-#: quarter of a tone level -- so finer buys nothing a PNG can show.
+#: The lat-long grid the blur chain runs on.
 _PMREM_GRID = (128, 64)
 
 # Payload bounds, matching the photograph path's honesty rule: a mesh too
@@ -332,10 +276,9 @@ def _filmic(rgb):
 def _env_gradient_srgb(look, s):
     """The studio canvas's sky gradient at stop fractions *s*, as sRGB 0..1.
 
-    A CSS gradient interpolates in sRGB byte space and the texture is
-    uploaded as ``SRGBColorSpace``, so the stops are mixed first and
-    decoded second (:func:`_env_radiance`) — doing it the other way round
-    lightens the whole lower hemisphere by several tone levels.
+    The stops are mixed in sRGB byte space and decoded afterwards
+    (:func:`_env_radiance`), as the CSS gradient and its ``SRGBColorSpace``
+    texture are.
     """
     stops = _np.asarray([st for st, _ in look.sky_stops])
     cols = _np.asarray([c[:3] for _, c in look.sky_stops], dtype=_np.float64) / 255.0
@@ -546,12 +489,8 @@ def _load_viewer_frame_mesh(file_path: str):
 
     Read from the stage's own payload door (:func:`kiln.local_stage.
     _payload_for_mesh`), the one the live panel and the photograph draw
-    from, so the painter paints what the stage shows.  Never
-    ``trimesh.load`` here: it would cost two things -- a painted part's
-    colours, which trimesh never reads from a 3MF, so every painted part
-    would skip this backend for the grey renderer; and every 3MF on a plain
-    install, where trimesh's 3MF loader lacks the libraries it needs and
-    the payload's own reader does not.
+    from, so the painter paints what the stage shows, a painted part's
+    colors included.
 
     ``colours`` is the payload's RGBA per vertex, or ``None`` for a part
     that carries none; ``normals`` likewise, and ``None`` is the default --
@@ -559,7 +498,7 @@ def _load_viewer_frame_mesh(file_path: str):
     (:func:`_creased_normals`).  Positions arrive already rotated into the viewer
     frame, (x, y, z)_mesh → (x, z, -y)_viewer, so the light rig and orbit
     mapping stay verbatim.  A payload the door had to decimate or leave
-    out declines, the same as a mesh past the face cap always has.
+    out declines, the same as a mesh past the face cap.
     """
     import base64
 
@@ -604,11 +543,8 @@ def _bounding_sphere(v):
 
 
 #: Ceiling on the crease pass's pairwise work: the sum, over welded
-#: vertices, of the corners there squared.  An ordinary mesh spends a few
-#: tens per face (a 327k-face sphere creases in 0.2 s); only a fan of
-#: tens of thousands of faces on one point gets near it -- 2e8 pairs
-#: measured 0.18 s, so this sits near two seconds -- and past it the
-#: part falls through rather than stall a preview.  The stage's own port
+#: vertices, of the corners there squared.  Past it the part falls through
+#: to the unshaded path rather than stall a preview.  The stage's own port
 #: pays the same quadratic, in JavaScript.
 _CREASE_MAX_PAIRS = 2_000_000_000
 _CREASE_SLAB = 4_000_000  # pair-matrix entries held at once
@@ -855,10 +791,8 @@ def _geometry_roughness(tris_px, tris_py, tris_invz, attrs, tri, raw, length,
     ``lights_physical_fragment`` does ``dxy = max(abs(dFdx(normal)),
     abs(dFdy(normal)))`` on the view-space normal, takes its largest
     component and ADDS it to the material's roughness -- specular
-    anti-aliasing.  Where a surface curves tightly across a pixel (a rim,
-    a fillet, the edge of a carved letter) the highlight is spread out
-    and damped; left out, those highlights stay mirror-sharp, blow past
-    white and feed the bloom a glow the stage does not have.
+    anti-aliasing, which spreads and damps the highlight where a surface
+    curves tightly across a pixel.
 
     The GPU's derivative is the pixel quad's difference on the pixel's own
     triangle (helper pixels extend it past the edge), which is this: the
@@ -1040,11 +974,8 @@ def _plate_texture(look, footprint):
     """
     from PIL import Image, ImageDraw, ImageFilter
 
-    # Drawn 4x oversampled and Lanczos-reduced: the browser canvas draws
-    # its minor lines at 0.6 px with sub-pixel AA coverage, which a 1 px
-    # hard PIL line badly overstates (measured 3.5x the photograph's
-    # grid-pixel count before this).  At 4x, 0.6 px becomes a drawable
-    # 2-3 px, and the reduction hands back the canvas's soft coverage.
+    # Drawn 4x oversampled and Lanczos-reduced so minor lines come back with
+    # the soft sub-pixel coverage of the stage's canvas.
     ov = 4
     tex_px = int(look.plate_mm * look.px_per_mm)
     big = tex_px * ov
@@ -1056,8 +987,8 @@ def _plate_texture(look, footprint):
 
     cell_px = look.cell_mm * look.px_per_mm * ov
     lines = int(look.plate_mm // look.cell_mm)
-    # JS Math.round half-rounds UP; Python's round() half-rounds to even,
-    # which put the centre cross one whole cell from the stage's.
+    # JS Math.round half-rounds UP, where Python's round() half-rounds to
+    # even; the center cross follows the stage's rounding.
     centre = math.floor(lines / 2 + 0.5)
     for i in range(lines + 1):
         p = i * cell_px
@@ -1072,8 +1003,7 @@ def _plate_texture(look, footprint):
     font_px = max(14, min(28, round(tex_px / 36))) * ov
     # find_font, not load_font: this plate is a transcription of the one
     # the photograph path shoots, pinned by the calibration tests below.
-    # A mark set in Pillow's substitute face would be legible and wrong --
-    # drift from the thing being matched.  No real face means no stamp.
+    # No real face means no stamp.
     font = _fonts.find_font(font_px, bold=True)
     if font is not None:
         margin = max(10 * ov, int(font_px * 0.7))
@@ -1104,41 +1034,21 @@ def _plate_texture(look, footprint):
         shadow.putalpha(blob)
         img = Image.alpha_composite(img.convert("RGBA"), shadow).convert("RGB")
     # Returned AT the oversampled resolution: the renderer samples it
-    # bilinear per pixel, and reducing first just filters the texture
-    # twice -- measured softer than the photograph's single-pass
-    # GPU sampling.
+    # bilinear per pixel, so the texture is filtered once.
     return img
 
 
 #: Upper bound on candidate (pixel, triangle) pairs materialized at once
-#: by :func:`_rasterize`.  ~15 float64 working arrays ride each pair, so a
-#: slice of 1M pairs is a ~200 MB transient; the per-pixel winner buffers
-#: add 5 x (w*h) float64/int64 on top.  Small enough that two concurrent
-#: renders fit a 2 GB host beside a running API; large enough that slice
-#: overhead stays noise.  Numpy expression temporaries ride each slice at
-#: roughly 2x the named arrays, so the working set is ~150 MB here —
-#: measured, not estimated (1M-pair slices peaked ~880 MB in _rasterize).
+#: by :func:`_rasterize`, keeping each slice's working set bounded.
 _PAIR_SLICE = 400_000
 
-#: Candidate (pixel, triangle) pairs one view may cost.  With slicing
-#: this is a TIME bound, not a memory one.  It is a property of the VIEW
-#: — projected triangle bounding boxes at this frame size — so a set can
-#: contain views on both sides of it, and since the set is
-#: all-or-nothing, one view over the cap dooms every view under it.
-#: Hence :func:`_pair_count`, which prices a view in arithmetic alone,
-#: and the pre-pass in :func:`try_paint_stage_views` that runs it over
-#: the whole set first.  Measured: painting four 1600x1200 views and
-#: then meeting the cap on the fifth spends ~30 s to arrive at the same
-#: "no" the pre-pass reaches before the first pixel.
+#: Candidate (pixel, triangle) pairs one view may cost; a time bound, not
+#: a memory one.  The set is all-or-nothing, so :func:`try_paint_stage_views`
+#: prices every view with :func:`_pair_count` before painting any.
 _PAIR_CAP = 120_000_000
 
-#: One view rasterizes at a time per process.  Slicing bounds the pairs,
-#: not the frame: a view's per-pixel state at the supersampled size is
-#: still ~550 MB at peak (measured at 800x600, 49k triangles).
-#: A preview bundle paints three or four views on parallel threads, and
-#: a server paints for every caller at once, so without this two
-#: requests' previews sum past a 2 GB host and the kernel kills the
-#: whole server.  Queued views wait; a caller whose deadline passes
+#: One view rasterizes at a time per process, bounding peak memory across
+#: concurrent previews.  Queued views wait; a caller whose deadline passes
 #: while waiting gets the views already painted, as for any deadline.
 _PAINT_SLOT = threading.BoundedSemaphore(1)
 
@@ -1206,17 +1116,13 @@ def _rasterize(look, tris_px, tris_py, tris_invz, attrs, tex_np, albedo_lin, eye
     BOUNDED SLICES: candidate (pixel, triangle) pairs are laid out flat at
     most ``_PAIR_SLICE`` at a time and reduced into a persistent per-pixel
     nearest-depth winner, so peak memory tracks the slice and the
-    framebuffer — never the scene.  (The one-shot layout this replaces
-    materialized ~15 float64 arrays over EVERY pair: >5 GB for an ordinary
-    supersampled 800x600 still, which OOM-killed a 2 GB host that asked
-    for one thumbnail.  Same formulas, same nearest-depth rule, same tie
-    order — the earliest pair among depth-equals wins, because a slice's
-    stable lexsort keeps first occurrence and later slices replace only on
-    STRICTLY nearer depth — so the output is bit-identical.)  Returns the
-    (h, w, 3) float32 LINEAR frame -- the composer's render target, which
-    :func:`_develop` finishes -- or ``None`` when the pair budget says this
-    frame is too heavy to paint honestly (with slicing that is a TIME
-    bound; memory no longer scales with the total).
+    framebuffer, never the scene.  Among depth-equal pairs the earliest
+    wins (a slice's stable lexsort keeps first occurrence and later slices
+    replace only on STRICTLY nearer depth), so the result does not depend
+    on the slice size.  Returns the (h, w, 3) float32 LINEAR frame -- the
+    composer's render target, which :func:`_develop` finishes -- or
+    ``None`` when the pair budget says this frame is too heavy to paint
+    (a time bound).
     """
     np = _np
     if pair_cap is None:
@@ -1236,8 +1142,7 @@ def _rasterize(look, tris_px, tris_py, tris_invz, attrs, tex_np, albedo_lin, eye
     cum = np.cumsum(counts)
     offsets = cum - counts
 
-    # Per-pixel winner state, float64 throughout so the shading below sees
-    # exactly the numbers the one-shot layout produced.
+    # Per-pixel winner state, float64 throughout.
     best_invz = np.zeros(h * w, dtype=np.float64)
     best_b0 = np.empty(h * w, dtype=np.float64)
     best_b1 = np.empty(h * w, dtype=np.float64)
@@ -1298,8 +1203,7 @@ def _rasterize(look, tris_px, tris_py, tris_invz, attrs, tex_np, albedo_lin, eye
         return empty
 
     # Interpolation + shading are pure per-pixel arithmetic, so they get
-    # the same slice treatment as the pair sweep — a dozen working arrays
-    # over EVERY hit pixel at once was the other gigabyte.
+    # the same slice treatment as the pair sweep.
     buf = empty.reshape(h * w, 3)
     basis = _camera_basis(eye)
     for hstart in range(0, len(hit_all), _PAIR_SLICE):
@@ -1319,10 +1223,7 @@ def _rasterize(look, tris_px, tris_py, tris_invz, attrs, tex_np, albedo_lin, eye
             u = np.clip(a_interp[textured, 1], 0.0, 1.0 - 1e-9)
             vv = np.clip(a_interp[textured, 2], 0.0, 1.0 - 1e-9)
             th, tw = tex_np.shape[:2]
-            # Bilinear, matching the CanvasTexture's LinearFilter: nearest
-            # sampling made grid lines shimmer at minification and
-            # staircase at magnification, neither of which the photograph
-            # does.
+            # Bilinear, matching the CanvasTexture's LinearFilter.
             fx = u * tw - 0.5
             fy = vv * th - 0.5
             x0f = np.floor(fx)
@@ -1333,10 +1234,9 @@ def _rasterize(look, tris_px, tris_py, tris_invz, attrs, tex_np, albedo_lin, eye
             xb = np.clip(xa + 1, 0, tw - 1)
             ya = np.clip(y0f.astype(np.int64), 0, th - 1)
             yb = np.clip(ya + 1, 0, th - 1)
-            # Gather uint8 texels FIRST, convert the gathers — identical
-            # arithmetic to converting the whole texture up front, without
-            # holding a float64 copy of the full plate (hundreds of MB at
-            # the oversampled plate resolution).
+            # Gather uint8 texels FIRST, then convert the gathers: the same
+            # arithmetic as converting the whole texture up front, without a float64
+            # copy of the full plate.
             top = (tex_np[ya, xa].astype(np.float64) * (1 - tx)
                    + tex_np[ya, xb].astype(np.float64) * tx)
             bot = (tex_np[yb, xa].astype(np.float64) * (1 - tx)
@@ -1442,8 +1342,7 @@ def _paint_view(look, v, f, az_deg, el_deg, *, width, height, albedo_lin,
         tri = v[f2]
         # Each corner carries the stage's creased normal and the
         # interpolator blends them across the face, as three's vertex
-        # normals are: round walls, hard rims.  (A flat-shaded stage would
-        # put the face normal on all three corners; this follows the stage.)
+        # normals are: round walls, hard rims.
         tn = cn[facing].astype(_np.float64)
         px, py, pz = project(tri.reshape(-1, 3))
         iz = (1.0 / pz).reshape(-1, 3)
@@ -1471,10 +1370,9 @@ def _paint_view(look, v, f, az_deg, el_deg, *, width, height, albedo_lin,
         # x-axis runs along world -x on the rotated plane.
         uvs4 = [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
         # The plate straddles the near plane whenever the part -- and so
-        # the camera orbit -- is small (a 30 mm tag puts the camera
-        # ~60 mm out; the plate reaches 128 mm PAST it).  The photograph
-        # clips per-pixel on the GPU at near = dist/100; clip the
-        # polygon the same place, then fan-triangulate what survives.
+        # the camera orbit -- is small.  The photograph clips per-pixel on the
+        # GPU at near = dist/100; clip the polygon the same place, then
+        # fan-triangulate what survives.
         near = _dist / 100.0
         poly = _clip_polygon_near(corners, uvs4, eye, fwd, near)
         if poly is not None:
@@ -1544,10 +1442,8 @@ def try_paint_stage_views(
     whose payload has ``vertex_colors``) is painted in them, by the stage
     document's rule: the colours sit on a white base, untinted, and a
     *color* the caller asked for yields to them.  ``require_colors=True``
-    declines when the payload carries none — a caller that knows the part
-    is painted asks for that, because the part in one colour is the wrong
-    picture, and a wrong picture in the stage look is worse than a right
-    one without it.
+    declines when the payload carries none, for a caller that knows the
+    part is painted.
 
     ``plate=False`` omits the print bed (grid, ember cross, stamp, and the
     contact shadow baked into its texture) so the part floats on the bare
@@ -1564,11 +1460,9 @@ def try_paint_stage_views(
     every backend).  Under it the loop checks BETWEEN views whether another
     view the size of the last one still fits, and stops there: the views
     that did fit come back, and the caller reports the rest as skipped.
-    That is the one case a partial list is the honest answer — measured:
-    six 1600x1200 angles painted for ~50 s with no ceiling push the tool
-    call past the MCP host's window, so the host sees a timeout and the
-    user sees nothing.  A view cannot be interrupted
-    mid-raster, which is why the check is predictive.  Nothing painted
+    That is the one case a partial list is the honest answer: a call that
+    overran the host's window would show the user nothing.  A view cannot
+    be interrupted mid-raster, so the check is predictive.  Nothing painted
     before the deadline is ``None`` (next backend), same as any decline.
     Without a deadline the all-or-nothing contract holds unchanged.
     """
@@ -1594,11 +1488,9 @@ def try_paint_stage_views(
         if loaded is None:
             return None
         v, f, colours, normals = loaded
-        # The stage decodes a part's own colours from sRGB bytes to linear
-        # before three shades with them (the document's stageVertexColors;
-        # handed over raw, every colour but black shades lighter than its
-        # swatch), on a white base.  The same decode here,
-        # or a red face's highlight comes out with seven times the green.
+        # The stage decodes a part's own colors from sRGB bytes to linear
+        # before three shades with them (the document's stageVertexColors),
+        # on a white base.  The same decode here.
         vertex_albedo = None
         if colours is not None:
             vertex_albedo = _srgb_to_linear(colours[:, :3].astype(_np.float64) / 255.0)
@@ -1696,13 +1588,11 @@ def try_paint_stage_views(
             started = time.monotonic()
             rx, _ry, rz = rotations[label]
             az, el = _openscad_rotation_to_orbit(rx, rz)
-            # One supersample step past the shared knob, internally: the
-            # photograph gets GPU MSAA on top of the same 2x-and-downscale
-            # pipeline, and without this the painted edges measured
-            # visibly harsher (mean edge gradient 69 vs the photograph's
-            # 54).  The knob still governs the OUTPUT contract; this is
-            # the renderer's own anti-aliasing, like the browser's MSAA
-            # is the browser's.
+            # One supersample step past the shared knob, internally, matching
+            # the photograph's GPU MSAA on top of the same 2x-and-downscale
+            # pipeline.  The knob still governs the OUTPUT contract; this is
+            # the renderer's own anti-aliasing, like the browser's MSAA is the
+            # browser's.
             ss_int = min(ss + 1, 4)
             # The 56 CSS-px footer is a fraction of the BROWSER's page at
             # the user's supersample; keep that fraction at the internal

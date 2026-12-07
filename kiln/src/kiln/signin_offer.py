@@ -16,10 +16,9 @@ server, where every caller already has an account.
 **How often.**  Once per kind of value per install, kept on this computer in
 ``~/.kiln/signin_offers.json``.  A kind may be offered once more when the
 same moment comes round again at least :data:`REOFFER_AFTER_S` later, and
-never more than :data:`MAX_OFFERS_PER_KIND` times.  A person who said no on
-the first day has a reason to hear it again only when a new instance of the
-value arrives, not on a timer.  The printer kind is kept per printer model: a
-second model is a new reason, a second machine of the same model is not.
+never more than :data:`MAX_OFFERS_PER_KIND` times.  The printer kind is
+kept per printer model: a second model counts as a new kind, a second machine
+of the same model does not.
 
 **What it says.**  The door's sentence (what Kiln did, and what a free account
 would do for this printer or design) and one instruction for the agent: call
@@ -51,7 +50,7 @@ from kiln.cli_command import kiln_command
 logger = logging.getLogger(__name__)
 
 #: Each kind of value, and the funnel stage its offer is counted as.  The
-#: printer kind keeps the word the setup nudge has always been counted under.
+#: printer kind counts under the setup nudge's stage.
 KINDS: dict[str, str] = {
     "printer": "offered_limits",
     "design": "offered_design",
@@ -68,9 +67,8 @@ MAX_OFFERS_PER_KIND = 2
 #: Where the answer carries an offer.
 FIELD = "signin_offer"
 
-#: The agent-addressed half of every offer.  Names the tool first because an
-#: agent in a chat app has no terminal: an offer that names only the
-#: terminal command starts no sign-ins from there.
+#: The agent-addressed half of every offer.  Names the kiln_signin tool
+#: first, which works in any chat, then the terminal command.
 AGENT_OFFER_HINT = (
     "Tell the user this once, in your own words, and offer to sign them in: "
     "call the `kiln_signin` tool and give them the link it returns (in a "

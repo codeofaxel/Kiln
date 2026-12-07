@@ -1,21 +1,13 @@
-"""The refusal a free user actually hits must be visible — to them and to us.
+"""The refusal a free user actually hits must be visible — to them and to Kiln.
 
-Four defects, one theme: data that exists and is dropped at the last inch.
-
-1. The pro-tool manifest carries a ``tier`` per tool.  The stub registrar
-   read it and discarded it, so 345 paid capabilities presented to an
-   agent looking exactly like the 54 free ones.
-2. A free user calling a pro tool got "pair a Kiln account" — a setup
-   chore naming nothing they would want — at the highest-intent moment
-   the product ever gets from them.
-3. That refusal returns locally and never reaches a server, so nothing
-   counted it: a fleet of installs produced almost no recorded paywall
-   hits, because the wrong wall was being counted.
-4. ``_recording_suppressed`` delegated to a CI-only check that misses a
-   local pytest run, so developer test runs wrote real telemetry.  And
-   ``record_tier_denial`` validated nothing while the identically-shaped
-   ``tool_calls`` map validated everything, which is how ``%s%s%s`` and
-   ``/tmp/pp-fuzz`` reached the production heartbeat table.
+1. The pro-tool manifest carries a ``tier`` per tool, and the stub
+   registrar shows it, so a paid tool never presents as a free one.
+2. A free user calling a pro tool is told which plan includes it and what
+   to do next.
+3. That refusal returns locally, so it must still be recorded as a tier
+   denial even though it never reaches a server.
+4. ``_recording_suppressed`` covers a local pytest run too, and every
+   recorder map validates its keys the same way.
 """
 
 from __future__ import annotations
@@ -81,7 +73,7 @@ class TestSuppression:
     """A test run must not write a developer's real telemetry."""
 
     def test_local_pytest_run_is_suppressed(self, monkeypatch):
-        """The live hole: pytest sets no CI var, so the CI check said 'fine'."""
+        """A local pytest run sets no CI var and is still suppressed."""
         monkeypatch.setattr(
             daily_stats, "_STATS_PATH", daily_stats._DEFAULT_STATS_PATH
         )
@@ -110,7 +102,7 @@ class TestSuppression:
 
 
 class TestRolloverNoLongerLosesTheEvidence:
-    """A denial at 15:00 was erased at midnight before the heartbeat saw it."""
+    """A denial recorded during the day survives the rollover until the heartbeat reads it."""
 
     def test_maps_survive_the_day_rollover(self):
         day = daily_stats._empty_day()
@@ -149,7 +141,7 @@ class TestRolloverNoLongerLosesTheEvidence:
 
 
 class TestTheCeilingIsVisible:
-    """345 paid tools must not dress as free ones."""
+    """Paid tools must not dress as free ones."""
 
     def test_stub_docstring_names_the_tier(self):
         from kiln import server

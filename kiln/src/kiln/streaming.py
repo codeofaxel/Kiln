@@ -7,9 +7,8 @@ feed it today:
 
 * :class:`HttpMjpegSource` — an upstream HTTP MJPEG URL (OctoPrint,
   Moonraker, a camera the user registered).
-* a printer's own protocol, supplied by its adapter — a Bambu A1 / P1
-  camera speaks TLS + framed JPEG on port 6000 and its adapter hands the
-  relay a source that does (``BambuAdapter.camera_frame_source``).
+* a printer's own protocol, supplied by its adapter
+  (``BambuAdapter.camera_frame_source``).
 
 The contract a source honours is :class:`FrameSource`: a ``kind`` and a
 credential-free ``label`` for status, and ``frames(stop)`` yielding whole
@@ -62,10 +61,9 @@ _MAX_FRAME_SIZE: int = 10 * 1024 * 1024  # 10MB max frame size
 _BOUNDARY = b"--kilnframe"
 _CONTENT_TYPE = f"multipart/x-mixed-replace; boundary={_BOUNDARY.decode()}"
 
-#: A frame older than this is not "live" — the picture may be frozen.  Ten
-#: seconds covers the slowest camera Kiln relays (a P1 pushes about one
-#: frame every two seconds) with room for a hiccup, and is short enough
-#: that a printer that stopped answering reads as stale within one poll.
+#: A frame older than this is not "live" — the picture may be frozen.  Long
+#: enough for the slowest camera Kiln relays, short enough that a printer
+#: that stopped answering reads as stale within one poll.
 LIVE_BUDGET_SECONDS: float = 10.0
 
 #: Window the measured frame rate is averaged over.

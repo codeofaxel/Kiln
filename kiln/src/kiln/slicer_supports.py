@@ -1,72 +1,18 @@
 """Supports a slice decides for itself, at the chokepoint every door shares.
 
-A part whose printability report says ``needs_supports=True`` is sliced
-with supports by every door, and the estimate returned is of the supported
-file.  A decision that lives in one CLI flag reaches no other door.
+Decided inside :func:`kiln.slicer.slice_file`, so every door gives the
+same answer and the returned estimate is of the supported file.
 
-This module is that decision, made where the material identity is made
-(:mod:`kiln.slicer_filament`): inside :func:`kiln.slicer.slice_file`, so a
-slice cannot leave without it whichever door it entered by.
-
-The rule, in order:
-
-* a profile Kiln did not write is the caller's own, every value of which
-  they chose -- read, never changed;
-* a Kiln-written profile whose caller STATED ``support_material`` (a
-  ``reslice_with_overrides`` override, ``kiln slice --support-mode
-  minimal`` / ``off``) is theirs too;
+* a profile Kiln did not write, or a ``support_material`` the caller
+  stated, is the caller's and is never changed;
 * a slicer project keeps the support settings it saved
-  (:func:`kiln.project_plates.saved_supports`): it stands where its person
-  arranged it, and those are the supports it was arranged for.  Supports
-  the project left off stay off, and the answer says when the engine reads
-  the part the other way.  Where the project has them on, the faces the
-  engine measured as printing on their own are still kept clear, as on any
-  other slice and even when the engine reads the part as needing none:
-  that only takes supports away, so nothing it does can put one off the
-  bed;
-* otherwise the printability engine reads the part and gives the one
-  verdict every door gives (:func:`kiln.printability.support_verdict`);
-  when it says the part needs supports the slice gets them, under exactly
-  the faces that verdict counted as overhangs -- the slicer's threshold is
-  written from the same angle -- standing on the plate or the model, and
-  under bridges too; the faces it said print on their own (a screw
-  thread's flanks beside the shelf that needs supports) are painted as
-  support blockers in the file the slicer is handed (:func:`kept_off_input`),
-  because a slicer turned on for one overhang supports every slope it
-  finds and packs a thread's grooves.  A blocker stops a support starting
-  on a face; it does not stop one that starts under an overhang above and
-  stands on the plate from filling what it passes on the way down, so a
-  slice with faces kept clear asks for supports that stand off the model
-  (:data:`STAND_OFF_STYLE`).  The file the slicer wrote is read back: a
-  slice that asked for supports and got none says so, and the answer says
-  the kept-off faces carry none only when the file shows none under them
-  (:func:`_count_against`);
-* a file whose separate parts print in place a clearance apart gets those
-  supports from the plate alone wherever the plate reaches every point that
-  needs one (:attr:`kiln.printability.SupportJudgement.plate_reaches_supports`):
-  a support that stands on one part to hold up another ties the two
-  together.  Supports from the plate alone keep a millimetre clear of every
-  face of the part under them (:data:`PLATE_ONLY_CLEARANCE_MM`), so one that
-  leans over a part on its way down passes above it.  Where the plate does
-  not reach them all the supports stand on the model as above, and the
-  answer says to break out any that stands between two parts.  Either way
-  the faces in the joints between the parts (:func:`faces_in_joints`) are
-  kept clear as the faces above are, the sliced file is read for support
-  inside the joints and for support standing on the parts, and the answer
-  says the joints carry none only when the file shows none in either, and
-  says so when the file cannot be read for it;
-* when the one reason is a piece that starts on nothing (a foot a layer
-  over the plate, a tooth hanging from the top of a hole), the supports
-  are asked for under that piece and nowhere else: its faces are painted
-  to be supported (:func:`asked_under_input`) and the slicer supports only
-  what is painted.  Where the file cannot be painted the slice keeps the
-  supports above, for the whole part.  A piece that starts in the layer
-  right over the first has no room under it for a support with a gap, and
-  a slicer asked for one lays nothing: the slice is then made again with
-  the gap closed (:data:`CONTACT_KEY`), so the piece stands on a pad it is
-  joined to, and the answer says so;
+  (:func:`kiln.project_plates.saved_supports`), and the answer says when
+  the engine reads the part the other way;
+* otherwise the printability verdict
+  (:func:`kiln.printability.support_verdict`) decides, and the sliced file
+  is read back so the answer says what the file really carries;
 * a part the engine cannot read is sliced as it was, and the answer says
-  the check was not made rather than reading like a part that needs none.
+  the check was not made.
 
 Every result carries the answer (:class:`SliceSupports`, on
 ``SliceResult.supports``) so a door's reply says whether supports are in
@@ -116,10 +62,9 @@ CONTACT_KEY = "support_material_contact_distance"
 BOTTOM_CONTACT_KEY = "support_material_bottom_contact_distance"
 
 #: How far a support asked for from the plate alone keeps clear of every
-#: face of the part under it, in millimetres: written as the bottom gap, so
-#: a support that leans over one part to hold up another passes above it
-#: and never rests on it.  The reach the sliced file is read with for a
-#: support standing on a part (:data:`_ON_MM`) is the same millimetre.
+#: face of the part under it, in millimeters, written as the bottom gap.
+#: The reach the sliced file is read with for a support standing on a part
+#: (:data:`_ON_MM`) is the same value.
 PLATE_ONLY_CLEARANCE_MM = 1.0
 
 #: Who decided the answer.
@@ -340,24 +285,16 @@ class SliceSupports:
 def support_settings(overhang_threshold_deg: float, *, build_plate_only: bool = False) -> dict[str, str]:
     """The slicer keys that support every face Kiln counts as an overhang.
 
-    *overhang_threshold_deg* is Kiln's angle, from vertical
-    (:func:`kiln.printability.overhang_threshold_deg`); both slicers take
-    the slope from horizontal, so the threshold written is its complement.
-    A small face near the angle can still come back with nothing under it;
-    the file is read back after the slice (:func:`witnessed`), so that is
-    said rather than reported as supported.
+    *overhang_threshold_deg* is Kiln's angle from vertical
+    (:func:`kiln.printability.overhang_threshold_deg`), written as its
+    complement because both slicers measure from horizontal.  The file is
+    read back after the slice (:func:`witnessed`), so a face left
+    unsupported is said rather than reported as supported.
 
-    Supports stand on the model as well as the plate, and bridges are
-    supported too: a cap over its own base gets nothing from plate-only
-    supports, and PrusaSlicer's default leaves a bridge the verdict called
-    too long unsupported (both measured, both zero support lines).
     *build_plate_only* is the caller's explicit choice (``kiln slice
-    --support-mode minimal``), or the engine's for parts that print in
-    place apart when the plate reaches every point that needs a support
-    (:func:`_decide_supports`).  Supports from the plate alone also keep
-    :data:`PLATE_ONLY_CLEARANCE_MM` clear of every face of the part under
-    them (:data:`BOTTOM_CONTACT_KEY`): a support that leans over one part on
-    its way down to the plate passes above it instead of resting on it.
+    --support-mode minimal``) or the engine's (:func:`_decide_supports`);
+    supports from the plate alone also keep :data:`PLATE_ONLY_CLEARANCE_MM`
+    clear of the part under them (:data:`BOTTOM_CONTACT_KEY`).
     """
     slope = max(1.0, min(89.0, 90.0 - float(overhang_threshold_deg)))
     settings = {
@@ -493,7 +430,7 @@ def _moved(triangles: tuple, shift: tuple[float, float]) -> tuple:
 #: support's own top.
 _AGAINST_MM = 1.0
 #: The spacing a support line is sampled at, and the cell the faces are
-#: indexed by, in millimetres.
+#: indexed by, in millimeters.
 _SAMPLE_MM = 0.25
 _CELL_MM = 1.0
 
@@ -712,7 +649,7 @@ def _on_one_part_under_another(
 
 
 #: How far a support line's top may sit below a face and still be level
-#: with it, in millimetres: rounding in the file's numbers, not a gap.
+#: with it, in millimeters: rounding in the file's numbers, not a gap.
 _LEVEL_MM = 0.05
 
 
@@ -1074,10 +1011,8 @@ _ROOT_RELS = (
 )
 
 
-#: How near another part every point of a downward face lies for the face to
-#: be in a joint: a clearance as wide as two parts are read to stand apart
-#: at, measured across the wider opening a joint is given where it meets the
-#: plate.
+#: Clearance used to decide whether a downward face lies inside a joint
+#: between parts that print in place.
 _JOINT_REACH_MM = 1.5
 #: How far over the plate a face may sit and still rest on it: a face there
 #: has nothing under it for a support to stand in.
@@ -1382,10 +1317,9 @@ def _as_the_project_saved(project: dict[str, str], own: SliceSupports) -> SliceS
     Whether supports are on, and how, is the project's.  The engine's
     reading is said when it differs.  Where the project has them on, the
     faces the engine measured as printing on their own are kept clear of
-    them, whether the engine wants supports elsewhere or reads the part as
-    needing none at all: a slicer with supports on packs a thread's grooves
-    either way.  An underside that starts in mid-air is never among those
-    faces, so what the engine cannot vouch for is left to the slicer.
+    them, whether or not the engine wants supports elsewhere.  An underside
+    that starts in mid-air is never among those faces; it is left to the
+    slicer.
     """
     enabled = project[SUPPORT_KEY] == "1"
     reason = "as the project saved them"
