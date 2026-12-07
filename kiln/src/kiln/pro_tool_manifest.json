@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-06T02:56:29.978120+00:00",
+  "generated": "2026-12-07T01:48:30.199575+00:00",
   "tool_count": 409,
   "categories": {
     "product_generators": {
@@ -22998,6 +22998,12 @@
             "title": "Print Speed Mm S",
             "type": "number",
             "description": "Print speed for time forecasts."
+          },
+          "mesh_sha": {
+            "default": "",
+            "title": "Mesh Sha",
+            "type": "string",
+            "description": "A saved version made of pieces, by its model's ``mesh_sha`` (as its history names it): its own pieces, read from the parts record kept beside it in your account (or the owner's, for a design shared with you), are laid flat and packed.  Use instead of ``part_paths``.  Placed parts then name ``piece`` (1-based, the record's order) and carry no path."
           }
         },
         "title": "plan_kit_platesArguments",
