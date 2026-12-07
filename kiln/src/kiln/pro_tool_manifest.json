@@ -12661,7 +12661,7 @@
           "tool_name": {
             "title": "Tool Name",
             "type": "string",
-            "description": "Slicer / CAM / laser-controller identifier (``\"orcaslicer\"``, ``\"bambustudio\"``, ``\"prusaslicer\"``); a slicer Kiln does not know reads every setting as ``not_compared``."
+            "description": "Slicer identifier (``\"orcaslicer\"``, ``\"bambustudio\"``, ``\"prusaslicer\"``); a slicer Kiln does not know reads every setting as ``not_compared``."
           },
           "parsed_fields": {
             "anyOf": [
@@ -13591,7 +13591,7 @@
           "material": {
             "title": "Material",
             "type": "string",
-            "description": "The filament / resin / stock material."
+            "description": "The filament material."
           },
           "test_piece_kind": {
             "default": "slicer_native",
