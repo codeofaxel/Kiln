@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-07T01:48:30.199575+00:00",
+  "generated": "2026-12-07T06:37:39.103995+00:00",
   "tool_count": 409,
   "categories": {
     "product_generators": {
@@ -11985,6 +11985,12 @@
             "title": "Design Id",
             "type": "string",
             "description": "File the verdict against this design. Optional \u2014 inferred from the attached CAD when it belongs to one."
+          },
+          "design_version_id": {
+            "default": "",
+            "title": "Design Version Id",
+            "type": "string",
+            "description": "File the verdict against this exact version of the design. Optional \u2014 defaults to the design's current version. A version that is not part of the design, or one named with no design, is refused and nothing is assessed."
           }
         },
         "required": [
