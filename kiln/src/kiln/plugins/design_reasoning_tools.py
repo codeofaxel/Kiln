@@ -427,20 +427,10 @@ class _DesignReasoningToolsPlugin:
         ) -> dict:
             """Infer optimal slicer settings from structural analysis.
 
-            Bridges the gap between **design analysis** and **print success**.
-            Analyzes the mesh for structural risks, then recommends concrete
-            slicer parameters (perimeters, infill, supports, brim, layer height)
-            tuned to compensate for the design's weaknesses.
-
-            **Examples of what it catches:**
-
-            - Thin neck detected → increase perimeters to 4+
-            - Cantilever overhangs → enable tree supports
-            - High center of gravity → add brim for bed adhesion
-            - Stress concentrations → switch to gyroid infill at 50%+
-            - Sharp corners → fine layer height for detail
-
-            Material-specific: defaults vary by PLA/PETG/ABS/Nylon/TPU/ASA/PC.
+            Returns concrete slicer settings (perimeters, infill, supports,
+            brim, layer height) adjusted for the structural risks found in the
+            mesh, each with the reason it was changed.  Defaults vary by
+            material.
 
             :param file_path: Path to the STL file.
             :param material: Filament type (PLA, PETG, ABS, Nylon, TPU, ASA, PC).
@@ -1133,13 +1123,9 @@ class _DesignReasoningToolsPlugin:
             if best_result is None:
                 return _srv._error_dict("None of the attempts worked.", code="ITERATION_EXHAUSTED")
 
-            # B11 brief passthrough: if the caller supplied a saved-goal id
-            # AND the winning iteration produced a mesh, write the
-            # ``design_brief:<id>`` intent sidecar next to the best file so
-            # downstream audit honor + failure_history + compare-versions
-            # all light up against the saved goal.  Best-effort — kiln-pro
-            # not installed silently skips, same pattern as the audit's
-            # honor-gate hook in original_design.py.
+            # When the caller named a saved goal and the best round produced a mesh,
+            # write the ``design_brief:<id>`` sidecar beside it.  Skipped when that
+            # fails.
             _attach_brief_to_iteration_result(goal_id, best_result)
 
             # The quick mesh check that picked the best round stays in the
@@ -1368,9 +1354,7 @@ class _DesignReasoningToolsPlugin:
                 file (.step, .stp), which is converted automatically.
             :returns: Dict with support volume (mm\u00b3), weight (g), and overhang stats.
             """
-            # STEP in, mesh out — the one shared door, never a per-tool
-            # branch, so the CAD format engineering customers actually send
-            # works here instead of failing several layers down.
+            # STEP in, mesh out, through the shared door.
             from kiln.step_import import resolve_mesh_input
 
             file_path, _conversion, _refusal = resolve_mesh_input(file_path)

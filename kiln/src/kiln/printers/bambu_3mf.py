@@ -75,7 +75,7 @@ _MODEL_START_GCODE_FILES: dict[tuple[str, str], str] = {
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 _MODEL_FLUSH_STATION: dict[str, tuple[float | None, float | None]] = {
-    # Run on the owner's A1 Combo; ``None`` in Y keeps the head's own row.
+    # Where the AMS block takes the head to flush, (x, y); ``None`` keeps the head on that axis.
     "bambu_a1": (-48.2, None),
 }
 

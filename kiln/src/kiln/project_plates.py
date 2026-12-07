@@ -4,9 +4,8 @@ A project saved by Bambu Studio or OrcaSlicer can hold several plates.  The
 3MF keeps every plate's objects in one build, each plate's objects placed
 where that plate stands in the project's layout, and lists which objects are
 on which plate in its settings.  Read as one plate, a two-plate project is a
-part twice the width of the bed, and every slicing door refuses it as too
-large to print (measured on a real two-plate project: "larger than the
-bed: rescale the model or split it").
+part twice the width of the bed, and every slicing door would refuse it as
+too large to print.
 
 :func:`read_plates` lists the plates.  :func:`one_plate` writes one plate as
 a project of its own: the same archive with the build holding that plate's
@@ -381,10 +380,7 @@ def _folder_of_its_own(path: str, what: str, parent: str) -> str:
     """A folder under *parent* for the copy of the file at *path* that
     *what* describes, named by the file's own bytes.
 
-    A copy is named for the file it came from, and two people's projects
-    are both ``project.3mf``: written to one folder, one slice reads the
-    other's copy, or half of it -- two slices of same-named projects at
-    once hand the slicer a file with a broken checksum.  The same file
+    Two files with the same name never share a folder.  The same file
     asked for the same copy gets the same folder, so nothing piles up.
     """
     digest = hashlib.sha256(what.encode("utf-8"))

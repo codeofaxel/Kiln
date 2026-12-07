@@ -1,27 +1,12 @@
 """One verdict for "did the print start?", shared by every door that asks.
 
-Why this module exists
-----------------------
-``PrinterAdapter.start_print`` answers with a boolean, and a boolean has no
-room for the state a printer is genuinely in a moment after the command goes
-out: the job is accepted and the machine is still homing, loading filament or
-calibrating.  So every caller that folded that boolean into a response
-invented its own convention, and the conventions disagreed — ``slice_and_print``
-published a hardcoded ``success: True`` beside a nested ``success: False``
-about the same print, and the pipeline steps discarded the boolean and
-reported success unconditionally.  A caller could not name a field to branch
-on and be right.
+An adapter's ``start_print`` boolean cannot carry the state a printer is in
+a moment after the command goes out (homing, loading filament,
+calibrating), so every door publishes this one verdict instead.
 
-It also exists because a NEGATIVE answer needs corroboration.  An adapter that
-answers from a push cache (Bambu, over MQTT) reports the last thing the printer
-said, and the last thing the printer said may predate the command being asked
-about: a ``gcode_state`` left at ``failed`` by the previous, cancelled job
-reads exactly like this job failing.  A start check that reads the cache
-microseconds after publishing the command, before the printer could have said
-anything about it, reports a print that runs to completion as
-``success=False, "printer reported a failure"``.
-
-So this module enforces one sentence:
+An adapter that answers from a push cache reports the last thing the printer
+said, which may predate the command being asked about.  This module keeps
+one rule:
 
     A reading that predates the command is not a verdict on the command.
 
@@ -40,20 +25,11 @@ Three states, and every answer is exactly one of them
 
 ``failed`` is also the answer, with no reading consulted at all, when Kiln
 turned the start away itself before sending anything (its pre-print safety
-gate, or the sign-off backstop: ``PrintResult.refused_before_send``).  The
-doubt above is about a command that went out and a printer that may be
-running it.  A start Kiln refused sent no command, so there is nothing for a
-stale reading to be mistaken about -- and softening that refusal to
-``accepted`` would tell callers a blocked print had been taken
-(``success: true, print_start: accepted`` for a file the gate refused and
-never sent).
+gate, or the sign-off backstop: ``PrintResult.refused_before_send``).
 
-The softening is ONE-DIRECTIONAL by design: an uncorroborated failure becomes
+The softening is one-directional: an uncorroborated failure becomes
 ``accepted``, and an ``accepted`` is never promoted to ``started`` on the
-strength of a reading the adapter itself did not confirm.  A false "it failed"
-costs a duplicate print or an abandoned running machine; a false "it started"
-costs an unwatched failure.  ``accepted`` costs neither, because it tells the
-caller to look.
+strength of a reading the adapter itself did not confirm.
 """
 
 from __future__ import annotations
@@ -218,9 +194,7 @@ def _what_you_will_see(adapter: Any) -> tuple[str, ...] | None:
 def _watch_plan(adapter: Any, file_name: str) -> dict[str, Any] | None:
     """The watch plan this start carries, or ``None`` if none could be built.
 
-    The plan comes from :mod:`kiln.watch_plan`, on every install.  A plan
-    read from the part itself would be served from Kiln's servers, never
-    imported here, because a plain install has no private package to ask.
+    The plan comes from :mod:`kiln.watch_plan`, on every install.
     Optional, never a reason for a start to fail: the print is already
     running.
     """
@@ -255,8 +229,8 @@ def resolve_print_start(
         file_name: The file being printed, for the message.
         vendor_start_block: Whether the file will run the printer's own
             start routine.  ``True`` for every fresh print; a door that
-            starts a resume-mode 3MF (whose preamble is heat, lift, home and
-            travel, not the vendor's load and calibration) passes ``False``
+            starts a resume-mode 3MF (whose preamble is Kiln's own resume
+            moves, not the vendor's start routine) passes ``False``
             so the verdict does not describe moves that file will not make.
     """
     adapter_ok = bool(getattr(result, "success", False))
@@ -287,7 +261,7 @@ def resolve_print_start(
 
     if adapter_ok:
         # The adapter's own message carries detail this layer does not have —
-        # the transient state it saw, and any pre-print warnings (AMS colour
+        # the transient state it saw, and any pre-print warnings (AMS color
         # mismatch) it appended.  Keep it verbatim; only the state is ours.
         state = STARTED if status in _RUNNING else ACCEPTED
         return PrintStartVerdict(

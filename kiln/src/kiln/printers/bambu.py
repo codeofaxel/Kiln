@@ -1276,9 +1276,8 @@ class _ImplicitFTP_TLS(ftplib.FTP_TLS):
     def ntransfercmd(self, cmd: str, rest: Any = None) -> Any:
         """Open the passive data connection for *cmd*, TLS-wrapped with the control session.
 
-        The command goes out before the handshake, which a server that answers first (vsftpd) needs;
-        a server that wants the handshake first stays silent, and after ``REPLY_WINDOW_S`` the
-        handshake starts.  An error answer (``500`` to MLSD) raises before any handshake.
+        The command goes out before the handshake; when the server stays silent, the handshake
+        starts after ``REPLY_WINDOW_S``.  An error answer raises before any handshake.
         """
         import re as _re
 
@@ -3150,7 +3149,7 @@ class BambuAdapter(PrinterAdapter):
             try:
                 return self._list_via_mlsd(ftp, storage_path)
             except ftplib.error_perm as exc:
-                # vsftpd (the P2S) answers MLSD "500 Unknown command".
+                # Some servers reject MLSD; fall back to the next listing command.
                 if str(exc)[:3] not in ("500", "502"):
                     raise
                 logger.info("MLSD not supported (%s), falling back to NLST", str(exc)[:3])

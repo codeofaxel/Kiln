@@ -1,28 +1,14 @@
 """Live printer-model resolution.
 
 Single source of truth: the ``printer_model`` field on the active
-printer's entry in ``~/.kiln/config.yaml``.
-
-Scrapped (intentionally, post-incident #0):
-  - Bambu serial-prefix inference
-  - Prusa host-pattern inference
-  - Per-type generic fallbacks
-  - ``KILN_PRINTER_MODEL`` environment variable fallback
-  - Source tagging (explicit/inferred/guessed)
-
-Rationale: inference was a well-intentioned convenience that spreads
-state across multiple places where they can disagree.  The price —
-maintenance burden, edge cases (new printer models = unknown prefix =
-wrong safety limits applied silently), and user confusion when the
-inferred model is wrong — outweighs the benefit.  One source, one
-way to set it.  When ``printer_model`` is missing, the safety stack
-emits a loud warning and soft-passes; the user is prompted to set it
+printer's entry in ``~/.kiln/config.yaml``; Kiln does not infer the model
+from anything else.  When ``printer_model`` is missing, the safety stack
+emits a loud warning and soft-passes, and the user is prompted to set it
 via the ``set_printer_model`` MCP tool.
 
-The resolver is cheap (reads + parses one yaml file, memoised by
-file mtime) and safe to call from hot safety paths.  Unlike a
-frozen module global, it always reflects the latest config.yaml
-contents so agents that just wrote to the file see their changes.
+The resolver reads and parses one yaml file, memoised by file mtime, so it
+is safe to call from hot safety paths and always reflects the latest
+config.yaml contents.
 """
 from __future__ import annotations
 

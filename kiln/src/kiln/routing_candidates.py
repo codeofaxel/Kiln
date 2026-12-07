@@ -7,16 +7,12 @@ start gate whether its hotend can melt the job's material, folding in
 queue depth and historical success rate — is the same work no matter
 who is asking, so it lives here and every door calls it.
 
-Two doors do today: the ``kiln route`` CLI path, and the
-``route_print_job`` MCP tool.  The tool used to reach into the CLI
-module for this, which dragged the whole click stack into an MCP call
-and made a plugin depend on a private CLI symbol; the alternative — a
-second copy in the plugin — is how the two would have drifted apart.
+Two doors call it: the ``kiln route`` CLI path, and the
+``route_print_job`` MCP tool.
 
 Every lookup here is best-effort: a printer that cannot be probed still
 appears as a candidate with unknown status rather than vanishing from
-the fleet, because a router that silently drops machines gives a
-confident answer over a partial fleet.
+the fleet.
 """
 
 from __future__ import annotations
@@ -268,8 +264,8 @@ def collect_routing_candidates(
             if results:
                 candidate["version_results"] = dict(results)
         # What the person said about the machine's condition, keyed the same
-        # way: a machine marked needs repair is not a choice, and a repaired
-        # one is judged by its prints since.  Status and time only.
+        # way and passed to the router as status and time only; a machine
+        # marked needs repair is not a choice.
         repair = repair_block_by_machine(tracker_db, fingerprint)
         if repair:
             candidate["repair"] = repair

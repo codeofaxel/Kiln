@@ -283,8 +283,7 @@ class _PrintabilityToolsPlugin:
                 return err
 
             # STEP in, mesh out — the one shared door, never a per-tool
-            # branch, so the CAD format engineering customers actually send
-            # works here instead of failing several layers down.
+            # branch, so a STEP file works here.
             from kiln.step_import import resolve_mesh_input
 
             _given = file_path
@@ -389,8 +388,7 @@ class _PrintabilityToolsPlugin:
                     none named is refused with the list of its plates.
             """
             # STEP in, mesh out — the one shared door, never a per-tool
-            # branch, so the CAD format engineering customers actually send
-            # works here instead of failing several layers down.
+            # branch, so a STEP file works here.
             from kiln.step_import import resolve_mesh_input
 
             file_path, _conversion, _refusal = resolve_mesh_input(file_path)
@@ -541,10 +539,8 @@ class _PrintabilityToolsPlugin:
                         _logger.debug("Could not analyze model: %s", exc)
 
                 # 3. Signals, gathered the one way every diagnosis door
-                # gathers them — with the intelligence of the machine being
-                # diagnosed: an aimed call fell back to the default
-                # printer's model, so a second machine's failure was read
-                # against another printer's enclosure and failure modes.
+                # gathers them, with the intelligence of the machine being
+                # diagnosed (the aimed printer, never the default).
                 effective_pid = _srv._resolve_printer_profile_id(printer_id, printer_name)
                 signals = collect_failure_signals(
                     state=state,

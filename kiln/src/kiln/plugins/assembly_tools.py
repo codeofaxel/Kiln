@@ -24,16 +24,14 @@ _logger = logging.getLogger(__name__)
 def _assembly_state(assembly_json: Any) -> dict[str, Any]:
     """The assembly state a tool was handed, whatever shape it arrived in.
 
-    Five doors take the state ``create_assembly`` returned; agents hand it
-    back as the object at least as often as the string, and pydantic used
-    to refuse the object outright.  Raises ``ValueError`` with the parse
-    error's own message so each door's existing ``except`` reports it.
+    Five doors take the state ``create_assembly`` returned, as the object or
+    as its JSON string.  Raises ``ValueError`` with the parse error's own
+    message so each door's existing ``except`` reports it.
     """
     state, err = parse_json_object(assembly_json, "assembly_json")
     if err is not None:
-        # The doors' own ``except json.JSONDecodeError`` branch reports this
-        # as "Invalid assembly JSON: ..." — the same envelope they always
-        # returned for a bad string, now for a bad object too.
+        # The doors' own ``except json.JSONDecodeError`` branch reports this,
+        # for a bad string or a bad object alike.
         raise json.JSONDecodeError(err["error"]["message"], "", 0)
     if not state:
         raise json.JSONDecodeError(
@@ -496,9 +494,8 @@ class _AssemblyToolsPlugin:
             Returns clearance recommendations based on the joint type
             and the materials of the two mating parts.  When
             ``printer_id`` is supplied AND kiln-pro is installed, the
-            response narrows the clearance range by the user's
-            calibration tier (HIGH halves it, MEDIUM shaves ~10%, LOW
-            and UNKNOWN leave it unchanged) and attaches a
+            response narrows the clearance range using the user's
+            calibration for that printer and attaches a
             ``calibration_used`` block documenting the source.
 
             Args:
@@ -511,8 +508,8 @@ class _AssemblyToolsPlugin:
                     it resolves the user's active printer rather than
                     answering generically — pass it only to ask about a
                     machine that is not the one they are set up on.  For
-                    every other joint type, omitting it keeps the historic
-                    flat-range behaviour.
+                    every other joint type, omitting it answers with the
+                    generic range.
                 mating: Optional shape hint for joints whose parts MOVE
                     against each other (``"clearance_fit"``, ``"loose"``):
                     ``"pin_in_bore"`` for a shaft or pin turning in a hole,

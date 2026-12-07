@@ -1,16 +1,8 @@
 """Free-form printer model hint → bundled slicer profile id.
 
-One table, every door.  The MCP server and the ``kiln`` CLI each grew
-their own copy of this mapping, and the copies drifted: the CLI's knew
-no Bambu at all, so ``kiln --printer <a Bambu> slice`` resolved no
-bundled profile and sliced with PrusaSlicer's generic defaults — no
-relative extrusion, no empty start block — while the identical MCP call
-resolved ``bambu_a1``.  The server's copy meanwhile answered
-``ender3_v3`` for an Ender 3 V3 Plus, a printer whose own bundled
-profile has shipped all along.
-
-A mapping table with two homes is a table that is wrong in one of them.
-Both callers now import this function; neither keeps a table.
+One table, every door: the MCP server and the ``kiln`` CLI both import
+this function and neither keeps its own table, so a hint resolves to the
+same bundled profile whichever way Kiln is asked.
 
 The hints are free-form on purpose — they arrive from config files
 users typed, from ``KILN_PRINTER_MODEL``, and from printer firmware
@@ -21,14 +13,10 @@ Ender 3 V3 SE answers "ender3".
 from __future__ import annotations
 
 #: The model codes a Creality machine's own firmware and slicer use for it,
-#: as the vendor's own slicer profiles publish them, keyed to the
-#: catalogue row.  A Creality printer names its code in its own
-#: ``printer.cfg`` header (``# F008 / 350*350*350``), its config directory
-#: (``F016_CR4CU220812S11``) and its firmware image file name -- so a
-#: discovery or pairing flow can name the row from what the machine already
-#: says about itself, instead of guessing from a display string.  Codes the
-#: catalogue has no row for are deliberately absent: an unknown code is an
-#: unknown printer, never a neighbour.
+#: keyed to the catalogue row, so a discovery or pairing flow can name the
+#: row from what the machine says about itself.  Codes the catalogue has no
+#: row for are absent: an unknown code is an unknown printer, never a
+#: neighbour.
 CREALITY_MODEL_CODES: dict[str, str] = {
     "F001": "ender3_v3",
     "F002": "ender3_v3_plus",

@@ -213,11 +213,8 @@ def run_full_validation_pipeline(
     if ext is None:
         return report.to_dict()
 
-    # Step 1b: A STEP file is B-rep, not a mesh.  The format check accepts
-    # .step, so without this the pipeline carried it four steps deeper and
-    # then raised an uncaught "Unsupported format: .step" from the estimator
-    # — the front door saying yes and the back room saying no.  Convert here,
-    # once, and every step after this sees an ordinary mesh.
+    # Step 1b: A STEP file is converted to a mesh here, once, so every step
+    # after this sees an ordinary mesh.
     from kiln.step_import import NoBackendError, ensure_mesh_path
 
     try:
@@ -270,9 +267,7 @@ def run_full_validation_pipeline(
     # Step 2: Mesh analysis
     _step_mesh_analysis(report, input_path, ext)
 
-    # Nothing after this can judge a file with no part in it: each step
-    # would measure nothing, find nothing wrong and pass, which is how an
-    # empty file once came back ready to print at 65/100.
+    # A file with no part in it stops here: nothing after this can judge it.
     geometry = next(c for c in reversed(report.checks) if c.name == "mesh_geometry")
     if not geometry.passed:
         report.status = "fail"
@@ -775,18 +770,10 @@ class _ValidationPipelinePlugin:
             # -------------------------------------------------------
             # Step 2: size — the caller's instruction, else a unit repair
             # -------------------------------------------------------
-            # Two different questions that must not share one branch.  A
-            # ``target_height_mm`` is an INSTRUCTION and always wins: the
-            # user said how big they want it, so no inference is involved
-            # and it applies at any size.  Without one, the only thing we
-            # may change is a unit mistake, and only when exactly one real
-            # conversion explains the size.
-            #
-            # What this replaces: three invented sizes chosen by aspect
-            # ratio — 80mm for "figurine", 100mm for "flat", 60mm for
-            # "cubic".  None is a unit conversion; each simply asserts how
-            # big the user's object ought to be, and is wrong for every
-            # object whose true size is not that number.
+            # A ``target_height_mm`` is an instruction and always wins, at
+            # any starting size.  Without one, only a unit mistake is
+            # corrected, and only when exactly one real conversion explains
+            # the size; otherwise the size is reported, not changed.
             verdict = _unit_verdict(max_dim)
             reason = ""
 
@@ -799,19 +786,12 @@ class _ValidationPipelinePlugin:
             elif verdict.status in ("ambiguous", "oversize", "unexplained"):
                 recommendations.append(verdict.describe())
 
-            # One writer for both cases.  A duplicate below — same rescale,
-            # same fallback, same logging, reached only when a target height
-            # meets a normal-size model — is where two branches are free to
-            # drift apart.
+            # One writer for both cases.
             if scale_factor > 0 and abs(scale_factor - 1.0) > 0.01:
                 scaled_path: str | None = None
 
                 # The shared rescale engine — the same one the
-                # ``rescale_model`` tool wraps, imported directly because a
-                # registered tool is not an importable function (the old
-                # ``from kiln.server import rescale_model`` stopped resolving
-                # when the tool moved into a plugin, so this path silently
-                # fell through to the binary-only inline scaler on every call).
+                # ``rescale_model`` tool wraps.
                 try:
                     from kiln.generation.validation import rescale_stl as _rescale
 

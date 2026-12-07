@@ -277,13 +277,7 @@ def _inline_stl_binary_fallback(path: Path) -> dict[str, Any]:
 
 
 class _BuildVolume(NamedTuple):
-    """A resolved build volume and where its numbers came from.
-
-    The provenance has to be resolved HERE because only this function
-    knows which of the two sources answered.  A caller that guessed
-    would be attributing a curated catalogue number to the machine's
-    owner, or the reverse — a false claim is worse than no claim.
-    """
+    """A resolved build volume and where its numbers came from."""
 
     dims: tuple[float, float, float]
     #: Ready-to-append parenthetical, or ``""`` when the number is Kiln's.
@@ -294,20 +288,10 @@ def _resolve_build_volume(printer_id: str) -> _BuildVolume | None:
     """The bed :func:`kiln.printers.bed_fit.printer_bed` gives every fit
     door, with a note saying whose it is when it is not the catalogue's.
 
-    One reader, so this verdict can never call a part fitting against a
-    bed the slice and start gates have never heard of.  A printer Kiln
-    does not know is never measured against the generic profile's bed: a
-    guessed bed calls a 250 mm part too big for a 350 mm machine and a
-    190 mm part fine on a 180 mm one.  No bed is ``None``, and the step
-    says the part was not checked and how the bed is found.
-
-    Worth knowing for ``build_volume`` specifically: unlike the
-    temperature and flow ceilings, it is NOT clamped against curated
-    data, because a bed is not a safety limit that only tightens.  So a
-    bed recorded on this machine can be LARGER than the real one, and the
-    dangerous direction is a model that "fits" a bed only on paper.  That
-    is why the caller attributes the passing verdict too, not just the
-    refusal.
+    A printer Kiln does not know is not checked against a generic bed;
+    with no bed this returns ``None`` and the step says the part was not
+    checked and how the bed is found.  The caller attributes both passing
+    and refusing verdicts to the bed's source.
     """
     try:
         from kiln import safety_profiles as sp
@@ -380,19 +364,8 @@ def _compute_readiness_score(
     whose checks all pass scores 100 here whatever
     :func:`kiln.printability.analyze_printability` makes of it.
 
-    Scoring formula:
-        - Start at 100
-        - Each failed check with severity "error":  -25
-        - Each failed check with severity "warning": -10
-        - Each skipped/degraded check (passed=True, severity="warning"): -5
-        - Repair needed (mesh was non-manifold):    -15
-        - Clamp result to [0, 100]
-
-    Checks with ``passed=True`` and ``severity="warning"`` represent steps
-    that were skipped (e.g. analysis module unavailable) or degraded (e.g.
-    fell back to a less accurate method).  The 5-point deduction reflects
-    reduced confidence in the overall assessment when a check could not
-    run at full fidelity.
+    Failed checks, skipped or degraded checks, and a needed mesh repair
+    each lower the tally; the result is clamped to [0, 100].
 
     :returns: (score, breakdown) where breakdown is a list of human-readable
         deduction strings.
@@ -502,14 +475,10 @@ def _max_dim_mm(model_info: dict[str, Any]) -> float:
     """Largest bounding-box dimension in mm, or 0.0 when it is not known.
 
     The measured ``largest_dimension_mm`` comes first: ``dimensions_mm`` is
-    rounded to two decimals for reading, and the units judgement needs the
-    size itself.  Read from the rounded dimensions, a 4 mm part written in
-    metres (0.004) measured 0.0 and was called print-ready without a word
-    about units, and a 50 mm part written in inches (1.9685) was offered back
-    as 50.038 mm.
+    rounded for display, and the units judgement needs the unrounded size.
 
     ``or`` rather than ``dict.get``'s default throughout: a present-but-zero
-    ``x`` must fall through to ``width_mm``, which a default never does.
+    ``x`` falls through to ``width_mm``.
     """
     measured = model_info.get("largest_dimension_mm")
     if isinstance(measured, (int, float)) and measured > 0:
@@ -560,11 +529,7 @@ def _apply_scale(stl_path: str, scale_factor: float) -> tuple[str | None, float]
 
 def _scaled_by_engine(stl_path: str, scale_factor: float) -> tuple[str | None, float]:
     """The rescaled copy of *stl_path* and the factor applied, or ``(None, 0.0)``."""
-    # ``rescale_stl`` is the engine the ``rescale_model`` tool wraps —
-    # imported directly because a registered tool is not an importable
-    # function.  (``from kiln.server import rescale_model`` does not resolve
-    # once the tool lives in a plugin, and a failed import here would land
-    # every call silently on the binary-only inline scaler below.)  The
+    # ``rescale_stl`` is the engine the ``rescale_model`` tool wraps.  The
     # engine handles ASCII and binary STL; an explicit ``output_path`` keeps
     # the write-a-copy contract — the caller's original is never mutated.
     try:
@@ -843,15 +808,10 @@ def _step_auto_scale(
 
     verdict = _unit_verdict(_max_dim_mm(report.model_info))
 
-    # A size that no unit explains is reported for EVERY format, not just the
-    # one Kiln can rewrite.  The correction below is binary-STL only because
-    # that is what the inline scaler writes; saying nothing about a 3MF whose
-    # size is nonsense would be the format deciding whether the user is told.
-    #
-    # Each of these says the file, as it stands, is not a size any printer
-    # makes — too small for a nozzle, or bigger than every machine Kiln knows
-    # — so the check is an error and the part is not ready.  As a warning it
-    # sat beside "Print-ready" in the same report.
+    # A size that no unit explains is reported for EVERY format; the
+    # correction below is binary-STL only.  Each of these says the file is
+    # not a size any printer makes, so the check is an error and the part
+    # is not ready.
     if verdict.status in ("ambiguous", "oversize", "unexplained"):
         report.checks.append(_CheckResult(
             name="unit_check",
@@ -863,9 +823,8 @@ def _step_auto_scale(
         return input_path, False
 
     if verdict.status == "small":
-        # Passing, info-level: the model is fine and untouched.  Said here
-        # rather than at the bed-fit step so every answer about units comes
-        # from one judgement instead of two rules with different thresholds.
+        # Passing, info-level: the model is fine and untouched.  Every answer
+        # about units comes from this one judgement.
         report.checks.append(_CheckResult(
             name="unit_check",
             passed=True,
@@ -1352,13 +1311,8 @@ def _step_bed_fit(
                 vol_str = f"{build_vol[0]:.0f}x{build_vol[1]:.0f}x{build_vol[2]:.0f}mm"
 
                 if fits:
-                    # The PASSING verdict is attributed too, and for this
-                    # field that matters more than the refusal does: a bed
-                    # is not a safety limit that only tightens, so an
-                    # owner-declared volume is never clamped down to the
-                    # curated one.  A model can therefore "fit" a bed that
-                    # is larger on paper than in the room, and this is the
-                    # only place a reader would ever be told.
+                    # The passing verdict is attributed to the bed's source
+                    # too.
                     report.checks.append(_CheckResult(
                         name="bed_fit",
                         passed=True,
@@ -1396,10 +1350,6 @@ def _step_bed_fit(
             ))
 
     # The units question is answered once, by ``_unit_verdict`` in step 2b.
-    # No second opinion lives here: a second check with its own threshold
-    # and its own "likely cause" (meters are exactly 1000x; a "50-100x
-    # scale factor" is not a unit conversion) is two rules answering one
-    # question with different numbers, which is how the wrong one survives.
 
 
 def _step_material_check(report: _PipelineReport, material: str) -> None:

@@ -22,11 +22,8 @@ _logger = logging.getLogger(__name__)
 
 
 # Keyword sets used by ``_classify_drift_kind_from_failure`` to map a
-# failure context to a ``drift_kind`` value for the kiln-pro wear
-# hypothesis.  Kept at module scope so the hooks below share one
-# canonical vocabulary — adding a synonym in either set immediately
-# benefits both ``analyze_print_failure_smart`` and
-# ``plan_failure_recovery``.
+# failure context to a ``drift_kind`` value for the kiln-pro overlay.
+# Shared by ``analyze_print_failure_smart`` and ``plan_failure_recovery``.
 _DIMENSIONAL_DRIFT_KEYWORDS = (
     "first layer thickness",
     "first-layer thickness",
@@ -57,17 +54,9 @@ def _classify_drift_kind_from_failure(
 ) -> str:
     """Map a free-form failure context to a ``drift_kind`` value.
 
-    Returns ``"dimensional"`` (geometric symptoms — first-layer
-    thickness drift, fine-detail loss), ``"flow"`` (extrusion-rate
-    symptoms — under-extrusion, layer-adhesion failures), or
-    ``"unknown"``.  The value is consumed by the kiln-pro overlay.
-
-    Looks at both the failure message and the classified analysis text
-    for known keyword cues.  Flow keywords take precedence over
-    dimensional keywords because flow symptoms are typically more
-    specific (under-extrusion implicates the extrusion path directly),
-    while dimensional symptoms can also stem from belt tension or frame
-    settling.
+    Returns ``"dimensional"``, ``"flow"``, or ``"unknown"``, read from
+    keyword cues in the failure message and the classified analysis text.
+    The value is consumed by the kiln-pro overlay.
     """
     msg = ((failure_message or "") + " " + str(analysis or "")).lower()
     if any(k in msg for k in _FLOW_DRIFT_KEYWORDS):
@@ -168,16 +157,8 @@ def _plan_fill(
 def _printer_times(
     file_path: str, names: list[str], adapters: dict, material: str | None,
 ) -> tuple[dict[str, dict[str, float]], dict[str, tuple[float, float]], dict[str, str]]:
-    """Each printer's time for the part, from the slicer, for the plan.
+    """Each printer's estimated time for the part, used by the copies plan.
 
-    One copy and two copies of the part are sliced once per printer MODEL,
-    with that model's own profile (:func:`_model_times`), which splits the
-    slicer's time into what each copy adds and what each plate costs once;
-    each printer adds the print it is still finishing (when it should end by
-    its own record, else its own countdown).  A printer with prints Kiln
-    has timed sends its ``pace`` beside the slicer's times: how much longer
-    or shorter its prints run than the slicer says, and over how many
-    prints (:mod:`kiln.learned_print_time`); the plan's share reads it.
     Returns ``(times per printer, times per model, each printer's model)``;
     a printer whose model could not be sliced here, or that has no model
     set, has no time.
@@ -347,9 +328,8 @@ _model_time_lock = threading.Lock()
 
 def _model_times(file_path: str, model_printer: dict[str, str], material: str | None) -> dict[str, tuple[float, float]]:
     """``{model: (seconds each copy adds, seconds each plate costs once)}``
-    from the slicer: one copy, then two side by side, sliced with the
-    model's own profile for one printer of that model.  A model that could
-    not be sliced is left out."""
+    from the slicer, using the model's own profile for one printer of that
+    model.  A model that could not be sliced is left out."""
     import time
     from concurrent.futures import ThreadPoolExecutor
 
@@ -1527,8 +1507,8 @@ class _RecoveryToolsPlugin:
                 # Best-effort PROVEN park route for aborts.  Every fact is
                 # asked, none assumed: home position from the machine's own
                 # config, occupancy from the job's own gcode.  Any missing
-                # fact -> no park (the abort just stays at the homing
-                # position, the pre-park behaviour) — never a guessed move.
+                # fact -> no park (the abort stays at the homing
+                # position) — never a guessed move.
                 park_route = None
                 try:
                     from kiln.print_recovery import RecoveryStrategy
@@ -1793,14 +1773,9 @@ class _RecoveryToolsPlugin:
                 )
                 outcome = "completed successfully" if success else "failed"
 
-                # Pro-tier outcome learning — record to kiln-pro's store so
-                # get_recovery_recommendations can rank strategies by
-                # historical success AND replay the winning fix on
-                # next attempt.  Passing the plan's parameter_adjustments
-                # as fix_applied closes the learning loop -- without
-                # it, get_winning_fix (the replay surfacer) only sees
-                # fixes from the auto_recover flow, not from manual
-                # complete_print_recovery flow.  Best-effort — failures
+                # Pro-tier: record the outcome and the plan's
+                # parameter_adjustments (as fix_applied) to kiln-pro's store
+                # for get_recovery_recommendations.  Best-effort — failures
                 # here must not break the public recovery flow.
                 pro_outcome: dict | None = None
                 try:
@@ -1812,8 +1787,7 @@ class _RecoveryToolsPlugin:
                         plan = session.plan
                         failure = session.failure
                         # Compose fix_applied from the plan's
-                        # parameter_adjustments.  The kiln-pro side
-                        # stores this for replay-ranked recommendations.
+                        # parameter_adjustments for kiln-pro's store.
                         fix_applied: dict | None = None
                         if plan is not None and getattr(
                             plan, "parameter_adjustments", None,

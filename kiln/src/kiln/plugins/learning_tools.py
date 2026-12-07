@@ -74,9 +74,8 @@ def _machine_identity(printer_name: str | None) -> dict[str, Any]:
 
 
 def _valid_determined_by() -> frozenset[str]:
-    # Read from the store, never copied: a value the store accepts that the
-    # door refused (or the reverse) is how a whole source of endings goes
-    # quietly missing.
+    # Read from the store, never copied, so the door and the store accept
+    # the same values.
     from kiln.persistence import KilnDB
 
     return KilnDB.VALID_DETERMINED_BY
@@ -217,19 +216,16 @@ def _material_from_printer(printer_name: str | None) -> str | None:
         if not isinstance(ams, dict):
             return None
 
-        # Tray ids are the printer's own (unit * 4 + slot on a chained unit,
-        # the unit id on an AMS HT; 254 the external spool), resolved to the
-        # unit's own slot before matching.
+        # Tray ids are the printer's own, resolved to the unit's own slot
+        # before matching.
         loaded = _loaded_ams_trays(ams)
         feeding_id, _source = _report_feeding(ams)
         if _is_external_spool(feeding_id):
             return None
         active = _feeding_tray(feeding_id)
         if active is None and str(ams.get("feeding_source") or "") != "extruder":
-            # After a print the feeding tray reads 255 and tray_pre names the
-            # one that ran it -- the field this door, which records outcomes,
-            # legitimately wants -- unless the report's own feeding field
-            # already answered.
+            # No feeding tray reported: the tray the unit names as the one
+            # that ran the print, when it is loaded.
             for field in ("active_tray", "tray_pre", "tray_tar"):
                 candidate = _feeding_tray(ams.get(field))
                 if candidate is not None and _find_tray(loaded, *candidate) is not None:
@@ -261,21 +257,10 @@ def _resolve_material_type(
 ) -> str | None:
     """Backfill ``material_type`` for an outcome that arrived without one.
 
-    Mirrors the printer/file backfill: the primary capture path (the
-    terminal-state hook) knows the printer, the job, and the file, and
-    nothing else — so every auto-recorded row saved ``material_type=None``
-    and the material dimension of the learning loop never saw the prints it
-    was built to learn from.
-
-    Source order, strongest first: what the JOB declared (print history, then
-    the queue job), then what the PRINTER currently holds.  The live reading
-    is only consulted for an ``observed`` outcome — a live process watched
-    this print end, so the spool in the machine is the spool that just ran.
-    For a record arriving after the fact (``inferred`` on reconnect, or a
-    user settling last week's unknown row) today's spool is not evidence
-    about that print, and stamping it on would be a guess wearing a fact's
-    clothes.  ``None`` is the honest answer there, and an honest absence is
-    exactly what the per-material reads filter out.
+    Source order: what the JOB declared (print history, then the queue
+    job), then, for an ``observed`` outcome only, what the PRINTER
+    currently holds.  A record arriving after the fact gets ``None`` rather
+    than today's spool.
     """
     from_job = _material_from_job(job_record, job_id)
     if from_job:
@@ -625,17 +610,10 @@ def record_print_outcome(
             wasn't watching RESOLVES its pending row in place rather
             than duplicating it.
         print_error: Optional raw firmware error code the print tripped
-            (Bambu HMS, e.g. ``50348044``).  Stored as EVIDENCE and kept
-            deliberately separate from ``failure_mode``, which is a
-            VERDICT: a print the user CANCELLED carries whatever code the
-            abort tripped and no failure_mode at all, because a deliberate
-            stop is not a machine failure but the firmware's complaint
-            still happened and is worth keeping.  A single machine cannot
-            characterise a fault from codes like these — what predicts one
-            sticking is a question for many printers — so the code is
-            captured now against the day there are enough of them to ask.
-            ``0`` and unset both store NULL; a backend with no such code
-            simply omits it.
+            (Bambu HMS, e.g. ``50348044``).  Stored as evidence, separate
+            from ``failure_mode`` (a verdict): a cancelled print keeps the
+            code it tripped and no failure_mode.  ``0`` and unset both
+            store NULL; a backend with no such code omits it.
         version_id: Optional — the design version that was printed.  A
             print started from a kept design already carries it (the
             start stamps it); pass it here when recording a print Kiln
@@ -689,11 +667,8 @@ def record_print_outcome(
     if note_by is None and notes and not auto_recorded:
         note_by = "person" if determined_by == "user_reported" else "agent"
 
-    # A code that cannot be grouped is not evidence of anything, and this
-    # column's whole purpose is to be grouped.  Rejected here rather than
-    # blanked, because a caller that meant to file a code deserves to hear
-    # that it did not land; the storage layer still blanks junk on its own,
-    # since the auto-record hook must never raise into a print's ending.
+    # A code that is not a whole number is refused here, so the caller hears
+    # that it did not land; the storage layer also blanks junk on its own.
     if print_error is not None:
         try:
             if isinstance(print_error, bool):
@@ -776,19 +751,16 @@ def record_print_outcome(
         }
 
     # --- Backfill the material the same way, from honest sources only ---
-    # Callers that know the material pass it; the terminal-state hook cannot,
-    # so without this every auto-recorded row was material-blind.  Resolved
-    # BEFORE the row is written so the pending row opened at print start
+    # Callers that know the material pass it; otherwise it is resolved here,
+    # BEFORE the row is written, so the pending row opened at print start
     # gains it too (``_resolve_row_locked`` COALESCEs material_type).
     if not material_type:
         material_type = _resolve_material_type(
             job_record, job_id, printer_name, determined_by
         )
 
-    # Bug #10: auto-recorded outcomes get a tag in the notes so agents
-    # and analytics can distinguish them from agent-curated outcomes.
-    # This is the minimal tagging that avoids a schema change; a full
-    # dedicated column lives on the follow-up roadmap.
+    # Auto-recorded outcomes get a tag in the notes so agents and analytics
+    # can tell them from agent-curated outcomes.
     if auto_recorded and not note_by:
         tag = "[auto-recorded]"
         if notes:
@@ -865,13 +837,11 @@ def record_print_outcome(
         #      self-reported model string (what
         #      ``resolve_printer_generation_context`` uses on the pull
         #      side — guarantees push/pull match)
-        #   2. printer_name — backward compat with existing rows
-        #      pre-dating this fix
+        #   2. printer_name — for rows with no model on record
         try:
-            # Which outcomes are worth aggregating is NOT decided here — a
-            # second opinion about the vocabulary is what let one print ship
-            # twice under two different words.  ``translate_outcome`` is the
-            # one authority; a cancelled print translates to nothing.
+            # Which outcomes are worth aggregating is NOT decided here:
+            # ``translate_outcome`` is the one authority; a cancelled print
+            # translates to nothing.
             # What is shared is decided in one place too
             # (``community_sync.shared_print_record``): how the print went on
             # which kind of printer in which material, nothing about the part.
@@ -899,9 +869,7 @@ def record_print_outcome(
                 }
                 # Route through the durable outbox: persist locally first,
                 # then flush in the background.  A failed send (offline / crash
-                # / lock) is retried by a later drain instead of silently
-                # dropped — the old fire-and-forget thread lost the
-                # contribution on any hiccup.  Idempotent per PRINT, not per
+                # / lock) is retried by a later drain.  Idempotent per PRINT, not per
                 # call path: the key is minted by the shared helper, so a
                 # print the monitors already contributed collapses into that
                 # one row instead of shipping a second copy of itself.
@@ -915,10 +883,7 @@ def record_print_outcome(
                     material=material_type,
                     print_error=print_error,
                     extra={
-                        # An ungraded print carries no grade.  The old
-                        # default ("B") minted a quality verdict nobody
-                        # gave — the corpus's job is to hold what was
-                        # SAID, and grade absence is data too.
+                        # An ungraded print carries no grade.
                         "quality_grade": _grade_map.get(quality_grade or "") or None,
                         "failure_mode": failure_mode,
                     },
@@ -929,18 +894,12 @@ def record_print_outcome(
 
         # Auto-update decoration proven-settings counters when this print
         # carried a decoration (decoration memory: Kiln Pro, worked out on
-        # Kiln's servers).  Mirrors the community-sync pattern — the dispatch
-        # is silent and never blocks the outcome return; with no answer
-        # (offline, signed out, a plan without it) nothing is recorded.
-        #
-        # We only dispatch when we have real settings to record: either
-        # the caller supplied them, or the library already has a proven
-        # setting for this material that we can re-stamp.  If neither is
-        # true we skip silently rather than invent defaults — proven
-        # settings must reflect real prints, not our guesses.  A failure only
-        # counts against the decoration when it is a bad print: a printer's
-        # own stop, a power cut or a run-out spool says nothing about it, and
-        # neither does a bad print on a printer marked as needing repair.
+        # Kiln's servers).  The dispatch is silent and never blocks the
+        # outcome return; with no answer (offline, signed out, a plan
+        # without it) nothing is recorded.  It is sent only when there are
+        # real settings to record, either supplied by the caller or already
+        # proven for this material; Kiln's servers decide what each outcome
+        # counts for.
         from kiln.failure_vocabulary import is_judged_ending
 
         if (decoration_slug and material_type and outcome in ("success", "failed")
@@ -1190,12 +1149,8 @@ def recommend_settings(
             recommended.update(cal_overrides)
 
         # Last, after every contributor has had its say: hold the aggregate
-        # under this machine's curated ceilings.  A median is only as sane as
-        # the outcomes behind it, and nothing upstream checks what temperature
-        # a recorded print claimed — so one row logged against the wrong
-        # machine can carry a hotter number into every later recommendation.
-        # Clamped down, never up, and a clamp is stated in the rationale
-        # rather than applied silently.
+        # under this machine's curated ceilings.  Clamped down, never up, and
+        # a clamp is stated in the rationale rather than applied silently.
         _clamped = clamp_settings_to_profile(recommended, printer_name)
         recommended = _clamped.settings
 
@@ -1254,12 +1209,8 @@ def recommend_settings(
         return _srv._error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
 
-# Tiers where the user's calibrated values win over historical medians.
-# HIGH: user verified values on this machine.
-# MEDIUM: imported profile diverges from defaults — treated as personally
-#   tuned (or vendor-baseline fallback, which is what we'd inject anyway).
-# LOW / UNKNOWN: skip — values look like defaults, no point overriding
-#   with the same numbers.
+# Tiers where the user's calibrated values win over historical medians:
+# HIGH and MEDIUM.  LOW / UNKNOWN do not override.
 _RECOMMEND_OVERRIDE_TIERS: frozenset[str] = frozenset({"high", "medium"})
 
 

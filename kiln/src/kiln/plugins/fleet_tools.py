@@ -25,11 +25,9 @@ def _survey_plates(
     """``(plates, None)`` -- one plate block per named printer from kiln-pro's
     fleet survey -- or ``(None, error_dict)``.
 
-    The survey is kiln-pro's (``kiln.placement_fleet.for_fleet``): the
-    single-machine placement verdict asked once per machine, each plate read
-    as Kiln reads its own candidates.  This door reads the job's envelope
-    from the file (public Kiln's own reader) and hands it over; the tier
-    gate is the survey's, one gate, and its refusal is relayed as it is.
+    The survey is kiln-pro's (``kiln.placement_fleet.for_fleet``).  This
+    door reads the job's envelope from the file and hands it over; the tier
+    gate is the survey's, and its refusal is relayed as it is.
     """
     import kiln.server as _srv
     from kiln import _pro_placement_bridge as bridge
@@ -68,15 +66,12 @@ def _served_route(
 ) -> dict[str, Any]:
     """Route through Kiln's servers when the router is not installed here.
 
-    The question is the same one the local engine answers; the facts it
-    needs are read HERE and sent: the candidates as the registry reads them
-    (``collect_routing_candidates`` -- model, state, queue depth, materials,
-    each machine's settled results with the version as COUNTS, never an
-    address, a credential or a machine fingerprint), one plate reading per
-    machine (:func:`kiln._pro_placement_bridge.fleet_readings`), the job's
-    own sliced file once, and the version being printed when it is known.
-    The server judges the plates, scores the machines and answers the plan
-    or the refusal in this door's own shape, and it is relayed as it is.  A
+    The facts it needs are read here and sent: the candidates
+    (``collect_routing_candidates``; never an address, a credential or a
+    machine fingerprint), one plate reading per machine
+    (:func:`kiln._pro_placement_bridge.fleet_readings`), the job's sliced
+    file, and the version being printed when it is known.  The plan or the
+    refusal comes back in this door's own shape and is relayed as it is.  A
     call that got no answer is said in the shared voice
     (:mod:`kiln.served_answer`), and nothing is routed.
     """
@@ -652,10 +647,8 @@ class _FleetToolsPlugin:
                         code="NO_ELIGIBLE_PRINTERS",
                     )
 
-                # quality picks how much the score favours reliability;
-                # priority picks how much it favours getting started fast.
-                # Both map onto the router's 1-5 weight knobs, defaulting
-                # to its neutral 3.
+                # quality and priority are passed to the router as its
+                # 1-5 settings, 3 when not given.
                 quality_priority = {"draft": 1, "standard": 3, "fine": 5}.get(
                     (quality or "standard").lower(), 3
                 )

@@ -405,12 +405,9 @@ class _GenerationToolsPlugin:
             if err := _srv._check_auth("generate"):
                 return err
 
-            # A STEP file is B-rep, not a mesh.  Without this the pipeline
-            # tried to REPAIR the CAD file as a mesh and reported a valid
-            # part as "non-manifold, could not be repaired, 0/100" — a
-            # misdiagnosis, with the honest "unsupported type" buried in the
-            # error list.  Convert first, through the same door every other
-            # pipeline uses, and the verdict below is about the real mesh.
+            # A STEP file is B-rep, not a mesh: convert it first, through the same
+            # door every other pipeline uses, so the verdict below is about the real
+            # mesh.
             from kiln.step_import import NoBackendError, ensure_mesh_path
 
             step_note: str | None = None

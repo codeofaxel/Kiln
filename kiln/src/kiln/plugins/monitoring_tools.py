@@ -1579,9 +1579,9 @@ class _MonitoringToolsPlugin:
                 adapter = _srv._resolve_adapter(printer_name)
 
                 # A plate that still holds the last print is never started
-                # onto: the file's own start sequence crosses the plate.  A
-                # file planned beside it the quiet way (its wrap is behind
-                # the name in the slice ledger) passes to the pre-print gate.
+                # onto, because the file's start sequence would cross it; a
+                # file Kiln planned to print beside that part passes to the
+                # pre-print gate.
                 from kiln.plate_state import quiet_start_contract_for, start_refusal
 
                 if block := start_refusal(adapter, file_name=file_name):

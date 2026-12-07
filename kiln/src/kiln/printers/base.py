@@ -2226,7 +2226,7 @@ class PrinterAdapter(ABC):
         _install_engagement_gate(cls, own_methods_only=True)
 
         # ------------------------------------------------------------------
-        # A camera the user supplied: the same engine-not-instance shape
+        # A camera the user supplied, used first
         # ------------------------------------------------------------------
         _wrap_camera_first(cls)
 
@@ -2807,7 +2807,8 @@ class PrinterAdapter(ABC):
         if status is not PrinterStatus.PRINTING:
             return None
 
-        # PRINTING is the word that lied.  Do not act on it alone.
+        # A PRINTING state alone is not enough to act on; require progress
+        # evidence.
         try:
             from kiln.printers.progress_motion import Motion, observe_progress
 

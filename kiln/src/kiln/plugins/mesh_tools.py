@@ -481,21 +481,15 @@ class _MeshToolsPlugin:
                 census = count_non_manifold_edges(file_path)
             except Exception as exc:
                 # Not retryable: a file these parsers cannot read will not
-                # parse on the second attempt either, and the old generic
-                # code told an agent to keep trying.
+                # parse on the second attempt either.
                 return _error_dict(
                     f"Kiln couldn't analyze the edges: {_plain_words.said(exc)}.", code="UNREADABLE_INPUT"
                 )
 
             # Whether a conversion HAPPENED is the path changing, never the
-            # record being present.  ``resolve_mesh_input`` returns the input
-            # string unchanged for a mesh and a fresh temp path for CAD,
-            # whereas the record is honestly None for a cache entry whose
-            # sidecar predates it or went unreadable — so keying off the
-            # record would, on exactly that entry, report a converted STEP as
-            # "measured directly on your file".  That is the lie this whole
-            # branch exists to prevent, and it would surface only rarely,
-            # which is the worst way for it to surface.
+            # record being present: ``resolve_mesh_input`` returns the input
+            # string unchanged for a mesh and a fresh temp path for CAD, so a
+            # converted STEP is never reported as measured on the file itself.
             converted = file_path != source_path
             response: dict[str, Any] = {
                 "success": True,
@@ -607,11 +601,9 @@ class _MeshToolsPlugin:
             """
             from kiln.server import _error_dict
 
-            # Routed by CONTENT, not by extension: a parser that believes the
-            # extension describes the file in the wrong format's vocabulary,
-            # which is how an STL reader once called a real STEP export
-            # corrupt.  The conversion door below still goes by extension —
-            # the report says so when the two disagree.
+            # Routed by CONTENT, not by extension.  The conversion door below
+            # still goes by extension; the report says so when the two
+            # disagree.
             from kiln.step_import import looks_like_step, resolve_mesh_input
 
             if looks_like_step(file_path):
@@ -1047,10 +1039,10 @@ class _MeshToolsPlugin:
             asked: a finish on the bed or facing down whose surface overhangs
             past what the printer bridges, and by how much.
 
-            A mesh with no CAD file behind it is refused: rounding on a mesh
-            left an open surface and a bigger part on every part measured.  A
-            part made from an OpenSCAD script is rounded in its script; the
-            refusal names it.
+            A mesh with no CAD file behind it is refused, since this tool
+            rounds edges only on the CAD file's exact faces.  A part made
+            from an OpenSCAD script is rounded in its script; the refusal
+            names it.
 
             AGENT DISPLAY CONTRACT: a result carries a before|after self-check
             of the part.  Look at it and write what changed before calling

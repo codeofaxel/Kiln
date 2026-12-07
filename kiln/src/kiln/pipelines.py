@@ -649,10 +649,8 @@ def _target_printer_id(printer_id: str | None, printer_name: str | None) -> str 
 
     A pipeline is one job aimed at one machine, so the profile it slices
     with, the bed it is measured against and the firmware limits its
-    G-code is scanned for have to name the same printer.  Callers who
-    aim by ``printer_name`` never passed ``printer_id``, which left the
-    bed-fit and safety steps with nothing to check against — they
-    silently skipped while the slice went ahead.
+    G-code is scanned for have to name the same printer, including when
+    the caller aims by ``printer_name`` alone.
 
     Resolved through the server's one resolver so a pipeline and a
     single-shot tool cannot disagree about what a printer is.  Falls
@@ -1010,9 +1008,9 @@ def quick_print(
                     message="Kiln can't start the print: it has no printer connection or no file name.",
                     duration_seconds=time.time() - step_start,
                 )
-            # Resolve AMS routing through the shared resolver so the A1
-            # tray_now="255" quirk can't silently route to the external
-            # spool when trays are loaded.  Mirrors slice_and_print + the
+            # Resolve AMS routing through the shared resolver so a misleading
+            # reported tray state can't silently route to the external spool
+            # when trays are loaded.  Mirrors slice_and_print + the
             # start_print MCP tool.  Lazy import avoids a server<->pipelines
             # import cycle (R1).  Non-Bambu adapters return use_ams=False
             # and we leave the kwarg ABSENT so the Bambu adapter's own

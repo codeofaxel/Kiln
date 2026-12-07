@@ -77,8 +77,8 @@ def run_home(*, axes: str = "XYZ", printer_name: str | None = None, action: str 
             code = f"{action.upper()}_FAULT" if result.error_code else f"{action.upper()}_FAILED"
             return _srv._error_dict(result.message, code=code, extra={action: payload})
         if action == "park" and not options.get("plan_only"):
-            # A park that went to the home corner, on a printer that has its
-            # own resting spot Kiln can learn with the person: offered once.
+            # The lesson offer for this printer's resting spot, where one
+            # applies.
             from kiln import bench
 
             payload.update(bench.offer_fields(adapter, [action], "motion_park"))
@@ -151,11 +151,9 @@ def home_axes(
     Refused while a print is running, and while one is paused (the head is
     over the part and homing travels).
 
-    Where the connected model's own start-sequence homing is served one plan at a time through Kiln's hosted service for a printer paired to your Kiln sign-in, free, and kept on your machine so it works offline — raise first, home X, Z found the way
-    the maker finds it, park off the plate — it runs that, one described
-    motion at a time.  A bare ``G28`` from an unknown height is exactly the
-    move that family's own sequences avoid, so a Bambu model whose sequence
-    is not served here is refused rather than guessed.  Other backends send
+    Where the connected model's own start-sequence homing is served one plan at a time through Kiln's hosted service for a printer paired to your Kiln sign-in, free, and kept on your machine so it works offline,
+    it runs that, one described motion at a time.  A Bambu model whose
+    sequence is not served here is refused rather than guessed.  Other backends send
     the firmware's own ``G28`` and say so (``sequence_source:
     "firmware_home_routine"``) -- but only after the catalogue's motion
     record for the declared ``printer_model`` has answered how that routine
@@ -166,9 +164,8 @@ def home_axes(
     refuses and says which key to set (code ``PRINTER_MODEL_REQUIRED``).
     Homing X and Y alone never needs the record.  The plan's first step
     says what the person will see -- what descends and where, in the
-    vendor's words -- and whether the routine travels sideways before Z is
-    known; on a Klipper or USB Marlin machine the unit's own config or
-    reports settle the cells the maker left blank, and the plan says so.
+    vendor's words -- and whether the head moves sideways before Z is
+    homed, and names its source.
 
     Branch on ``outcome``: ``confirmed`` (the printer was seen at home),
     ``accepted`` (sent, not refused, not read back — the honest answer on
@@ -225,10 +222,8 @@ def park_head(
     """Move the print head somewhere safe, away from the plate, and leave it there.
 
     The retreat, as distinct from ``home_axes`` (the measurement).  A park
-    NEVER homes Z and never heats: it raises the head the vendor's way,
-    homes X (an endstop -- nothing is touched), and travels to the model's
-    own off-plate spot -- on a Bambu, the position the machine itself
-    flushes at, served one plan at a time through Kiln's hosted service for a printer paired to your Kiln sign-in, free, and kept on your machine so it works offline.  On
+    NEVER homes Z and never heats: it raises the head, homes X, and
+    travels to the model's own off-plate spot -- on a Bambu, served one plan at a time through Kiln's hosted service for a printer paired to your Kiln sign-in, free, and kept on your machine so it works offline.  On
     Marlin, Klipper and RepRapFirmware the firmware's own home position IS
     the park, chosen by whoever configured the machine -- and the catalogue's
     motion record for the declared ``printer_model`` decides how much of it
@@ -513,11 +508,9 @@ def look_at_plate(
                     "empty or seen=\"occupied\" if anything is on it. If you cannot tell, say occupied."
                 ),
             }
-            # The picture travels as an image block, never as text.  A real
-            # frame is ~220,000 characters of base64 (a 167 KB A1 frame), and
-            # a host that reads results as text refuses one that size whole --
-            # the record beside it lost too (measured on the monitor door).
-            # A host that cannot open files still sees an image.
+            # The picture travels as an image block, never as text, so the
+            # record beside it always arrives and a host that cannot open
+            # files still sees an image.
             return [answer, _picture(found)]
 
         if seen not in plate_state.SEEN_VERDICTS:

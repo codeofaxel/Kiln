@@ -1,14 +1,9 @@
 """Every door that starts a print, read from the source, and whether it is gated.
 
-A consent rule wired into some of the commands that start prints is not a
-rule: the agent that does not want to render a preview calls a different
-command.  The rule is only as good as the list of doors it covers, and a
-list kept by hand is the same bug wearing a different hat — the CLI's
-``print`` command was not on it, and a test print went to the machine with
-nobody shown a preview.
-
-So the list is not kept by hand.  This module walks the source and finds
-every place a print can be started or queued to start later:
+A consent rule covers only the doors it is wired into, and a list kept by
+hand drifts out of date as new start paths are added.  So this module
+walks the source and finds every place a print can be started or queued to
+start later:
 
 * a call to ``<something>.start_print(...)`` — the adapter, the machine;
 * a call that puts a job into the queue the scheduler drains
@@ -27,9 +22,7 @@ itself.  A door that has none of these is BYPASSING, unless it is named
 below with the reason it is allowed to be.
 
 ``kiln doctor`` prints the verdict; a test fails on any bypassing door, so a
-new start path is refused by CI until it takes the gate.  Same discipline as
-``test_every_door_aims``: read the source, so a door added next year is
-covered without anyone remembering this file exists.  The adapter template
+new start path is refused by CI until it takes the gate.  The adapter template
 in ``kiln.printers.base`` is the backstop at run time; this is the one that
 says so before anything runs.
 """

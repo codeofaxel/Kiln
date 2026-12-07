@@ -4,9 +4,7 @@ Kiln is orchestration: the print service is the merchant of record, and its
 terms govern the order.  This module is the ONE place those terms are
 recorded, so every surface that shows them -- the quote, the order, the
 status reply, in this repo and in kiln-pro -- reads the same address and
-says the same thing.  A second copy of the address rotted silently once
-(the service moved its terms page and Kiln kept sending buyers to a 404),
-which is why nothing else may spell it out.
+says the same thing; nothing else may spell it out.
 
 Only facts a buyer needs belong here, in plain English: what they agree
 to, where and how they pay, where they write to cancel, and how long an
@@ -20,9 +18,8 @@ from urllib.parse import quote
 #: Craftcloud's Terms of Contract, the page a buyer is sent to.
 CRAFTCLOUD_TERMS_URL = "https://craftcloud3d.com/en/p/terms-and-conditions"
 
-#: Where a buyer asks Craftcloud to cancel or change an order.  Craftcloud's
-#: customer API offers no cancel call and no status change Kiln can make, so
-#: cancelling is a message to them.
+#: Where a buyer asks Craftcloud to cancel or change an order: cancelling
+#: is a message to them.
 CRAFTCLOUD_SUPPORT_EMAIL = "support@craftcloud3d.com"
 
 #: Where a buyer pays for an order Kiln placed with Craftcloud: that

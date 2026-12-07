@@ -66,19 +66,9 @@ class MaterialProfile:
 class FailureMode:
     """Known failure pattern and resolution.
 
-    ``codes`` and ``load_steps`` are the STRUCTURED signals a failure mode can
-    claim, and they exist because prose matching cannot carry them.  A fault
-    code and a load-wizard step number are exact facts the printer itself
-    reports; treated as words in a sentence they either miss entirely (the
-    digits appear in no ``symptom`` string) or match the wrong entry (one
-    shared word like "filament" pulls in every filament mode there is).
-
-    ``load_steps`` is the more valuable of the two, because a step number
-    narrows the cause by ELIMINATION: on a machine whose load sequence pushes
-    filament into the extruder before it purges through the nozzle, a failure
-    at the push step is upstream of the melt zone, so every melt-zone mode is
-    excluded outright.  A mode lists only the steps it can actually explain,
-    so the exclusion falls out of the data rather than a rule.
+    ``codes`` and ``load_steps`` match a mode by the fault code or load-step
+    number the printer reports; a mode lists only the load steps it can
+    explain.
     """
 
     symptom: str
@@ -393,27 +383,15 @@ def _row_for(printer_id: str) -> tuple[str, dict[str, Any]] | None:
 # Structured diagnostic signals
 # ---------------------------------------------------------------------------
 #
-# A symptom string carries two kinds of information and they are not
-# interchangeable.  The prose ("it will not extrude") is fuzzy and belongs to
-# word matching.  A fault code and a load-wizard step number are EXACT, and
-# word matching destroys them: "1200-8007" tokenises to digits that appear in
-# no symptom string, and "step 5" reduces to the word "step".  What survives
-# is whatever generic word rode along in the same sentence — which is how a
-# user describing a step-5 load failure got back an AMS wear entry.
-#
-# So codes and steps are parsed out FIRST and matched exactly.  Prose matching
-# still runs, and still contributes, but it no longer decides on its own.
+# Fault codes and wizard step numbers in a symptom are matched exactly; the
+# remaining prose is matched by words.
 
 
 def _normalize_code(raw: object) -> str:
     """A fault code reduced to its bare uppercase hex digits, or ``""``.
 
-    Bambu writes the same code as ``1200-8007``, ``1200_8007`` and
-    ``12008007`` depending on whether it is on the screen, in the app, or in
-    MQTT, and a screen code is often followed by a decimal serial
-    (``"1200-8007 031520"``).  Comparing the digits alone makes every one of
-    those spellings the same signal.  Fewer than 8 hex digits is not a code —
-    a bare year or a step number must never be read as one.
+    ``1200-8007``, ``1200_8007``, ``12008007`` and ``"1200-8007 031520"``
+    all reduce to the same digits.  Fewer than 8 hex digits is not a code.
     """
     if not isinstance(raw, str):
         return ""
@@ -421,15 +399,8 @@ def _normalize_code(raw: object) -> str:
     hex_only = "".join(c for c in head.upper() if c in "0123456789ABCDEF")
     if len(hex_only) < 8:
         return ""
-    # Bambu files ONE fault under sixteen spellings: the first group's low
-    # digit is the AMS unit (A/B/C/D) and the second group's second digit is
-    # the slot, so the same jam on unit B slot 3 arrives as 0701_7200_…
-    # where unit A slot 1 arrives as 0700_7000_…  Comparing raw digits, a
-    # failure mode declaring the canonical code matched only the user whose
-    # filament happened to be in the first slot of the first unit — measured:
-    # 0701_7200_0002_0002 did not match 0700_7000_0002_0002.  The adapter
-    # already knows this rule and is the one place that should; borrowing it
-    # keeps the two from drifting.
+    # Fault codes are compared in the adapter's canonical form, so a code
+    # matches whichever AMS unit and slot it was reported from.
     try:
         from kiln.printers.bambu import normalize_bambu_hms
 
@@ -464,10 +435,8 @@ def _normalize_steps(raw: object) -> tuple[int, ...]:
     return tuple(sorted(steps))
 
 
-#: How a user writes a wizard step in free text.  Deliberately narrow: only a
-#: word that MEANS a step, immediately followed by its number.  A looser rule
-#: ("any small integer") would read the 4 in "0.4mm nozzle" as step 4 and
-#: hand back a confidently wrong diagnosis, which is worse than no diagnosis.
+#: How a user writes a wizard step in free text: only a word that MEANS a
+#: step, immediately followed by its number.
 _STEP_PHRASES: tuple[str, ...] = ("step", "stage", "phase")
 
 
@@ -510,16 +479,9 @@ def _is_code_shaped(token: str) -> bool:
     ``1200_8007``) or exactly the 8 or 16 digits a bare code has
     (``12008007``).
 
-    The length rule is not fussiness.  Bambu reports ``print_error`` over
-    MQTT as a 32-bit DECIMAL — ``302022663`` is the screen's ``1200-8007`` —
-    and Kiln's own live diagnosis feeds that field into this matcher as a
-    symptom.  Every digit of a decimal is also a valid hex digit, so without
-    a length rule ``302022663`` would be read as a hex code and matched
-    against a fault it has nothing to do with: a confident answer about the
-    wrong subsystem, from a number the user never typed.  Nine digits is
-    neither 8 nor 16, so it is refused.  ``printers.base.format_error_code``
-    is what turns that decimal into the screen form, and callers with the raw
-    field should pass it through there first.
+    A bare run of any other length (a decimal error number such as
+    ``302022663``) is refused; callers holding a raw decimal error field
+    pass it through ``printers.base.format_error_code`` first.
     """
     if not token or not all(c in "0123456789abcdefABCDEF-_" for c in token):
         return False
@@ -756,45 +718,22 @@ def diagnose_issue(
 
     Returns a list of matching ``{symptom, cause, fix}`` dicts, most specific
     first.  Each carries ``matched_on`` naming the signal that selected it:
-    ``"code"``, ``"load_step"``, or ``"text"``.
 
-    Three signals, in descending order of how much they narrow:
+    * **code** — the printer named the fault itself;
+    * **load_step** — the wizard said where it failed;
+    * **text** — the user's own words; used alone only when no code or step
+      matches.
 
-    * **code** — the printer named the fault itself.  An exact match, and the
-      only signal that can be right on its own.
-    * **load_step** — the wizard said where it failed.  Narrows by
-      elimination: only the modes that claim that step can explain it.
-    * **text** — the user's own words.  The weakest, and previously the only
-      one, which is why a sentence containing "filament" matched whichever
-      filament entry happened to be in the list.
-
-    When a code or a step MATCHES a mode, text matches are DROPPED rather
-    than appended.  This is the whole point: a structured signal is evidence
-    that the loose ones are noise, and burying a precise answer under four
-    generic ones is the failure being fixed here.  With neither present the
-    historical text behaviour is unchanged, so nothing that worked before
-    regresses.
-
-    A named code that NO mode carries does not suppress the text matches:
-    this function has nothing precise to put in their place, and dropping
-    them would throw away the only matches there are.  The door that calls
-    this (``troubleshoot_printer``) names such codes in
-    ``codes_without_a_playbook`` and reads them through the fault reader, so
-    the caller is told, rather than left to infer from ``matched_on: "text"``
-    that the code went unheard.
+    A named code that no mode carries does not suppress the text matches.
+    The door that calls this (``troubleshoot_printer``) names such codes in
+    ``codes_without_a_playbook`` and reads them through the fault reader.
     """
     intel = get_printer_intel(printer_id)
     symptom_lower = symptom.lower()
     named_codes = extract_codes(symptom)
     named_step = extract_load_step(symptom)
 
-    # Each match is kept with the SIZE of the claim that caught it, because
-    # size is specificity.  A mode claiming one step explains that step; a
-    # mode claiming three covers a range and happens to include it.  Both are
-    # honest matches — a broad entry should not be made to lie about its
-    # scope just to rank lower — so the ranking, not the data, is what puts
-    # the precise answer first.  Without this the generic entry still led,
-    # which is the original complaint with an extra step.
+    # Matches are ordered so the most specific failure mode comes first.
     by_code: list[tuple[int, dict[str, str]]] = []
     by_step: list[tuple[int, dict[str, str]]] = []
     by_text: list[dict[str, str]] = []
@@ -828,10 +767,8 @@ def read_load_step(printer_id: str, step: int) -> dict[str, Any] | None:
     ``None`` when the printer has no established load sequence or the number
     is outside it — an honest silence, never an invented reading.
 
-    The ``ruled_out`` line is the payload.  A load that fails before the
-    filament ever reaches the hot end cannot be a nozzle clog, and saying so
-    is worth more than any list of causes: it is the difference between
-    checking the feed path and replacing a nozzle that was never the problem.
+    For a step upstream of the melt zone, ``ruled_out`` says a nozzle clog
+    cannot be the cause and names the feed path to check.
     """
     intel = get_printer_intel(printer_id)
     for entry in intel.load_sequence:
@@ -848,15 +785,8 @@ def read_load_step(printer_id: str, step: int) -> dict[str, Any] | None:
             reading["note"] = entry.note
         if entry.zone == "feed":
             melt = [s.name for s in intel.load_sequence if s.zone == "melt"]
-            # What to check is the sequence's OWN earlier steps, named from
-            # the data.  The first version of this sentence listed the A1's
-            # anatomy — spool, tube, cutter, extruder gears, hot-end mount —
-            # hardcoded into a string emitted for every model that has a
-            # sequence.  That is the engine carrying one instance's facts: on
-            # a machine that cuts at the AMS rather than the toolhead, or
-            # mounts its hot end with screws rather than a buckle, the
-            # generic sentence would confidently name parts the user does not
-            # have.  Earlier steps are per-model data and cannot be wrong.
+            # What to check is named from the sequence's own earlier steps,
+            # so it only mentions parts this model has.
             upstream = [
                 s.name for s in intel.load_sequence
                 if s.zone == "feed" and s.step <= entry.step
@@ -1095,28 +1025,25 @@ _FIRMWARE_SPEED_TYPE: dict[str, str] = {
 def _build_speed_overrides(caps: dict[str, Any]) -> dict[str, str]:
     """Convert a speed capability dict into PrusaSlicer INI key-value pairs.
 
-    Applies the quality_factor safety margin so prints use a fraction of the
-    printer's advertised maximum, yielding better surface quality while still
-    being significantly faster than PrusaSlicer's conservative defaults.
+    Speeds and accelerations are derived from the printer's envelope.
     """
     max_speed: int = caps["max_speed"]
     max_accel: int = caps["max_accel"]
     has_is: bool = caps["input_shaping"]
     qf: float = caps["quality_factor"]
 
-    # Derive operational speeds from max capability * quality factor.
+    # Derive operational speeds from the printer's envelope.
     perimeter = int(max_speed * qf)
-    # External perimeters need to be slower for surface quality.
     external_perimeter = int(perimeter * 0.65)
-    infill = int(max_speed * qf * 1.05)  # infill can be slightly faster
-    infill = min(infill, max_speed)  # but never exceed hardware max
+    infill = int(max_speed * qf * 1.05)
+    infill = min(infill, max_speed)  # never above the hardware max
     solid_infill = int(perimeter * 0.90)
     top_solid_infill = int(external_perimeter * 0.90)
-    first_layer = max(15, int(max_speed * 0.20))  # 20% of max, floor 15
-    first_layer = min(first_layer, 40)  # cap at 40mm/s for reliability
-    # Travel can be close to max — no extrusion quality concerns.
+    # Bounded to the printer's envelope; travel runs near the hardware maximum.
+    first_layer = max(15, int(max_speed * 0.20))
+    first_layer = min(first_layer, 40)
     travel = int(max_speed * 0.95)
-    travel = min(travel, 300)  # PrusaSlicer cap is typically 300
+    travel = min(travel, 300)
     max_print = int(max_speed * qf)
 
     overrides: dict[str, str] = {
@@ -1130,25 +1057,21 @@ def _build_speed_overrides(caps: dict[str, Any]) -> dict[str, str]:
         "max_print_speed": str(max_print),
     }
 
-    # Acceleration overrides — only if the printer supports meaningful accel.
-    # PrusaSlicer's default_acceleration=0 means "firmware default", but when
-    # we know the printer's capability we can set it explicitly.
+    # Acceleration overrides, set only when the printer's maximum is known.
     if max_accel >= 500:
-        # Use ~70% of max accel for general printing.
+        # General printing acceleration, derived from the printer's maximum.
         default_accel = int(max_accel * 0.70)
-        # First layer uses much lower acceleration for bed adhesion.
+        # First-layer acceleration.
         first_layer_accel = max(200, int(max_accel * 0.20))
         first_layer_accel = min(first_layer_accel, 1000)
         overrides["default_acceleration"] = str(default_accel)
         overrides["first_layer_acceleration"] = str(first_layer_accel)
 
-    # Input-shaping-aware printers tolerate higher accelerations on
-    # perimeters without ringing, so we don't need to derate as much.
+    # Printers with input shaping also get per-feature accelerations.
     if has_is and max_accel >= 3000:
         perimeter_accel = int(max_accel * 0.55)
         overrides["perimeter_acceleration"] = str(perimeter_accel)
         overrides["infill_acceleration"] = str(int(max_accel * 0.80))
-        # External perimeter acceleration slightly lower for surface finish.
         overrides["external_perimeter_acceleration"] = str(int(max_accel * 0.45))
 
     return overrides
@@ -1169,11 +1092,8 @@ def _resolve_caps(printer_id: str) -> dict[str, Any] | None:
 
     raw = _get_raw(normalised)
     if raw and "max_speed_mm_s" in raw:
-        # has_input_shaping is a structured textbook field on each printer
-        # entry, read here rather than inferred from curated prose that
-        # free-tier callers do not see; it stays in the public JSON for
-        # every printer, so the signal is the same at every license tier.
-        # An entry without the field falls back to its firmware.
+        # has_input_shaping is read from the printer entry, the same at every
+        # plan; an entry without the field falls back to its firmware.
         has_is = raw.get("has_input_shaping")
         if has_is is None:
             has_is = firmware_label(raw) in ("bambu", "klipper")
@@ -1181,7 +1101,7 @@ def _resolve_caps(printer_id: str) -> dict[str, Any] | None:
             "max_speed": int(raw["max_speed_mm_s"]),
             "max_accel": int(raw.get("max_acceleration_mm_s2", 5000)),
             "input_shaping": bool(has_is),
-            "quality_factor": 0.50,  # conservative: hardware max != practical max
+            "quality_factor": 0.50,
         }
 
     ecosystem = _FIRMWARE_SPEED_TYPE.get(roster_firmware(normalised) or "")
@@ -1194,9 +1114,7 @@ def get_slicer_speed_overrides(printer_id: str) -> dict[str, str]:
     """Generate PrusaSlicer speed overrides tuned for a specific printer model.
 
     Uses the printer intelligence database to produce speed and
-    acceleration settings for PrusaSlicer.  This ensures that
-    prints sliced via Kiln run at the printer's actual capability
-    instead of PrusaSlicer's conservative defaults.
+    acceleration settings for PrusaSlicer.
 
     The returned dict maps PrusaSlicer INI keys to string values,
     ready for injection into the slicer command line or profile.

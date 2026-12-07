@@ -55,11 +55,9 @@ def _turn_cannot_fit(
 ) -> bool:
     """True when arithmetic alone says *turn* leaves the part too big.
 
-    The box's corners are turned with the same matrix the mesh would be, so
-    a turn that cannot fit costs eight points instead of a rewrite of every
-    triangle -- on a 330,000-triangle part the search for the last turn in
-    the list took 7 s without this.  Anything unknown (no box, no bed size)
-    answers False, and the turn is tried for real.
+    The box's corners are turned with the same matrix the mesh would be.
+    Anything unknown (no box, no bed size) answers False, and the turn is
+    tried for real.
     """
     try:
         from kiln.auto_orient import _apply_rotation, _build_rotation_matrix
@@ -293,7 +291,7 @@ def _attach_bed_fit(response: dict, gate_info: dict | None) -> None:
     and neither does a gate that reported nothing.  A sliced file that
     prints past the edge of the bed is said in ``warnings`` as well, and so
     is a part that was not checked because Kiln knows no bed for the
-    printer (``VOLUME_UNKNOWN``): passing it silently read as "it fits".
+    printer (``VOLUME_UNKNOWN``).
     """
     if isinstance(gate_info, dict) and gate_info and gate_info.get("gate") != "skipped_no_printer":
         response["bed_fit"] = gate_info
@@ -453,11 +451,9 @@ def _apply_bed_fit_gate(
 
     fit = validate_mesh_for_printer(input_path, effective_printer_id)
     # Whether a yes given on the DESIGN mesh still describes what will print.
-    # The gate slices a moved or rotated COPY when it has to, and the ledger
-    # records the copy — so the design's approval silently never reached the
-    # print file.  Silent was the bug: the two transforms below say so, and
-    # by how much, and the stage on the slice result shows the plate as it
-    # will print so that is what gets approved.
+    # The gate slices a moved or rotated COPY when it has to; the two
+    # transforms below say so, and by how much, and the stage on the slice
+    # result shows the plate as it will print so that is what gets approved.
     fit["approval_carries"] = True
     if fit["ok"]:
         return input_path, None, fit
@@ -2271,8 +2267,7 @@ def _keep_the_print_on_the_bed(
     plate is never sent.
 
     Which one is past the edge is decided from what this slice asked the
-    slicer for, never from the file's labels: PrusaSlicer writes skirt and
-    brim as one feature.  A brim it asked for that is wider than the room
+    slicer for, never from the file's labels.  A brim it asked for that is wider than the room
     beside the part is refused, naming its width and that room -- a brim
     holds the part down, and Kiln narrows or drops one only where it would
     run into the gap between two pieces printed in place, which the slice
@@ -2284,9 +2279,7 @@ def _keep_the_print_on_the_bed(
     or with no skirt to drop, is refused with what is still there.
 
     A file on the bed is still refused when the brim it asked for has no
-    room for its full width there (:func:`_brim_without_room`): OrcaSlicer
-    and BambuStudio cut such a brim off at the edge instead of printing it
-    past it.
+    room for its full width there (:func:`_brim_without_room`).
 
     Returns ``(result, refusal, note)`` -- the slice to hand on (the second
     one when the skirt was dropped), the refusal or ``None``, and the
@@ -2471,11 +2464,9 @@ def _brim_without_room(result: Any, volume: Any, brim: float) -> dict | None:
     """The :func:`_brim_past_the_bed` refusal for a file on the bed whose
     brim had no room for its full width, else ``None``.
 
-    OrcaSlicer and BambuStudio cut a brim off at the bed's edge rather than
-    print it past the edge, so the file is on the bed and the brim is
-    narrowest exactly where the part sits at the edge.  The room is measured beside
-    the part's FIRST layer, which is what a brim is drawn around, so an
-    overhang above it takes none of it.  No brim, no bed, or a file whose
+    A brim that has no room for its full width beside the part is refused
+    even when the file itself stays on the bed.  The room is measured beside
+    the part's FIRST layer, which is what a brim is drawn around.  No brim, no bed, or a file whose
     labels do not separate the part's first layer from what surrounds it:
     ``None``, nothing claimed.
     """
@@ -2529,9 +2520,7 @@ def _auto_wrap_bambu_3mf(
     several_nozzles: bool = False,
 ) -> tuple[str | None, str | None]:
     """If the effective printer is a Bambu Lab, repackage the sliced
-    G-code into a 3MF so it can actually start (Bambu firmware ignores
-    raw ``.gcode`` via the ``gcode_file`` MQTT command; only
-    ``project_file`` works, and that requires ``.3mf``).
+    G-code into the 3MF its printer starts from.
 
     ``stl_path`` is routed by extension — see
     :func:`~kiln.printers.bambu_3mf.thumbnail_inputs_for_model`, shared
@@ -2698,19 +2687,13 @@ def _steer_to_wrapped_upload(
 ) -> None:
     """STEER, don't just validate — name the file the printer can print.
 
-    This tool was TOLD the target printer, so it must not hand back two
-    files and let the caller guess: on a Bambu the raw gcode carries no
-    start block, so uploading it is refused three steps later by the
-    homing gate.  ``output_path`` already points at
-    the 3MF, but the human-readable message is built back in
-    ``kiln.slicer`` BEFORE the wrap exists and still names the gcode —
-    so the prose and the field would disagree, and prose is what an agent
-    reads: an agent holding both files picks the one the message names.
+    This tool was told the target printer, so it names the one file to
+    upload: ``output_path``, ``recommended_upload_path`` and the message all
+    point at the 3MF.
     """
-    # The recommended file is one the printer's screen can draw.  A slicer
-    # that wrote its own plate (Orca, Studio) may have left the tile slots
-    # out or drawn them grey; completion renders them from the plate's own
-    # model in its declared colours and never touches the G-code.
+    # The recommended file is one the printer's screen can draw: completion
+    # fills any thumbnail tiles the plate lacks, rendering them from the
+    # plate's own model in its declared colors, and never touches the G-code.
     try:
         from kiln.printers.bambu_3mf import bambu_archive_problems, complete_bambu_archive
 
@@ -2748,17 +2731,11 @@ def _steer_to_complete_gcode(
     """The raw-G-code sibling of :func:`_steer_to_wrapped_upload`.
 
     A Bambu gets a wrapped archive; everybody else gets the G-code itself,
-    and the file this tool recommends must already be one the printer's
-    surface can draw and weigh.  Kiln's profiles name no filament, so
-    PrusaSlicer writes ``0.00 g``, and its CLI draws no thumbnail at all —
-    so Mainsail, Fluidd, OctoPrint, PrusaLink and Duet Web Control were all
-    handed a file with a placeholder tile and no weight.  The completion
-    puts both in, from the mesh that was sliced and the file's own moves,
-    and never touches a move.  The printer id is passed along because the
-    printer's OWN screen is a property of the machine, not of the software
-    in front of it: a Prusa MK4 / MINI / XL / Core One draws a QOI block
-    its firmware asks for by exact size, and the slice door is the one
-    door that knows the model without knowing the adapter.
+    and the file this tool recommends is one the printer's surface can draw
+    and weigh.  The completion puts a preview and the weight into the file,
+    from the mesh that was sliced and the file's own moves, and never
+    touches a move; the printer id is passed so a printer that draws its
+    own screen preview gets the one it asks for.
 
     Best-effort by contract: a picture that cannot be drawn costs the
     picture, never the slice.  The upload door still refuses a file that
@@ -2919,7 +2896,7 @@ def _maybe_overlay_calibration(
     against the base profile of the slicer it was tuned in, so which
     slicer runs decides which stored profile applies to this job; pass
     ``None`` when it can't be determined and the lookup answers without
-    that fact, as it did before this parameter existed.
+    that fact.
 
     Returns ``(modified_overrides, calibration_used_block_or_None)``.
     The calibration block is ``None`` when kiln-pro isn't installed
@@ -2980,11 +2957,7 @@ def _maybe_overlay_calibration(
 #
 # A multicolor 3MF (per-object extruder assignments, or a painted
 # single object) sliced through a single-filament configuration prints
-# ENTIRELY in one filament — PrusaSlicer honors the geometry and drops
-# the color story (measured: two-color file, default single-extruder
-# config → 0 tool changes, second filament 0.00 mm).  Before this
-# advisory the tool returned a bare green success and the user found
-# out at the printer.  Warn, never block: slicing has already
+# entirely in one filament, so the tool says so.  Warn, never block: slicing has already
 # succeeded when the advisory runs, and a detection failure of any
 # kind reads as "not multicolor".
 # ---------------------------------------------------------------------------
@@ -3060,16 +3033,13 @@ def _multicolor_flatten_advisory(
             return None, None
 
         # How many filaments the FILE asks for vs how many the slice could
-        # express.  PrusaSlicer clamps gracefully (measured: 6 paint states
-        # on a 2-extruder config slices exit-0 with the excess states folded
-        # onto the available tools), so partial flattening is silent too —
-        # 6 colors quietly become 2.  Warn whenever colors are LOST, not
-        # only when everything collapses to one.
+        # express; warn whenever colors are LOST, not only when everything
+        # collapses to one.
         # The SAME number the engine expands filament presets to, so the
         # advisory can never disagree with the slice about what the file
         # asked for.  It is a highest-slot-index, not a distinct count:
         # parts on extruders 1 and 3 need three slots, and a two-slot
-        # config genuinely cannot print them.
+        # config cannot print them.
         colors_needed = int(
             evidence.get("filament_slots_needed")
             or max(
@@ -3404,10 +3374,9 @@ class _SlicerToolsPlugin:
                 if effective_profile:
                     response["profile_path"] = effective_profile
 
-                # Bambu auto-wrap: Bambu firmware ignores gcode_file MQTT
-                # commands and only starts via project_file on .3mf.  Wrap
-                # here so callers don't have to know the Bambu-specific
-                # convention.  Failure is non-fatal — raw gcode still usable.
+                # Bambu auto-wrap: a Bambu starts from a .3mf project file,
+                # so the slice is wrapped here.  Failure is non-fatal — raw
+                # gcode still usable.
                 # Use the (possibly centered) STL for thumbnail generation
                 # so the LCD preview matches the sliced geometry.
                 _gcode_path = result.to_dict().get("output_path")
@@ -3423,11 +3392,9 @@ class _SlicerToolsPlugin:
                         response["output_path"] = threemf_path
                         response["raw_gcode_path"] = _gcode_path
                         # POST-WRAP VERIFICATION: ensure the final 3MF has
-                        # both a valid bbox AND a homing sequence before
-                        # handing it to the caller.  Incident #0 showed
-                        # that a dormant bug in the wrap function could
-                        # produce a 3MF without G28 — the safety check
-                        # catches that regression class.
+                        # both a valid bbox AND a homing sequence (G28)
+                        # before handing it to the caller, so a wrap that
+                        # lost its homing never reaches the printer.
                         try:
                             from kiln.printers.bed_fit import (
                                 verify_3mf_is_safe_to_print,
@@ -4222,8 +4189,7 @@ class _SlicerToolsPlugin:
 
                 # --- Auto-material from AMS if not specified ---
                 # The active tray when the unit names one, else the first
-                # LOADED tray (the A1 / AMS Lite keeps tray_now="255" with
-                # trays loaded) — read through the one helper every slicing
+                # LOADED tray — read through the one helper every slicing
                 # door uses, so the adhesion/validation hint here and the
                 # density the slicer is handed come from the same reading.
                 # Declared and loaded are kept apart: the slice below is
@@ -4312,12 +4278,10 @@ class _SlicerToolsPlugin:
                 # Bambu printers: wrap_gcode_as_3mf expects M83 (relative extrusion)
                 # and provides its own start/end gcode, so override PrusaSlicer defaults.
                 #
-                # Read the TARGET's type, not the default connection's.  The
-                # wrap decision below is made per-adapter; deciding this half
-                # from a global meant an aimed slice could have its start
-                # block emptied for a machine that is never wrapped (no
-                # homing, no heat-up), or be wrapped for a Bambu while still
-                # carrying absolute E and PrusaSlicer's own start gcode.
+                # Read the TARGET's type, not the default connection's: these
+                # keys and the wrap decision below are both made per-adapter,
+                # so a slice is given Bambu start settings exactly when it
+                # will be wrapped.
                 target_type = _srv._resolve_target_printer_type(printer_name)
                 if target_type == "bambu":
                     adhesion_overrides["use_relative_e_distances"] = "1"
@@ -4368,28 +4332,16 @@ class _SlicerToolsPlugin:
 
                 # Re-resolve profile with adhesion overrides merged in.
                 # The printer-id path is the richer merge (bundled profile +
-                # overrides); the helper is the floor for everything else.
-                # That floor is load-bearing, not tidiness: a Bambu whose
-                # MODEL is unset or unmappable ("bambu", "my-printer") has a
-                # known printer TYPE and no profile id, and this block used
-                # to drop its overrides — including the three settings
-                # wrap_gcode_as_3mf requires (relative extrusion, empty
-                # start/end gcode).  The slice then came out with absolute E
-                # and PrusaSlicer's own start gcode, and got wrapped into a
-                # Bambu 3MF that assumes the opposite.  Wrong file, not
-                # untuned settings.
+                # overrides); the helper is the floor for everything else, so
+                # a printer with a known type but no profile id still
+                # receives every override, including the settings
+                # wrap_gcode_as_3mf requires.
                 if adhesion_overrides:
                     # Seeded with the calibration overrides, because this
                     # re-resolve REPLACES the profile resolved above rather
-                    # than patching it: resolving from the bundled profile
-                    # with only adhesion_overrides silently dropped every
-                    # calibrated value (pressure_advance,
-                    # extrusion_multiplier, ...) whenever this block fired —
-                    # while the response's calibration_used block still
-                    # claimed they were applied.  Adhesion and the explicit
-                    # Bambu-wrap keys win any conflict; calibration only
-                    # fills the keys they did not set, same precedence it
-                    # had at the first resolve.
+                    # than patching it.  Adhesion and the explicit Bambu-wrap
+                    # keys win any conflict; calibration only fills the keys
+                    # they did not set, same precedence as the first resolve.
                     final_overrides = {**parsed_overrides, **adhesion_overrides}
                     merged: str | None = None
                     if effective_printer_id:
@@ -4551,12 +4503,9 @@ class _SlicerToolsPlugin:
                     )
 
                 # --- AMS auto-routing for Bambu printers ---
-                # Silent fallthrough to the external-spool feed path caused
-                # production failures (error 0300-8015 "filament on external
-                # spool has run out") when users had AMS trays loaded but
-                # nothing on the external spool.  Delegate to the shared
-                # ``_resolve_use_ams`` helper so this matches the behaviour
-                # of the ``start_print`` MCP tool exactly.
+                # Delegates to the shared ``_resolve_use_ams`` helper so a
+                # print with AMS trays loaded feeds from them, matching the
+                # ``start_print`` MCP tool exactly.
                 print_kwargs: dict[str, Any] = {}
                 for _id_key, _id_val in (
                     ("version_id", version_id),
@@ -4608,8 +4557,6 @@ class _SlicerToolsPlugin:
                 # probe errored out).  Returning an error envelope
                 # here blocks the print BEFORE upload instead of
                 # silently routing to the wrong filament feed path.
-                # Memory rule: "always route to AMS when printer has
-                # one — never silent external-spool fallthrough".
                 if ams_decision.get("ambiguous") and not ams_decision.get("use_ams"):
                     return _srv._error_dict(
                         "The printer says it has an AMS but hasn't said "

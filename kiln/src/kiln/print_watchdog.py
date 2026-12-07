@@ -1,9 +1,7 @@
 """In-process background watchdog for active prints.
 
-Agent-driven polling (~60s between MCP calls) is not fast enough to catch
-a clog, a thermal runaway, or a nozzle crash before damage occurs.  The
-:class:`PrintWatchdog` runs inside the Kiln MCP server as a daemon thread,
-polls the printer every few seconds, and triggers an immediate
+The :class:`PrintWatchdog` runs inside the Kiln MCP server as a daemon
+thread, polls the printer every few seconds, and triggers an immediate
 :meth:`emergency_stop` when any of the configured red flags fire.
 
 Design notes:
@@ -21,10 +19,7 @@ Design notes:
   :data:`MAX_ESTOP_ATTEMPTS`, until a poll on which no red flag fires AND the
   printer's own state shows the job ended (idle, error, cancelling); that
   poll latches without another stop.  A red flag going quiet is not that
-  observation: the heater cut alone drops the targets below
-  :data:`MIN_ACTIVE_TARGET_C`, which silences the temperature rules while the
-  job keeps moving, and a paused job can resume.  Latching on a stop nobody
-  saw land would leave a running print with its watchdog asleep.
+  observation, and neither is a paused job.
 
 Red flags (any triggers e-stop):
 
@@ -37,42 +32,30 @@ Red flags (any triggers e-stop):
 * Bed temperature drops > 15°C below setpoint, after it first reaches it
 * A heater stops climbing while still below its setpoint
 
-A fault code alone is deliberately NOT a red flag.  Bambu firmware reports
-``print_error`` once it has ALREADY acted: it pauses the job (filament
-runout, an AMS problem, a clog or inspection pause) or ends it, and a cancel
-walks the firmware through a real code of its own.  An emergency stop on
-those would cancel a recoverable pause -- a ten-hour print paused for
-runout, killed by the thing meant to protect it -- or land on a print that
-is already over: the printer can report ``failed`` with its code before
-the watchdog reads it.
-So when the machine has acted (paused, failed, idle, cancelling, busy) the
-watchdog stops nothing and announces nothing new; the adapter already
-publishes the fault's leading edge.  The blocklist keeps its any-state,
-first-poll behaviour because it is the user's explicit instruction, and it
-is empty unless configured.
+A fault code alone is NOT a red flag.  When the machine has itself acted
+on a code (paused, failed, idle, cancelling, busy) the watchdog stops
+nothing and announces nothing new; the adapter publishes the fault's
+leading edge.  The blocklist applies in any state from the first poll,
+because it is the user's explicit instruction, and it is empty unless
+configured.
 
 Yellow flags (logged and passed to ``on_anomaly``, no e-stop):
 
 * A fault the printer has stopped for -- paused or ended the job on a code
-  -- reported once per code as ``fault_needs_person``.  The red rule above
-  stands down when the firmware has acted, and standing down must not
-  mean the watchdog says nothing at all: a printer paused at a colour
-  change on a filament fault would report zero flags while the person
-  found out at the machine.  The flag stops nothing; it is the machine's
-  own stop, said out loud.
+  -- reported once per code as ``fault_needs_person``.  The flag stops
+  nothing; it is the machine's own stop, said out loud.
 * WiFi signal weaker than -80 dBm
 * Chamber fan stalled (speed reported as 0 while printing)
 * The print has stopped moving -- judged by
   :mod:`kiln.printers.progress_motion`, the one stall detector every
-  surface reads (measured threshold, held quiet while the printer's own
-  countdown still moves)
+  surface reads (held quiet while the printer's own countdown still moves)
 
 A stall is not a red flag: it is reported to a person, and only the
 machine's own faults and its temperatures stop a print.
 
 A watchdog armed for a print Kiln started belongs to that print (see
-``started_file``).  The ending edge Kiln sees on any status read retires it,
-as before.  Two ways out cover the prints that leave no ending to see, and
+``started_file``).  The ending edge Kiln sees on any status read retires it.
+Two ways out cover the prints that leave no ending to see, and
 both stop nothing:
 
 * The printer takes up no job within :data:`DEFAULT_NEVER_ACTIVE_TIMEOUT_S`
@@ -92,10 +75,9 @@ Kiln sent is never bound, so only its ending retires the watchdog.  A reprint
 of the same file begun while Kiln could not see the printer, with no start
 time to tell it apart, reads as the same print.  A job that replaced the
 bound one inside a single poll, with no stop in between that any read saw, is
-absorbed as the same print.  A merged status (Bambu's) can pair a fresh run
-state with a name left from before Kiln lost sight, until the full report it
-requests on reconnecting lands; a read inside that window takes the old name
-for the print.  On a Bambu, binding reads the name ``get_job`` reports; a
+absorbed as the same print.  A read made just after Kiln regains sight of
+the printer may take the old name for the print.  On a Bambu, binding reads
+the name ``get_job`` reports; a
 name that does not match leaves the watchdog unbound, never misbound.  And a
 brief pass through idle mid-print retires the watchdog on the ending edge
 with nothing to re-attach it.
@@ -122,13 +104,10 @@ logger = logging.getLogger(__name__)
 # Tunable thresholds.  Named constants — no magic numbers inline.
 # --------------------------------------------------------------------------
 
-#: Tool-temp drop (°C below setpoint) that triggers e-stop.  30°C is well
-#: outside normal PID wobble but well inside "nozzle clogged, heat creep,
-#: or thermistor disconnected" territory.
+#: Tool-temp drop (°C below setpoint) that triggers e-stop.
 DEFAULT_TOOL_DROP_C: float = 30.0
 
-#: Bed-temp drop (°C below setpoint) that triggers e-stop.  Beds have
-#: more thermal mass so the threshold is tighter.
+#: Bed-temp drop (°C below setpoint) that triggers e-stop.
 DEFAULT_BED_DROP_C: float = 15.0
 
 
@@ -143,11 +122,9 @@ WIFI_WARN_DBM: int = -80
 MIN_ACTIVE_TARGET_C: float = 30.0
 
 #: How close to setpoint a heater must come to count as having reached it.
-#: Comfortably wider than steady-state PID wobble.
 REACHED_MARGIN_C: float = 5.0
 
-#: Temperature rise that counts as a heater still climbing.  Wider than
-#: sensor noise and than the resolution printers report in.
+#: Temperature rise that counts as a heater still climbing.
 HEATING_RISE_C: float = 1.0
 
 #: How long a heater may show no such rise, while further below setpoint
@@ -156,22 +133,8 @@ HEATING_RISE_C: float = 1.0
 DEFAULT_NO_RISE_TIMEOUT_S: float = 120.0
 
 #: How long a heater may warm toward a target it has never reached before
-#: the gap is judged on its own merits.
-#:
-#: "Still climbing" alone leaves one state with no detector: a heater that
-#: keeps rising, arbitrarily slowly, toward a target it never arrives at.
-#: A rise of 1°C per 119s satisfies the rule above forever, and the stall
-#: detector sees a machine that is not yet in a state expected to move, so
-#: nothing reports it.
-#:
-#: This ends the AMBIGUITY rather than delivering a verdict.  "Below
-#: setpoint early in a print" is genuinely ambiguous; thirty minutes in it
-#: is not, so the already-calibrated drop threshold takes over.  A heater
-#: within that threshold of its target is still never flagged — that is
-#: the asymptotic final approach, where patience is correct.  Getting this
-#: number wrong by a factor of two therefore shifts WHEN ambiguity ends,
-#: never WHAT counts as broken.  It is a policy choice about how long to
-#: tolerate not knowing; it is not a physical constant.
+#: the gap is judged by the drop threshold.  A heater within that threshold
+#: of its target is never flagged.
 DEFAULT_WARMUP_TIMEOUT_S: float = 1800.0
 
 #: Fraction of that ceiling at which a warning is raised.  Logged and sent
@@ -180,9 +143,7 @@ WARMUP_WARN_FRACTION: float = 0.5
 
 #: How long the SAME non-zero ``print_error`` must stand, across polls of a
 #: reading that still says printing, before it counts as a fault the printer
-#: is printing through.  A code younger than this may still be in transit
-#: ahead of the state word that explains it, so it is not yet read as a
-#: fault the machine is ignoring.
+#: is printing through.
 PRINT_ERROR_PERSIST_S: float = 5.0
 
 #: How many emergency stops one trip may command while the printer does not
@@ -200,22 +161,10 @@ MAX_ESTOP_ATTEMPTS: int = 3
 _JOB_ENDED_STATES: frozenset[str] = frozenset({"idle", "error", "cancelling"})
 
 #: How long a watchdog armed for a print waits for the printer to take up ANY
-#: job before it concludes the print it was armed for never began.
-#:
-#: A start the printer accepted and never ran leaves no ending to see, so
-#: without a bound the watchdog would stay to police whatever that machine
-#: runs next -- a print started at its own screen included.  The Bambu
-#: adapter's comment on a start it could not confirm
-#: (``BambuAdapter._start_print_impl``, the ``timeout`` branch) gives "5-8+
-#: minutes" of homing, AMS load and calibration before ``gcode_state`` even
-#: flips to ``prepare``.  That comment cites no measurement and is open at the
-#: top, so it is not a number to cut close to.
-#: The warm-up ceiling is this watchdog's existing policy for how long "still
-#: starting" may last, and it is reused rather than a second guess made: it is
-#: several times the comment's range.  Too short, and a print that took longer
-#: to begin runs without its watchdog; too long, and one that never began keeps
-#: a watchdog attached for longer.  Either way it moves only WHEN such a
-#: watchdog leaves.
+#: job before it concludes the print it was armed for never began.  A start
+#: the printer accepted and never ran leaves no ending to see, so this bound
+#: is what retires such a watchdog.  It reuses the warm-up ceiling and only
+#: changes WHEN such a watchdog leaves.
 DEFAULT_NEVER_ACTIVE_TIMEOUT_S: float = DEFAULT_WARMUP_TIMEOUT_S
 
 #: The run states that show the printer took up a job.  The ending edge can
@@ -273,9 +222,7 @@ class _HeaterWatch:
     """One heater's warmup state, and every verdict that depends on it.
 
     The hotend and the bed run the SAME rules; only the labels, the context
-    keys and the drop threshold differ.  Two copies is how a fix to one
-    silently misses the other, and it is why adding the ceiling to a
-    copy-pasted pair would have tripled forty lines instead of adding ten.
+    keys and the drop threshold differ.
 
     Honest bound, because it is easy to read more into this than it does:
     every rule here reads the temperature the PRINTER REPORTS.  If that
@@ -316,9 +263,8 @@ class _HeaterWatch:
     def _flag(
         self, rule: str, message: str, now: float, *, kind: str = "red", **context: float
     ) -> Flag:
-        # kind is passed, never inferred from the rule name: inferring it read
-        # the UNPREFIXED name and quietly minted the warning as a red flag,
-        # which would have filed an incident for every slow warmup.
+        # kind is passed explicitly, never inferred from the rule name, so a
+        # slow-warmup warning stays yellow.
         return Flag(
             kind=kind,
             rule=f"{self._prefix}_{rule}",
@@ -481,7 +427,7 @@ class PrintWatchdog:
             takes up no job within ``never_active_timeout_s``, or is running a
             job positively different from the bound one after Kiln lost sight
             of it.  ``None`` arms nothing: the watchdog watches the printer
-            until it is stopped, as it always has.
+            until it is stopped.
         on_retired: Called with this watchdog once it has retired itself, so
             its owner can drop it.  Exceptions are logged and swallowed.
         never_active_timeout_s: Override for how long a watchdog armed for a
@@ -703,8 +649,7 @@ class PrintWatchdog:
             logger.debug("PrintWatchdog: hardware alert skipped", exc_info=True)
 
         # The same reading, handed to what learns how this printer ends a print
-        # (kiln.head_moves): in the print's last minutes it starts a position
-        # log on its own thread.  It reads and never commands, and returns at once.
+        # (kiln.head_moves); it reads and never commands, and returns at once.
         try:
             from kiln.head_moves import on_progress
 
@@ -741,11 +686,8 @@ class PrintWatchdog:
             return red
 
         # --- Yellow flags ---------------------------------------------
-        # Once per rule per print.  A weak-WiFi condition holds for as long as
-        # it holds, so notifying every poll would mean thousands of callbacks
-        # (and thousands of recorded flags) for one fact the caller already
-        # knows.  The condition is reported when it appears; it is not
-        # re-reported until the next print.
+        # Once per rule per print: a condition is reported when it appears and
+        # is not re-reported until the next print.
         for yellow in self._evaluate_yellow_flags(state, job):
             if yellow.rule in self._yellow_seen:
                 continue
@@ -1029,11 +971,8 @@ class PrintWatchdog:
 
         # --- A fault the machine has stopped for ----------------------
         # The red rule stands down the moment the firmware acts on a fault
-        # (see the module docstring), which is right: a paused print must
-        # not be emergency-stopped.  But "stops nothing" was read as "says
-        # nothing" -- a print paused for a failed filament change counted
-        # as zero flags of either colour -- so the fault is at least the
-        # yellow "needs the person", once per code, stopping nothing.
+        # (see the module docstring); the fault is reported as the yellow
+        # "needs the person", once per code, stopping nothing.
         from kiln.printers.base import fault_banner
 
         banner = fault_banner(state)
@@ -1151,13 +1090,10 @@ class PrintWatchdog:
         self._record_flag(flag)
 
         # This door bypasses the EmergencyCoordinator (it holds the adapter
-        # and halts it directly, which is the point — no lookups between a
-        # red flag and the M112), so it files its own this-job-is-ending
-        # intent.  Without one, the idle the printer lands on after the halt
-        # reads as a natural finish and a watchdog-stopped print is recorded
-        # a SUCCESS — the exact print the learning DB most needs to know
-        # went wrong.  Filed before the halt: the terminal transition can
-        # arrive the moment the command lands.
+        # and halts it directly), so it files its own this-job-is-ending
+        # intent, so a watchdog-stopped print is never recorded as a finish.
+        # Filed before the halt: the terminal transition can arrive the
+        # moment the command lands.
         try:
             from kiln.auto_record_hook import register_cancel_intent
             from kiln.printers.base import outcome_printer_name
@@ -1190,8 +1126,7 @@ class PrintWatchdog:
                 flag.context["estop_result"] = said
         self._settle(confirmed, flag.rule)
 
-        # Recording stays above the e-stop and dispatch stays below it, so a
-        # red flag's ordering is exactly what it has always been.
+        # Recording stays above the e-stop and dispatch stays below it.
         self._dispatch(flag)
 
     def _follow_up(self, red: Flag | None, state: Any) -> None:
@@ -1200,9 +1135,7 @@ class PrintWatchdog:
         Recording and dispatch happened once, on the trip; a follow-up only
         decides whether to command the stop again.  It latches without one
         only when no red flag fires AND the printer's own state shows the job
-        ended.  A red flag going quiet is not evidence of that: once the
-        watchdog has decided a print must stop, the heater cut alone silences
-        the temperature rules while the job keeps moving cold.
+        ended.  A red flag going quiet is not evidence of that.
         """
         observed = _confirmed_state_word(state)
         if red is None and observed in _JOB_ENDED_STATES:

@@ -120,12 +120,10 @@ class OverhangAnalysis:
     #: One entry per overhanging AREA (triangles sharing an edge), the
     #: largest first, at most five: ``{x, y, z, angle, area_mm2}``.
     worst_regions: list[dict[str, float]]
-    #: Steepest overhang that actually hangs in free air: excludes
-    #: faces of self-supporting regions (short bridges, lateral
-    #: closes, boolean seams, bed-proximate ceilings) AND flat bridge
-    #: decks, which are judged by span, not angle.  This is the number
-    #: per-material overhang limits should be compared against —
-    #: ``max_overhang_angle`` reads 90 on any part with any ceiling.
+    #: Steepest overhang that hangs in free air, leaving out faces that
+    #: print without support and flat undersides, which are judged by span
+    #: instead.  Per-material overhang limits are compared against this
+    #: number rather than ``max_overhang_angle``.
     max_free_air_overhang_deg: float = 0.0
     #: Always 0: the underside this block finds is charged once, by area,
     #: on the supports block (see _score_terms).
@@ -266,13 +264,10 @@ class BridgingAnalysis:
     max_bridge_length_mm: float
     bridge_count: int
     needs_supports_for_bridges: bool
-    #: Longest span whose filament genuinely crosses air (two-sided
-    #: bridges, lateral closes, support-needing gaps).  Regions exempt
-    #: by mechanism — solid directly below, ceilings a hair off the
-    #: bed — contribute nothing here even though
-    #: ``max_bridge_length_mm`` still reports them honestly.  This is
-    #: the number per-material bridge limits should be compared
-    #: against.
+    #: Longest span whose filament crosses air; spans that print without
+    #: support contribute nothing here, though ``max_bridge_length_mm``
+    #: still reports them.  Per-material bridge limits are compared
+    #: against this number.
     max_free_air_span_mm: float = 0.0
     #: How far the farthest flat underside held from one side (a shelf
     #: off a wall, a cap around a post, a shelf in a corner) sticks out
@@ -315,13 +310,10 @@ class BedAdhesionAnalysis:
     # around its outline, and small for a part standing on one spot.
     # ``None`` on reports built directly by a client.
     contact_span_percentage: float | None = None
-    # % of the bounding box footprint the contact holds down, the figure
-    # ``adhesion_risk`` and the brim decision are read from.  A patch of
-    # contact that runs around an outline (a tube's rim, a frame, a cookie
-    # cutter's edge) holds the area inside it when that patch can carry the
-    # part's height.  For a part on one spot or on a few small feet, and
-    # for one whose contact already reads as good, it is
-    # ``contact_percentage``.  ``None`` on reports built directly by a
+    # % of the bounding box footprint the contact is graded as holding
+    # down, the figure ``adhesion_risk`` and the brim decision are read
+    # from; it can exceed ``contact_percentage`` for a part whose contact
+    # runs around its outline.  ``None`` on reports built directly by a
     # client; read it through :func:`graded_contact`.
     graded_contact_percentage: float | None = None
     #: The band the contact alone reads, kept beside ``adhesion_risk`` for the
@@ -344,25 +336,16 @@ class SupportAnalysis:
     """Results of support volume estimation.
 
     ``estimated_support_volume_mm3`` is the naive area×height projection
-    of every overhang triangle to the build plate — useful as an upper
-    bound but typically over-estimates real slicer extrusion by 3-8×
-    (Grid) or 8-15× (Organic). Pro+ tier callers get a calibrated
-    follow-up via ``report.enrichment.supports_calibration``.
+    of every overhang triangle to the build plate, an upper bound on what a
+    slicer extrudes.  Pro+ tier callers get a calibrated follow-up via
+    ``report.enrichment.supports_calibration``.
 
     ``likely_substituted_by_bridge`` is True when at least one overhang
-    region in this report is geometrically positioned such that
-    PrusaSlicer's auto-support will probably choose to bridge across it
-    instead of generating supports — common for horizontal undersides
-    above 4-corner-leg topologies (tabletop), short-span U-shapes, and
-    square bridges where the gap is <30mm. The user may want to FORCE
-    supports for surface-quality reasons even when the slicer wouldn't
-    generate them.
+    region is likely to be bridged by the slicer rather than supported; the
+    user may want to FORCE supports for surface quality even then.
 
-    The score charges for needing supports here, once, by
-    ``support_area_percentage``: how much of the underside supports hold
-    up.  The volume is reported and not charged, because it clamps at
-    100 % under any wide ceiling and so says little about one part against
-    another.
+    The score's support charge is computed from ``support_area_percentage``;
+    the volume is reported and not charged.
     """
 
     estimated_support_volume_mm3: float
@@ -500,28 +483,23 @@ class AdhesionForceEstimate:
     ``secure`` verdict as ``plausible`` rather than ``verified``.
     The ``model_confidence`` field exposes this band per result so
     callers can decide how much to trust it.
-
-    Empirical work to recalibrate the model against real outcomes
-    (see ``outcome_tracker``) is tracked as a separate project.
     """
 
     adhesion_force_n: float  # estimated adhesion force in Newtons
     peel_force_n: float  # estimated thermal peel force in Newtons
-    force_ratio: float  # adhesion / peel — >1.0 means adhesion wins
+    force_ratio: float  # internal figure behind the verdict; never served
     will_detach: bool  # True if the peel or the push test (tipping_ratio) loses
     risk_level: str  # "secure", "marginal", "likely_detach"
     score_deduction: int  # 0 to -10
     recommendations: list[str]
-    # Confidence band on the verdict itself.  ``high`` for clear
-    # extremes (ratio outside [0.5, 10] OR an absolute likely_detach);
-    # ``approximate`` for the messy middle.  Callers SHOULD branch
+    # Confidence band on the verdict itself.  ``high`` for clear-cut
+    # cases; ``approximate`` otherwise.  Callers SHOULD branch
     # on this when surfacing a verdict to a user — e.g. soften an
     # ``approximate``+``secure`` to "looks OK but worth a brim" in
     # an agent reply, vs. trust a ``high``+``secure`` as-is.
     model_confidence: str = "high"  # "high" | "approximate"
-    # How well the part's bed contact holds against a sideways push at the
-    # top of the part, over what that push asks of it: below 1.0 the part
-    # is pushed off.  The verdict is the worse of this and ``force_ratio``.
+    # How well the part stays put on the bed; below 1.0 it is expected to
+    # come off.
     tipping_ratio: float | None = None
     #: The plastic Kiln does not call secure on a standard build surface
     #: (:data:`_UNVOUCHED_ON_A_STANDARD_BED`), when that alone kept this
@@ -889,8 +867,8 @@ def _bedslinger_printers() -> frozenset[str]:
 
 
 def __getattr__(name: str) -> Any:
-    # ``_BEDSLINGER_PRINTERS`` was a module constant; it is derived on read
-    # now, so a reader importing the old name gets the catalogue's answer.
+    # ``_BEDSLINGER_PRINTERS`` is derived on read, so a reader importing the
+    # name gets the catalogue's answer.
     if name == "_BEDSLINGER_PRINTERS":
         return _bedslinger_printers()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -999,17 +977,10 @@ _WARPING_PUBLIC_DEFAULTS: dict[str, Any] = {
     "material_multipliers": {"low": 0.5, "moderate": 1.0, "high": 1.5, "very_high": 2.0},
     "risk_thresholds":      {"critical": 3.0, "high": 2.0, "moderate": 1.0},
     "score_deductions":     {"critical": -20, "high": -12, "moderate": -6, "low": 0},
-    # ``material_baseline_risk`` and ``material_specific_multipliers``
-    # are intentionally absent in the free-tier safety floor.  The
-    # formula ``(baseline + geometry_score) * material_multiplier``
-    # reads both as ``cfg.get(..., {})``-defaulted dicts; absent ->
-    # empty -> baseline 0.0 and multiplier falls through to the
-    # tendency mapping above.  Free tier = geometric risk + textbook
-    # tendency labels.  The Pro overlay supplies the curated
-    # per-material baselines + multiplier overrides.
-    # Rules describe the risk; the brim itself is decided once, by
-    # recommend_adhesion, which reads this block's risk_level.  A rule that
-    # named its own brim here sat beside "no brim needed" in one report.
+    # The free-tier floor leaves the per-material warp terms unset, so its
+    # risk comes from geometry and the textbook tendency labels; Kiln Pro
+    # supplies per-material values.  The rules state the risk; the brim is
+    # decided once, by recommend_adhesion, from this block's risk_level.
     "recommendation_rules": [
         {"metric": "flat_area_total_mm2",  "operator": ">", "threshold": 2000.0,
          "template": "Large flat surface detected ({flat_area_total_mm2:.0f}mm²): its corners can lift as it cools."},
@@ -1018,20 +989,14 @@ _WARPING_PUBLIC_DEFAULTS: dict[str, Any] = {
         {"metric": "material_tendency",    "operator": "in", "threshold": ["high", "very_high"],
          "template": "Material ({material}) has {material_tendency} warping tendency. Print in an enclosed chamber and increase bed temperature to reduce thermal gradients."},
         # Speaks only for a part whose warping risk is moderate or above
-        # (sharp_corners_at_risk is the count then, 0 otherwise), so four
-        # corners on a part that will not warp are not something to act on.
+        # (sharp_corners_at_risk is the count then, 0 otherwise).
         {"metric": "sharp_corners_at_risk","operator": ">=", "threshold": 1,
          "template": "The footprint has {sharp_corners_phrase}: corners are where a part that warps lifts first, so rounding them in the design helps it stay down."},
     ],
 }
 
 _THERMAL_STRESS_PUBLIC_DEFAULTS: dict[str, Any] = {
-    # Thresholds re-calibrated post wall-vs-face fix.  The buggy pre-fix
-    # model over-reported ratios (cubes hit ~40 000x because top/bottom
-    # face triangles dumped huge area into boundary buckets); thresholds
-    # had been raised to {critical:6, high:4, moderate:2.5} to mask the
-    # noise.  Corrected model produces real ratios on legit geometries
-    # in the 1.0-5.0 range, so thresholds come down accordingly.
+    # Ratio thresholds for each risk level of this check.
     "risk_thresholds":  {"critical": 5.0, "high": 3.0, "moderate": 1.8},
     "score_deductions": {"critical": -15, "high": -10, "moderate": -5, "low": 0},
     "stress_zone_ratio_threshold": 1.8,
@@ -1058,58 +1023,18 @@ _ADHESION_FORCE_PUBLIC_DEFAULTS: dict[str, Any] = {
     "score_deductions": {"secure": 0, "marginal": -3, "likely_detach": -10},
     "peel_force_scale": 0.01,
     "poor_adhesion_materials": ["pp", "nylon", "pa", "peek"],
-    # Geometry-only adhesion guard.  The force-balance model uses
-    # static material constants and undercounts dynamic peel stress
-    # on extreme aspect ratios — even Pro-tier per-material values
-    # rate a 2x2x250mm PP tower as "secure" via force ratio alone,
-    # despite real-world detach risk.  When the bounding-box aspect
-    # ratio (z / min(x,y)) exceeds this threshold, the geometry
-    # itself is enough to warrant a "marginal" verdict regardless of
-    # the force-balance result.  Set to ``None`` in the overlay to
-    # disable.  Tracked separately from the model rework planned for
-    # the next release; this is the surgical pre-rework guard.
+    # Height-to-base aspect ratio (z / min(x, y)) above which the verdict
+    # is at least "marginal" whatever the force balance says.  Set to
+    # ``None`` in the overlay to disable.
     "aspect_ratio_extreme_threshold": 50.0,
-    # Aspect-ratio multiplier on peel force.  Tall-narrow geometry
-    # concentrates peel stress at the base nonlinearly — the static
-    # model linear in z systematically undercounts this for aspect
-    # ratios above ~10.  Multiplies peel_force by
-    # ``max(1.0, (aspect_ratio / 10) ** exponent)`` so the verdict
-    # for messy-middle geometries shifts toward "marginal" without
-    # affecting compact prints (aspect <= 10 → no change).
-    #
-    # Exponent calibration: 1.5 chosen against the 24-case sweep
-    # (see kiln/tests/test_adhesion_force.py calibration matrix +
-    # kiln-pro tasks.md adhesion model section).  Strict improvement
-    # over no multiplier: catches PP narrow column 10x10x200 with
-    # zero false positives on the 23 safe-print sample.  Set to
-    # ``None`` in the overlay to disable; tune to a different value
-    # (e.g. 2.0 catches one more case but introduces a false
-    # positive on PLA candleholder 4x4x200).  Awaiting empirical
-    # recalibration from outcome_tracker data — see Layer 3 in
-    # kiln-pro tasks.md.
+    # Exponent of the aspect-ratio multiplier on peel force; parts at
+    # aspect ratio 10 or below are unchanged.  Set to ``None`` in the
+    # overlay to disable.
     "aspect_ratio_peel_exponent": 1.5,
-    # Thermal-stress contribution to peel force.  Warp-prone
-    # materials (high CTE — ABS, ASA, Nylon, PP, PEEK) generate
-    # cyclic peel stress as each layer cools and contracts against
-    # the constrained base.  This stress accumulates with print
-    # height roughly linearly until thermal equilibrium.  Multiplies
-    # peel by ``(1.0 + stress_factor * z / thermal_z_scale)`` so
-    # warp-prone tall prints see proportionally more peel pressure
-    # while PLA / PETG (a low stress factor) see modest impact.
-    #
-    # Calibration: thermal_z_scale=100 (mm) chosen against the
-    # 31-case calibration matrix — catches all 8 truly-risky cases
-    # (100% catch rate) with zero false positives on the 23 safe-
-    # print sample.  The PLA candleholder 4x4x200 (aspect 50) lands
-    # just above the 3.0 secure threshold — that's the only
-    # borderline case in the sample, and it's correctly classified.
-    # Set to ``None`` in the overlay to disable.  Lower values (e.g. 50) over-flag
-    # warp-prone PLA; higher values (e.g. 200) miss ABS tall thin.
-    # Awaiting empirical recalibration from outcome_tracker data.
+    # Height scale (mm) of the thermal-stress term in peel force.  Set to
+    # ``None`` in the overlay to disable.
     "peel_thermal_z_scale": 100.0,
-    # The push test: the sideways push (N) the nozzle can give the top of a
-    # part as it prints, which the part's bed contact has to hold at the
-    # part's full height.  A floor: tuning may raise it, never lower it.
+    # The push-test force (N), a floor: tuning may raise it, never lower it.
     "nozzle_push_force_n": 0.1,
     # As with warping: the verdict is stated here, the brim decided once
     # in recommend_adhesion from this block's risk_level.
@@ -1144,11 +1069,6 @@ def _resolve_overhang_threshold(
 
     Single source of truth for the effective overhang threshold so the
     overhang detector and the support-volume estimator stay synchronized.
-    Without this, ``_analyze_supports`` would silently use a different
-    threshold than ``_analyze_overhangs`` (which IS material-aware),
-    producing the contradictory report ``needs_supports=True`` with
-    ``estimated_support_volume_mm3=0`` for materials whose per-material
-    threshold falls below the supports estimator's 45° default.
 
     Mirrors the lookup pattern inside ``_analyze_overhangs`` but exposes
     it for callers that need the resolved value upstream (i.e.
@@ -1525,11 +1445,8 @@ def _bbox_volume(
     return (max(xs) - min(xs)) * (max(ys) - min(ys)) * (max(zs) - min(zs))
 
 
-# Threshold on |signed_volume| / bbox_volume to classify a mesh as
-# winding-consistent. Real CAD-exported solids run 0.15-1.0 (cantilever
-# brackets at 0.15, solid cubes at 1.0). Winding-inconsistent meshes
-# partially cancel and run < 0.05. The 0.05 floor cleanly separates the
-# regimes without false-positive-ing thin or hollow geometry.
+# Threshold on |signed_volume| / bbox_volume below which a mesh is treated
+# as winding-inconsistent.
 _WINDING_CONSISTENCY_THRESHOLD = 0.05
 
 #: Triangle tests one membrane check may spend asking whether sheets whose
@@ -2010,10 +1927,8 @@ def _analyze_overhangs(
        single-threshold run regardless of material.
     2. ``material`` + ``overlay`` — per-material lookup in
        ``overlay["overhangs"]["material_limits_deg"][material]``.  The
-       Pro+ ``printability_judgment`` overlay supplies SME-tuned
-       per-material values (TPU 35°, PLA 50°, …) so warp-prone
-       materials get caught earlier and forgiving materials don't get
-       false-positive support recommendations.
+       Pro+ ``printability_judgment`` overlay supplies curated
+       per-material values.
     3. ``overlay["overhangs"]["default_limit_deg"]`` — overlay-wide
        fallback when the material isn't in ``material_limits_deg``.
     4. ``_OVERHANGS_PUBLIC_DEFAULTS["default_limit_deg"]`` (= 45.0) —
@@ -2034,13 +1949,8 @@ def _analyze_overhangs(
         # Case-insensitive + delimiter-folded lookup.  The overlay JSON
         # mixes UPPERCASE+dash legacy keys ("PLA", "CF-PETG") with
         # lowercase+underscore catalog keys ("pla_plus", "tpu_85a") and
-        # callers pass material names in either convention (Kiln tools
-        # typically lowercase from materials.json; tests + Pro tools
-        # often uppercase).  Without normalization, "tpu" misses the
-        # "TPU" overlay entry and falls through to the 45° default —
-        # silently disabling the per-material tier seam.  Mirrors the
-        # _normalize_material_key helper in
-        # kiln_pro/printability_overlay/data_loader.py.
+        # callers pass material names in either convention, so the name is
+        # normalized before the lookup.
         if material is not None:
             normalized_target = material.strip().lower().replace(
                 "-", "_"
@@ -2463,13 +2373,9 @@ def _edge_connected_labels(faces: np.ndarray) -> np.ndarray:
     return parent
 
 
-# Cap the number of sample rays per ``_analyze_thin_walls`` invocation.
-# Verified perf on a 100K-triangle hollow box: 1000 rays = 2.55s; 2000
-# rays = 5.07s.  1000 keeps every typical analysis under the 5s budget
-# while preserving sub-millimetre measurement of the worst wall on any
-# mesh dense enough to have one (every sampled face is one independent
-# probe; a thin wall covers many faces, so ~1000 samples will land
-# multiple probes on it even on huge meshes).
+# Cap the number of sample rays per ``_analyze_thin_walls`` invocation so
+# analysis time stays bounded on large meshes; a thin wall covers many
+# faces, so the sampled probes still land on it.
 _THIN_WALL_RAY_SAMPLE_CAP: int = 1000
 
 # How many chords the support check verifies before it looks for one that
@@ -2513,17 +2419,9 @@ _THIN_WALL_RAY_ORIGIN_OFFSET: float = 1e-4  # mm — nudge origin off the face
 # outward rays from a tiny part still cap at a reasonable distance.
 _CAVITY_RAY_MIN_MAX_DIST_MM: float = 10.0  # 10 × default nozzle (0.4 mm) = 4 mm
 
-# Strict-perpendicular dot threshold for ray-cast hits.  A ray that
-# enters the body and exits through the opposing wall hits a face whose
-# outward normal is approximately aligned (anti-parallel for cavities,
-# parallel for walls) with the ray direction — ``|dot| ≈ 1``.  Hits at
-# ``|dot| < threshold`` are slanted — typically tessellation artifacts
-# (helical thread face hitting the perpendicular end cap from close
-# range, ``|dot| ≈ 0.77`` empirically across the audit threaded-rod
-# fixtures).  Threshold tuned so legitimate measurements (including
-# curved walls on real CAD parts: a 1 mm-radius shell with a 0.5 mm
-# wall produces ``|dot| ≈ 0.88``, well above the threshold) pass
-# while the thread-cap artifact class is filtered.
+# Strict-perpendicular dot threshold for ray-cast hits: a hit counts only
+# when the hit face's normal is nearly aligned with the ray (``|dot|`` at or
+# above the threshold); slanted hits are ignored as tessellation artifacts.
 _THIN_WALL_MIN_PERPENDICULAR_DOT: float = 0.85
 
 # A chord this short is rounding in the mesh, not a measurement, and is not
@@ -2617,14 +2515,9 @@ def _compute_mesh_genus(
     ``χ_total = sum(2 − 2 g_i) = 2 c − 2 g_total``, so
     ``g_total = c − χ_total / 2``.
 
-    The c-aware formula matters: a cubic strut lattice composed of
-    disjoint bars has many components, each genus 0 → ``g_total = 0``.
-    Pro's existing ``n_components`` signal already routes those
-    through strut semantics.  Genus is the COMPLEMENT signal for
-    single-component topologically-complex meshes (curved lattice
-    infills — gyroid, Schwarz P / D, and other triply-periodic
-    minimal surfaces) where ``n_components == 1`` misses the lattice
-    nature and Pro otherwise applies continuous-wall semantics.
+    Genus complements the component count for single-component,
+    topologically complex meshes such as gyroid and other triply periodic
+    minimal-surface lattices.
 
     Returns 0 for empty / degenerate meshes.  Returns a non-negative
     integer in the closed-manifold case.  Returns ANOMALOUS values
@@ -3450,7 +3343,7 @@ def _surface_detail_mask(
         ahead[:, j], behind[:, j] = runs(mid, axes[:, j], comps)
     span = ahead + behind
     rows = np.arange(n)
-    # A crumb: narrower than two nozzle widths whichever way across it is read.
+    # A crumb: a speck small enough across every way that Kiln's slicer drops it.
     out |= np.all(span <= 2.0 * nozzle, axis=1)
 
     def stands_on_solid(axis: np.ndarray, chosen: np.ndarray, centre: np.ndarray | None = None) -> None:
@@ -3793,11 +3686,8 @@ def _thin_wall_features(
     A feature is one wall thickness at one place.  Points are banded by
     thickness first (a band spans :data:`_THIN_FEATURE_BAND_MM` from its
     thinnest point), then joined within a band when closer than
-    ``link_mm``; each group is reported once, at its thinnest point.
-    Banding first is what keeps a slightly thicker feature from hiding
-    behind a thinner one nearby: reported as the five thinnest POINTS, an
-    enclosure's report would all sit on one lid ledge and leave its
-    standoffs and bosses for later rounds to find.
+    ``link_mm``; each group is reported once, at its thinnest point, so
+    each distinct feature is reported.
     """
     features: list[dict[str, float]] = []
     for idx in _feature_groups(points, thickness, link_mm=link_mm):
@@ -3895,15 +3785,8 @@ def _measure_thin_walls(
     For each sampled surface triangle, cast a ray from its centroid
     along the inward-pointing normal.  The distance to the first
     intersection with a triangle *in the same connected component* is
-    the local wall thickness at that point — insensitive to
-    tessellation density (unlike the prior edge-length proxy) and to
-    overlap with adjacent bodies (unlike a global first-hit ray-cast).
-
-    Connected-component scoping eliminates the "joint-overlap" artifact
-    on lattice / scaffold geometries: each strut is its own component,
-    so a ray cast inward from a strut face hits only that strut's
-    opposing wall, never an intruding face from a neighbouring strut
-    that happens to share volume at the joint.
+    the local wall thickness at that point, independent of tessellation
+    density and of overlap with adjacent bodies.
 
     Walls with measured thickness below the threshold are flagged as
     thin: ``nozzle_diameter``, or ``thin_below_mm`` when that is larger
@@ -4085,10 +3968,7 @@ def _measure_thin_walls(
     measured_min = float(exit_dist[counted].min())
 
     # Judged at the precision every thickness is reported at (µm), so a
-    # wall reported as "1.2 mm" is never thin against a 1.2 mm floor.  The
-    # raw chords carry float32 STL noise: a CAD 1.2 mm ledge measures
-    # 1.1999 mm, and comparing raw counted it thin while the material
-    # rule, reading the reported 1.2, did not.
+    # wall reported as "1.2 mm" is never thin against a 1.2 mm floor.
     reported = np.round(exit_dist, 3)
     thin_mask = counted & (reported < threshold)
     # A too-thin tip standing on printable solid is detail the print loses,
@@ -4195,12 +4075,9 @@ def _measure_thin_walls(
     line_count, sheet_count = int(thin_line.sum()), int(thin_sheet.sum())
 
     # ``min_wall_thickness_mm`` carries the absolute smallest measured
-    # wall thickness on the mesh, regardless of the nozzle threshold —
-    # the kiln-pro per-material overlay needs this number to compare
-    # against material-specific structural floors (e.g. flag a 1.0 mm
-    # PLA wall against the 1.2 mm PLA structural floor even when it's
-    # above the 0.4 mm nozzle).  The 0.0 sentinel is reserved for
-    # measurement failure on degenerate meshes.
+    # wall thickness on the mesh, regardless of the nozzle threshold, so a
+    # per-material floor can be compared against it.  The 0.0 sentinel is
+    # reserved for measurement failure on degenerate meshes.
     problematic: list[dict[str, float]] = []
     if thin_count > 0:
         problematic = _thin_wall_features(
@@ -4464,11 +4341,8 @@ def _raycast_min_distances(
     measurement (ray exits through the opposite wall), the dot is
     ``≈ +1``; for a cavity measurement (ray exits the cavity through
     its opposite wall), the dot is ``≈ -1``.  Both pass the
-    ``|dot| >= threshold`` test.  Grazing artifacts — e.g. a helical
-    thread face hitting the perpendicular end cap from very close
-    range — sit at ``|dot| ≈ 0.77`` and get filtered.  None (the
-    default) skips the filter for back-compat with cavity callers
-    that don't need it.
+    ``|dot| >= threshold`` test; hits below it are filtered.  None (the
+    default) skips the filter.
     """
     n_rays = origins.shape[0]
     min_dist = np.full(n_rays, np.inf, dtype=np.float64)
@@ -4618,10 +4492,7 @@ _DOWNWARD_REGION_NZ_LIMIT: float = -math.sin(math.radians(45.0 - _OVERHANG_LIMIT
 # Flat-ceiling limit — matches the bridge-candidate filter below.
 _BRIDGE_FLAT_NZ_LIMIT: float = -0.9
 
-# Chord probing: 12 directions = 15° steps over the half-circle.  For a
-# strip crossed at the worst mis-alignment (7.5°) the measured chord
-# overstates the true width by 1/cos(7.5°) ≈ 0.9%, well inside the
-# tolerance of the 10 mm rule it feeds.
+# Chord probing: the number of directions over the half-circle.
 _BRIDGE_CHORD_DIRECTIONS: int = 12
 
 # Per-region cap on sampled deck points.  Regions are usually tiny;
@@ -4632,11 +4503,8 @@ _BRIDGE_SPAN_SAMPLE_CAP: int = 200
 
 # Ceilings this close to the bed, or to the part's own material below
 # them (three 0.2 mm layers), are exempt from the needs-supports
-# verdict: what lies below catches any sag, a support could not fit in
-# the gap, and the empirically proven QR
-# workflow prints an 84 mm pocket ceiling at 0.5 mm.  Deliberately
-# NOT extended further: at millimeter-plus gaps a fused sag starts
-# ruining functional clearances rather than cosmetics.
+# verdict: what lies below catches any sag, and a support could not fit
+# in the gap.
 _BED_PROXIMATE_CEILING_MM: float = 0.61
 
 # A boundary edge counts as supported when the neighbouring
@@ -5271,16 +5139,13 @@ def _analyze_downward_regions(
                 cx, cy, _cz, _BED_PROXIMATE_CEILING_MM,
             ):
                 # First-layers recess (a bottom QR pocket, a debossed
-                # logo underside): the ceiling bridges with the bed a
-                # hair beneath it, so any sag lands harmlessly on the
-                # plate instead of drooping into air — the coaster
-                # recipe prints an 84 mm pocket ceiling this way and
-                # scans.  Supports could not even fit in the gap.  The
-                # same holds over the part's own material that close
-                # below: a hinge pin inside its knuckle's bore, a
-                # print-in-place part over its neighbour (whether that
-                # gap stays open is the clearance check's to say).  The
-                # span still reports; only the verdict is lifted.
+                # logo underside): the ceiling bridges with the bed just
+                # beneath it, so any sag lands on the plate, and supports
+                # could not fit in the gap.  The same holds over the
+                # part's own material that close below (a hinge pin in
+                # its bore, a print-in-place part over its neighbor; the
+                # clearance check judges whether that gap stays open).
+                # The span still reports; only the verdict is lifted.
                 point_span = (
                     best_chord if not math.isinf(best_chord) else 0.0
                 )
@@ -5350,14 +5215,10 @@ def _analyze_bridging(
 
     ``max_bridge_length_mm`` is the worst bridgeable span across the
     connected bridge regions — for each region, the shortest supported
-    chord at its widest deck point (see :class:`_DownwardRegion`).
-    Slicers pick the bridge direction, so the span that matters is the
-    distance to the nearest opposing anchors, not the region's overall
-    extent: a 2 × 20 mm recess ceiling is a 2 mm bridge, a narrow
-    annular relief band is its band width.  The prior XY-bounding-box
-    measure charged both as 20 mm+ "long bridges", failing perfectly
-    printable parts (and, through the pro overlay's per-material
-    bridging limit, deducting a second time for the same phantom span).
+    chord at its widest deck point (see :class:`_DownwardRegion`).  The
+    span is the distance to the nearest opposing anchors, not the region's
+    overall extent: a 2 × 20 mm recess ceiling is a 2 mm bridge, and a
+    narrow annular relief band spans its band width.
 
     A region needs supports when some deck point can neither bridge
     (no supported chord ≤ 10 mm) nor be reached laterally from a
@@ -5510,9 +5371,8 @@ def graded_contact(bed: BedAdhesionAnalysis) -> float:
     return bed.contact_percentage if graded is None else graded
 
 
-#: How much a patch of bed contact must hold per millimetre of the part's
-#: height before the area its outline runs around counts as held down: the
-#: patch's weakest section modulus (mm^3) over the part's height (mm).
+#: How much a patch of bed contact must hold per millimeter of the part's
+#: height before the area its outline runs around counts as held down.
 _OUTLINE_HOLD_MM2 = 6.0
 
 
@@ -5543,9 +5403,8 @@ class _ContactUnion:
     slack: float
 
     def modulus(self) -> float:
-        """The weakest section modulus (mm^3) of the covered ground about
-        the axis it tips over most easily, as :func:`_patch_hold` reads a
-        patch: the ground's own second moments over its reach."""
+        """The covered ground's resistance to tipping, as :func:`_patch_hold`
+        reads a patch."""
         ys, xs = np.nonzero(self.mask)
         if len(xs) < 3:
             return 0.0
@@ -5818,10 +5677,9 @@ def _hull_area(corners: np.ndarray) -> float:
 
 
 def _patch_hold(patch: np.ndarray, corners: np.ndarray) -> tuple[float, float]:
-    """``(area, weakest section modulus)`` of one patch of contact, in mm^2
-    and mm^3: how much it resists the part being tipped off it, in the
-    direction it resists least.  *corners* holds its outline's corners
-    (:func:`_outline_corners`), the farthest any of it reaches."""
+    """``(area, resistance to tipping)`` of one patch of contact, in mm^2
+    and mm^3.  *corners* holds its outline's corners
+    (:func:`_outline_corners`)."""
     p0, p1, p2 = patch[:, 0], patch[:, 1], patch[:, 2]
     e1, e2 = p1 - p0, p2 - p0
     areas = np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]) / 2.0
@@ -6189,14 +6047,12 @@ def _analyze_supports(
     and estimates the support column volume as area x height.
 
     The returned ``estimated_support_volume_mm3`` is a naive area×height
-    projection assuming solid pillars — typically 3-8× higher than what
-    PrusaSlicer's Grid supports actually extrude (15% infill default).
-    Pro+ tier callers get a calibrated number via
+    projection assuming solid pillars, so it overstates what a slicer
+    extrudes.  Pro+ tier callers get a calibrated number via
     ``enrichment.supports_calibration`` on the full report.
 
     When ``bbox`` is supplied, the ``likely_substituted_by_bridge``
-    flag is set when the part's horizontal envelope is short enough
-    that PrusaSlicer's auto-support will probably bridge instead.
+    flag is set when the slicer is likely to bridge rather than support.
 
     *tris* is the same triangles as a ``(T, 3, 3)`` array when the caller
     holds one (read only when the winding is left as it is).
@@ -6243,12 +6099,9 @@ def _analyze_supports(
         terms.tolist() for terms in _signed_volume_blocks(triangles, tris)
     )))
 
-    # Clamp at 100% — the naive support estimate can exceed the model
-    # volume on geometries with large horizontal overhangs above small
-    # footprints (E01 long_thin_overhang reports 116% pre-clamp).
-    # The raw number stays useful as an upper-bound; the percentage is
-    # a sanity check, so capping it at 100 prevents nonsense like
-    # "your supports are 116% of your model" surfacing to users.
+    # Clamp at 100%: the support estimate is an upper bound and can exceed
+    # the model volume.  The raw number is kept; only the percentage shown
+    # to users is capped.
     support_pct = (support_volume / model_volume * 100.0) if model_volume > 0 else 0.0
     support_pct = min(100.0, support_pct)
 
@@ -6292,20 +6145,14 @@ def _get_material_warping_tendency(material: str) -> str:
     return tendency
 
 
-#: The stretch of footprint outline a corner is read over, in mm.  Where the
-#: outline follows a circle of radius R it turns by 1/R radians in each mm of
-#: it, however many facets the circle was cut into, so a circle or a rounded
-#: corner reads as a corner only when R is under 1 mm / 1.536 = 0.65 mm (the
-#: turn below): a round part has no corners at any resolution, and a corner
-#: rounded off by less than that still prints as one.  It is also the length
-#: a slicer simplifies a first-layer outline to before it looks for corners to
-#: put brim ears on.  Fixed geometry, not tied to the nozzle.
+#: The stretch of footprint outline a corner is read over, in mm.  A circle or
+#: a rounded corner of radius under about 0.65 mm reads as a corner; larger
+#: roundings do not.  Fixed geometry, not tied to the nozzle.
 _CORNER_ARC_MM = 1.0
 
 #: How far the outline must turn toward the material within that stretch to
-#: be a sharp corner: 88 degrees, an inside angle of 92 or less.  A square's
-#: corners turn exactly 90, so they count with room left for a file's
-#: rounding; a pentagon's turn 72 and a chamfer's 45, so they do not.
+#: be a sharp corner: a square's corners count; a pentagon's and a chamfer's
+#: do not.
 _SHARP_CORNER_TURN_DEG = 88.0
 
 #: The warping verdicts the corner advice speaks for.
@@ -6562,11 +6409,8 @@ def _analyze_warping(
     across tiers; only the JUDGMENT (which bucket -> which deduction ->
     which message) varies.
 
-    Risk formula: ``final_risk = (material_baseline + geometry_score) *
-    material_multiplier``.  The ``material_baseline_risk`` block (free
-    tier conservative; Pro tier curated) gives warp-prone materials a
-    risk floor that compact geometry alone doesn't surface, while
-    keeping low-warp materials (default 0.0) at zero-baseline behavior.
+    Warp-prone materials carry a baseline risk of their own that compact
+    geometry alone would not surface; low-warp materials default to none.
 
     The base's corners are read on the bed contact within *layer_height* of
     *bed_z*, the plate the part rests on (the bounding box's bottom when it
@@ -6675,23 +6519,16 @@ def _analyze_warping(
     )
 
 
-# Hydraulic-thickness (4V/A) bands for the thermal slenderness gate.
-# Thinner features keep the full cracking risk; thicker ones are stepped down.
-_STURDY_FEATURE_MM = 4.5   # >= this: features can flex/absorb, one level down
-_CHUNKY_FEATURE_MM = 8.0   # >= this: differential cooling is negligible
+# Thickness bands for the thermal slenderness gate.  Thinner features keep
+# the full cracking risk; thicker ones are stepped down.
+_STURDY_FEATURE_MM = 4.5   # >= this: one level down
+_CHUNKY_FEATURE_MM = 8.0   # >= this: stepped down further
 
-# The gate only applies to materials with curated LOW thermal
-# amplification (the Pro overlay's forgiving materials).  High-shrink
-# materials (ABS, Nylon, PP, PC, PEEK) crack at chunky transitions
-# too — bulk shrink force scales with the section — and the free
-# tier's uniform 1.0 factor deliberately keeps the conservative
-# safety floor, consistent with the free-vs-Pro seam everywhere else
-# in this module.
+# The gate applies only to materials the Pro overlay marks with low
+# thermal amplification; the free tier uses a uniform 1.0 factor.
 _FORGIVING_STRESS_FACTOR = 0.8
 
-# The proxy reads the structure IMMEDIATELY above the transition (the
-# neck) — not everything above it, or a dumbbell's fat far cap would
-# mask its thin neck.
+# The proxy reads the structure immediately above the transition (the neck).
 _SUFFIX_BAND_MM = 6.0
 
 
@@ -6943,17 +6780,9 @@ def _analyze_thermal_stress(
 
     num_layers = max(2, int(z_span / layer_height))
 
-    # Wall-vs-face fix: cross-section change at each Z is proxied by the
-    # vertical-wall contribution at that layer, not the horizontal-face
-    # contribution (which is the OPPOSITE signal — flat tops and bottoms
-    # don't represent cross-section change, they represent the absence
-    # of cross-section transition).  We distribute each wall triangle's
-    # area across all the layers it z-spans, weighted by overlap, so a
-    # uniform-cross-section box produces uniform per-layer wall area
-    # (no false-positive critical verdict on a plain 20x20x20 cube).
-    # Horizontal faces (|normal_z| ≈ 1) contribute (1 - |nz|) ≈ 0 and
-    # are effectively ignored; vertical walls (|nz| ≈ 0) contribute
-    # their full area, distributed along Z.
+    # Cross-section change at each Z is read from vertical-wall area at
+    # that layer: each wall triangle's area, weighted by (1 - |nz|), is
+    # spread over the layers it spans in proportion to overlap.
     layer_areas = _wall_area_by_layer(triangles, z_min, layer_height, num_layers)
 
     # Median wall-area smooths over single-layer numerical artifacts
@@ -6970,13 +6799,8 @@ def _analyze_thermal_stress(
     stress_zones: list[dict[str, float]] = []
     max_ratio = 1.0
 
-    # Thermal contraction stress needs structure ABOVE the transition
-    # to crack: a cross-section step carrying only a sliver of
-    # remaining print (a decorative rim detail, a thread run-out, a
-    # pyramid tip) has nothing above it for differential cooling to
-    # act on.  Ignore transitions where the wall area above the layer
-    # is a negligible fraction of the part — without this, a spiky rim
-    # feature turns a trivially printable part "critical".
+    # Transitions with only a negligible fraction of the part's wall area
+    # above them are ignored.
     total_wall_area = sum(layer_areas)
     suffix_area = [0.0] * (num_layers + 1)
     for i in range(num_layers - 1, -1, -1):
@@ -7016,18 +6840,9 @@ def _analyze_thermal_stress(
     else:
         risk_level = "low"
 
-    # Slenderness gate: the area-change ratio measures how ABRUPT a
-    # transition is, not how FRAGILE the continuing structure is.
-    # Thermal contraction cracks thin necks — a 1.6 mm latch fin cools
-    # fast and concentrates stress across a sliver of weld — but a
-    # 12 mm peg above the same plate carries the same ratio and no
-    # real risk in a forgiving material.  Gauge the neck's hydraulic
-    # thickness (4V/A: a cylinder reads its diameter, a slab twice
-    # its wall) just above the peak zone and downgrade the verdict
-    # when it is sturdy.  Applies only when the material's curated
-    # stress factor is forgiving: high-shrink materials crack chunky
-    # transitions too, and the free tier's uniform 1.0 keeps the
-    # conservative safety floor.
+    # Slenderness gate: may lower the thermal-stress verdict for a sturdy
+    # section above the peak zone, for some materials only.  The free tier
+    # keeps the conservative verdict.
     if (stress_zones and risk_level != "low"
             and stress_factor <= _FORGIVING_STRESS_FACTOR):
         suffix_mm = _suffix_thickness_mm(triangles, stress_zones[0]["z_mm"])
@@ -7070,12 +6885,8 @@ def _analyze_thermal_stress(
         "material_risk_level": risk_level if raised_by == "material" else "low",
         "max_ratio": max_ratio,
         "material": material,
-        # Amplification-active threshold tightened to >= 1.2 (was > 1.0)
-        # post wall-vs-face fix: under the old gate PETG was tripping the
-        # enclosure recommendation even though PETG genuinely doesn't need
-        # an enclosure.  >= 1.2 restricts the recommendation to materials
-        # where chamber control is a real engineering necessity (ABS+,
-        # Nylon+, PC+).
+        # The enclosure recommendation is offered only when the material's
+        # amplification is at or above this threshold.
         "amplification_active": (stress_factor >= 1.2 and risk_level != "low"),
         "peak_zone_z": peak_zone_z,
         "stress_zones_count": stress_zones_count,
@@ -7892,28 +7703,15 @@ def _estimate_adhesion_force(
     longest_xy = max(x_span, y_span)
     peel_force = shrinkage_strain * longest_xy * z_span * peel_scale
 
-    # Aspect-ratio peel multiplier.  Tall-narrow geometry
-    # concentrates peel stress at the base in a nonlinear way the
-    # static linear-in-z formula doesn't capture.  Multiplies peel
-    # by ``max(1.0, (aspect / 10) ** exponent)`` so compact prints
-    # (aspect <= 10) get unchanged peel, while tall-narrow prints
-    # see proportionally more peel pressure on their small base.
+    # Aspect-ratio peel multiplier; parts with aspect <= 10 are unchanged.
     # Disabled by setting the exponent to ``None`` in the overlay.
-    # See _ADHESION_FORCE_PUBLIC_DEFAULTS docstring for calibration
-    # rationale (1.5 chosen against the 24-case sweep).
     aspect_exp = cfg.get("aspect_ratio_peel_exponent", 1.5)
     if aspect_exp is not None and aspect_ratio > 10.0:
         peel_force *= (aspect_ratio / 10.0) ** float(aspect_exp)
 
-    # Thermal-stress contribution to peel.  Warp-prone materials
-    # (high CTE, high stress_factor) generate cyclic peel stress as
-    # each layer cools and contracts against the constrained base.
-    # Linear-in-z accumulation until thermal equilibrium; multiplied
-    # by the material's stress factor.  Disabled by setting
-    # thermal_z_scale to ``None`` in the overlay.  See
-    # _ADHESION_FORCE_PUBLIC_DEFAULTS docstring for calibration
-    # rationale (z_scale=100 chosen against the 31-case sweep; catches
-    # all 8 truly-risky cases with zero false positives).
+    # Thermal-stress contribution to peel, scaled by the material's stress
+    # factor.  Disabled by setting thermal_z_scale to ``None`` in the
+    # overlay.
     thermal_z_scale = cfg.get("peel_thermal_z_scale", 100.0)
     if thermal_z_scale is not None and z_span > 0:
         stress_factor = _material_stress_factor(material)
@@ -7941,18 +7739,9 @@ def _estimate_adhesion_force(
     else:
         risk_level = "likely_detach"
 
-    # Geometry-only adhesion guard.  The force-balance model is
-    # decent at extremes but undercounts dynamic peel stress on
-    # tall-narrow prints in the middle range.  When aspect ratio
-    # is extreme, the geometry itself warrants a "marginal" verdict
-    # regardless of what the force ratio says — a 2x2x250mm tower
-    # detaches in practice even when the static force balance
-    # passes.  Only upgrades secure→marginal; never downgrades
-    # an already-flagged verdict.  Disabled by setting the
-    # threshold to ``None`` in the overlay.
-    # Default to 50 when the overlay doesn't override.  Overlay can
-    # set this to ``None`` to disable the guard entirely (e.g. a
-    # caller who has their own geometry analysis).
+    # Geometry-only adhesion guard: above this aspect ratio a secure
+    # verdict is raised to marginal; it never lowers a flagged verdict.
+    # Defaults to 50; set to ``None`` in the overlay to disable.
     aspect_threshold = cfg.get("aspect_ratio_extreme_threshold", 50.0)
     geometry_extreme = (
         aspect_threshold is not None
@@ -7995,13 +7784,9 @@ def _estimate_adhesion_force(
             "it against your plastic.",
         ]
 
-    # Model-confidence band.  The static force-balance model is
-    # reliable at clear extremes (ratio > 10 = definitively secure;
-    # ratio < 0.5 = definitively likely_detach) and approximate in
-    # the messy middle range where dynamic peel stress and material-
-    # specific bed chemistry dominate.  A geometry-guard upgrade
-    # also marks the verdict as approximate, since the guard fired
-    # because the force-balance result was suspect for this shape.
+    # Model-confidence band: the verdict is marked definitive or
+    # approximate, and a geometry-guard upgrade is always marked
+    # approximate.
     if geometry_extreme:
         model_confidence = "approximate"
     elif deciding_ratio > 10.0 or deciding_ratio < 0.5:
@@ -8047,9 +7832,7 @@ def _unvouched_on_a_standard_bed(material: str | None) -> str | None:
         if token.startswith("pa") and token[2:].isdigit():
             return _UNVOUCHED_ON_A_STANDARD_BED["pa"]
     return None
-#: What needing supports costs, by the share of the underside they hold up:
-#: nothing for the first tenth, then in a straight line to 30 points for the
-#: whole underside.
+#: What needing supports costs, by the share of the underside they hold up.
 _SUPPORT_FREE_PCT = 10.0
 _SUPPORT_MAX_POINTS = 30
 
@@ -8103,12 +7886,10 @@ def _score_terms(
     )
     span = bridging.max_bridge_length_mm
     terms = {
-        # Thin walls (max -25)
+        # Thin walls
         "thin_walls": -min(25, int(thin_pct * 0.5)) if thin_pct > 0 else 0,
-        # Needing supports (max -30), once, by how much of the underside
-        # they hold up.  A count of triangles moved with the mesh (one
-        # mushroom cap cost 4 points at one resolution and 8 at another);
-        # an area does not.
+        # Needing supports, charged once, by how much of the underside they
+        # hold up, so the charge does not change with mesh resolution.
         "supports": (
             -min(_SUPPORT_MAX_POINTS, int(
                 _SUPPORT_MAX_POINTS * max(0.0, held_up - _SUPPORT_FREE_PCT) / (100.0 - _SUPPORT_FREE_PCT)
@@ -8116,19 +7897,10 @@ def _score_terms(
             if overhangs.needs_supports
             else 0
         ),
-        # A bridge too long to span unaided (max -15), by how far it runs
-        # past the self-support limit: 5 points just past it, 10 at twice
-        # it, 15 at three times or more.  Only a bridge the supports charge
-        # has not already paid for: a bridge deck that needs supports is a
-        # face the overhang check counts, so when the overhangs are charged
-        # its area is in theirs.  That leaves the bridge whose overhang
-        # verdict was lifted because a slicer will likely bridge the whole
-        # span, but which is longer than the limit.  A span at or under the
-        # limit costs nothing: ``needs_supports_for_bridges`` is also set by
-        # a short region too far from a supported edge to be reached
-        # sideways, which is an overhang and not a long bridge.
-        # The span, not the count of flat triangles, so the same arch
-        # scores the same at every mesh resolution.
+        # A bridge too long to span unaided, charged by its span past the
+        # self-support limit and never twice for an area the supports charge
+        # already covers; a span at or under the limit costs nothing.  The
+        # same arch scores the same at every mesh resolution.
         "bridging": (
             -min(15, 5 + max(0, int(round(
                 5.0 * (span / _MAX_SELF_SUPPORTING_BRIDGE_MM - 1.0)
@@ -8138,7 +7910,7 @@ def _score_terms(
             and span > _MAX_SELF_SUPPORTING_BRIDGE_MM
             else 0
         ),
-        # Bed adhesion (max -15)
+        # Bed adhesion
         "bed_adhesion": {"high": -15, "medium": -7}.get(contact_band(bed_adhesion), 0),
     }
     # The verdicts that grade themselves carry their deduction already.
@@ -8205,29 +7977,14 @@ def _score_to_grade(score: int) -> str:
 #: print at all, so an otherwise clean A must not still read as one.
 _PLACEMENT_PENALTY = 50
 
-#: Slack allowed below z=0 before the part counts as off the bed.
-#:
-#: Sized against the PROCESS, not against float precision.  The old 0.001mm
-#: was written for float noise, but a mesh does not arrive carrying float
-#: noise — it arrives carrying GEOMETRIC noise, orders of magnitude larger:
-#: a surface extracted on a voxel grid and then smoothed lands its vertices
-#: wherever the interpolation put them.  A generated statue measured 0.014mm
-#: below the plate and was failed as "off the bed" at 0 / F, with a message
-#: that rounded to "0.0 mm below the build plate" — a fatal verdict on a
-#: part that prints perfectly.
-#:
-#: The tolerance sits well under the thinnest layer any supported machine
-#: can lay down, so clipping that much costs nothing real.
-#: Deliberately loose in the safe direction: a part 0.03mm low loses
-#: a slab far under one layer, while a false fatal teaches users that the
-#: printability grade is noise.
+#: Slack allowed below z=0 before the part counts as off the bed.  It sits
+#: well under the thinnest layer any supported machine can lay down, so
+#: clipping that much costs nothing real.
 _PLACEMENT_Z_TOLERANCE_MM = 0.04
 
 #: Minimum score for a report to call itself printable: the lowest score that
 #: grades above F, read off the same ladder as the letter, so no part can
 #: read "grade F. Printable." or tell an agent ``prints: true`` beside an F.
-#: Neither number was measured against real prints; this only makes the two
-#: agree.
 _PRINTABLE_SCORE_MIN = _GRADE_FLOORS[-1][1]
 
 
@@ -8276,14 +8033,9 @@ def _resolve_placement_volume(
             return None
     # No printer named: fall back to the bed THIS INSTALL is configured
     # for, resolved through the same helper the 3D stage draws its plate
-    # from, so the check and the picture agree about the machine.
-    #
-    # Without this the fit check was dead on the path that needs it
-    # most: generate_from_template and the template grading sweep call
-    # analyze_printability with no printer_id at all, so a 400 x 200 mm
-    # riser default graded a clean A against a 256 mm bed.  resolve_stage_plate
-    # answers the reference plate for an install with no printer
-    # configured, which is a stated bed rather than a guess.
+    # from, so the check and the picture agree about the machine.  An
+    # install with no printer configured gets the reference plate, a
+    # stated bed rather than a guess.
     try:
         from kiln.stage_plate import resolve_stage_plate
 
@@ -9348,9 +9100,8 @@ def _support_area(
     The faces held up are the ones :func:`_analyze_overhangs` counts (facing
     down at or past *threshold_deg*, not resting on the plate) less *exempt*,
     the faces of undersides a slicer bridges or reaches sideways.  Measured
-    by area because a count of triangles moves with the mesh: the same
-    mushroom cap read 8 % and 17 % of its faces at two resolutions.  The
-    underside includes the faces the part stands on, so a small lip on a
+    by projected area, so the figure does not change with mesh resolution.
+    The underside includes the faces the part stands on, so a small lip on a
     part standing flat is a small share and a cap on a stem nearly all of it.
     """
     if not triangles:
@@ -9389,25 +9140,10 @@ def _support_kept_off_faces(
     keep them off, in index order: every face of each underside that holds
     none of the *held* faces (the overhangs the verdict says need supports).
 
-    A slicer turned on for one overhang supports every slope it finds, and
-    a screw thread is a stack of slopes: a rod with a shelf beside it comes
-    back with support wrapped round its thread and packed into the
-    grooves.  An underside here is the faces that share edges and
-    lean at least the limit less :data:`_KEPT_OFF_LEAN_MARGIN_DEG`, so a
-    thread's flanks, its run-out and its start are one underside, and a
-    real overhang keeps the slope that leads into it.  An underside joined
-    to a held face is left to the slicer whole.
-
-    So is an underside that holds a start in mid-air
-    (:func:`_faces_at_a_start_in_mid_air`).  The verdict says whether a
-    part needs supports; keeping a slicer's support off a face is a larger
-    claim, that nothing may stand under it.  A figure whose heels hang
-    0.3 mm over the plate wants one layer of support under them; with
-    those faces kept off, the second layer's outline is laid millimetres
-    from anything below it.  The plate band the verdict reads a part as
-    resting in is two layers deep;
-    this reads a start by the first layer alone, which is cut at half its
-    height.
+    An underside here is the faces that share edges and lean at least the
+    limit less :data:`_KEPT_OFF_LEAN_MARGIN_DEG`.  An underside joined to a
+    held face is left to the slicer whole, and so is an underside that holds
+    a start in mid-air (:func:`_faces_at_a_start_in_mid_air`).
 
     With nothing held there is no slice of Kiln's own to keep clear, and
     the answer is empty.  *with_none_held* asks anyway, for a slice that
@@ -9449,12 +9185,8 @@ def _support_volume_of(tris: np.ndarray, faces: list[int], z_min: float) -> tupl
     area times height.  ``(volume mm3, share of the part's volume %, the
     five largest)``, the shape :func:`_analyze_supports` reports.
 
-    Counted over every overhang face, the estimate would contradict the
-    verdict, which knows which of them print on their own: a wall of
-    hexagonal holes that needs no supports would still read as "100 % of
-    the model" in support, and the share feeds a "high support volume"
-    recommendation and the print-time estimate.  So the volume is of the
-    faces the slice holds up, and nothing else.
+    The volume counts only faces that need support in the slice, so it
+    agrees with the support verdict.
     """
     if len(tris) == 0:
         return 0.0, 0.0, []
@@ -9481,16 +9213,9 @@ def _faces_under_a_start(
     """The faces a slice asks for supports under, for the pieces that start
     on nothing at *start_faces* (:func:`_starts_on_nothing`), in index order.
 
-    Piece by piece.  First the piece's first two layers: its start faces,
-    and the downward faces joined to them that begin within two layers of
-    its lowest point.  A start face can be thinner than a layer (the tip of
-    a tooth where a round hole cuts a wall's end is 0.04 mm tall), and a
-    slicer handed that alone has nothing to act on.  Then, of those, the
-    ones that lean as far as an underside a slice is kept off (the limit
-    less :data:`_KEPT_OFF_LEAN_MARGIN_DEG`), or all of them when none leans
-    that far: a foot a layer over the plate is held under its sole and its
-    chamfer prints on its own; a tooth hanging from the top of a hexagonal
-    hole has only steep flanks, and is held under those.
+    Piece by piece: the piece's start faces and the downward faces joined to
+    them near its lowest point, narrowed to the ones that lean as far as an
+    underside a slice is kept off, or all of them when none leans that far.
 
     The slice asks for supports under these faces only, rather than
     turning supports on for the whole part.
@@ -9599,28 +9324,10 @@ def _judge_supports(
         tris=tris,
     )
 
-    # Bridge-aware overhang verdict.  When _analyze_supports's
-    # ``likely_substituted_by_bridge`` test confirms the overhang is a
-    # genuine two-sided bridge — part material anchors it on opposite
-    # sides with a spannable gap between them — AND the overhang is
-    # horizontal (``max_overhang_angle`` ≥ 89° — bridging only applies
-    # to near-flat overhangs), the user does not need supports for it:
-    # the slicer will bridge it cleanly without intervention.
-    #
-    # Flagging ``needs_supports=True`` in that case is a false positive
-    # that costs filament + post-processing on a print PrusaSlicer
-    # would have nailed.  Two independent gates (the two-sided-anchor
-    # geometry test in ``_likely_bridge_substituted`` + the
-    # horizontal-overhang check) are conservative — a cantilever,
-    # anchored on one side and impossible to bridge, fails the geometry
-    # test and correctly keeps ``needs_supports=True``.
-    #
-    # Note: this global test complements the per-region span analysis
-    # below — it confirms whole-part tabletop bridges (which can be a
-    # single region wider than the lateral-reach rule allows) via
-    # solid-probing under the overhang footprint.  It speaks for the
-    # near-horizontal faces alone: a slope is never bridged, so it
-    # cannot clear a steep overhang elsewhere on the part.
+    # Bridge-aware overhang verdict: a near-flat overhang held on opposite
+    # sides by the part is reported as bridged rather than as needing
+    # supports; a one-sided overhang still needs them, and this test never
+    # clears a steep overhang elsewhere on the part.
     _bridge_substituted_overhang_pct: float | None = None
     bridged: set[int] = set()
     if overhangs.needs_supports and supports.likely_substituted_by_bridge:
@@ -9628,26 +9335,15 @@ def _judge_supports(
             gi for gi, angle in zip(over_faces, over_angles, strict=True)
             if angle >= _BRIDGEABLE_LEAN_DEG
         }
-        # Named in the recommendation below ("slicer will bridge the 7%
-        # horizontal overhang..."), so the user sees why no supports
-        # are needed.  Silent downgrade is worse UX than the pre-fix
-        # "needs supports + likely bridge" pair.
+        # Named in the recommendation below, so the user sees why no
+        # supports are needed.
         _bridge_substituted_overhang_pct = round(len(bridged) / len(triangles) * 100.0, 1)
 
-    # Per-region self-supporting exemption.  Overhang triangles that
-    # belong to a downward region every deck point of which either
-    # bridges (supported chord ≤ 10 mm) or is within lateral reach of
-    # a supported edge — screw-thread flanks, small flange lips, recess
-    # ceilings, chamfer undersides — print cleanly with no supports.
-    # They stay in the reported ``overhang_triangle_count`` (the
-    # geometry is real) but are excluded from the score deduction and,
-    # when ALL overhangs are self-supporting or bridged, from the
-    # ``needs_supports`` verdict.  This is the general form of the
-    # micro-feature problem: a model studded with hundreds of tiny
-    # self-supporting undersides prints support-free in any slicer and
-    # must not fail with an F.  Every region is span-checked, steep ones
-    # included: a thread's flanks (60 degrees, never flat) would
-    # otherwise call for supports that filled its grooves.
+    # Per-region self-supporting exemption: overhang regions that print
+    # cleanly without supports stay in ``overhang_triangle_count`` but do
+    # not count against the score or, when every overhang is
+    # self-supporting or bridged, toward ``needs_supports``.  Every region
+    # is span-checked, steep ones included.
     _exempt_overhang_tris = {
         gi
         for region in downward_regions
@@ -9690,14 +9386,10 @@ def _judge_supports(
                 held_percentage=_overhang_scoring_pct, mid_air_starts=pieces, mid_air_start_mm=round(lowest_mm, 2),
             )
 
-    # Free-air overhang angle: the steepest overhang that genuinely
-    # hangs in air.  Excludes (a) faces of self-supporting regions
-    # (short bridges, lateral closes, boolean seams, bed-proximate
-    # ceilings) and (b) flat bridge decks, which are judged by SPAN,
-    # not angle.  ``max_overhang_angle`` reads 90 on any part with any
-    # ceiling anywhere, so per-material angle limits compared against
-    # it fired as noise on trivially printable parts; this is the
-    # number they should judge.
+    # Free-air overhang angle: the steepest overhang that hangs in air,
+    # leaving out faces that print without support and flat undersides,
+    # which are judged by span.  Per-material angle limits are compared
+    # against this number.
     _free_air_max_deg = _steepest_free_air_lean(
         triangles, tris, z_min, layer_height, _exempt_overhang_tris,
     )
@@ -10696,14 +10388,9 @@ def _analyze_printability_here(
     # recommendation templates from Pro+.
     judgment_overlay = load_pro_overlay_or_empty("printability_judgment")
 
-    # Resolve the effective overhang threshold ONCE so both
-    # ``_analyze_overhangs`` and ``_analyze_supports`` see the same
-    # value.  Without this, the support-volume estimator runs at the
-    # universal 45° rule while the overhang detector uses the
-    # per-material threshold — producing the contradictory report
-    # "TPU at 38° needs_supports=True, but supports.estimated_support_volume_mm3=0"
-    # because 38° is below the supports estimator's 45° floor.  Pin
-    # them together so the verdict and the volume estimate agree.
+    # Resolve the effective overhang threshold once so
+    # ``_analyze_overhangs`` and ``_analyze_supports`` see the same value,
+    # keeping the supports verdict and the volume estimate in agreement.
     _overhangs_block = material_overhangs(material, nozzle_mm=nozzle_diameter, layer_height_mm=layer_height)
     _resolved_threshold = _resolve_overhang_threshold(
         max_overhang_angle, material, _overhangs_block,
@@ -11144,11 +10831,8 @@ def _analyze_printability_here(
                 report.enrichment = enriched.get("enrichment")
                 # An overlay adds findings to this verdict; it does not
                 # grade the part afresh.  Its score is taken only where it
-                # is LOWER -- a finding this analysis could not make -- and
-                # the grade and ``printable`` are then read off that score
-                # by the rules above.  A higher score from elsewhere, taken
-                # as given, once handed a part that needs supports under
-                # all of it back as a printable A.  Other nested analysis
+                # is lower, and the grade and ``printable`` are then read
+                # off that score by the rules above.  Other nested analysis
                 # blocks (overhangs, thin_walls, etc.) remain authoritative
                 # on the dataclass.
                 try:
@@ -11162,18 +10846,11 @@ def _analyze_printability_here(
                 if isinstance(enriched.get("recommendations"), list):
                     report.recommendations = list(enriched["recommendations"])
 
-    # Safety floor.  An overlay once wrote its own score / grade /
-    # printable straight onto the report — which silently undid the
-    # placement verdict and handed an off-bed or oversized part back as a
-    # printable A.  The mirror above no longer lets any overlay raise the
-    # verdict; this stays as the second lock on the one failure that
-    # cannot print at all.  Placement is physics, not tuning, so it gets
-    # the last word on every tier.  Clamping (never raising) keeps this
-    # idempotent: re-applying the floor cannot deduct twice.
-    # Re-asserted here, not only at construction, so the structured
-    # verdict is governed by the same last-word rule as the score: no
-    # overlay, on any tier, can hand back a report whose placement block
-    # disagrees with the floor that was just applied.
+    # Safety floor: placement gets the last word on every tier, and no
+    # overlay can raise the verdict above it.  Clamping (never raising)
+    # keeps this idempotent.  Re-asserted here, not only at construction,
+    # so the structured placement block always agrees with the floor just
+    # applied.
     report.placement = placement
     if placement_faults:
         report.score = max(0, min(report.score, score))
@@ -11183,13 +10860,10 @@ def _analyze_printability_here(
             if fault not in report.recommendations:
                 report.recommendations.insert(0, fault)
 
-    # Two more floors of the same kind: physics, not tuning, so they get
-    # the last word on every tier and no overlay can raise them.  A part
-    # with no bed contact, or walls thinner than the nozzle can lay down,
-    # never reads as printable.
-    # A part that will not print as it is cannot read as an A beside the
-    # sentence saying so: each stop costs what a placement fault costs, on
-    # the score and on the score it would have if placed.
+    # Two more floors of the same kind get the last word on every tier and
+    # no overlay can raise them: a part with no bed contact, or walls
+    # thinner than the nozzle can lay down, never reads as printable, and a
+    # part that will not print as it is never reads as an A.
     stops = _hard_stops(report, nozzle_diameter)
     if stops:
         cost = _PLACEMENT_PENALTY * len(stops)
@@ -11347,12 +11021,9 @@ def footing(report: PrintabilityReport) -> str:
     to come off (:func:`checks_due`).  It speaks when the part
     stands on too little of the bed: its contact is in the ``high`` band.
     The fix is the report's own brim or raft decision
-    (:func:`recommend_adhesion`), the one the slice applies.  A tube, a ring
-    or a frame touches the bed only along its outline yet stands as steadily
-    as it is wide, so it is not named: a report whose band reads the contact
-    the outline holds down (``graded_contact_percentage``) already grades it
-    out of the ``high`` band, and on one without that figure the share of
-    the footprint the contact spans must be in the ``high`` band too.
+    (:func:`recommend_adhesion`), the one the slice applies.  A part that
+    stands steadily on a wide outline, such as a tube, a ring or a frame, is
+    not named.
 
     It also speaks when the adhesion-force verdict expects the part to come
     off the bed partway through (``likely_detach``) or says it may
@@ -11385,8 +11056,7 @@ def footing(report: PrintabilityReport) -> str:
 
 def _on_a_small_spot(bed: BedAdhesionAnalysis) -> bool:
     """Whether *bed*, already in the ``high`` band, stands on a small spot
-    rather than around a wide outline: a band read from the held-down
-    contact has told the two apart; otherwise the span of the contact does."""
+    rather than around a wide outline."""
     if getattr(bed, "graded_contact_percentage", None) is not None:
         return True
     span = getattr(bed, "contact_span_percentage", None)
@@ -11756,10 +11426,10 @@ def recommend_adhesion(
     :param has_enclosure: Whether the printer has an enclosure.
     :param is_bedslinger_printer: Whether the printer is a bed-slinger.
     :param model_height_mm: Model height for tall-part brim logic.
-    :param warping: The part's warping verdict; ``high`` asks for a 5 mm
-        brim, ``critical`` for 8 mm.
-    :param adhesion_force: The part's force-balance verdict;
-        ``marginal`` asks for a 5 mm brim, ``likely_detach`` for 8 mm.
+    :param warping: The part's warping verdict; a worse verdict asks for a
+        wider brim.
+    :param adhesion_force: The part's force-balance verdict; a worse verdict
+        asks for a wider brim.
     :returns: :class:`AdhesionRecommendation` with slicer overrides.
     """
     mat_upper = material.upper()
@@ -11800,8 +11470,8 @@ def recommend_adhesion(
         brim = 5
         rationale = f"Low contact area ({said}) — 5mm brim recommended."
     elif risk == "high" and is_warp_material:
-        # The rest of the ``high`` band: 5% and up.  No narrower than the
-        # ``medium`` rows below it and no wider than the rows above.
+        # The rest of the ``high`` band.  No narrower than the ``medium``
+        # rows below it and no wider than the rows above.
         brim = 8
         rationale = f"Low contact ({said}) with {mat_upper} (high warp) — wide 8mm brim."
     elif risk == "high":

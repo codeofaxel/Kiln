@@ -1,61 +1,37 @@
 """What is on the build plate, as far as Kiln can honestly say.
 
-Every motion Kiln sends an idle printer starts the same way: raise the
-head a few millimetres, then travel.
-A travel collision on that family is SILENT -- no fault code, no
-read-back -- and the vendor's own Z home on the mini presses the nozzle
-onto the plate.  Whether either is safe depends on one fact the printer
-cannot report: **is there a part on the plate, and how tall is it?**
+The printer cannot report whether a part is on the plate, and a travel or
+a Z home can strike one without any error.  This module is the record
+that answers it: written when Kiln starts a print and when it sees one
+end (a part is on the plate), when a person says the plate is empty
+(``plate_clear=True`` on ``home_axes`` or ``park_head``, or ``kiln plate
+clear``), and by a LOOK through the machine's camera (:func:`look`,
+:func:`mark_from_camera`).
 
-This module is the record that answers it.  Written at the two moments
-Kiln can be sure of -- a print Kiln started (the plate now holds a part),
-and a print seen ending (the part is still there) -- by a person who
-says the plate is empty (``plate_clear=True`` on ``home_axes`` or
-``park_head``, or ``kiln plate clear``), and by a LOOK through the
-machine's camera (:func:`look`, :func:`mark_from_camera`).
+**The camera is a source.**  A machine with a camera, its own or one
+registered against it (``camera_snapshot_url``), can answer without
+anyone walking to it.  Kiln fetches and screens the frame; the looking is
+done by the agent or the person, recorded in ``source``.  A camera with
+nobody to look through it leaves the record ``unknown``.
 
-**The camera is a source here, not an afterthought.**  A machine with a
-camera -- the printer's own, or one the person registered against it
-(``camera_snapshot_url``), which works on every adapter -- can answer
-"is there a part on the plate" without anyone walking to it.  Kiln fetches
-the frame and screens it for usability; the LOOKING is done by eyes that
-can see, the agent's or the person's, and their answer lands here with
-who did the looking recorded in ``source``.  Kiln ships no local vision
-model and does not pretend to: a camera with nobody to look through it
-leaves the record ``unknown`` and says a camera could settle it.
-
-The two directions are deliberately not symmetric, for the same reason
-the default is ``unknown``.  A look that says "something is there" is
-acted on immediately -- it can only ever stop a motion, never start one --
-and it overrides a ``clear`` record, because a stale ``clear`` is how the
-head meets a part.  A look that says "empty" is recorded as ``clear``
-with the camera as its source, which is what lets a fleet route onto it;
-the one motion that must never act on a look, the Z home that presses the
-nozzle onto the plate, asks on its own call every time regardless of the
-record (see :meth:`~kiln.printers.base.PrinterAdapter._plate_gate`), so
-it is unaffected.  Read by every door that moves the head:
-:meth:`~kiln.printers.base.PrinterAdapter.home_axes`,
+A look that says "something is there" is acted on at once (it can only
+stop a motion) and overrides a ``clear`` record.  A look that says
+"empty" is recorded as ``clear`` with the camera as its source.  The Z
+home asks on its own call every time, whatever the record (see
+:meth:`~kiln.printers.base.PrinterAdapter._plate_gate`).  Read by every
+door that moves the head (:meth:`~kiln.printers.base.PrinterAdapter.home_axes`,
 :meth:`~kiln.printers.base.PrinterAdapter.park_head`, the ``plate_status``
-tool, ``kiln plate`` and ``kiln doctor`` -- and, because the file a print
-starts from carries the maker's own start sequence (which drives the head
-across the plate), by every door that starts a print (:func:`start_refusal`)
-and every door that slices for one
+tool, ``kiln plate``, ``kiln doctor``), every door that starts a print
+(:func:`start_refusal`) and every door that slices for one
 (:func:`kiln.plugins.slicer_tools._apply_plate_placement`).
 
-**The default is "unknown", and unknown refuses.**  This is the opposite of
-the engagement record next door (``printers/engagement.py``), whose torn or
-missing file reads as "no engagement" so a bookkeeping fault never locks a
-user out of their printer.  Here the failure directions are not symmetric:
-a torn file that read as "clear" would send the head across a part a
-few millimetres up, silently.  A torn file that reads as "unknown" costs the person one
-look at the plate.  So a missing file, a malformed one, a future schema,
-and a machine with no record all read as ``unknown`` -- and the gates treat
-``unknown`` exactly as they did before this record existed: ask.
+**The default is "unknown", and unknown refuses.**  A missing or
+malformed file, a future schema, and a machine with no record all read
+as ``unknown``, and the gates ask.
 
 The record is per machine, keyed by :func:`kiln.registry.machine_fingerprint`
-(serial, else address), so it survives a process restart and a DHCP lease
-change, and so two printers never share a plate.  Same store shape and
-atomic write as the engagement record.  Nothing here raises into a caller.
+(serial, else address), so two printers never share a plate.  Nothing
+here raises into a caller.
 """
 
 from __future__ import annotations
@@ -176,17 +152,15 @@ def pretty_job_name(file_name: str | None) -> str:
             break
     return " ".join(base.replace("_", " ").replace("-", " ").split()) or "the last part"
 
-#: A G-code body longer than this is not scanned for its height: a scan
-#: cut short would report a height that is too LOW, which is the dangerous
-#: direction, so a file over the cap reports no height at all.
+#: A G-code body longer than this is not scanned for its height and
+#: reports no height at all.
 _MAX_SCAN_BYTES = 256 * 1024 * 1024
 _SCAN_CHUNK = 4 * 1024 * 1024
 
-#: PrusaSlicer writes ``;Z:<height>`` at every layer change; Kiln's own
-#: slicer output and Kiln-wrapped 3MFs carry these in the body.  The largest
-#: one is the part's top.
+#: A ``;Z:<height>`` layer comment in the body; the largest one is the
+#: part's top.
 _Z_COMMENT_RE = re.compile(rb";Z:(\d+(?:\.\d+)?)")
-#: Bambu Studio / OrcaSlicer write the height once, in the header block.
+#: The height stated once, in the header block.
 _MAX_Z_HEADER_RE = re.compile(r"^;\s*max_z_height:\s*(\d+(?:\.\d+)?)", re.MULTILINE)
 
 
@@ -1704,19 +1678,13 @@ def _union_bbox(objects: Any) -> list[float] | None:
 def geometry_of(path: str, *, plate_number: int = 1) -> tuple[list[float] | None, float | None]:
     """``(footprint_mm, max_z_mm)`` for a local G-code or 3MF, each ``None`` when not derivable.
 
-    Height: the largest PrusaSlicer ``;Z:`` layer comment in the body wins.
-    Kiln slices with PrusaSlicer and its Bambu wrapper keeps the body, so
-    that covers every file Kiln made.  The header's ``max_z_height`` is
-    trusted only where it is provably a slicer's own: a standalone G-code
-    (Kiln never writes a header into one), or a 3MF whose plate JSON lists
-    objects -- Kiln's wrapper writes an EMPTY ``bbox_objects`` and a
-    ``max_z_height`` that falls back to 10.0 when the body has no layer
-    comments, and a fallback read as a real height is exactly the wrong
-    direction for a clearance check.
+    Height: the largest ``;Z:`` layer comment in the body; the header's
+    ``max_z_height`` only where it is a slicer's own (a standalone G-code,
+    or a 3MF whose plate JSON lists objects).
 
-    Footprint: the union of the plate JSON's object boxes, so only a real
-    Bambu Studio / OrcaSlicer export has one.  A file that yields nothing is
-    still a part on the plate; the caller records it with no size.
+    Footprint: the union of the plate JSON's object boxes.  A file that
+    yields nothing is still a part on the plate; the caller records it with
+    no size.
     """
     try:
         if zipfile.is_zipfile(path):
@@ -1806,14 +1774,9 @@ def declared_model_of(adapter: Any) -> str | None:
     """The model *adapter* was declared with, lower-cased, or ``None``.
 
     The one accessor every motion door reads,
-    :meth:`~kiln.printers.base.PrinterAdapter.declared_printer_model`:
-    ``_printer_model`` (the Bambu adapter's own copy) or the safety profile
-    every config.yaml door binds with ``set_safety_profile`` -- so a Klipper
-    or Marlin machine declared in config.yaml records its model at print
-    start exactly as a Bambu does.  Never the global resolver: that answers
-    for the default printer, and a second machine's plate must not carry
-    the first machine's model.  A duck-typed object without the accessor
-    is read by the same function, unbound, so there is one definition.
+    :meth:`~kiln.printers.base.PrinterAdapter.declared_printer_model`, for
+    every adapter alike; never the default printer's model.  A duck-typed
+    object without the accessor is read by the same function, unbound.
     """
     try:
         accessor = getattr(adapter, "declared_printer_model", None)
@@ -1851,12 +1814,9 @@ def mark_occupied_by_start(
 
 
 def raise_clearance_mm(station: dict[str, Any] | None) -> float | None:
-    """How high the vendor's own first raise lifts the head before it travels.
-
-    ``raise_before_travel.probe_up_mm - back_down_mm`` from the station
-    record; ``None`` without a record.
-    A part on the plate at least this tall stands in the path of the very
-    next move (home X crosses the head's current row at this height).
+    """How high the vendor's own first raise lifts the head before it travels,
+    read from the model's station record; ``None`` without a record.  A part
+    on the plate at least this tall stands in the path of the very next move.
     """
     try:
         r = (station or {}).get("raise_before_travel")

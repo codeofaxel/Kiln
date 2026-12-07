@@ -926,7 +926,7 @@ class _GenerationAIToolsPlugin:
                 #
                 # AI-generated meshes go through Kiln's full pre-print
                 # validation gate -- format check, mesh analysis, auto-
-                # scale (catches the AI-models-in-meters bug), watertight
+                # scale (catches a model drawn in meters), watertight
                 # check, auto-repair, the printability check, support
                 # assessment, structural check, bed-fit, and material
                 # check.  Same gate the direct slice_and_print path uses,
@@ -1513,13 +1513,10 @@ class _GenerationAIToolsPlugin:
 
                     variations.append(var_entry)
 
-                # One count per call, not per variant: the user asked
-                # for this template once and got N renders of it.
-                # Counting each variant would let a single call outweigh
-                # a week of real builds.  This tool loads and renders
-                # the template itself rather than going through
-                # generate_from_template, so it needs its own entry --
-                # a second door that would otherwise report nothing.
+                # One count per call, not per variant.  This tool loads
+                # and renders the template itself rather than going
+                # through generate_from_template, so it records its own
+                # entry.
                 if variations:
                     try:
                         from kiln.daily_stats import record_template_use

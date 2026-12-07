@@ -22,8 +22,8 @@ it goes through the normal approval dialog, and this tool never starts it
 What it produces is an observation per block, numbers only
 (:mod:`kiln.bench`): kept on this machine, carried by every placement
 request for this unit so its own verdicts use it at once, and sent to
-Kiln under the one telemetry switch so every owner of the model gets it
-once three units agree and a person adopts it.  Runout is never asked.
+Kiln under the one telemetry switch, where it can help every owner of the
+model once a person adopts it.  Runout is never asked.
 
 A second lesson teaches Kiln what THIS printer can really print in one
 plastic: how steep, how far and how thin.  Kiln's servers make a small test
@@ -306,11 +306,9 @@ def _reply(session: dict[str, Any], ask: str, *, pictures: list[dict[str, Any] |
 def _with_pictures(reply: dict[str, Any]) -> dict[str, Any] | list[Any]:
     """A reply as the tool hands it over: the text, then its pictures as images.
 
-    The pictures never ride the text.  A camera frame is ~220,000
-    characters of base64, and a host that reads results as text refuses a
-    result that size whole -- the ask beside it lost too (measured on the
-    monitor door).  The text keeps what each picture is (its
-    kind, caption and type, in order); the pictures follow it as images.
+    The pictures never ride the text: the text keeps what each picture is
+    (its kind, caption and type, in order); the pictures follow it as
+    images.
     """
     shown = reply.get("images") or []
     if not shown:
@@ -436,17 +434,13 @@ def _keep(session: dict[str, Any], adapter: Any, doc: dict[str, Any]) -> None:
 def _observed_from_log(session: dict[str, Any], adapter: Any, block: str, *, returns: bool,
                        logs: list[Any], layer_z: float) -> None:
     """Write *block*'s observation from its logs -- only when every log ran
-    to a clean finish and the head really moved.  A log cut short may have
-    missed where the head went last, and one that saw no movement would
-    read as a block that never leaves the part: either would make a
-    verdict looser than the machine, so neither is written.
+    to a clean finish and the head really moved.
 
-    A printer that reports its extruder too is read the way a pause in
-    real use is (:func:`kiln.bench.logged_block`): the square's last lines,
-    printed after the command went out, are left out, and so is the print
-    after the resume, so the climb is seen from where the head stopped.
-    When the log cannot tell the print from the block, it is kept whole,
-    as before, which reads the head no higher than the layer."""
+    A printer that reports its extruder too is read the way a pause in real
+    use is (:func:`kiln.bench.logged_block`); when the log cannot tell the
+    print from the block, it is kept whole, which reads the head no higher
+    than the layer.
+    """
     if not logs or any(log is None or not getattr(log, "complete", False) for log in logs):
         session.setdefault("notes", []).append(
             f"{block}: the position log was cut short before the head settled, so nothing was written for it")
@@ -1892,9 +1886,7 @@ class _PrinterBenchPlugin:
 
         for tool_name, limits in _RATE_LIMITS.items():
             _srv._TOOL_RATE_LIMITS.setdefault(tool_name, limits)
-        # No structured output: a reply with pictures is [text, image, ...],
-        # and a schema built from the dict annotation would reject it exactly
-        # when there is a picture to show.
+        # No structured output: a reply with pictures is [text, image, ...].
         mcp.tool(
             annotations=destructive("Teach Kiln your printer"), structured_output=False, description=_description(),
         )(printer_bench)
