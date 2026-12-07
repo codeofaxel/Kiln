@@ -3,12 +3,11 @@
 A Bambu print file is sent only if it carries ``Metadata/plate_1_small.png``
 (128x128), the preview the printer's file list draws.
 
-Adam's rule, verbatim: sending a file to print on a Bambu without the
-3MF thumbnail is supposed to be IMPOSSIBLE for Kiln.  Two chokepoints
-make it so — the adapter's upload (every door uploads through it) and
-the start-by-name read-back (every door starts through the template) —
-and one completion routine renders the family from the archive's OWN
-model and colour table, G-code untouched.
+Sending a file to print on a Bambu without the 3MF thumbnail is
+IMPOSSIBLE for Kiln.  Two chokepoints make it so — the adapter's upload
+(every door uploads through it) and the start-by-name read-back (every
+door starts through the template) — and one completion routine renders
+the family from the archive's OWN model and color table, G-code untouched.
 """
 
 from __future__ import annotations
@@ -112,7 +111,7 @@ def _archive(
 
 
 def orca_like(tmp_path: Path) -> str:
-    """Only plate_1.png — what OrcaSlicer wrote for the painted jar."""
+    """A sliced archive carrying only plate_1.png."""
     return _archive(tmp_path, "orca.gcode.3mf", {"Metadata/plate_1.png": _png(512, 512)})
 
 
@@ -450,11 +449,10 @@ class TestPaintedPreviewReachesTheStage:
 
 
 class TestZeroWeightNeverShips:
-    """The tile shows the print's weight from slice_info.config.  Orca's
-    density-less profile and Kiln's own packager both wrote 0.00; a plate
-    that lays down filament and claims to weigh nothing is incomplete.
-    The slice door fills it from the G-code; the upload door refuses one
-    that slipped past.  A plate with no extrusion may honestly say 0.00."""
+    """The tile shows the print's weight from slice_info.config; a plate that
+    lays down filament and claims to weigh nothing is incomplete.  The slice
+    door fills it from the G-code; the upload door refuses one that slipped
+    past.  A plate with no extrusion may honestly say 0.00."""
 
     def _studio_with_zero_weight(self, tmp_path):
         slots = {n: _png(*s) for n, s in bambu_3mf._BAMBU_THUMBNAIL_SPECS.items()}

@@ -372,9 +372,8 @@ class TestEMovesCountLikeTheSlicer:
         assert usage.mm == (pytest.approx(615.0),)
 
     def test_a_wipe_retract_and_its_prime_are_not_plastic(self):
-        # OrcaSlicer retracts part-way while wiping (E-.32 on a travel),
-        # finishes the retract, then primes E.8 before the next wall.
-        # Signed sums netted +0.48 of that as filament.
+        # A wipe-retract followed by a prime before the next wall counts as
+        # no filament used.
         body = "M83\nG1 X10 Y10 E5\nG1 X11 Y10 E-.32\nG1 E-.48 F1800\nG1 E.8 F1800\nG1 X20 Y10 E5\n"
         usage = bambu_3mf.filament_usage_from_gcode(body)
         assert usage.mm == (pytest.approx(10.0),)

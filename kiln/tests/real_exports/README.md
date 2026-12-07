@@ -1,11 +1,9 @@
 # Real-export corpus
 
 Files exported by the programs people actually make parts in, each with its
-truth measured in the program that made it, never by Kiln. Every Kiln test
-fixture before this was made by Kiln: millimetres, resting on the bed, one
-welded body, nothing touching. Real exports are none of those things, and the
-first ones to reach Kiln end to end (October 2026) broke it in a dozen ways
-while every test stayed green.
+truth measured in the program that made it, never by Kiln. Unlike fixtures
+Kiln generates itself, they come in meters, sit below the bed, hold several
+overlapping bodies, and carry pieces that touch.
 
 `tests/test_real_export_corpus.py` runs every registered tool that takes a
 path to geometry on every file here and checks what each reply says against
@@ -34,12 +32,9 @@ The donut is built the way the well-known beginner tutorial builds one: a
 torus at real size, icing made from its top half, given thickness and
 smoothed, and sprinkles pushed into the icing. Its pieces overlap, as the
 pieces of every multicolour model drawn in a modelling program do. Each
-sprinkle is the tutorial's: 1.2 mm across with its edges bevelled 0.3 mm,
-which is wider than an eight-sided cap allows, so Blender clamps the bevel and
-some of its vertices land on the same point. In Blender's mesh they are still
-distinct and every piece is closed; an STL keeps only positions, so a reader
-that welds by position alone sees those points as one. Real exports carry
-exactly this.
+sprinkle is the tutorial's: 1.2 mm across with its edges beveled 0.3 mm, so
+some of its vertices land on the same point while every piece stays closed in
+Blender's own mesh.
 
 The glTF export ticks Apply Modifiers, the one setting changed from the
 exporter's defaults: without it the file holds the icing before it was given

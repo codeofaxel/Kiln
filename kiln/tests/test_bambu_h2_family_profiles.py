@@ -1,23 +1,12 @@
 """The H2-family Bambu machines are catalogued, on every roster and by
 every identifier.
 
-The H2D, H2D Pro, H2C and X2D were missing from every roster file while
-kiln-pro's detection intelligence already modelled three of them, so a user
-could ask a detection question about an H2D and get an answer for a machine
-that had no printer profile at all.
-
-The sharp half of this work is the build volume.  Every one of these
-machines publishes SEVERAL envelopes -- a single-nozzle figure, a smaller
-dual-nozzle figure, and a "total volume for two nozzles" that is a
-tool-travel span rather than a printable box -- and the catalogue figure is
-a crash guard: a part that fits the single-nozzle envelope but not the dual
-one MUST be refused.  That figure, the hotend ceilings and
-the per-material recipes are served per printer from Kiln's catalogue, so
-the conservative-envelope refusal, the X2D's lower ceiling and the recipe
-checks are pinned beside the records, in kiln-pro's
-``tests/test_printer_catalogue_numbers.py``.  What stays here is what the
-public tree still owns: the four rosters, the serial prefixes, the hint
-table and the BambuStudio model ids.
+The H2D, H2D Pro, H2C and X2D are on every roster.  Their build volume is a
+crash guard: a part that does not fit the catalogue figure is refused.  That
+figure, the hotend ceilings and the per-material recipes are served per
+printer from Kiln's catalogue and pinned in kiln-pro's tests; what stays
+here is the four rosters, the serial prefixes, the hint table and the
+BambuStudio model ids.
 """
 from __future__ import annotations
 
@@ -67,7 +56,7 @@ def test_every_roster_file_carries_the_new_machines(roster: str, model: str):
     ],
 )
 def test_serial_prefix_suggests_the_new_models(serial_prefix: str, expected: str):
-    """These four prefixes were documented in the table's own comment but unmapped."""
+    """Each of the four new serial prefixes maps to its model."""
     assert suggest_bambu_model(f"{serial_prefix}00A000000000") == expected
 
 
@@ -83,7 +72,7 @@ def test_serial_prefix_suggests_the_new_models(serial_prefix: str, expected: str
     ],
 )
 def test_hint_resolution_tests_the_pro_before_the_base_model(hint: str, expected: str):
-    """"h2d_pro" contains "h2d", so order decides whether the Pro exists at all."""
+    """"h2d_pro" contains "h2d", so the Pro is matched first."""
     assert map_printer_hint_to_profile_id(hint) == expected
 
 
@@ -98,9 +87,7 @@ def test_hint_resolution_tests_the_pro_before_the_base_model(hint: str, expected
     [
         ("O1D", "h2d"),
         ("O1E", "h2d_pro"),
-        # The H2C is O1C2.  An O1C also exists in that directory and is a
-        # different machine, so this row is the reason to read the profile
-        # rather than infer the code from the model name.
+        # The H2C is O1C2; an O1C is a different machine.
         ("O1C2", "h2c"),
         ("N6", "x2d"),
     ],
@@ -116,10 +103,8 @@ def test_new_machines_are_detected_by_their_bambustudio_model_id(
 def test_bl_p001_is_the_x1_carbon_not_the_p1s():
     """A 3MF sliced for an X1 Carbon must not announce itself as a P1S.
 
-    BambuStudio's own profile gives the X1 Carbon ``model_id`` BL-P001 and the
-    P1S C12.  The map had BL-P001 pointing at the P1S, so the mismatch check
-    compared a real X1C against the wrong family -- the same class of error
-    the "01S" serial row above it was already fixed for.
+    BambuStudio's own profile gives the X1 Carbon ``model_id`` BL-P001 and
+    the P1S C12.
     """
     from kiln.printers.bambu import _BAMBU_MODEL_FAMILIES
 
@@ -132,9 +117,8 @@ def test_bl_p001_is_the_x1_carbon_not_the_p1s():
 def test_every_new_machine_is_reachable_by_all_three_identifier_kinds(model: str):
     """product_name, serial prefix and model_id must all land on the machine.
 
-    Detection self-corrects on connect via MQTT, but a 3MF carries only the
-    model_id, so a machine known by two of the three still answers wrongly for
-    the file the user is about to print.
+    A 3MF carries only the model_id, so each identifier must name the
+    machine on its own.
     """
     from kiln.printers.bambu import _BAMBU_MODEL_FAMILIES
 

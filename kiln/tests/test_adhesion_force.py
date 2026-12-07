@@ -65,10 +65,7 @@ class TestAdhesionForce:
     def test_pp_terrible_adhesion(self, tmp_path):
         """A 30x30x10mm PP part is never called secure and gets adhesion recommendations.
 
-        PP has terrible adhesion on standard build surfaces, and the
-        force-balance model's peel force is small for compact geometries,
-        so the verdict is withheld from secure for the plastic alone, and
-        PP is flagged via material-specific recommendations too.
+        PP is also flagged through its material-specific recommendations.
         """
         stl_path = str(tmp_path / "pp_box.stl")
         _write_box_stl(stl_path, 30, 30, 10)
@@ -135,24 +132,14 @@ class TestAdhesionForce:
     def test_geometry_guard_flags_extreme_aspect_ratio(self, tmp_path):
         """Geometry guard: aspect_ratio > 50 forces secure → marginal.
 
-        Pure-geometry check that fires regardless of material or
-        overlay availability.  Catches the failure mode where the
-        force-balance model says ``secure`` but the bounding-box
-        aspect ratio is extreme enough that dynamic peel stress
-        will detach the print in practice.  Runs in clean CI
-        without needing the kiln-pro overlay.
-
-        Test geometry: 1x1x100mm tower (aspect ratio 100, well
-        above the 50 threshold).  Force balance with public
-        defaults would otherwise rate this "secure" because the
-        small contact area also means small peel force.
+        Fires regardless of material or overlay, so it runs in clean CI without
+        the kiln-pro overlay.  Test geometry: a 1x1x100mm tower (aspect ratio
+        100).
         """
         stl_path = str(tmp_path / "thin_tower.stl")
         _write_box_stl(stl_path, 1, 1, 100)
 
-        # PLA is intentional: PLA's strong adhesion means without
-        # the geometry guard, even PLA at this aspect ratio passes
-        # the force-balance check.  This pins the guard's effect.
+        # PLA on purpose: this pins the guard's effect.
         report = analyze_printability(stl_path, material="pla")
         assert report.adhesion_force is not None
         assert report.adhesion_force.risk_level in ("marginal", "likely_detach"), (
@@ -206,12 +193,9 @@ class TestAdhesionForce:
     def test_model_confidence_approximate_when_geometry_guard_fires(self, tmp_path):
         """Geometry-guard upgrade flips model_confidence to 'approximate'.
 
-        When the force-balance model says "secure" but the
-        geometry guard upgrades to "marginal", the verdict was
-        produced by a heuristic on top of an uncertain model —
-        so the confidence band must reflect that.  Pins the
-        contract so callers can branch on confidence to soften
-        wording in agent replies.
+        When the geometry guard upgrades "secure" to "marginal", the confidence
+        band says so, and callers can branch on it to soften wording in agent
+        replies.
         """
         stl_path = str(tmp_path / "tower.stl")
         _write_box_stl(stl_path, 1, 1, 100)
@@ -267,8 +251,7 @@ _GEOM = [
     ("PLA pen holder",        "pla",     25,  25, 120, "secure"),
     ("PETG tall tower",       "petg",    20,  20, 300, "secure"),
     # ── SHOULD-BE-FLAGGED PRINTS ──
-    # Was "secure" by guess; its 4 mm footing cannot hold the nozzle's
-    # sideways push at the top of a 200 mm part, so it is flagged.
+    # A 4 mm footing under a 200 mm part is flagged.
     ("PLA candleholder",      "pla",      4,   4, 200, "likely_detach"),
     ("Hairlike PLA tower",    "pla",      1,   1, 100, "likely_detach"),
     ("PP test tall tower",    "pp",       2,   2, 250, "likely_detach"),
@@ -282,11 +265,9 @@ _GEOM = [
 
 # FREE-TIER expected verdicts.  Public defaults: stress_factor=1.0
 # for every material, adhesion_strength=0.10, shrinkage_strain=0.005.
-# The push test catches the PP / Nylon / ABS columns the peel balance
-# alone used to miss; the rows flagged harder than their reality are
-# in the safe direction.  A part in PP, nylon, PC or ABS is never called
-# secure on a standard build surface, on any tier, so those compact rows
-# read marginal.
+# Rows flagged harder than their reality are in the safe direction.  A
+# part in PP, nylon, PC or ABS is never called secure on a standard
+# build surface, on any tier, so those compact rows read marginal.
 _FREE_TIER_EXPECTED: dict[str, str] = {
     "3DBenchy": "secure", "Phone stand": "secure", "Cal cube": "secure",
     "Mini figurine": "secure", "Cookie cutter": "secure", "Lithophane": "secure",
@@ -384,14 +365,10 @@ def _mesh_stl(path, mesh) -> str:
 
 
 def test_a_part_on_a_narrow_footing_is_told_it_can_come_off_the_bed(tmp_path, _force_free_tier):
-    """A 4 x 4 x 200 mm PLA pillar stands on all of its footprint, so the
-    contact bands never see it.  Its footing cannot hold the nozzle's
-    sideways push at its full height: the tool's sentence says it is likely
-    to come off the bed and how to hold it down.  So does a wall 1.2 mm
-    thick standing on edge, and a 10 mm rod 50 mm tall is told it could.  A
-    wide pillar, and an open tube that stands on its rim (stable because
-    the rim is wide, though it touches little of the bed), are told nothing
-    of the kind.
+    """A tall, narrow PLA pillar (4 x 4 x 200 mm) is told it is likely to come
+    off the bed and how to hold it down; a wall 1.2 mm thick standing on edge
+    is too, and a 10 mm rod 50 mm tall is told it could.  A wide pillar, and an
+    open tube standing on its rim, are told nothing of the kind.
     """
     import trimesh
 
@@ -425,15 +402,10 @@ def test_a_part_on_a_narrow_footing_is_told_it_can_come_off_the_bed(tmp_path, _f
 
 
 def test_a_long_thin_wall_is_held_only_near_the_push(tmp_path, _force_free_tier):
-    """A push at one point of a long thin wall is held by the stretch of its
-    footing near that point, not by its whole length.  A wall 150 x 2 x 20 mm
-    on edge used to read secure on the strength of all 150 mm and was told
-    "Ready to print."; it is now likely to come off the bed and is told how
-    to hold it down.  So is a 2 mm fin running 100 mm out from a block it is
-    part of: its free end is held by its own footing, not the block's.  A
-    flat strip lying on the bed, wider than it is tall, keeps the whole of
-    its length.  The estimate with no contact to measure, read as a strip as
-    long as the part, says the same of the wall.
+    """A long thin wall (150 x 2 x 20 mm) standing on edge is told it is likely
+    to come off the bed and how to hold it down, as is a 2 mm fin running
+    100 mm out from a block; a flat strip lying on the bed is not.  The
+    estimate made with no contact to measure agrees about the wall.
     """
     import trimesh
 
@@ -614,17 +586,12 @@ def _box_at(lo, hi):
 
 
 def test_separate_footings_are_judged_alone_until_a_layer_joins_them(tmp_path, monkeypatch, _force_free_tier):
-    """A part standing on more than one patch of the bed prints each patch
-    as a column of its own until a layer joins them.  A channel 150 x 40 x
-    20 mm lying open side down stands on two 2 mm rails that print as two
-    thin walls for 18 mm before its top joins them: it reads likely to come
-    off the bed, with an 8 mm brim, as a lone 2 mm wall does, never secure
-    on the strength of both rails together.
-    Two 2 mm fins standing apart in one file, which nothing joins, read the
-    same.  A plate whose bottom a shallow slot splits in two is joined one
-    millimetre up and stays secure, "Ready to print." and nothing more.  And
-    past the budget of the reading that finds where columns join, every
-    patch is judged alone at the part's full height: never more secure.
+    """A part standing on separate patches of the bed: a channel 150 x 40 x
+    20 mm lying open side down on two 2 mm rails reads likely to come off the
+    bed, with an 8 mm brim, as a lone 2 mm wall does, never secure.  Two 2 mm
+    fins standing apart in one file read the same.  A plate whose bottom a
+    shallow slot splits in two stays secure, "Ready to print." and nothing
+    more.  Past the reading's budget, no patch reads more secure.
     """
     from kiln import printability as _p
 
@@ -666,8 +633,8 @@ def test_separate_footings_are_judged_alone_until_a_layer_joins_them(tmp_path, m
 
 def test_a_small_post_is_told_what_its_footing_holds(tmp_path, _force_free_tier):
     """A 4 x 4 mm post on its own reads secure to 2.5 mm tall, could come
-    off the bed from 3 mm, and is likely to from 6 mm; PrusaSlicer 2.9.4
-    warns of low bed adhesion on the same post from 3 mm in PLA."""
+    off the bed from 3 mm, and is likely to from 6 mm.
+    """
     def band(height: float) -> tuple[str, str]:
         path = str(tmp_path / f"post_{height}.stl")
         _write_box_stl(path, 4, 4, height)
@@ -719,10 +686,8 @@ def test_a_part_on_many_footings_is_read_in_bounded_memory_and_time():
     assert one_pin > 0.0
     for across, expected in ((140, one_pin), (205, 0.0)):
         tris = _bed_of_pins(across, deck=True)
-        # Time and memory are read on separate runs: tracemalloc slows this
-        # allocation-heavy read four to five times over (3 s -> 14 s on a
-        # laptop, 72 s on a loaded CI runner), so a run under it measures
-        # the tracer, not the engine.
+        # Time and memory are read on separate runs, since tracemalloc slows this
+        # allocation-heavy read.
         started = time.perf_counter()
         got = _p._footing_section_modulus(tris, 0.0, height=13.0)
         took = time.perf_counter() - started
@@ -789,16 +754,11 @@ def _rounded_frame(x: float, y: float, wall: float, height: float, radius: float
 
 
 def test_a_frames_side_is_held_as_a_wall_held_at_both_ends_is(tmp_path, _force_free_tier):
-    """A frame or an open box with no floor stands on its outline, and each
-    of its sides is a wall held at both ends by the sides at right angles
-    to it.  A 120 x 90 mm frame with 2 mm walls 20 mm tall used to read
-    secure on the strength of its whole outline and was told "Ready to
-    print."; a side of it holds a push at one point of its top the way a
-    long wall held at both ends does, so it is now likely to come off the
-    bed and is told so, with an 8 mm brim; the same frame with rounded
-    corners reads the same, and the 3 mm frame 8 mm tall could come off.
-    A frame whose walls are thicker than it is tall, a box with a floor, an
-    open tube, a ring and a lone wall read as before.
+    """A 120 x 90 mm frame with 2 mm walls 20 mm tall and no floor is likely
+    to come off the bed and is told so, with an 8 mm brim; the same frame
+    with rounded corners reads the same, and a 3 mm frame 8 mm tall could
+    come off.  A frame whose walls are thicker than it is tall, a box with a
+    floor, an open tube, a ring and a lone wall keep their verdicts.
     """
     import trimesh
 
@@ -911,14 +871,13 @@ def test_a_frame_cut_fine_is_read_in_bounded_memory_and_time(monkeypatch):
 
 
 def test_a_plastic_that_holds_a_standard_bed_weakly_is_never_called_secure(tmp_path, _force_free_tier):
-    """A part in PP, nylon, PC or ABS is never called secure: its hold on a
-    standard build surface is not vouched for, whatever its footing holds.
-    A 20 x 20 x 300 mm PP column, a 40 mm PC cube and a 30 mm ABS cube all
-    read secure on the public floor and were told "Ready to print."; each
-    is now told the plastic holds a standard build surface weakly and could
-    come off the bed, with a 5 mm brim, and the reply names the plastic.
-    A PLA cube of the same size stays secure, and a part the push test
-    already expects to come off keeps that stronger verdict.
+    """A part in PP, nylon, PC or ABS is never called secure on a standard
+    build surface, whatever its footing holds.  A 20 x 20 x 300 mm PP column,
+    a 40 mm PC cube and a 30 mm ABS cube are each told the plastic holds a
+    standard build surface weakly and could come off the bed, with a 5 mm
+    brim, and the reply names the plastic.  A PLA cube of the same size stays
+    secure, and a part already expected to come off keeps that stronger
+    verdict.
     """
     cases = {"pp": (20, 20, 300), "pc": (40, 40, 40), "abs": (30, 30, 30), "abs_esd": (30, 30, 30), "pa6": (30, 30, 30)}
     names = {"pp": "PP", "pc": "PC", "abs": "ABS", "abs_esd": "ABS", "pa6": "Nylon"}

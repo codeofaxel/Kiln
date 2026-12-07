@@ -1,15 +1,13 @@
 """Tests for colour-aware AMS routing.
 
-The failure this guards: a painted jar sliced as (white, red, black) on an
-AMS loaded (white, black, grey, red) would have printed its red mark in
-black and its black lid in grey, because the printer feeds extruder N from
-slot N and nothing compared the file's colours to the spools.
+A multi-color file is routed to the loaded spools by color, not by slot
+order.
 
 Coverage areas:
     - reading filaments out of a sliced G-code, a Bambu .gcode.3mf, a painted 3MF
     - loaded-tray parsing, including the firmware's unread-colour sentinel
     - the planner: exact, near, no match, duplicates, material mismatch,
-      more colours than spools, unread trays, the measured jar case
+      more colors than spools, unread trays, the painted jar case
     - the resolver: a multi-colour file blocks on a missing colour and
       routes by colour otherwise; explicit mappings are kept and compared
 """
@@ -34,10 +32,10 @@ from kiln.ams_routing import (
 )
 
 # ---------------------------------------------------------------------------
-# Fixtures: the measured case
+# Fixtures: the painted jar case
 # ---------------------------------------------------------------------------
 
-#: What the A1's AMS reported that night, verbatim in shape.
+#: An AMS status loaded white, black, gray, red.
 JAR_NIGHT_AMS = {
     "success": True,
     "units": [
@@ -53,7 +51,7 @@ JAR_NIGHT_AMS = {
     ],
 }
 
-#: The tail OrcaSlicer wrote for the painted jar: white, red, black.
+#: The G-code tail of a painted jar sliced white, red, black.
 JAR_GCODE_TAIL = (
     "; CONFIG_BLOCK_START\n"
     "; filament_colour = #FFFFFF;#C81E1E;#161616\n"
@@ -260,8 +258,7 @@ class TestPlanAmsMapping:
 
     def test_best_pair_wins_before_a_worse_first_extruder(self):
         # Extruder 0 is a red-ish orange, extruder 1 is exactly the loaded
-        # red.  Greedy-in-order would give the red spool to extruder 0 and
-        # leave extruder 1 with the orange-ish one.
+        # red: the exact match gets the red spool.
         plan = plan_ams_mapping([Filament("F04020"), Filament("F72323")], _trays("F72323", "F04A20"))
         assert plan.ok
         assert plan.mapping == [1, 0]
@@ -602,14 +599,8 @@ class TestSpoolAdvisoryWrapper:
         assert server._spool_advisory(["#F72323"]) is None
 
     def test_an_unreadable_ams_is_said_not_silent(self, monkeypatch):
-        """Was: ``None``.  A failed read is not "nothing to say".
-
-        Silence here reads as "checked, nothing to add" — the same silence a
-        Klipper MMU got for every read, because the door could not tell "no
-        unit" from "could not ask".  The advisory now carries an ``unknown``
-        verdict naming the reason, so an agent relays "could not read the
-        spools" instead of nothing at all.
-        """
+        """A failed read gives an ``unknown`` verdict naming the reason, never
+        ``None``."""
         adapter = self._adapter()
         adapter.get_ams_status.side_effect = RuntimeError("mqtt down")
         server = self._patch(monkeypatch, lambda name=None: adapter)

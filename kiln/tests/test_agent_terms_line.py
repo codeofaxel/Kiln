@@ -22,10 +22,8 @@ def test_line_has_its_three_properties():
 
 
 def test_the_front_terms_block_does_not_carry_it():
-    """Glued to TIERS_AND_TERMS (as first shipped, 46c574d8) the line sat in
-    the first screen of the connect instructions and moved CONSENT 469
-    characters later, past the cut some clients make: a rule about third
-    parties must never cost the person the consent paragraph."""
+    """The terms line is not part of the front terms block, so it never comes
+    before the consent paragraph in the connect instructions."""
     assert NO_REVERSE_ENGINEERING_LINE not in TIERS_AND_TERMS
 
 

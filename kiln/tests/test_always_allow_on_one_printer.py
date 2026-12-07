@@ -741,10 +741,9 @@ class TestAPrintUnderIt:
         assert out["success"] is False, out
 
     def test_the_line_never_says_started_for_a_start_the_adapter_turned_away(self, garage, at_terminal):
-        """Seen live: the adapter's safety gate refused a file, the tool's
-        result still read ``accepted`` (the printer had not been heard from
-        since), and the line said "Started without asking".  The line now
-        says started only when the adapter did."""
+        """The result line says started only when the adapter accepted the
+        start; a start its safety gate refused never reads as "Started
+        without asking", whatever the printer's last status says."""
         import types
 
         _turn_on()

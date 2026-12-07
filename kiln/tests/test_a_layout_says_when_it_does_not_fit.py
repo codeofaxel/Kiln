@@ -1,25 +1,11 @@
 """A door that lays out or composes a plate never claims a fit it does not have.
 
-Measured with nine 110 x 105 mm parts for a 256 mm bed, without this:
-
-* ``auto_arrange_parts_on_plate`` kept adding rows past the plate (573 mm
-  deep) and replied "Arranged 9 parts ... on a 256x256mm plate.  Pass
-  'parts' directly to compose_multicolor_3mf()".
-* ``compose_multicolor_3mf`` re-centred that 232 x 573 mm group and said
-  "Next step: upload_file(...) then start_print()" -- advice no printer can
-  follow even for a plate that fits, since the file is an unsliced model.
-* ``multi_copy_print`` and the CLI's ``--copies`` hand PrusaSlicer
-  ``--duplicate``, which sliced the four copies that fit, left the other
-  five out without a word and exited 0.
-* The grid those doors lay out themselves when the slicer cannot charged a
-  gap after the last column, so it refused two 120 mm parts with a 10 mm
-  gap on a 256 mm bed -- a fit they do have.
-
-Every one of these is now judged by :func:`kiln.printers.bed_fit.plate_fit`,
-which is :func:`kiln.printers.bed_fit.check_bed_fit` -- the judgment the
-slice and start gates make -- with the sizes and the way out in words.  The
-free path keeps all of it: a fit is a fact about the bed, not a paid
-feature.
+Every such door, the copy doors and the CLI's ``--copies`` included, is
+judged by :func:`kiln.printers.bed_fit.plate_fit`, the same check the slice
+and start gates make (:func:`kiln.printers.bed_fit.check_bed_fit`).  It
+answers with the sizes and the way out in words, and a composed 3MF is never
+offered as ready to print.  The free path keeps all of it: a fit is a fact
+about the bed, not a paid feature.
 """
 
 from __future__ import annotations
@@ -103,7 +89,7 @@ def _composed(tmp_path: Path, count: int, printer_id: str | None = BED_256) -> d
 class TestCompose:
     def test_a_plate_bigger_than_its_bed_is_never_offered_for_printing(self, tmp_path):
         result = _composed(tmp_path, 9)
-        assert result["success"] is True  # the file is made; it is the claim that changed
+        assert result["success"] is True  # the file is made; it is not offered as printable
         assert result["fits_bed"] is False
         assert "232 × 573 mm" in result["message"] and REMEDY in result["message"]
         for offer in ("upload_file", "start_print", "slice_and_print", "Next step"):
@@ -222,8 +208,9 @@ class TestCopiesTheSlicerLaysOut:
         assert REMEDY in str(refused.value)
 
     def test_four_copies_that_fit_are_all_sliced(self, tmp_path):
-        """Measured on the G-code: four copies of a 110 x 105 mm part, two by
-        two, so the extrusion spans more than two parts in each direction."""
+        """Four copies of a 110 x 105 mm part, two by two, read off the G-code:
+        the extrusion spans more than two parts in each direction.
+        """
         from kiln.printers.bed_fit import compute_gcode_bbox
 
         result = self._slice(tmp_path, 4)
@@ -254,9 +241,9 @@ class TestCopiesTheSlicerLaysOut:
 
 
 class TestTheCopyGridCountsItsGapsOnce:
-    """N copies take N widths and N - 1 gaps.  The grid charged a gap after
-    the last column too, so it told a person two 120 mm parts with a 10 mm
-    gap do not fit a 256 mm bed, when they take 250 mm."""
+    """N copies take N widths and N - 1 gaps: two 120 mm parts with a 10 mm gap
+    take 250 mm and fit a 256 mm bed.
+    """
 
     def test_two_parts_that_fit_side_by_side_are_laid_out(self, tmp_path):
         from kiln.auto_orient import duplicate_stl_on_plate
@@ -285,8 +272,8 @@ class TestTheCopyGridCountsItsGapsOnce:
         monkeypatch.setattr(monitor_twin, "_SLICES_FILE", twin / "slices.json")
         monkeypatch.setattr(monitor_twin, "_ACTIVE_FILE", twin / "active.json")
         model = _part(tmp_path, "tile", size=(120.0, 120.0, 5.0))
-        # The two fit, so the plate reaches the slicer.  PrusaSlicer set up
-        # for one filament prints both in it, and that file is not handed over.
+        # The two fit, so the plate reaches the slicer; a slice that prints both
+        # copies in one filament is refused, not handed over.
         from kiln.slicer import SlicerError
 
         with pytest.raises(SlicerError, match="prints every copy in one filament"):

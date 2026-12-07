@@ -138,9 +138,8 @@ def _no_read_back(
     the file gate) red and costs minutes.
 
     Returning ``None`` is the BASE adapter's semantics, which the gate
-    already handles: "this backend cannot read this one back" -> soft-pass,
-    exactly what these tests saw before the gate existed.  It weakens
-    nothing: the refuse/soft-pass rules are pinned by
+    already handles: "this backend cannot read this one back" -> soft-pass.
+    The refuse/soft-pass rules are pinned by
     ``kiln/tests/test_print_gate.py::TestFileOnPrinterIsRead``, and Bambu's
     real FTPS read-back is pinned by :data:`_READ_BACK_CLASS`, which opts
     out of this fixture.
@@ -463,13 +462,8 @@ class TestBambuAdapterGetState:
 
 
 class TestBambuAdapterStaleCancelState:
-    """Tests that gcode_state="failed" with print_error=0 maps to IDLE.
-
-    After cancelling a print, the Bambu MQTT cache can get stuck showing
-    gcode_state="failed" even though the printer is idle with no error.
-    When print_error is explicitly 0, the adapter should report IDLE so
-    that preflight checks pass.
-    """
+    """Tests that gcode_state="failed" with print_error=0 maps to IDLE, so a
+    printer reporting no error passes preflight checks."""
 
     def test_failed_with_print_error_zero_maps_to_idle(self, adapter_with_mqtt: BambuAdapter) -> None:
         adapter_with_mqtt._last_status = {"gcode_state": "failed", "print_error": 0}
@@ -778,7 +772,7 @@ class TestBambuAdapterListFiles:
 
 
 # ---------------------------------------------------------------------------
-# list_files NLST fallback tests (A1 LIST 550 bug)
+# list_files NLST fallback tests (LIST answered with 550)
 # ---------------------------------------------------------------------------
 
 class TestListFilesNlstFallback:
@@ -2298,15 +2292,10 @@ class TestBambuAdapterAMSStatus:
     def test_a_cold_cache_never_talks_to_the_printer(self) -> None:
         """Emitting a file must not wait on a machine.
 
-        The obvious way to read the AMS goes through
-        ``_get_cached_status``, which connects and — with nothing cached
-        yet — publishes a pushall and sleeps up to two seconds.  On the
-        slice path that is a stall bought for a preview colour, so this
-        reads the cache directly and gives up instead.
+        Reads the cache directly and never connects or asks for a status.
 
-        Asserts the calls were never MADE rather than letting them raise:
-        this method swallows exceptions by design, so a raising stub gets
-        caught and the test passes against the very bug it targets.
+        Asserts the calls were never MADE rather than letting them raise,
+        because this method swallows exceptions.
         """
         adapter = _adapter()
         adapter._last_status = {}
@@ -2647,9 +2636,8 @@ class TestBambuAdapterStartPrintConfigurable:
         adapter_with_mqtt.start_print("model.3mf")
         payload = json.loads(adapter_with_mqtt._mqtt_client.publish.call_args[0][1])
         assert payload["print"]["use_ams"] is False
-        # External spool is an empty mapping, matching what Bambu's own
-        # networking plugin puts on the wire.  [0] here named AMS slot 0 on a
-        # machine that may have no AMS, and stalled at the mapping dialog.
+        # External spool is sent as an empty mapping, so no AMS slot is
+        # named.
         assert payload["print"]["ams_mapping"] == []
 
     def test_start_print_timelapse_enabled(self, adapter_with_mqtt: BambuAdapter) -> None:
@@ -3227,15 +3215,9 @@ class TestWaitForPrintStartErrorDetection:
     def test_the_last_job_s_error_is_not_this_job_s_rejection(
         self, adapter_with_mqtt: BambuAdapter
     ) -> None:
-        """A cancelled job leaves its error in the cache; a new start is not it.
-
-        Measured on an A1: a cancel left print_error 50348032 sitting in
-        the push cache beside a stale "idle".  The next start read both,
-        applied the "error while idle means rejected" rule, and reported a
-        failure the printer never gave — while the machine was already
-        heating for that very job.  A frame older than the command is
-        about the previous one, so it is not evidence here.
-        """
+        """A cancelled job can leave its error in the cache; a frame older
+        than the start command describes the previous job, so it is not
+        evidence about this start."""
         adapter_with_mqtt._last_status = {
             "gcode_state": "idle", "print_error": 50348032,
         }
@@ -3808,11 +3790,8 @@ class TestMqttSingleClientErrorMessaging:
     """Tests that MQTT/FTPS connection-rejected errors surface a clear
     single-client message instead of a generic connection failure.
 
-    The message deliberately no longer opens by blaming "another client
-    (BambuStudio, Bambu Handy)".  On a machine running several agent
-    sessions the likelier holder is Kiln's own accumulated servers — the one
-    cause the user has no reason to suspect — so the text names what can
-    actually be measured and leaves the Bambu-software guess for after.
+    The message names Kiln's own servers on this machine first, then other
+    Bambu software.
     """
 
     def test_connection_reset_shows_single_client_message(self) -> None:
@@ -3921,8 +3900,8 @@ class TestGetPrinterInfo:
         assert info.model == "bambu_a1_mini"
 
     def test_serial_prefix_fallback_when_no_modules_cached(self) -> None:
-        """X1-series firmware never reports product_name; the verified
-        serial-prefix table answers instead (00M → X1C)."""
+        """With no product_name reported, the serial-prefix table answers
+        instead (00M → X1C)."""
         adapter = _adapter(serial="00M09A312345678")
         info = adapter.get_printer_info()
         assert info is not None
@@ -3944,7 +3923,7 @@ class TestGetPrinterInfo:
     def test_probe_never_writes_config_declared_model(self) -> None:
         """SAFETY BOUNDARY: the probe result must not leak into
         ``_printer_model`` — config.yaml owns behavior; the probe is
-        telemetry only (commit a19e665b)."""
+        telemetry only."""
         adapter = _adapter(serial="03000A000000001", printer_model="bambu_p1s")
         adapter._fw_modules = [
             {"name": "ota", "product_name": "Bambu Lab A1 mini"},
@@ -3988,9 +3967,8 @@ class TestGetPrinterInfo:
         assert info.model == "bambu_a1"
 
     def test_ams_lite_accessory_cannot_rename_an_a1(self) -> None:
-        """An A1's AMS Lite unit carries its own product_name in the
-        same module list.  Reading module order naively would report
-        the accessory as the printer."""
+        """Only a printer module's product_name names the printer; an
+        accessory's never does."""
         adapter = _adapter(serial="03900D5C2513213")
         adapter._fw_modules = [
             {"name": "ams_f1/0", "product_name": "Bambu Lab P1S"},
@@ -4001,9 +3979,8 @@ class TestGetPrinterInfo:
         assert info.model == "bambu_a1"
 
     def test_disagreeing_channels_report_nothing(self) -> None:
-        """Serial says A1, firmware says X1C — one of our tables is
-        wrong, so we name no printer at all.  Confidently naming the
-        wrong model is exactly what got inference scrapped in a19e665b."""
+        """Serial says A1, firmware says X1C — when the sources disagree, no
+        printer model is named."""
         adapter = _adapter(serial="03900D5C2513213")
         adapter._fw_modules = [
             {"name": "ota", "product_name": "Bambu Lab X1 Carbon"},
@@ -4043,7 +4020,7 @@ class TestBuildPrintUrl:
     """
 
     def test_default_is_the_filesystem_form(self) -> None:
-        """An undeclared printer behaves exactly as it did before the split."""
+        """An undeclared printer gets the filesystem form."""
         assert _adapter()._build_print_url("a.3mf") == "file:///sdcard/model/a.3mf"
 
     @pytest.mark.parametrize("declared", ["bambu_p2s", "p2s", "BAMBU_P2S", " bambu_p2s "])
@@ -4057,17 +4034,14 @@ class TestBuildPrintUrl:
         ["bambu_a1", "bambu_a1_mini", "bambu_x1c", "bambu_p1s", "bambu_p1p"],
     )
     def test_other_models_never_get_ftp(self, declared: str) -> None:
-        """The A1 regression guard: ftp:// there is HMS 0500-C010-010800."""
+        """Every other model keeps the filesystem start URL."""
         url = _adapter(printer_model=declared)._build_print_url("a.3mf")
         assert url == "file:///sdcard/model/a.3mf"
         assert not url.startswith("ftp://")
 
     def test_observed_cache_upload_implies_ftp_form(self) -> None:
-        """Where the upload actually landed is evidence, not a model guess.
-
-        This is the path that saves a user who never declared a model in
-        config.yaml — the case that produced the original bug report.
-        """
+        """Where the upload actually landed decides the URL form, for a
+        printer with no declared model."""
         adapter = _adapter()
         adapter._last_storage_path = "/cache"
         assert adapter._build_print_url("a.3mf") == "ftp://cache/a.3mf"
@@ -4095,19 +4069,14 @@ class TestBuildPrintUrl:
 
 
 class TestExternalSpoolMapping:
-    """``ams_mapping`` defaults to [] with AMS off, [0] with AMS on.
-
-    [0] means AMS unit 0 slot 0, so sending it with ``use_ams: false``
-    pointed the firmware at a tray that need not exist — on a machine with
-    no AMS it stalled at the filament-mapping dialog.  The maker's own
-    client sends ``[]`` with AMS off and ``[0]`` with it on.
-    """
+    """``ams_mapping`` defaults to [] with AMS off and [0] with AMS on, so a
+    job never names a tray when AMS is not in use."""
 
     def _published(self, adapter: BambuAdapter) -> dict[str, Any]:
         return json.loads(adapter._mqtt_client.publish.call_args[0][1])["print"]
 
     def test_ams_on_still_gets_slot_zero(self, adapter_with_mqtt: BambuAdapter, tmp_path: Any) -> None:
-        """The AMS path is untouched — this is the regression guard.
+        """With AMS on, a one-filament plate gets slot 0.
 
         Given a one-filament plate record, which is the start [0] is right
         for.  A plate Kiln cannot read at all is refused with AMS on rather
@@ -4158,13 +4127,9 @@ class TestExternalSpoolMapping:
 
 
 class TestCacheStoragePath:
-    """The probe never tried ``cache/``, so a P2S upload went somewhere the
-    firmware does not read.
-
-    These are the end-to-end assertions: the earlier ``_build_print_url``
-    tests set ``_last_storage_path`` by hand, which proved the branch behaves
-    if something sets ``/cache`` — not that anything ever does.
-    """
+    """End-to-end assertions that the storage probe itself selects
+    ``cache/`` where it applies, rather than tests that set
+    ``_last_storage_path`` by hand."""
 
     @staticmethod
     def _ftp_accepting(*allowed: str) -> mock.MagicMock:
@@ -4191,7 +4156,7 @@ class TestCacheStoragePath:
         assert adapter._detect_storage_path(ftp) == "/cache"
 
     def test_undeclared_printer_ordering_is_unchanged(self) -> None:
-        """The A1/X1/P1 regression guard: /model still wins when undeclared."""
+        """/model still wins when the printer is undeclared."""
         adapter = _adapter()
         ftp = self._ftp_accepting("/cache", "/model", "/sdcard")
         assert adapter._detect_storage_path(ftp) == "/model"
@@ -4438,8 +4403,8 @@ class TestTelemetryVintage:
     ) -> None:
         """Nothing here suppresses a pause that does arrive.
 
-        The mapping was never the bug: "PAUSE" lowercases to a PAUSED verdict
-        and carries print_error, and once the push lands the age is small.
+        "PAUSE" maps to a PAUSED verdict and carries print_error, and once
+        the push lands the age is small.
         """
         _push(adapter_with_mqtt, gcode_state="RUNNING")
         adapter_with_mqtt._gcode_state_time -= 300.0

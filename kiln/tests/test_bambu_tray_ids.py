@@ -12,12 +12,8 @@ The printer numbers a tray by its UNIT TYPE, never by model:
 * newer firmware names the feeding tray per nozzle in the extruder block,
   packed ``(unit << 8) | slot``, and that answer wins over ``tray_now``.
 
-The rule lives in :mod:`kiln.bambu_trays`.  Kiln applied the chained rule
-to every id, so an AMS HT feeding the nozzle read as "unit 32", its tray
-was "not present" to the load command, and a spool on a second chained
-unit was auto-routed and colour-checked as unit 0's.  The owner's A1
-carries one AMS Lite (unit 0, trays 0-3), so nothing below is
-bench-verified beyond that unit.
+The rule lives in :mod:`kiln.bambu_trays`; these tests pin AMS HT ids,
+second chained units and the external spool to the printer's own numbering.
 """
 
 from __future__ import annotations
@@ -463,9 +459,8 @@ def _ams_adapter(*units: dict[str, Any]) -> mock.MagicMock:
 
 class TestTheCompositeDoors:
     """smart_reprint, multi_material_print and multi_color_copies scan the
-    AMS report themselves; each used to keep the unit's slot (0-3) and send
-    THAT as the mapping, which on a second unit or an AMS HT named the wrong
-    tray."""
+    AMS report themselves; each sends the printer's own tray id as the
+    mapping, including on a second unit or an AMS HT."""
 
     @pytest.fixture(autouse=True)
     def _gates(self, monkeypatch):
@@ -490,7 +485,7 @@ class TestTheCompositeDoors:
         import kiln.server as srv
 
         paths = [_square_stl(str(tmp_path / f"p{i}.stl")) for i in range(2)]
-        ht_petg = _unit(129, (0, "PETG", "111111FF"))  # PLA + PETG share a nozzle window; PLA + ABS do not
+        ht_petg = _unit(129, (0, "PETG", "111111FF"))  # PLA + PETG are accepted together; PLA + ABS are refused
         calls: list[dict[str, Any]] = []
         with mock.patch.object(srv, "_resolve_adapter", return_value=_ams_adapter(_A, ht_petg)), \
                 mock.patch.object(srv, "run_reslice_and_print",

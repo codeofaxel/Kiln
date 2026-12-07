@@ -123,9 +123,7 @@ def test_fires_cancelled_when_cancel_intent_registered(mock_record):
 
 
 def test_idle_without_cancel_intent_records_success(mock_record):
-    """Some Bambu firmware versions jump printing→idle (skipping
-    the "finish" state) for a natural finish.  Without a cancel
-    intent, that's a success."""
+    """A printing→idle transition with no cancel intent is recorded as a success."""
     result = hook.fire_terminal_state_hook(
         prev_state="running",
         new_state="idle",

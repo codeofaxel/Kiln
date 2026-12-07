@@ -3,15 +3,14 @@
 Covers the additive ``printer_id`` parameter that lets a Pro+ caller
 narrow the joint clearance range based on their printer's calibration
 tier.  Free-tier callers (no ``printer_id``, or kiln-pro not installed)
-get the historic flat-range behaviour exactly — every test below must
-respect that contract or it fails the regression-guard rule.
+get the flat range exactly, and every test below respects that contract.
 
 The tests stub out ``kiln_pro.engineering.calibration_coach`` via
 ``monkeypatch`` so they run in either environment (kiln-pro installed
 or not).  When kiln-pro IS installed the import succeeds and the stub
 replaces the lookup with a deterministic verdict; when kiln-pro is
 NOT installed the import fails and the function falls back to the
-historic path — both are exercised here.
+flat range — both are exercised here.
 
 Skip semantics: these tests do NOT need the kiln-pro overlay.  They
 only need ``kiln_pro.engineering.calibration_coach`` to be importable, and
@@ -80,24 +79,23 @@ def _stub_calibration(monkeypatch, tier: str, accuracy_mm: float) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Regression: behaviour with no printer_id is identical to historic path
+# Regression: with no printer_id the range is the flat one
 # ---------------------------------------------------------------------------
 
 
 class TestNoPrinterIdRegression:
-    """The function must behave exactly as before when ``printer_id`` is omitted.
+    """The flat range comes back when ``printer_id`` is omitted.
 
-    This is the contract that protects free users — even if kiln-pro is
-    installed locally, a caller that didn't ask for calibration must
-    not get calibration-narrowed ranges back.
+    Even with kiln-pro installed locally, a caller that did not ask for
+    calibration gets no calibration-narrowed range.
     """
 
     def test_snap_fit_pla_no_printer_id_returns_historic_range(self):
         rec = get_clearance_recommendation("snap_fit", material_a="PLA", material_b="PLA")
         assert rec["clearance_range_mm"] == [0.1, 0.3]
-        # Midpoint of historic range
+        # Midpoint of the flat range
         assert rec["recommended_clearance_mm"] == pytest.approx(0.2)
-        # Half-width of historic range
+        # Half-width of the flat range
         assert rec["tolerance_mm"] == pytest.approx(0.1)
 
     def test_press_fit_no_printer_id_returns_negative_range(self):
@@ -127,9 +125,8 @@ class TestCalibrationNarrowing:
             "snap_fit", material_a="PLA", material_b="PLA",
             printer_id="bambu_a1",
         )
-        # Original snap-fit half-width is 0.10mm (range 0.1-0.3).
-        # HIGH calibration with ±0.10mm accuracy halves the half-width
-        # to 0.05mm centered on midpoint 0.20 → 0.15-0.25 range.
+        # HIGH calibration narrows the snap-fit range around its midpoint; the
+        # expected bounds are asserted below.
         assert rec["clearance_range_mm"] == [pytest.approx(0.15), pytest.approx(0.25)]
         assert rec["tolerance_mm"] == pytest.approx(0.05)
         # Midpoint stays the same — narrowing is symmetric.
@@ -146,23 +143,21 @@ class TestCalibrationNarrowing:
             printer_id="bambu_a1",
         )
         lo, hi = rec["clearance_range_mm"]
-        # Original press_fit range -0.2 to -0.05 → midpoint -0.125,
-        # half-width 0.075.  HIGH narrows half-width to 0.0375
-        # → range -0.1625 to -0.0875.  Result is rounded to 3dp for
-        # the response payload (so -0.163 / -0.088 in the dict).
+        # HIGH calibration narrows the press_fit range around its midpoint.
+        # Values are rounded to 3dp in the response payload.
         assert lo < 0, f"low end should remain negative, got {lo}"
         assert hi < 0, f"high end should remain negative, got {hi}"
         assert lo == pytest.approx(-0.163, abs=1e-3)
         assert hi == pytest.approx(-0.087, abs=1e-3)
 
     def test_low_calibration_leaves_range_unchanged(self, monkeypatch):
-        """LOW calibration narrow_factor is 1.0 (no shrinking)."""
+        """LOW calibration does not narrow the range."""
         _stub_calibration(monkeypatch, tier="low", accuracy_mm=0.20)
         rec = get_clearance_recommendation(
             "snap_fit", material_a="PLA", material_b="PLA",
             printer_id="bambu_a1",
         )
-        # Range identical to historic flat range
+        # Range identical to the flat range
         assert rec["clearance_range_mm"] == [pytest.approx(0.1), pytest.approx(0.3)]
         assert rec["tolerance_mm"] == pytest.approx(0.1)
         # But calibration_used is still attached and tagged "low"
@@ -198,14 +193,14 @@ class TestMaterialWarningsStillFire:
         assert "PLA" in warning_text or "snap" in warning_text.lower()
 
     def test_flexible_widens_clearance_after_calibration_narrowing(self, monkeypatch):
-        """Flexible materials still get the +50% bump on top of the calibration narrow."""
+        """Flexible materials still widen the clearance on top of the calibration narrow."""
         _stub_calibration(monkeypatch, tier="high", accuracy_mm=0.10)
         rec = get_clearance_recommendation(
             "snap_fit", material_a="TPU", material_b="PLA",
             printer_id="bambu_a1",
         )
-        # Flexible bumps base_clearance by 1.5x — verify mid still
-        # rises above the calibration-narrowed midpoint.
+        # Flexible material widens the clearance; verify mid still rises
+        # above the calibration-narrowed midpoint.
         assert rec["recommended_clearance_mm"] > 0.20
         assert "flexible material" in rec["rationale"].lower()
 

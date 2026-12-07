@@ -783,17 +783,9 @@ def _printer_addresses_do_not_answer(monkeypatch):
 def _isolate_printer_registry():
     """No test may inherit printers registered by an earlier test.
 
-    ``kiln.registry`` keeps a process-wide singleton, so a test that
-    registers a printer and does not clean up leaves it visible to every
-    later test.  That is currently red on main two different ways:
-    ``test_server_tools.py::TestKilnHealth::test_registry_count_reflected``
-    fails ``assert 2 == 0`` on somebody else's entries, and
-    ``test_resources.py::TestResourcePrinters::test_empty`` times out
-    because the leaked entries are queried over the NETWORK — a unit-test
-    run reaching for real hardware, and ~20 minutes of CI spent waiting.
-
-    Cleared as TEARDOWN, so a test that registers and then reads within
-    itself is unaffected; only the leak across the boundary is stopped.
+    ``kiln.registry`` keeps a process-wide singleton, so it is cleared as
+    TEARDOWN: a test that registers and then reads within itself is
+    unaffected; only the leak across the boundary is stopped.
     ``unregister`` (not a bare dict clear) so adapters disconnect instead
     of piling up MQTT threads.  The registry OBJECT is emptied rather than
     replaced, because ``kiln.server`` holds its own reference to the same
@@ -1919,9 +1911,8 @@ def synthetic_roster_record(printer_id: str, *, volume: tuple[float, float, floa
     or ``None`` for a printer the roster does not list.
 
     Every number is made up: the bed is a cube of the public motion block's
-    ``z_travel_limit_mm`` where the firmware states one (the A1's capture
-    parks at Y128 on a 256 mm plate; the A1 mini's chute sits on a 180 mm
-    one), else :data:`_SYNTHETIC_RECORD_CUBE_MM`; the ceilings, speeds and
+    ``z_travel_limit_mm`` where the firmware states one, else
+    :data:`_SYNTHETIC_RECORD_CUBE_MM`; the ceilings, speeds and
     recipes are one synthetic set for every printer; a Bambu row's slicer
     block carries the transport invariants the 3MF path requires (relative
     E, empty start and end G-code).  For a test that names a REAL printer

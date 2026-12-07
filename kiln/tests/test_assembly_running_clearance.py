@@ -1,15 +1,11 @@
 """Moving joints get a gap derived for the machine, not a table midpoint.
 
-A joint whose parts have to move against each other is the one case where
-the historic static band is actively misleading: it answers 0.65 mm for
-every printer and every material, so PLA on a calibrated machine and ABS
-on an unknown one were told the same thing.  When Kiln Pro is present AND
-the caller is entitled to it, the gap is derived instead.
+When Kiln Pro is present AND the caller is entitled to it, a moving joint's
+gap is derived for the machine and material.
 
-Everything here also pins the shape of the FREE path, because that is the
-one most likely to break silently: without kiln-pro, without a printer,
-or for a caller whose tier does not include it, the answers must be
-exactly what public Kiln has always given.
+Everything here also pins the shape of the FREE path: without kiln-pro,
+without a printer, or for a caller whose tier does not include it, the
+answers are public Kiln's static table.
 """
 
 from __future__ import annotations
@@ -41,15 +37,12 @@ def entitled():
 def derived():
     """An entitled caller ON A MACHINE WHERE THE DERIVATION IS INSTALLED.
 
-    ``entitled`` only says the caller's tier allows the derivation.  The
-    material-aware numbers themselves live in kiln-pro, so a test that
-    asserts a value the derivation produced needs the module present as
-    well — and public CI installs public Kiln alone, on purpose.  Those
-    tests were using ``entitled`` and failing there against the static
-    fallback, which is the correct free answer and not a bug.
+    ``entitled`` only says the caller's tier allows the derivation; a test
+    that asserts a derived value also needs the module present, which
+    public CI does not install.
 
     Tests of the FREE answer keep using ``free`` or ``entitled`` so they
-    go on running in that environment, which is the whole point of it.
+    run in that environment.
     """
     pytest.importorskip(
         "kiln_pro.engineering.running_clearance",
@@ -88,9 +81,8 @@ class TestFreePathUnchanged:
         assert "running_clearance" in r
 
     def test_entitlement_is_the_caller_not_the_process(self, parts):
-        """On the hosted server the process holds a licence for everyone,
-        so 'is kiln-pro importable' would hand the derivation to every
-        free caller.  The gate must be the one that resolves the CALLER."""
+        """The gate resolves the CALLER's tier, never whether kiln-pro is
+        importable."""
         seen = []
 
         def _gate():
@@ -104,7 +96,7 @@ class TestFreePathUnchanged:
         assert seen, "the tier gate was never consulted"
 
     def test_works_with_kiln_pro_absent(self, entitled, monkeypatch):
-        """The free-tier regression that matters: no kiln-pro installed."""
+        """With no kiln-pro installed, the static table answers."""
         monkeypatch.setitem(
             sys.modules, "kiln_pro.engineering.running_clearance", None
         )
@@ -118,7 +110,7 @@ class TestFreePathUnchanged:
 
 class TestDerivedForMovingJoints:
     def test_the_gap_depends_on_the_material(self, derived):
-        """The whole point: one number for every material was the bug."""
+        """The derived gap differs by material."""
         pla = A.get_clearance_recommendation(
             "clearance_fit", "PLA", "PLA", printer_id="bambu_a1"
         )["recommended_clearance_mm"]
@@ -156,9 +148,8 @@ class TestDerivedForMovingJoints:
             assert r["running_clearance"] == {}, f"{joint} was treated as moving"
 
     def test_an_unspecified_shape_assumes_the_demanding_one(self, derived):
-        """A bore is closed on from both sides and needs about twice what
-        a flat gap does, so assuming it can only give a joint too much
-        room, never too little."""
+        """With no geometry stated the joint is treated as a bore, the
+        conservative assumption that can only give a joint more room."""
         assumed = A.get_clearance_recommendation(
             "clearance_fit", "PETG", "PETG", printer_id="bambu_a1"
         )
@@ -218,15 +209,9 @@ class TestValidationAgrees:
 
 
 class TestResponseIsSelfConsistent:
-    """The three numbers in the payload have to agree with each other.
-
-    They did not.  Every material reported a tolerance that took the
-    recommendation BELOW its own floor, so a caller reading
-    `recommended +/- tolerance` designed the gap the recommendation
-    exists to rule out; and TPU came back recommending 1.65 mm against a
-    range of [1.1, 1.1], because the flexible-material bump raises the
-    recommendation after the range is fixed.
-    """
+    """The three numbers in the payload agree: the recommendation lies
+    within the range, and recommended minus tolerance never goes below the
+    floor."""
 
     JOINTS = ("clearance_fit", "loose", "press_fit", "snap_fit",
               "threaded", "glued", "magnetic")
@@ -349,11 +334,8 @@ class TestCalibrationIsResolvedOncePerSweep:
 class TestReachesCallersThatNeverAskedForIt:
     """The wiring that decides whether any of this actually lands.
 
-    A machine-aware clearance that only fires when a caller passes
-    printer_id reaches the callers who already knew to ask, and leaves
-    every existing assembly path on the static table forever.  Not
-    passing a printer was never a request for a generic answer — it is a
-    call site that predates the parameter.
+    Assembly paths that pass no printer_id still reach the machine-aware
+    clearance through the active printer.
     """
 
     @pytest.fixture()
