@@ -671,12 +671,29 @@ def _consume_return(adapter: Any, machine: str) -> bool:
     return True
 
 
+def _is_inner_link(adapter: Any) -> bool:
+    """Whether *adapter* is a link another adapter holds and answers for.
+
+    Such a link is part of its owner's machine, never a printer of its own:
+    the owner's call was already judged, and the slot is the owner's to hold.
+    """
+    return getattr(adapter, "_kiln_outcome_delegated", False) is True
+
+
+def _held_inside(owner: Any, adapter: Any) -> bool:
+    """Whether *owner* holds *adapter* as one of its own parts."""
+    try:
+        return any(part is adapter for part in vars(owner).values())
+    except TypeError:
+        return False
+
+
 def observe(adapter: Any, action: str, result: Any) -> None:
     """Learn from a command that already ran, without asking anything twice."""
     try:
         if action not in ("get_state", "get_job") or _in_internal_read():
             return
-        if _multi_machine_tier():
+        if _is_inner_link(adapter) or _multi_machine_tier():
             return
         machine = machine_id(adapter)
         if not machine:
@@ -717,7 +734,7 @@ def _held_elsewhere(adapter: Any, action: str) -> tuple[Engagement, str] | None:
     """``(engagement, machine)`` when Kiln is driving a DIFFERENT machine than the one *action* reaches, or ``None`` when nothing stands in its way."""
     if not is_gated(action) or _in_internal_read():
         return None
-    if _multi_machine_tier():
+    if _is_inner_link(adapter) or _multi_machine_tier():
         return None
 
     machine = machine_id(adapter)
@@ -727,6 +744,11 @@ def _held_elsewhere(adapter: Any, action: str) -> tuple[Engagement, str] | None:
         return None
 
     if not machine or machine == engagement.machine:
+        return None
+
+    # A link the engaged printer holds inside it is that printer.
+    owner = _peer_for(engagement.machine)
+    if owner is not None and _held_inside(owner, adapter):
         return None
 
     if not _still_engaged(engagement):
@@ -745,7 +767,7 @@ def _with_nothing_engaged(adapter: Any, action: str, *, spend: bool) -> dict[str
     """
     if not is_gated(action) or _in_internal_read() or _multi_machine_tier():
         return None
-    if current() is not None:
+    if _is_inner_link(adapter) or current() is not None:
         return None
     machine = machine_id(adapter)
     if not machine:
