@@ -4,9 +4,8 @@ Gives agents structured knowledge about materials, design patterns, and
 manufacturing constraints so they can reason about what makes a design
 *good* — not just generate geometry.
 
-The knowledge base is domain-extensible: FDM desktop printing today,
-construction / medical / CNC tomorrow.  Same query interface, different
-data files.
+The knowledge base is organized by domain: one query interface, one set
+of data files per domain.
 
 Public API:
     get_material_profile      — full property sheet for a material
