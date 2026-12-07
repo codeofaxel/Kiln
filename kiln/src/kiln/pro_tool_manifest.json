@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-07T06:37:39.103995+00:00",
+  "generated": "2026-12-07T08:47:27.893178+00:00",
   "tool_count": 409,
   "categories": {
     "product_generators": {
@@ -3646,7 +3646,59 @@
             },
             "title": "Measurements",
             "type": "array",
-            "description": "A non-empty list of entries, one per number to check, each ``{label, measurement, value}`` with optional ``tolerance``, ``origin``, ``why``, ``module`` and (for ``hole_positions``) ``positions``; ``measurement`` is ``bbox_x`` / ``bbox_y`` / ``bbox_z`` / ``volume_mm3`` / ``hole_count`` / ``min_hole_diameter`` / ``min_wall_thickness_mm`` / ``watertight`` / ``single_body`` / ``hole_positions``.  An empty list, or an entry that cannot be read, is refused."
+            "description": "A non-empty list of entries, one per number to check, each ``{label, measurement, value}`` with optional ``tolerance``, ``origin``, ``why``, ``module`` and (for ``hole_positions``) ``positions``; ``measurement`` is ``bbox_x`` / ``bbox_y`` / ``bbox_z`` / ``volume_mm3`` / ``hole_count`` / ``min_hole_diameter`` / ``min_wall_thickness_mm`` / ``watertight`` / ``single_body`` / ``max_weight_g`` / ``min_weight_g`` / ``min_part_gap_mm`` / ``max_material_cost_usd`` / ``hole_positions``.  An empty list, or an entry that cannot be read, is refused."
+          },
+          "material": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Material",
+            "description": "The plastic the part prints in, for a weight or cost check."
+          },
+          "infill_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Infill Percent",
+            "description": "The infill it prints at, 0 to 100, for a weight check; Kiln's own assumption when omitted, and said as one."
+          },
+          "sliced_file_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sliced File Path",
+            "description": "A sliced G-code file of this part.  When it states its filament in grams, a weight check reads that instead of estimating.  A path that is not a file is refused."
+          },
+          "cost_per_kg_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cost Per Kg Usd",
+            "description": "What the filament costs, in US dollars per kilogram, for a cost check (a spool's price over its weight). What US stores ask for the plastic when omitted, and said as such.  A value that is not a number above 0 is refused."
           }
         },
         "required": [
@@ -3667,7 +3719,10 @@
         "kind": "verdict"
       },
       "inputs": {
-        "mesh": "mesh_path"
+        "mesh": "mesh_path",
+        "files": {
+          "sliced_file_path": "one"
+        }
       }
     },
     {
@@ -3866,7 +3921,7 @@
             ],
             "default": null,
             "title": "Spec Numbers",
-            "description": "Dimensions settled in conversation, one entry each, with ``label``, ``measurement`` (``bbox_x`` / ``bbox_y`` / ``bbox_z`` / ``volume_mm3`` / ``hole_count`` / ``min_hole_diameter``, or a name Kiln will learn to measure), ``value``, ``origin`` (``\"user_stated\"`` or ``\"kiln_derived\"``) and ``why`` (one plain sentence); ``tolerance`` and ``stated_text`` optional.  Works with every verb; a later entry with the same label replaces the earlier one."
+            "description": "Dimensions settled in conversation, one entry each, with ``label``, ``measurement`` (``bbox_x`` / ``bbox_y`` / ``bbox_z`` / ``volume_mm3`` / ``hole_count`` / ``min_hole_diameter`` / ``max_weight_g`` / ``min_weight_g`` / ``min_part_gap_mm`` / ``max_material_cost_usd``, or a name Kiln will learn to measure), ``value``, ``origin`` (``\"user_stated\"`` or ``\"kiln_derived\"``) and ``why`` (one plain sentence); ``tolerance`` and ``stated_text`` optional.  Works with every verb; a later entry with the same label replaces the earlier one."
           },
           "reference_images": {
             "anyOf": [
@@ -3916,7 +3971,7 @@
             ],
             "default": null,
             "title": "Material Change",
-            "description": "For ``update``, ``save`` and ``generate``: the filament the goal's part is made in now, as ``{material, why, decided_by, printer_model}``.  Only ``material`` is required; ``why`` is why the old filament was set aside, ``decided_by`` is ``\"person\"`` when they chose it or ``\"agent\"`` when you did, and ``printer_model`` the printer it is printed on.  The goal's old filament stays on its history."
+            "description": "For ``update``, ``save`` and ``generate``: the filament the goal's part is made in now, as ``{material, why, decided_by, printer_model, cost_per_kg_usd}``.  Only ``material`` is required; ``why`` is why the old filament was set aside, ``decided_by`` is ``\"person\"`` when they chose it or ``\"agent\"`` when you did, and ``printer_model`` the printer it is printed on. The goal's old filament stays on its history. ``cost_per_kg_usd`` is what the person's own spool costs a kilogram in US dollars (a 1 kg spool bought for $22 is 22): give it when they say what they paid, with the filament the goal already uses if that has not changed, and the goal's filament cost is checked at their price from then on."
           },
           "mesh_path": {
             "default": "",
