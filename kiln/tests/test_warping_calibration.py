@@ -1,15 +1,8 @@
-"""Warping-risk calibration matrix, free tier.
+"""Warping-risk regression matrix, free tier.
 
-Pins the printability warping verdict across a ~105-case sweep that
-spans the supported material catalog plus the most common geometric
-failure modes (compact warp-prone, flat-area boundary, score-1
-baseline-driven cases).  The public defaults in
-:data:`_WARPING_PUBLIC_DEFAULTS` must catch the largest / most-extreme
-prints via geometry alone.
-
-Reality targets are grounded in vendor datasheets (Stratasys / Solvay /
-Bambu wiki / NatureWorks Ingeo / BASF Ultramid) and the
-passive-components.eu CLTE table.
+Pins the printability warping verdict across a sweep of supported materials
+and part shapes.  The public defaults in :data:`_WARPING_PUBLIC_DEFAULTS`
+must flag the largest and most extreme prints from geometry alone.
 """
 
 from __future__ import annotations
@@ -111,7 +104,7 @@ _GEOM: list[tuple[str, str, int, int, int, str]] = [
     ("ASA-CF outdoor mount",    "asa_cf",  60, 60, 25, "moderate"),
     ("HIPS bracket",            "hips",    60, 60, 20, "moderate"),
     ("ABS bracket compact",     "abs",     35, 35, 25, "low"),
-    # COMPACT WARP-PRONE TIER-BOUNDARY (score 0, baseline-driven diff)
+    # COMPACT WARP-PRONE TIER-BOUNDARY
     ("PP small clip",           "pp",      30, 20, 15, "moderate"),
     ("PP small clip extra",     "pp",      35, 35, 15, "moderate"),
     ("PP compact ext",          "pp",      40, 40, 20, "moderate"),
@@ -131,7 +124,7 @@ _GEOM: list[tuple[str, str, int, int, int, str]] = [
     ("PC small bracket",        "polycarbonate", 60, 40, 40, "moderate"),
     ("PC-ABS small",            "pc_abs",  40, 40, 25, "moderate"),
     ("ABS small tower",         "abs",     30, 30, 80, "high"),
-    # FLAT-AREA BOUNDARY (free fires score 2 at 15000)
+    # FLAT-AREA BOUNDARY
     ("ABS 90x80 plate",         "abs",     90, 80, 10, "high"),
     ("ABS 100x70 plate",        "abs",    100, 70, 12, "high"),
     ("ASA 90x80 panel",         "asa",     90, 80, 12, "high"),
@@ -140,7 +133,7 @@ _GEOM: list[tuple[str, str, int, int, int, str]] = [
     ("PP 90x80 plate",          "pp",      90, 80,  8, "critical"),
     ("PA6 90x80 plate",         "pa6",     90, 80, 10, "critical"),
     ("HIPS 90x80 plate",        "hips",    90, 80, 12, "high"),
-    # SCORE-1 BASELINE-DIFF (medium flat in warp-prone)
+    # MEDIUM FLAT (warp-prone materials)
     ("Nylon 70x70 plate",       "nylon",   70, 70, 20, "high"),
     ("Nylon medium box",        "nylon",   60, 60, 40, "high"),
     ("PA6 medium plate",        "pa6",     70, 70, 15, "critical"),
@@ -199,10 +192,8 @@ _GEOM: list[tuple[str, str, int, int, int, str]] = [
 ]
 
 
-# Free-tier expected verdicts.  Public Kiln ships the formula skeleton,
-# geometry rules, and textbook tendency multipliers — no per-material
-# baselines.  The catch rate on flagged cases is intentionally low:
-# this is the safety-floor "geometric risk + textbook tendency" view.
+# Free-tier expected verdicts: the public safety floor, which flags risk
+# from geometry and textbook material tendency.
 _FREE_EXPECTED: dict[str, str] = {
     '3DBenchy': 'low',
     'Phone stand': 'low',
@@ -316,13 +307,9 @@ _FREE_EXPECTED: dict[str, str] = {
 def test_warping_calibration_matrix_free_tier(
     tmp_path, _force_free_tier, name, material, w, d, z, reality,
 ):
-    """FREE-tier regression — pins public-default warping behavior.
-
-    Free uses :data:`_WARPING_PUBLIC_DEFAULTS` with a conservative
-    per-material baseline schedule.  Catch rate: 94% on flagged cases.
-    Three intentional misses (ASA 90x80 panel, Nylon 95x75 plate, HIPS
-    90x80 plate) sit just under the free flat-area threshold
-    (14000-14500 mm² against a >15000 mm² floor).
+    """FREE-tier regression: pins public-default warping behavior using
+    :data:`_WARPING_PUBLIC_DEFAULTS`.  Plates under the free flat-area
+    threshold are expected not to fire.
     """
     safe_str = name.replace(" ", "_").replace("/", "_").replace("+", "p")
     stl_path = str(tmp_path / f"free_{safe_str}.stl")
@@ -337,12 +324,9 @@ def test_warping_calibration_matrix_free_tier(
 
 
 def test_warping_safety_floor_free(_force_free_tier, tmp_path):
-    """Free tier safety-floor — geometric-risk + textbook-tendency only.
-
-    Public Kiln ships the formula skeleton without curated baselines or
-    per-material multiplier overrides.  Free tier catches the largest /
-    most-extreme prints via geometry alone (big flat ABS, tall thin
-    PP, etc.) — that's the safety floor.
+    """Free tier safety floor: flags the largest and most extreme prints
+    (big flat ABS, tall thin PP, etc.) from geometry and textbook material
+    tendency.
     """
     risky = 0
     catches = 0
@@ -357,8 +341,7 @@ def test_warping_safety_floor_free(_force_free_tier, tmp_path):
             if _LEVELS[risk] >= _LEVELS[reality]:
                 catches += 1
     catch_rate = catches / risky
-    # Safety-floor catch rate is intentionally low.  Pin the floor at
-    # >= 20% so regressions BELOW it surface as a red test.
+    # Pin the floor so a regression below it surfaces as a red test.
     assert catch_rate >= 0.20, (
         f"Free safety-floor catch rate {100*catch_rate:.0f}% below 20% "
         f"floor ({catches}/{risky} flagged cases caught) — public "

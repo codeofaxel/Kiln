@@ -1,23 +1,8 @@
 """Fume-producing materials carry a ventilation warning, free.
 
-The exotics had one and the mainstream materials did not.  ``abs_esd`` said
-"Styrene-family material printed hot in a closed chamber. Ventilate the
-working area."  Plain ``abs`` -- same styrene, same closed chamber, far more
-users -- said nothing, and neither did ASA, polycarbonate, PC-ABS or the
-nylon family.  Ten of thirty-eight materials carried a warning; the ten were
-the ESD grades and the 350C+ engineering plastics.
-
-Found while writing PAID chamber guidance for four new enclosed printers,
-which is what makes it worth a test rather than a fix.  One failure shape
-is a safety line ending up behind a paywall because it shares a data block
-with paid content; the inverse is a hazard nobody wrote down at all because
-the people describing the chamber were being paid to describe the chamber.
-
-These fields live in the PUBLIC file on purpose.  ``hosted_intelligence``
-gates the materials OVERLAY and records why that is safe: the public file
-keeps "thermal ceilings, chemical/food flags and the process limits a free
-caller needs in order not to get hurt".  A warning added here is therefore
-free by construction -- and this test fails if one is ever moved out.
+The warning lives in the public materials file, free on every plan.  This
+test pins that every such material has one and fails if one is ever moved
+out of the public file.
 """
 from __future__ import annotations
 

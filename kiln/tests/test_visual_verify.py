@@ -1,12 +1,8 @@
 """Tests for kiln.generation.visual_verify — the smooth-shaded render path.
 
-VisualVerifier previously rendered its preview through OpenSCAD's
-flat-shaded ``--preview`` mode; a judge (Gemini Vision) scoring "does this
-match the prompt" was looking at a facet-by-facet render that makes good
-organic/curved geometry look lumpy.  These tests pin the replacement:
-rendering goes through ``kiln.colored_renderer`` (the same smooth-shaded
-renderer ``visualize_model`` uses) via a dependency-free STL parse, with
-no OpenSCAD subprocess involved at all.
+Rendering goes through ``kiln.colored_renderer`` (the same smooth-shaded
+renderer ``visualize_model`` uses) via a dependency-free STL parse, with no
+OpenSCAD subprocess involved.
 """
 
 from __future__ import annotations
@@ -86,8 +82,7 @@ def test_load_stl_rejects_missing_file():
 
 
 def test_verifier_no_longer_takes_openscad_path():
-    """The signature genuinely dropped openscad_path — pins the port,
-    not just its behavior."""
+    """The verifier's signature takes no openscad_path."""
     import inspect
 
     params = inspect.signature(VisualVerifier.__init__).parameters
@@ -149,10 +144,8 @@ def test_empty_stl_raises_stl_empty(tmp_path):
 
 
 def test_smooth_shading_differs_from_flat_per_facet_on_a_curved_mesh(sphere_stl):
-    """The whole point of the port: a coarse sphere must read as a smooth
-    gradient, not flat facets — verified by measuring actual pixel
-    luminance variation across adjacent triangle bands is LOW (smooth
-    gradient) rather than the sharp per-facet jumps flat shading gives."""
+    """A coarse sphere renders as a smooth gradient, not flat facets: pixel
+    luminance varies little across adjacent triangle bands."""
     from PIL import Image
 
     v = VisualVerifier(api_key="unused", model="unused")

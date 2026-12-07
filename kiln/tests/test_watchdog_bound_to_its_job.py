@@ -1,17 +1,6 @@
 """A print watchdog belongs to the print it was armed for, and leaves when that print is gone.
 
-Retirement used to wait for one thing: a status read seeing the print END.
-Two cases never show one, and since the emergency stop behind the watchdog
-is real, each left a watchdog in the wrong place, ready to stop a machine for
-a print it was never armed for:
-
-* the printer accepted the start and never took the job up -- no ending came,
-  and the watchdog stayed to police whatever that machine ran next, a print
-  started at its own screen included;
-* Kiln lost sight of the printer, the print ended unseen and another began --
-  contact came back on the new job with no ending in between.
-
-The watchdog now binds to the job the printer reports under the name of the
+The watchdog binds to the job the printer reports under the name of the
 file Kiln sent.  It retires itself, stopping nothing, when the printer takes
 up no job within the never-active bound, or when -- after Kiln lost sight of
 the bound job -- the printer is running one it can PROVE is different.
@@ -48,8 +37,8 @@ UPLOADED = "/sdcard/model/bracket.gcode.3mf"
 #: Longer than the codebase's bound for "we were actually watching".
 OUT_OF_SIGHT_S = pm.WATCHED_ENDING_MAX_GAP_S + 60.0
 
-#: The wait for a print to begin.  The fallback lets the file collect against
-#: the code before this change, where each test then fails on its own claim.
+#: The wait for a print to begin.  The fallback lets the file collect where
+#: the module has no never-active bound of its own.
 NEVER_ACTIVE_S = getattr(pw, "DEFAULT_NEVER_ACTIVE_TIMEOUT_S", pw.DEFAULT_WARMUP_TIMEOUT_S)
 
 
@@ -424,7 +413,8 @@ def _armed_directly(printer: _Printer, clock: _Clock, retired: list[PrintWatchdo
             printer, time_fn=clock, started_file="bracket.gcode", on_retired=retired.append
         )
     except TypeError:
-        # The code before this change arms nothing, so nothing ever retires.
+        # A watchdog that takes no started file arms nothing, so nothing
+        # retires.
         return PrintWatchdog(printer, time_fn=clock)
 
 

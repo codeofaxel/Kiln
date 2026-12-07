@@ -989,7 +989,7 @@ class TestPrintabilityScore:
         # scenario from existing helpers.
         from kiln.plugins.validation_pipeline_tools import _CheckResult, _compute_readiness_score
 
-        # 5 failed-error checks → 5*25 = 125 deductions → clamped to 0
+        # Enough failed error-severity checks push the score below zero → clamped to 0
         checks = [
             _CheckResult(name=f"check_{i}", passed=False, severity="error", details="x")
             for i in range(5)
@@ -1007,7 +1007,7 @@ class TestPrintabilityScore:
             _CheckResult(name="printability", passed=True, severity="warning", details="x"),
         ]
         score, breakdown = _compute_readiness_score(checks, repaired=True)
-        # -10 (warning fail) + -5 (skipped) + -15 (repaired) = -30 → 70
+        # A warning failure, a skipped step and a repaired step each deduct → expected score
         assert score == 70
         assert any("watertight" in s for s in breakdown)
         assert any("repair" in s for s in breakdown)
@@ -1450,10 +1450,10 @@ class TestComputePrintabilityScore:
 
 
 class TestSummaryContent:
-    """Summary field opens with 'Print-ready' or 'Not ready' and states no
-    score: the scores stay on the result for comparing versions of a part,
-    and a person is told the verdict.  (These used to assert the score was
-    in the sentence.)"""
+    """Summary field opens with 'Print-ready' or 'Not ready' and states no score:
+    the scores stay on the result for comparing versions of a part, and a
+    person is told the verdict.
+    """
 
     def test_summary_contains_print_ready_and_score_on_pass(self, tmp_path: Path) -> None:
         stl = _make_binary_stl(tmp_path)
@@ -1647,8 +1647,7 @@ class TestPrintTimeEstimateFallback:
 def _make_tiny_binary_stl(tmp_dir: Path, *, max_dim_mm: float = 1.9) -> str:
     """Create a binary STL with bounding box where max dim is *max_dim_mm*.
 
-    Uses 2000 triangles (above the 1000 threshold) to trigger auto-scale.
-    The model is a figurine-like shape: taller than wide.
+    Uses 2000 triangles; the model is a figurine-like shape, taller than wide.
     """
     stl_path = tmp_dir / "tiny_ai_model.stl"
     header = b"\x00" * 80
@@ -1706,12 +1705,7 @@ class TestPrepareAiModelAutoScale:
     def test_a_metre_export_is_corrected_by_exactly_one_thousand(
         self, tmp_path: Path,
     ) -> None:
-        """A 30mm part written in metres reads as 0.03 and must come back 30.
-
-        The factor is the assertion.  Its predecessor asserted only
-        ``factor > 1.0``, which the scale-to-80mm rule satisfied while
-        returning 2667x — a passing test for a wrong number.
-        """
+        """A 30mm part written in meters reads as 0.03 and must come back 30; the factor is the assertion."""
         from kiln.plugins.validation_pipeline_tools import _auto_scale_if_needed
 
         stl = _make_tiny_binary_stl(tmp_path, max_dim_mm=0.03)
@@ -1785,11 +1779,7 @@ class TestPrepareAiModelAutoScale:
         assert scaled_path is None and factor == 0.0
 
     def test_a_simple_metre_export_is_corrected_too(self, tmp_path: Path) -> None:
-        """A 12-triangle cube in metres was permanently broken before.
-
-        The old triangle guard (>1000) existed to protect simple small
-        parts, and did it by refusing to correct any simple model at all.
-        """
+        """A 12-triangle cube exported in meters is corrected; triangle count does not decide whether a unit fix applies."""
         from kiln.plugins.validation_pipeline_tools import _auto_scale_if_needed
 
         stl = _make_tiny_binary_stl(tmp_path, max_dim_mm=0.03)
@@ -1859,12 +1849,10 @@ class TestPrepareAiModelAutoScale:
     ) -> None:
         """1500mm has TWO real explanations, so neither is acted on.
 
-        A microns export (really a 1.5mm part) and a model genuinely bigger
-        than any machine, headed for split_mesh_to_fit, read identically.
-        Below the 1mm floor no real object exists, so an enlargement acts on
-        the only possible reading — but auto-shrinking everything over
-        1000mm would repeat the 500mm-microns mistake with a better
-        threshold.  Both readings are offered; nothing is rescaled.
+        A microns export (really a 1.5mm part) and a model bigger than any
+        machine, headed for split_mesh_to_fit, read identically.  Below the 1mm
+        floor an enlargement is applied.  Both readings are offered; nothing is
+        rescaled.
         """
         from kiln.plugins.validation_pipeline_tools import _auto_scale_if_needed, _unit_verdict
 
@@ -2228,12 +2216,8 @@ class TestInlineSTLScaleTruncated:
 class TestApplyScaleEnginePath:
     """The primary scale path is the shared ``rescale_stl`` engine.
 
-    Regression for the dead import this replaced: ``from kiln.server
-    import rescale_model`` stopped resolving when the tool moved into a
-    plugin, so every ``_apply_scale`` call silently fell through to the
-    binary-only inline scaler.  These tests pin the engine path by making
-    the fallback unavailable — a re-dead import goes red here, it cannot
-    hide behind the fallback again.
+    These tests pin the engine path by making the fallback unavailable, so a
+    broken import of the engine goes red here.
     """
 
     def test_engine_path_scales_without_the_fallback(
@@ -2336,13 +2320,8 @@ class TestScaleCheckFires:
     def test_a_2mm_model_is_noted_without_naming_the_one_impossible_unit(
         self, tmp_path: Path,
     ) -> None:
-        """2mm is printable, so it passes — and metres is arithmetically out.
-
-        Its predecessor asserted a FAILED ``scale_check`` reading "likely
-        exported in meters", which would make this part 2000mm — larger
-        than every printer in the catalog.  The check named the single unit
-        that could not be the answer, and recommended a "50-100x" factor
-        that is not a unit conversion at all.
+        """2mm is printable, so it passes; meters would make it 2000mm, larger than
+        every printer in the catalog, so it is never suggested as the unit.
         """
         stl = _make_binary_stl_with_dims(
             tmp_path, x_range=(0, 2), y_range=(0, 2), z_range=(0, 2),
@@ -2453,12 +2432,9 @@ def _unit_check(result: dict[str, Any]) -> dict[str, Any] | None:
 class TestUnitsAreJudgedOnTheMeasuredSize:
     """The units question reads the size itself, never the rounded readout.
 
-    ``dimensions_mm`` is rounded to two decimals for reading.  Judged from it,
-    a 4 mm part saved in metres (0.004) measured 0.0 and was called print-ready
-    with no word about units, and a 50 mm part saved in inches was offered back
-    as 50.038 mm.  A verdict that the size is not printable sat beside "ready
-    to print" in the same report, and a thin plate saved in metres was called
-    flat before its units were asked about at all.
+    ``dimensions_mm`` is rounded to two decimals for reading; the units
+    question, the printable verdict and the flatness read all use the
+    unrounded size.
     """
 
     def test_a_part_written_in_metres_is_rescaled_however_small(self, tmp_path: Path) -> None:

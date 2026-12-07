@@ -1,26 +1,15 @@
 """Thermal-stress calibration matrix.
 
-Pins the corrected thermal-stress verdict across a 42-case sweep that
-spans uniform-prism (low-stress regression), gradual transitions,
-material variants of the same geometry (for tier-diff coverage), and
-extreme cross-section discontinuities.  Built per the simulation-
-engineering review report at /tmp/thermal_stress_model_research.md
-plus 12 material variants of the same geometries.
+Pins the free-tier thermal-stress verdict across a 42-case sweep of uniform
+prisms, gradual transitions, material variants of the same geometry and
+sharp cross-section changes.
 
-Key fixtures:
+- `cube_pla_20` and other uniform prisms read `max_ratio = 1.0` and
+  "low" for any material.
+- `wide_base_tower_*` and `flange_to_pin_*` read higher; the free tier
+  uses one stress factor for every material.
 
-- `cube_pla_20` — the canonical regression fixture.  Pre-fix model
-  flagged it "critical" because top + bottom face triangles dumped
-  huge area into Z-boundary buckets.  Corrected model reads
-  `max_ratio = 1.0` → "low" verdict on any uniform-cross-section
-  prism, regardless of material.
-- `wide_base_tower_*` and `flange_to_pin_*` — genuine cross-section
-  discontinuities the model SHOULD catch.  A per-material stress
-  factor scales the verdict; the free tier uses one factor for every
-  material.
-
-The overlay-tuned verdicts for the same sweep are pinned in kiln-pro's
-suite.
+The kiln-pro verdicts for the same sweep are pinned in kiln-pro's suite.
 """
 
 from __future__ import annotations
@@ -93,18 +82,12 @@ def _make_stacked(tmpdir, name: str, parts: list[tuple[int, int, int, int]]) -> 
 
 
 def _write_vase_stl(path: str, outer_r: float, wall_mm: float, height: float, *, n_sides: int = 24) -> None:
-    """Write a hollow cylindrical "vase" STL — tall walls tessellated as
-    one quad strip per radial sector, each quad split into 2 triangles
-    that span z=0..z=height.
+    """Write a hollow cylindrical "vase" STL whose walls are one quad strip
+    per radial sector, each quad split into 2 triangles spanning
+    z=0..z=height.
 
-    This is the canonical false-positive case the thermal-stress fix
-    research report flagged: a sparse-tessellation hollow vase whose
-    wall triangles each have a centroid at ~z=height/2 but physically
-    span the full height.  The pre-z-distribution fix would bucket
-    all that wall area into one Z layer (~mid-height) and read it as
-    a single huge "stress concentration" — producing a critical
-    verdict on a perfectly uniform-cross-section shape.  Correct
-    behavior: max_ratio ≈ 1.0, verdict ``low``.
+    A uniform cross-section built from tall sparse triangles must read
+    max_ratio ≈ 1.0, verdict ``low``.
     """
     import math
     inner_r = outer_r - wall_mm
@@ -153,7 +136,7 @@ def _write_vase_stl(path: str, outer_r: float, wall_mm: float, height: float, *,
 # (name, material, kind, geometry) where kind="box" geometry=(w,d,z) and
 # kind="stack" geometry=list of (w,d,z,offset_z)
 _GEOM: list = [
-    # ── LOW (uniform geometry — corrects the cube-explosion regression) ──
+    # ── LOW (uniform geometry) ──
     ("cube_pla_20",         "pla",            "box", (20, 20, 20)),
     ("cube_petg_50",        "petg",           "box", (50, 50, 50)),
     ("tall_tower_pla",      "pla",            "box", (20, 20, 200)),
@@ -229,8 +212,7 @@ _GEOM: list = [
 ]
 
 
-# Free tier outputs (uniform stress_factor=1.0 — over-flags PLA /
-# PETG-relative cases, under-flags warp-prone-material cases).
+# Free tier outputs (uniform stress_factor=1.0, no per-material adjustment).
 _FREE_EXPECTED: dict[str, str] = {
     "cube_pla_20": "low", "cube_petg_50": "low",
     "tall_tower_pla": "low", "plate_pla": "low",
@@ -271,15 +253,11 @@ def _build(tmp_path, name: str, mat: str, kind: str, geom) -> str:
 def test_thermal_stress_calibration_free_tier(
     tmp_path, _force_free_tier, name, material, kind, geom,
 ):
-    """FREE-tier regression — pins the wall-vs-face thermal-stress model
-    output without the kiln-pro per-material stress_factor.
+    """FREE-tier regression: pins the thermal-stress verdict without
+    kiln-pro's per-material stress factor (free tier uses stress_factor=1.0).
 
-    Uniform stress_factor=1.0 in free tier; metric reads the corrected
-    `max_ratio` (vertical-wall-area ratio between adjacent layer
-    buckets, z-distributed across each wall triangle).  Uniform-prism
-    geometries (cube_pla_20, cube_petg_50, etc.) read max_ratio=1.0
-    and verdict=low — the canonical regression that the pre-fix model
-    got wrong.
+    Uniform-prism geometries (cube_pla_20, cube_petg_50, etc.) read
+    max_ratio=1.0 and verdict=low.
     """
     path = _build(tmp_path, name, material, kind, geom)
     report = analyze_printability(path, material=material)
@@ -293,12 +271,7 @@ def test_thermal_stress_calibration_free_tier(
 
 
 def test_uniform_cube_regression_no_false_critical(_force_free_tier, tmp_path):
-    """Canonical regression: every closed-prism geometry reads "low"
-    on the corrected model regardless of material.
-
-    Pre-fix bug: bottom + top face triangles dumped huge area into
-    Z-boundary buckets, producing ratios of ~40 000 → critical.
-    Corrected: only vertical-wall area enters the per-layer metric;
+    """Every closed-prism geometry reads "low" regardless of material:
     closed prisms read max_ratio=1.0.
     """
     materials = ["pla", "petg", "abs", "nylon", "pp", "tpu", "polycarbonate"]
@@ -322,22 +295,13 @@ def test_uniform_cube_regression_no_false_critical(_force_free_tier, tmp_path):
 
 
 def test_hollow_vase_no_false_critical(_force_free_tier, tmp_path):
-    """Z-distribution regression: a hollow vase tessellated as one quad
-    strip per radial sector — each wall triangle spans z=0..z=height
-    with centroid at ~z=height/2 — reads ``low`` on the corrected
-    model.
+    """Z-distribution regression: a hollow vase tessellated as one quad strip
+    per radial sector, with each wall triangle spanning the full height,
+    reads ``low``.
 
-    Pre-fix candidate (wall-vs-face inversion only, no z-distribution):
-    every wall triangle dumps its area into the single ~mid-height
-    bucket, producing a fake stress concentration at ~z=height/2 → a
-    "critical" verdict on a perfectly uniform-perimeter shape.  The
-    z-overlap distribution in the corrected model spreads each wall
-    triangle's area across every layer its z-extent crosses (weighted
-    by overlap), so the per-layer wall-area distribution is uniform
-    and max_ratio ≈ 1.0.
-
-    Sweep across the common FDM materials so the regression also
-    confirms the fix is material-independent.
+    A shape with a uniform perimeter must not report a stress concentration.
+    The test sweeps the common FDM materials so the result holds for every
+    one of them.
     """
     for mat in ["pla", "petg", "abs", "nylon", "pp", "peek", "polycarbonate"]:
         path = str(tmp_path / f"vase_{mat}.stl")

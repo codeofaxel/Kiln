@@ -155,17 +155,8 @@ class TestTheRuleIsTotal:
     def test_a_bare_age_with_no_measured_budget_does_NOT_blank(self) -> None:
         """The floor fires on a verdict, never on a bare age.
 
-        Regression, from real hardware.  An idle Klipper
-        stamps its run-state clock only when a push carries ``print_stats``,
-        and Klipper subscriptions send deltas -- so that clock climbs past
-        the 60s fallback for ever on a perfectly healthy machine while its
-        temperatures keep arriving every few seconds.  A Bambu A1 showed the
-        same split directly: one reading carried a run state 200s old beside
-        a bed temperature 2s old.
-
-        Blanking here would hide live readings on a healthy printer, and a
-        floor that cries wolf teaches people to ignore the one blanking that
-        matters.  The prose warning still fires; the numbers stay.
+        A run-state age past the fallback, with temperatures still arriving,
+        keeps its readings: the prose warning still fires; the numbers stay.
         """
         past = PrinterState(
             connected=True,

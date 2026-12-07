@@ -239,8 +239,7 @@ def test_degenerate_flat_input_falls_back_to_legacy():
 
 
 def test_threshold_constant_in_expected_range():
-    """The threshold for the signed-vol/bbox-vol ratio decision should
-    be small (well below typical real-mesh values) but non-zero (so
-    inconsistent meshes still fall through). 0.05 sits in the gap
-    between real meshes (0.15+) and inconsistent ones (≈ 0)."""
+    """The signed-volume to bbox-volume ratio threshold is small but
+    non-zero, so inconsistent meshes still fall through; this pins its
+    value."""
     assert 0.01 < _WINDING_CONSISTENCY_THRESHOLD < 0.1

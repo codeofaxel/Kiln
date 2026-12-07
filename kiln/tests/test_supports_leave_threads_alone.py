@@ -1,24 +1,11 @@
 """A thread's grooves stay clear of supports; a real overhang beside it is held.
 
-A screw thread's flanks can read as overhang and turn supports on, filling
-its grooves; four causes of that, each guarded here:
-
-* only downward regions holding a flat face were span-checked, and a screw
-  thread's flanks (60 degrees) are never flat;
-* faces leaning up out of the plate band were counted as overhangs and kept
-  out of every region, so a thread's start at the foot of a rod could never
-  be cleared;
-* the bridge shortcut cleared the whole part when its lowest ceiling was a
-  bridge (the screw's hex socket roof), whatever hung elsewhere;
-* once supports are on for anything, the slicer supports every slope it finds,
-  a thread included, at any threshold.
-
-So these tests judge the verdict on parts built here, then slice the real
-parts and read the G-code: a threaded part alone gets no supports at all, and
-a threaded part with a shelf gets them under the shelf and nowhere near the
+These tests judge the verdict on parts built here, then slice the real parts
+and read the G-code: a threaded part alone gets no supports at all, and a
+threaded part with a shelf gets them under the shelf and nowhere near the
 thread.  Everything is judged on public Kiln's 45-degree floor, what a plain
-install judges with.  The slicing half needs PrusaSlicer and OpenSCAD (public
-CI has neither) and the bundled BOSL2.
+install judges with.  The slicing half needs PrusaSlicer and OpenSCAD
+(public CI has neither) and the bundled BOSL2.
 """
 
 from __future__ import annotations
@@ -159,8 +146,8 @@ def _flared_post(reach: float, path: Path) -> Path:
 class TestTheVerdict:
     def test_a_steep_lip_a_slicer_closes_needs_no_supports(self, tmp_path):
         """A 60-degree lip 1.5 mm deep closes from the wall it hangs off, as a
-        thread's flank closes from its root.  It had no flat face, so it was
-        never span-checked and called for supports."""
+        thread's flank closes from its root: it is cleared.
+        """
         judged = judge_supports(str(_flared_post(1.5, tmp_path / "lip.stl")))
         assert judged.overhangs.overhang_triangle_count > 0, "the lip is an overhang"
         assert support_verdict(judged) is None
@@ -172,9 +159,9 @@ class TestTheVerdict:
         assert support_verdict(judged), "a 12 mm slope off a wall needs supports"
 
     def test_the_bridge_shortcut_clears_ceilings_never_slopes(self, tmp_path):
-        """An 8 mm bridge a slicer spans, carrying a 60-degree flare 3 mm wide
-        above it.  The shortcut that calls the bridge spannable cleared the
-        whole part, the flare with it."""
+        """An 8 mm bridge a slicer spans, carrying a 60-degree flare 3 mm wide above
+        it: the bridge is cleared and the flare is still held.
+        """
         left = trimesh.creation.box((3, 12, 15))
         left.apply_translation((-5.5, 0, 7.5))
         right = trimesh.creation.box((3, 12, 15))
@@ -522,8 +509,8 @@ LIBRARY = {
 @pytest.mark.parametrize("name", list(LIBRARY))
 def test_library_threads_are_left_alone(tmp_path, monkeypatch, _slice, name):
     """Kiln's library threads lean exactly 45 degrees, the public floor's own
-    limit: a slicer handed that angle supports them (measured: 236 support
-    moves on the bolt beside a shelf), so beside a shelf they go over painted."""
+    limit; beside a shelf they go over painted, so no support reaches them.
+    """
     if not _library_cuts_real_teeth():
         pytest.skip("this tree's SCAD library still draws the old ribbon threads")
     from kiln.curve_resolution import apply_rule

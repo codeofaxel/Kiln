@@ -250,7 +250,7 @@ class TestOverhangAnalysis:
         tris = _make_flat_quad_triangles() + _make_45_degree_overhang()
         result = assess_support_feasibility(triangles=tris, material="PLA")
 
-        # For PLA (safe=55), a 45-degree overhang should be within safe range
+        # For PLA, a 45-degree overhang should be within the safe range
         assert result.overhang_percentage < 50.0
 
     def test_steep_overhang_detected(self) -> None:
@@ -262,8 +262,8 @@ class TestOverhangAnalysis:
         assert result.total_surface_area_mm2 > 0
 
     def test_pla_threshold_vs_petg_threshold(self) -> None:
-        # Same geometry, different materials should give different results
-        # Use faces with ~50 degree overhang (between PETG safe=45 and PLA safe=55)
+        # Same geometry, different materials should give different results.
+        # Use faces with an overhang angle between PETG's and PLA's limits.
         # Create a triangle with a normal at about 50 degrees from horizontal
         # (i.e., 140 degrees from +Z, overhang angle = 50)
         angle_rad = math.radians(140)  # 140 from +Z = 50 degree overhang
@@ -277,7 +277,7 @@ class TestOverhangAnalysis:
         result_pla = assess_support_feasibility(triangles=tris, material="PLA")
         result_petg = assess_support_feasibility(triangles=tris, material="PETG")
 
-        # PETG has stricter thresholds (safe=45) so should detect more overhang
+        # PETG has a stricter overhang limit, so it should detect more overhang
         assert result_petg.overhang_area_mm2 >= result_pla.overhang_area_mm2
 
 
@@ -321,7 +321,7 @@ class TestBridgeDetection:
 
 
 class TestEnclosedCavityDetection:
-    """Sealed hollows, found from how the part's closed shells nest."""
+    """Sealed hollows inside a part are found and reported."""
 
     def test_open_model_no_cavities(self) -> None:
         # Simple cube — no enclosed cavities
@@ -331,13 +331,8 @@ class TestEnclosedCavityDetection:
         assert len(result.trapped_regions) == 0
 
     def test_hollow_sphere_detects_cavity(self) -> None:
-        """The sealed hollow itself is found, not only its overhang.
-
-        A ray test cannot find this hollow: its start point sits in the
-        hollow's air and both rays cross an even number of surfaces, so a
-        test standing on it could assert only that the box had some
-        overhang area.  Hollows are found from how the closed shells nest,
-        so the test asserts what its name promises.  The overhang assertion
+        """The sealed hollow itself is found, not only its overhang.  The
+        test asserts that the hollow is reported, and the overhang assertion
         still holds.
         """
         # Use hollow box as proxy (simpler geometry, same principle)
@@ -436,9 +431,8 @@ class TestOrientationSuggestion:
         tris = _make_cube_triangles()
         result = assess_support_feasibility(triangles=tris, material="PLA")
 
-        # A cube has the same overhang profile from any cardinal direction
-        # So no orientation should offer >30% improvement
-        # (The bottom face is always present regardless of rotation)
+        # A cube has the same overhang profile from any cardinal direction,
+        # so no orientation is suggested as an improvement.
         assert result.current_orientation is not None
 
 
@@ -537,8 +531,8 @@ class TestSupportProfileLoading:
         assert "dry" in result.removal_notes.lower()
 
     def test_the_table_carries_no_angle_or_bridge_limit(self) -> None:
-        """Those are the verdict's (kiln.printability); a copy here once
-        said PLA bridges 50 mm while the engine refused 30."""
+        """Those are the verdict's (kiln.printability); this module keeps no
+        copy of them."""
         for name, profile in _load_profiles().items():
             assert not {"overhang_safe_deg", "overhang_max_deg", "bridge_safe_mm", "bridge_max_mm"} & set(profile), name
 
@@ -587,8 +581,8 @@ class TestPipelineIntegration:
     def test_a_cavity_is_said_and_does_not_block_ready_to_print(self, tmp_path: Path) -> None:
         """A trapped region is a warning on the support step, never a refusal.
 
-        Hollows are found from the shells and said as a warning, never a
-        refusal, so this asserts the part stays ready.  It still protects
+        A hollow is said as a warning, never a refusal, so this asserts the
+        part stays ready.  It still protects
         the warning: a trapped
         region reaches the support step's check and says what will happen
         to those supports.

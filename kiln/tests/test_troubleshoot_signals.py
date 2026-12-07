@@ -1,10 +1,8 @@
 """Structured diagnostic signals in ``troubleshoot_printer``.
 
-A symptom string carries two kinds of information.  The prose is fuzzy and
-belongs to word matching.  A fault code and a load-wizard step number are
-exact, and word matching destroys them — which is how a user who said
-"Load Filament wizard fails at step 5, HMS 1200-8007" got back one generic
-AMS wear entry and nothing else.
+A symptom string carries two kinds of information: fuzzy prose for word
+matching, and exact signals (a fault code, a load-wizard step number) that
+are read as themselves.
 
 Covers:
     - extract_codes / extract_load_step parse the exact signals out
@@ -12,7 +10,7 @@ Covers:
     - a named step selects the modes that claim it, and DROPS the text noise
     - read_load_step says which side of the melt zone a step is on
     - a feed-zone step rules a nozzle clog out in as many words
-    - text-only symptoms behave exactly as they did before
+    - text-only symptoms are matched on their words
     - the molten-filament burn warning is free-tier, at the same trigger as
       the filament next-step hint
 """
@@ -42,9 +40,8 @@ from tests._plan_callers import free_caller  # noqa: F401 -- a fixture
 #: kiln-pro's catalogue, which public CI does not hold.
 _PRINTER = "kilntest_open"
 
-# A profile shaped like the real A1 overlay: generic modes that share the word
-# "filament" with everything, plus two that claim exact signals.  The generic
-# ones are the noise the old matcher returned.
+# A stand-in profile: generic modes that share the word "filament" with
+# everything, plus two that claim exact signals.
 SIGNAL_DEPTH = {
     _PRINTER: {
         "failure_modes": [
@@ -119,24 +116,16 @@ def test_a_short_number_is_not_read_as_a_code():
 
 
 def test_a_raw_decimal_print_error_is_not_read_as_a_code():
-    """The bug this guard exists for, and it is not hypothetical.
-
-    Bambu reports ``print_error`` over MQTT as a 32-bit DECIMAL -- 302022663
-    is the screen's 1200-8007 -- and Kiln's own live diagnosis
-    (``diagnose_print_failure_live``, ``smart_reprint``) feeds that field
-    straight into this matcher as a symptom string.  Every digit of a decimal
-    is a valid hex digit, so without a length rule the matcher would read
-    302022663 as a hex code and answer confidently about a fault the printer
-    never reported.
-    """
+    """A bare decimal number is not read as a fault code; only the form the
+    printer's screen shows is.  Live diagnosis converts the printer's error
+    field before asking."""
     assert extract_codes("302022663") == ()
     # The same value in the form the screen shows IS a code.
     assert extract_codes("1200-8007") == ("12008007",)
 
 
 def test_the_live_diagnosis_doors_pass_the_screen_form():
-    # The other half of the fix: the doors convert before they ask, so the
-    # code path works there too instead of merely failing safe.
+    # The doors convert the error field to the screen form before they ask.
     from kiln.printers.base import format_error_code
 
     assert format_error_code(302022663) == "1200-8007"
@@ -174,8 +163,8 @@ def test_a_named_code_returns_only_the_mode_that_claims_it(signal_overlay):
 
 
 def test_a_named_step_returns_only_the_modes_that_claim_it(signal_overlay):
-    # The exact shape of the reported failure: the sentence contains
-    # "filament", which used to drag in the AMS entry and bury the answer.
+    # The sentence contains "filament", and still only the modes claiming
+    # the step are returned.
     matches = diagnose_issue(
         _PRINTER, "Load Filament wizard fails at step 5 pushing into the extruder"
     )
@@ -203,14 +192,8 @@ def test_text_only_symptoms_are_unchanged(signal_overlay):
 
 
 def test_the_narrower_claim_leads(signal_overlay):
-    """A mode claiming one step beats one claiming three, and neither lies.
-
-    The real A1 data has both: an entry specific to the push step, and the
-    general AMS entry whose cheap causes can also fail there.  Both are
-    honest matches, so the fix is ranking, not pruning the broad entry's
-    claim — pruning would make the data lie about its own scope to game the
-    display, and the broad entry would then miss the cases it does explain.
-    """
+    """When several failure modes claim the named step, the most specific
+    is listed first and none is dropped."""
     import kiln.printer_intelligence as pi
 
     broad = {
@@ -415,14 +398,8 @@ def test_the_ruled_out_line_carries_no_single_model_anatomy():
 
 
 def test_an_ams_unit_and_slot_variant_matches_the_same_fault():
-    """Bambu files one fault under sixteen spellings.
-
-    The first group's low digit is the AMS unit and the second group's
-    second digit is the slot, so the same jam on unit B slot 3 arrives as
-    0701_7200_… where unit A slot 1 arrives as 0700_7000_…  Comparing raw
-    digits, a failure mode declaring the canonical code matched only the
-    user whose filament happened to be in the first slot of the first unit.
-    """
+    """The same fault reported on any AMS unit or slot matches the failure
+    mode that declares its canonical code."""
     from kiln.printer_intelligence import _normalize_code
 
     assert _normalize_code("0701_7200_0002_0002") == _normalize_code(
@@ -514,9 +491,8 @@ def _a_bambu_on_record(printer_id: str = "bambu_a1"):
 def test_the_nudge_is_specific_for_a_catalogued_bambu_with_no_record(signed_out_install):
     """A signed-out install holds no record, so the printer resolves to the
     generic row -- but which firmware family a roster printer runs is on the
-    public motion block, so the Bambu-specific line is still said.  A/B:
-    with the firmware read off the record alone this hint was the generic
-    one (no stand-in record here, unlike the tests below)."""
+    public motion block, so the Bambu-specific line is still said (no
+    stand-in record here, unlike the tests below)."""
     from kiln.printer_intelligence import get_printer_intel, roster_firmware
 
     assert get_printer_intel("bambu_a1").id == "default"
@@ -539,16 +515,14 @@ def test_the_nudge_is_specific_when_the_user_named_an_exact_signal():
             printer_id="bambu_a1", symptom="load fails at step 5, 1200-8007"
         )["upgrade_hint"]
     assert "fault code" in hint and "wizard step" in hint
-    # The free floor is named too — a nudge that says only what you lack
-    # reads as a wall; one that says what you keep reads as a door.
+    # The nudge also names what the free answer still gives.
     assert "still tells you" in hint
     assert "kiln3d.com" in hint
 
 
 @pytest.mark.usefixtures("free_caller")
 def test_the_nudge_never_leaks_the_paid_answer():
-    # Naming the shape of the answer sells it; naming the answer gives it
-    # away. "Step 5 is upstream of the melt zone" is the product.
+    # The nudge names the shape of the answer, never the answer itself.
     with _a_bambu_on_record():
         hint = _free_troubleshoot(
             printer_id="bambu_a1", symptom="load fails at step 5, 1200-8007"
@@ -590,12 +564,7 @@ def test_the_generic_nudge_says_what_it_means_in_plain_words():
 
 @pytest.mark.usefixtures("free_caller")
 def test_the_nudge_is_said_once_per_session():
-    """The tenth showing does not persuade — it teaches people to skip the field.
-
-    A user debugging a stuck load calls this tool repeatedly. Repeating the
-    same suggestion every time costs the nudge every FUTURE moment it would
-    have been welcome, which is a worse trade than the impression gained.
-    """
+    """Repeated calls in one session show the nudge once."""
     from kiln.tiers_and_terms import reset_spoken_keys
 
     reset_spoken_keys()

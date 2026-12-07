@@ -1872,10 +1872,8 @@ def test_the_module_does_not_reach_for_the_sdk():
 
 def test_nothing_in_the_dialog_explains_the_implementation():
     """Hosts render the schema's class name as the title and its docstring
-    as the description, so both are user-visible surface.
-
-    Found live: the first version put "the spec allows only flat
-    primitives" in front of the person being asked to approve a print.
+    as the description, so both must read as plain words to the person being
+    asked, with no protocol or implementation detail.
     """
     captured: dict = {}
 

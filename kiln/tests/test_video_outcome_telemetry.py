@@ -1,11 +1,7 @@
 """Whether live video worked, per printer model, as classes the heartbeat carries.
 
-A handful of owners run each camera Kiln has never been able to test on
-hardware.  Their machines already perform the experiment every time the
-print monitor asks for video; until this file, the relay measured the answer
-(which feed it opened, whether frames arrived, how fast, why the printer
-refused) and threw it away.  Pinned here: the relay and the one planning
-helper every door calls record that answer once per session, as closed
+Pinned here: the relay and the one planning helper every door calls record
+the live-video outcome once per session, as closed
 tokens; the key's shape is the privacy boundary, so a host, a path or a URL
 cannot be spelled in it; and the refusal message offers the camera check on
 printers that have one.

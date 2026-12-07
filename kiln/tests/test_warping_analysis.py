@@ -254,13 +254,10 @@ class TestWarpingAnalysis:
         """Warping deductions should appear in the overall public printability
         score.
 
-        Tests PUBLIC-tier behavior, isolated from Pro enrichment so that a
-        Pro deduction cannot mask a missing public deduction.
+        Tests PUBLIC-tier behavior, isolated from Pro enrichment.
         """
-        # Force-disable Pro enrichment so we test the PUBLIC score path
-        # in isolation.  Without this, kiln-pro's overlay layer can
-        # raise the enriched_score back above the public deduction
-        # (see ``enrich_printability_report``'s cap formula).
+        # Force-disable Pro enrichment so this tests the public score path
+        # in isolation.
         try:
             import kiln_pro.bridge as _bridge
 

@@ -755,8 +755,8 @@ def test_ocp_deflection_sits_between_waste_and_visible():
     from kiln.step_import import _OCP_ANGULAR_DEFLECTION, _OCP_LINEAR_DEFLECTION
 
     assert 0.001 <= _OCP_LINEAR_DEFLECTION <= 0.0125
-    # Angular (radians) guards small features where the linear bound relaxes
-    # first; 0.2 rad (~11°) is where cylinder facets start to read as flats.
+    # Angular deflection (radians) bounds facet angle on curved faces; this
+    # pins it within a sensible range.
     assert 0.05 <= _OCP_ANGULAR_DEFLECTION <= 0.2
 
 
@@ -1130,14 +1130,8 @@ def test_check_step_support_reports_ocp_backend():
 
 
 def test_pip_backend_is_the_vtk_free_kernel():
-    """PIP_BACKEND must stay the VTK-free kernel.
-
-    Measured on disk: `cadquery` is 1163 MB and `cadquery-ocp` is 848 MB
-    (it hard-requires vtk==9.6.2 and won't import without it), against
-    228 MB for `cadquery-ocp-novtk` — same OCCT build, identical output.
-    Both "simplifications" of this string cost users hundreds of megabytes to
-    open one file, and neither is obvious from the package name, which is why
-    this is pinned rather than left to reviewer memory.
+    """PIP_BACKEND must stay the VTK-free kernel package; this pins the
+    exact string so it is not changed by accident.
     """
     from kiln.step_import import PIP_BACKEND
 
@@ -2209,11 +2203,9 @@ def test_backend_probe_does_not_import_the_kernel():
     """Asking whether STEP is supported must stay cheap.
 
     ``check_step_support`` is a registered tool, so any caller can reach
-    it.  A probe that answers by importing pulls in 323 modules and
-    ~247 MB resident (measured) and never lets go — on a memory-bounded
-    host, a question that converts nothing uses a quarter of the machine.  Nothing needs the import: conversions run
-    the kernel in a child interpreter and every caller of the probe uses
-    only its boolean.
+    it, and it must not load the whole kernel to answer a question that
+    converts nothing.  Conversions run the kernel in a child interpreter
+    and every caller of the probe uses only its boolean.
 
     Runs in a SUBPROCESS deliberately.  Other tests in this file import
     OCP into the test process, so the parent's ``sys.modules`` proves
@@ -2396,10 +2388,8 @@ def test_gmsh_curvature_bound_is_derived_from_the_kernels_angular_bound():
     assert segments_per_circle == _GMSH_CURVATURE_ELEMENTS
     assert _GMSH_CURVATURE_ELEMENTS == 126  # at the shipping 0.1 rad
 
-    # What that buys, stated so a change has to face the number: chordal sag
-    # stays under R/3217, i.e. 0.024 mm on a 150 mm sphere.  The kernel
-    # measures 0.0068 mm on that sphere and the FreeCAD path 0.162 mm, so
-    # gmsh must land between the two backends that were already bounded.
+    # The bound this pins: chordal sag stays under R/3217, i.e. 0.024 mm on
+    # a 150 mm sphere, between the two other bounded backends.
     sag_at_r75 = 75.0 * (1 - math.cos(math.pi / _GMSH_CURVATURE_ELEMENTS))
     assert 0.0068 < sag_at_r75 < 0.162
 
@@ -2557,13 +2547,10 @@ def test_gmsh_bound_participates_in_the_conversion_cache_key(
 # ---------------------------------------------------------------------------
 # 35. The conversion record: WHICH backend drew this mesh, at what density.
 #
-#     A mesh made from CAD is an approximation, and the two bounded backends
-#     sit far apart -- 0.0068 mm of sag from the kernel against 0.162 mm from
-#     the FreeCAD path on the same 150 mm sphere, both measured.  Nothing in
-#     the triangles says which one ran, and nothing outside this module can
-#     work it out: the backend is chosen by fall-through, so the answer is not
-#     the priority order but what that order did on THIS machine.  These pin
-#     the record to what actually happened rather than to what was intended.
+#     A mesh made from CAD is an approximation, and the backends differ in
+#     density.  Nothing in the triangles says which one ran, and the backend
+#     is chosen by fall-through, so these pin the record to the backend that
+#     actually ran on this machine and the density it was given.
 # ---------------------------------------------------------------------------
 
 
@@ -2606,15 +2593,9 @@ def test_gmsh_records_its_bound_in_the_only_unit_it_accepts(
 ):
     """Gmsh's density is a curvature target, and is recorded as one.
 
-    It cannot be handed a chordal deflection at all, so the record keeps the
-    unit gmsh actually accepts.  Restating it as a chord figure would publish
-    a prediction as a promise: the segment count implies sag of R/3217 and
-    measurement puts it near R/700, because MeshSizeFromCurvature is a target
-    for a surface mesh rather than an exact per-circle count.
-
-    This backend arrived unbounded and gained a bound (fix/gmsh-density-bound).
-    It changed `kind` and filled in its number; no reader needed a new shape
-    to follow it, which is what the four-shape bound is for.
+    It cannot be handed a chordal deflection, so the record keeps the
+    curvature target gmsh accepts; restating it as a chord figure would turn
+    a target into a promise.  The record keeps one of the four bound shapes.
     """
     out_stl = sample_step_file.parent / "merged.stl"
     out_stl.write_bytes(b"\x00" * 300)
@@ -2884,22 +2865,9 @@ def own_step_cache(tmp_path, monkeypatch):
 def test_a_cache_entry_from_before_the_record_reconverts_rather_than_shrugging(
     real_kernel, tmp_dir, own_step_cache
 ):
-    """Entries written by an older Kiln have no sidecar — and the key carries
-    no format version, so they are indistinguishable from current ones and
-    would answer "not from CAD" for those files forever.
-
-    Measured the morning after the record shipped, on one developer machine:
-    135 cached meshes, 5 sidecars.  The hosted box hides it (its temp dir goes
-    at every redeploy); a laptop and a CI runner keep the cache for months, so
-    the people most likely to hit it are the ones converting the same parts
-    over and over.
-
-    A record-wanting caller therefore falls through and converts once more,
-    which writes the sidecar and makes it a hit again.  Note what this does
-    NOT do: reconstruct a record from the cache key.  That key knows which
-    backends are INSTALLED, and would be wrong on exactly the machine where
-    the first-choice backend is present but broken.  The record is re-earned
-    by running the conversion, never inferred.
+    """A cache entry with no sidecar is reconverted for a caller that
+    wants the record, which writes the sidecar.  The record is re-earned by
+    running the conversion, never inferred from the cache key.
     """
     from kiln.step_import import ensure_mesh_path
 
@@ -3285,13 +3253,9 @@ def test_solid_reports_one_solid_and_says_nothing(real_kernel, tmp_dir):
 def test_surface_soup_is_detected_and_still_converts_correctly(
     real_kernel, tmp_dir
 ):
-    """Zero solids is reported — and the file is NOT refused, because it works.
-
-    The measurement that decided this feature is a note and not a refusal:
-    the six loose faces of a box tessellate to a watertight mesh of exactly
-    the solid's volume.  STL carries no topology, so welding coincident
-    vertices on load reconstructs the closure the file never declared.
-    Refusing this input would reject a file that produces a correct part.
+    """Zero solids is reported, and the file is NOT refused: the six loose
+    faces of a box convert to a watertight part of the solid's volume, so
+    the census adds a note rather than a refusal.
     """
     import trimesh
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
@@ -3436,15 +3400,9 @@ def test_cached_sidecar_round_trips_topology(tmp_dir):
 def test_solid_with_internal_void_is_not_called_a_surface_model(
     real_kernel, tmp_dir
 ):
-    """The false positive that ruled out reading STEP entity names as text.
-
-    A box with a sealed cavity is an ordinary printable part, and it is
-    written as BREP_WITH_VOIDS — so it contains ZERO ``MANIFOLD_SOLID_BREP``
-    entities.  A text-level "does this file name a solid?" check reports no
-    solid here and tells an engineer their good file is broken.  The kernel
-    interprets the schema instead of grepping it, and counts one solid.
-
-    Measured, not assumed: this fixture really does carry 0 MANIFOLD_SOLID_BREP.
+    """A box with a sealed cavity is an ordinary printable part and counts
+    as one solid.  This fixture carries no ``MANIFOLD_SOLID_BREP`` entity,
+    and the census still reports one solid and no surfaces note.
     """
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeSphere
@@ -3519,12 +3477,9 @@ def _fake_bundle(tmp_path: Path) -> Path:
 
 
 def test_freecad_found_in_an_app_bundle_when_path_has_nothing(tmp_path, monkeypatch):
-    """The whole defect, in one assertion.
-
-    FreeCAD 1.x installs as /Applications/FreeCAD.app and ships NO
-    ``FreeCADCmd`` binary at all, so a PATH-only search finds a normally
-    installed FreeCAD by neither location nor name and Kiln reports no STEP
-    backend while a working converter sits on disk.
+    """Backend detection finds a FreeCAD installed as a macOS application
+    bundle, not only a ``FreeCADCmd`` on PATH, and reports the STEP backend
+    that is present.
     """
     from kiln import step_import
 

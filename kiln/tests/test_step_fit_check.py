@@ -1,18 +1,10 @@
 """Kiln measures a STEP file before it slices one.
 
-A bed-fit reader that hands a STEP file to a mesh library needing an add-on
-Kiln does not install gets nothing back and passes the file unmeasured --
-correctly, since a fit check must never block on a file it cannot read.  A
-STEP too big for the bed then reaches the slicer, which refuses it with "All
-objects are outside of the print volume" where an STL gets Kiln's own
-answer: how big, how big the bed is, and what to do.  The fleet survey and
-plate planning cannot size such a STEP job either.  Nothing errors.
-
-So the reader measures a STEP with Kiln's own CAD reader.  Pinned here:
-the size is exact; the position is left to the slicer (both slicers lay a
-STEP onto the bed), so a part modelled far from the origin is never
-refused; and a machine that cannot read STEP passes it unmeasured, as
-before.
+Kiln measures a STEP with its own CAD reader, so an oversized STEP
+gets Kiln's own answer: how big, how big the bed is, and what to do.  Pinned
+here: the size is exact; the position is not judged, so a part modelled far
+from the origin is never refused; and a machine that cannot read STEP passes
+it unmeasured.
 
 A part that fits only lying on another face is not refused by the check
 either: the slice gate turns Kiln's own mesh of the STEP with the machinery
@@ -97,7 +89,7 @@ class TestTheFitCheck:
         assert "300.0×300.0×10.0mm" in fit["error_message"] and "256×256×256mm" in fit["error_message"]
 
     def test_a_step_modelled_far_from_the_origin_is_never_refused(self, tmp_path: Path) -> None:
-        """The slicer centres it; refusing it would block a slice that works."""
+        """A STEP's position is not judged, so it is not refused."""
         step = _step(tmp_path / "far.step", 30.0, 20.0, 10.0, at=(500.0, -500.0, 0.0))
         fit = bed_fit.validate_mesh_for_printer(step, _CUBE_256)
         assert fit["ok"] and fit["error_code"] is None
@@ -274,8 +266,8 @@ class TestTheSliceModelTool:
         assert result.get("success"), result
 
     def test_a_step_that_fits_only_on_another_face_slices_turned(self, tmp_path: Path) -> None:
-        """MK4 bed 250 x 210 x 220; the part is 245 deep as modelled.  Handed
-        to the slicer as modelled, it is refused in the slicer's own words."""
+        """MK4 bed 250 x 210 x 220; the part is 245 deep as modelled, and fits
+        lying on another face."""
         step = _light_step(tmp_path / "tall.step", 200.0, 245.0, 215.0, at=(500.0, -500.0, 40.0))
         result = self._slice_model(step, tmp_path / "out", printer_id=_MK4)
         assert result.get("success"), result
@@ -297,9 +289,9 @@ class TestTheSliceModelTool:
         assert y1 - y0 == pytest.approx(200.0, abs=1.5)
         assert x0 >= 0.0 and x1 <= 250.0 and y0 >= 0.0 and y1 <= 210.0
         assert "outside of the print volume" not in str(result)
-        # 2.5 mm each side is too little room for PrusaSlicer's skirt, which
-        # printed at X -3.7 .. 253.7: the file a person is handed is the one
-        # the check before a print takes, sliced again without the skirt.
+        # With this little margin the skirt would run off the bed: the file a
+        # person is handed is the one the check before a print takes, sliced
+        # again without the skirt.
         verdict = bed_fit.validate_gcode_for_printer(result["output_path"], _MK4)
         assert verdict["ok"], verdict
         assert "3.7 mm past the edge of the bed" in fit["skirt_dropped"] and "without one" in fit["skirt_dropped"]
