@@ -112,3 +112,95 @@ class TestACommandThatMayHaveArrivedIsSentOnce:
     def test_a_read_is_asked_again(self, make, module, acts, reads):
         sent = _send(make(), module, reads, [ReadTimeout("slow"), _status(503), _ok()])
         assert sent.call_count == 3
+
+
+class TestKilnFindsOutWhatBecameOfIt:
+    """After no answer, Kiln reads the printer instead of asking a person."""
+
+    @staticmethod
+    def _settle(arrived, busy, *, watch_s=10.0):
+        from kiln.printers.base import settle_unanswered
+
+        sent: list[int] = []
+        clock = iter(range(1000))
+        outcome = settle_unanswered(
+            PrinterError("No answer."), arrived=lambda: next(arrived), busy=lambda: next(busy),
+            send_again=lambda: sent.append(1), watch_s=watch_s, sleep=lambda s: None, clock=lambda: float(next(clock)),
+        )
+        return outcome, sent
+
+    def test_a_command_the_printer_recorded_is_not_sent_again(self):
+        assert self._settle(iter([True]), iter([True])) == ("arrived", [])
+
+    def test_a_command_recorded_once_the_printer_finished_it(self):
+        assert self._settle(iter([False, False, True]), iter([True, True])) == ("arrived", [])
+
+    def test_an_idle_printer_with_no_record_of_it_gets_it_once_more(self):
+        assert self._settle(iter([False]), iter([False])) == ("sent_again", [1])
+
+    @pytest.mark.parametrize(("arrived", "busy"), [([None], [False]), ([False], [None])])
+    def test_a_printer_that_cannot_be_read_is_not_guessed_at(self, arrived, busy):
+        with pytest.raises(PrinterError) as said:
+            self._settle(iter(arrived), iter(busy))
+        assert said.value.code == "SENT_ONCE_NO_ANSWER" and "camera" in str(said.value)
+
+    def test_a_printer_busy_past_the_watch_is_not_sent_it_again(self):
+        with pytest.raises(PrinterError):
+            self._settle(iter([False] * 50), iter([True] * 50), watch_s=5.0)
+
+
+class TestKlipperSaysWhetherItGotTheCommand:
+    """Moonraker records each script the moment it arrives; Kiln reads that."""
+
+    def _printer(self, *, recorded, queue_ends=None, store_fails=False):
+        adapter = _moonraker()
+        posts: list[str] = []
+
+        def request(method, url, **kwargs):
+            if url.endswith("/printer/gcode/script"):
+                posts.append(kwargs["params"]["script"])
+                if len(posts) == 1:
+                    raise ReadTimeout("slow")
+                return _ok()
+            if url.endswith("/server/gcode_store"):
+                if store_fails:
+                    raise ReqConnectionError(ProtocolError("Connection aborted.", ConnectionResetError()))
+                rows = [{"message": posts[0], "time": 1.0, "type": "command"}] if recorded else []
+                resp = _ok()
+                resp.json.return_value = {"result": {"gcode_store": [{"message": "// ok", "time": 0.5, "type": "response"}, *rows]}}
+                return resp
+            if url.endswith("/printer/objects/query"):
+                ends = 10.0 if queue_ends is None else queue_ends
+                resp = _ok()
+                resp.json.return_value = {"result": {"status": {"toolhead": {"print_time": ends, "estimated_print_time": 20.0}}}}
+                return resp
+            raise AssertionError(url)
+
+        return adapter, posts, request
+
+    def _send(self, adapter, request):
+        with mock.patch.object(adapter._session, "request", side_effect=request), \
+                mock.patch.object(moonraker.time, "sleep"):
+            return adapter.send_gcode(["M83", "G1 E50 F150", "M82"])
+
+    def test_a_script_the_printer_recorded_is_done_and_not_sent_again(self):
+        adapter, posts, request = self._printer(recorded=True)
+        self._send(adapter, request)
+        assert len(posts) == 1
+
+    def test_a_script_an_idle_printer_never_got_is_sent_once_more(self):
+        adapter, posts, request = self._printer(recorded=False)
+        self._send(adapter, request)
+        assert len(posts) == 2 and posts[0] == posts[1]
+
+    def test_two_sends_of_the_same_lines_are_told_apart(self):
+        adapter, posts, request = self._printer(recorded=False)
+        self._send(adapter, request)
+        self._send(adapter, request)
+        assert posts[0] != posts[2], "each send carries its own mark, so an earlier one is never mistaken for it"
+
+    def test_a_printer_whose_record_cannot_be_read_is_not_guessed_at(self):
+        adapter, posts, request = self._printer(recorded=False, store_fails=True)
+        with pytest.raises(PrinterError) as said:
+            self._send(adapter, request)
+        assert len(posts) == 1 and said.value.code == "SENT_ONCE_NO_ANSWER"

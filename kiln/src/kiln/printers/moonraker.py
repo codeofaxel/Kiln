@@ -7,6 +7,7 @@ import json as _json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 from collections.abc import Callable
@@ -44,6 +45,7 @@ from kiln.printers.base import (
     UploadResult,
     may_send_again,
     not_sent_again,
+    settle_unanswered,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
@@ -798,9 +800,44 @@ class MoonrakerAdapter(PrinterAdapter):
         """Shorthand for POST requests."""
         return self._request("POST", path, json=json, params=params, files=files, data=data)
 
-    def _send_gcode(self, script: str) -> requests.Response:
-        """Send a G-code script to Klipper via Moonraker."""
-        return self._post("/printer/gcode/script", params={"script": script})
+    def _send_gcode(self, script: str) -> requests.Response | None:
+        """Send a G-code script to Klipper via Moonraker, marked with a comment
+        naming this send.  When Klipper holds the answer past Kiln's wait,
+        Moonraker's record of what arrived says whether to send it again;
+        ``None`` when it arrived unanswered."""
+        marked = f"{script}\n; kiln {secrets.token_hex(4)}"
+        try:
+            return self._post("/printer/gcode/script", params={"script": marked})
+        except PrinterError as unanswered:
+            if unanswered.code != "SENT_ONCE_NO_ANSWER":
+                raise
+            answered: list[requests.Response] = []
+            settle_unanswered(
+                unanswered,
+                arrived=lambda: self._script_arrived(marked),
+                busy=self._queue_busy,
+                send_again=lambda: answered.append(self._post("/printer/gcode/script", params={"script": marked})),
+            )
+            return answered[0] if answered else None
+
+    def _script_arrived(self, marked: str) -> bool | None:
+        """Whether Moonraker's record of received G-code holds *marked*."""
+        try:
+            rows = self._get_json("/server/gcode_store", params={"count": 200}).get("result", {}).get("gcode_store")
+        except PrinterError:
+            return None
+        if not isinstance(rows, list):
+            return None
+        return any(isinstance(r, dict) and r.get("type") == "command" and r.get("message") == marked for r in rows)
+
+    def _queue_busy(self) -> bool | None:
+        """Whether Klipper still has moves queued, from its own clock."""
+        try:
+            head = (self._get_json("/printer/objects/query", params={"toolhead": "print_time,estimated_print_time"})
+                    .get("result", {}).get("status", {}).get("toolhead", {}))
+            return float(head["print_time"]) > float(head["estimated_print_time"])
+        except (PrinterError, KeyError, TypeError, ValueError):
+            return None
 
     # ------------------------------------------------------------------
     # PrinterAdapter -- state queries

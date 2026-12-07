@@ -7,6 +7,7 @@ HTTP responses so the test suite runs without a real Moonraker instance.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 from unittest import mock
 
@@ -31,6 +32,11 @@ from kiln.printers.moonraker import (
     _merge_status_into,
     _safe_get,
 )
+
+
+def _unmarked(script: str | None) -> str | None:
+    """*script* as written, without the comment that names each send."""
+    return re.sub(r"\n; kiln [0-9a-f]{8}$", "", script) if isinstance(script, str) else script
 
 # ---------------------------------------------------------------------------
 # Fixtures & helpers
@@ -858,7 +864,7 @@ class TestSetToolTemp:
         assert ok.ok and not ok.confirmed
         # Verify M104 G-code was sent.
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "M104 S210"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "M104 S210"
 
     def test_turn_off_tool(self) -> None:
         adapter = _adapter()
@@ -869,7 +875,7 @@ class TestSetToolTemp:
 
         assert ok.ok and not ok.confirmed
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "M104 S0"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "M104 S0"
 
     def test_set_tool_temp_error(self) -> None:
         adapter = _adapter()
@@ -896,7 +902,7 @@ class TestSetBedTemp:
 
         assert ok.ok and not ok.confirmed
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "M140 S60"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "M140 S60"
 
     def test_turn_off_bed(self) -> None:
         adapter = _adapter()
@@ -907,7 +913,7 @@ class TestSetBedTemp:
 
         assert ok.ok and not ok.confirmed
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "M140 S0"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "M140 S0"
 
 
 # ---------------------------------------------------------------------------
@@ -926,7 +932,7 @@ class TestSetFan:
 
         assert ok.ok and not ok.confirmed
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "M106 S255"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "M106 S255"
 
     def test_zero_sends_m107(self) -> None:
         adapter = _adapter()
@@ -936,7 +942,7 @@ class TestSetFan:
             adapter.set_fan("part", 0)
 
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "M107"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "M107"
 
     def test_aliases_accepted(self) -> None:
         adapter = _adapter()
@@ -976,7 +982,7 @@ class TestSendGcode:
             adapter._send_gcode("G28")
 
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "G28"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "G28"
 
     def test_multi_line_script(self) -> None:
         adapter = _adapter()
@@ -986,7 +992,7 @@ class TestSendGcode:
             adapter._send_gcode("G28\nG1 X10 Y10 Z10 F300")
 
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "G28\nG1 X10 Y10 Z10 F300"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "G28\nG1 X10 Y10 Z10 F300"
 
 
 # ---------------------------------------------------------------------------
@@ -1004,7 +1010,7 @@ class TestSendGcodePublic:
 
         assert ok.ok and not ok.confirmed
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "G28"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "G28"
 
     def test_multiple_commands_joined(self) -> None:
         adapter = _adapter()
@@ -1015,7 +1021,7 @@ class TestSendGcodePublic:
 
         assert ok.ok and not ok.confirmed
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "G28\nG1 X10 Y10 F300\nM104 S200"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "G28\nG1 X10 Y10 F300\nM104 S200"
 
     def test_error_raises(self) -> None:
         adapter = _adapter()

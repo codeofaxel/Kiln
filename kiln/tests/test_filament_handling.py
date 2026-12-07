@@ -29,6 +29,7 @@ from __future__ import annotations
 import inspect
 import itertools
 import json
+import re
 import sys
 import threading
 import time
@@ -54,6 +55,11 @@ from kiln.printers.base import (
     PrintResult,
     UploadResult,
 )
+
+
+def _unmarked(script: str | None) -> str | None:
+    """*script* as written, without the comment that names each send."""
+    return re.sub(r"\n; kiln [0-9a-f]{8}$", "", script) if isinstance(script, str) else script
 
 # ---------------------------------------------------------------------------
 # Every concrete adapter, with the constructor each needs.
@@ -1042,7 +1048,7 @@ class TestMoonraker:
 
         with mock.patch.object(adapter._session, "request", side_effect=_request) as req:
             result = adapter.load_filament(temperature=210)
-        scripts = [(c.kwargs.get("params") or {}).get("script") for c in req.call_args_list if c.kwargs.get("params")]
+        scripts = [_unmarked((c.kwargs.get("params") or {}).get("script")) for c in req.call_args_list if c.kwargs.get("params")]
         assert "M104 S210" in scripts
         assert "LOAD_FILAMENT" in scripts
         assert result.success is True
@@ -1062,7 +1068,7 @@ class TestMoonraker:
 
         with mock.patch.object(adapter._session, "request", side_effect=_request) as req:
             result = adapter.load_filament(temperature=210, length_mm=90)
-        scripts = [(c.kwargs.get("params") or {}).get("script") for c in req.call_args_list if (c.kwargs.get("params") or {}).get("script")]
+        scripts = [_unmarked((c.kwargs.get("params") or {}).get("script")) for c in req.call_args_list if (c.kwargs.get("params") or {}).get("script")]
         assert "M83\nG1 E90 F180\nM82" in scripts
         assert result.success is True
 

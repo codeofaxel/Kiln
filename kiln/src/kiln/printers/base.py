@@ -138,9 +138,48 @@ def not_sent_again(error: PrinterError) -> PrinterError:
     """*error*, saying that the request was sent once and may still be running."""
     return PrinterError(
         f"{error} Kiln sent it once and did not send it again, because the printer may have received it "
-        "and may still be doing it. Check the printer before you try again.",
+        "and may still be doing it. Look at the printer, or its camera, before you try again.",
         cause=error.cause, detail=error.detail, code="SENT_ONCE_NO_ANSWER",
     )
+
+
+#: How long Kiln watches a printer that did not answer a command, in seconds.
+UNANSWERED_WATCH_S: float = 120.0
+#: How often it reads the printer while it watches, in seconds.
+UNANSWERED_POLL_S: float = 2.0
+
+
+def settle_unanswered(
+    unanswered: PrinterError,
+    *,
+    arrived: Callable[[], bool | None],
+    busy: Callable[[], bool | None],
+    send_again: Callable[[], Any],
+    watch_s: float = UNANSWERED_WATCH_S,
+    poll_s: float = UNANSWERED_POLL_S,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> str:
+    """Find out what became of a command the printer did not answer.
+
+    ``"arrived"`` when the printer's record shows it; ``"sent_again"`` when
+    the printer is idle with no record of it, so it went once more.  Raises
+    when a reader answers ``None`` or the printer stays busy past *watch_s*.
+    """
+    deadline = clock() + watch_s
+    while True:
+        seen = arrived()
+        if seen is True:
+            return "arrived"
+        working = busy()
+        if seen is False and working is False:
+            send_again()
+            return "sent_again"
+        if seen is None or working is None:
+            raise not_sent_again(unanswered)
+        if clock() >= deadline:
+            raise not_sent_again(unanswered)
+        sleep(poll_s)
 
 
 class UnsupportedCommand(PrinterError):
