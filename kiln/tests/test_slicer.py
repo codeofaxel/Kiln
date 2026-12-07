@@ -426,12 +426,9 @@ class TestSliceMulticolorCopies:
 
 class TestCrashAfterFinishing:
     """A slicer killed by a signal AFTER writing complete G-code must not
-    read as failure.  PrusaSlicer 2.9.4's CLI segfaults in its
-    object-conflict bookkeeping (Print::export_gcode → ConflictResult
-    assignment) on stacked parts meeting at an exactly-coincident plane —
-    the shape Kiln's banded multicolor compose produces — after the file
-    is fully exported.  Salvage is narrow: signal deaths only, and only
-    with the summary footer present; a reported error exit never salvages."""
+    read as failure.  Salvage is narrow: signal deaths only, and only with
+    the summary footer present; a reported error exit never salvages.
+    """
 
     def _run(self, tmp_path, returncode, gcode_body, *, stale_body=None):
         stl = tmp_path / "model.stl"
@@ -571,14 +568,8 @@ def _write_cube(path: str, size: float = 20.0) -> str:
 
 @pytest.mark.skipif(_real_prusaslicer() is None, reason="needs a real PrusaSlicer")
 class TestBundledProfilesActuallySlice:
-    """Drive the real binary, because mocks cannot see this failure class.
-
-    Every slicer test in this file mocks ``subprocess.run``, which is why a
-    profile that PrusaSlicer refuses outright shipped: the refusal is a clean
-    ``exit 0`` with no output file, so nothing short of the real binary
-    distinguishes it from success.  Seven bundled Bambu profiles were in that
-    state — see ``TestRelativeExtrusionNeedsLayerReset`` in
-    ``test_slicer_profiles.py`` for the mechanism.
+    """Drive the real binary to confirm each bundled profile actually
+    produces G-code; mocked subprocess calls cannot check that.
     """
 
     def _slice(self, printer_id: str, tmp_path) -> str:

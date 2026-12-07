@@ -1,14 +1,9 @@
 """Auto-wrap sliced gcode as a Bambu-compatible 3MF.
 
-Bambu firmware ignores the ``gcode_file`` MQTT command for raw .gcode
-files — it only starts prints via ``project_file`` on .3mf.  Before
-this wire-up, calling ``slice_model(printer_id='bambu_a1', ...)``
-returned raw gcode and the agent had to know the Bambu-specific calling
-convention + manually invoke ``wrap_gcode_as_3mf`` before starting a
-print.  The user caught this ("kiln shoulda known to send a 3mf
-request").
+A Bambu print starts from a .3mf, so ``slice_model`` for a Bambu printer
+returns the wrapped 3MF beside the raw G-code.
 
-These tests cover the new ``_auto_wrap_bambu_3mf`` helper that:
+These tests cover the ``_auto_wrap_bambu_3mf`` helper that:
 * detects a Bambu printer_id
 * invokes the existing Bambu 3MF repackager
 * returns both the raw gcode and the wrapped 3MF paths in the response
@@ -251,7 +246,7 @@ class TestStepThumbnailSource:
     def test_no_converter_costs_the_thumbnail_not_the_print(
         self, tmp_path: Path, monkeypatch
     ) -> None:
-        """Degrades to the old behavior — blank preview, working print."""
+        """With no converter: a blank preview and a working print."""
         gcode = _write_dummy_gcode(tmp_path)
         step = tmp_path / "part.step"
         step.write_text("ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n")
@@ -283,19 +278,13 @@ class TestStepThumbnailSource:
 class TestStartGcodeSubstitutionIsAudible:
     """A successful wrap can still hand back another machine's startup.
 
-    Kiln ships one validated Bambu start sequence — the A1's — and every
-    other model falls back to it.  That fallback is deliberate and prints are
-    running on it, but until now it was announced only in a server log the
-    operator never sees, so a P2S owner received an A1 initialisation
-    sequence with nothing said.  It stopped being a corner case when the
-    relative-E fix let the other seven Bambu models slice at all.
-
-    The A1 sequence disables soft endstops and drives X negative, so the
-    substitution has to reach whoever decides to press print.
+    When a Bambu model has no start sequence of its own, Kiln uses the A1's
+    and says so in the slice result: that sequence disables soft endstops and
+    drives X negative, and whoever presses print must know.
     """
 
     def test_uncaptured_model_returns_a_warning(self, tmp_path) -> None:
-        """A model with no captured sequence of its own still substitutes."""
+        """A model without its own start sequence is told a substitute was used."""
         gcode = _write_dummy_gcode(tmp_path)
 
         threemf, warning = _auto_wrap_bambu_3mf(
@@ -308,7 +297,7 @@ class TestStartGcodeSubstitutionIsAudible:
         assert "bambu_a1" in warning
 
     def test_a_captured_model_stays_silent(self, tmp_path) -> None:
-        """No warning when the file really is flavoured for the machine."""
+        """No warning when the file really is flavored for the machine."""
         gcode = _write_dummy_gcode(tmp_path)
 
         for model in ("bambu_a1", "bambu_p2s", "bambu_x1c"):

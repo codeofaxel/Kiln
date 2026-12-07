@@ -184,12 +184,8 @@ def test_blank_guard_rejects_flat_and_accepts_textured(tmp_path: Path) -> None:
 def test_blank_guard_keeps_a_vivid_dark_colour_on_a_dark_background(
     tmp_path: Path,
 ) -> None:
-    """The regression that discarded a perfect red render as 'blank'.
-
-    A saturated red part on the stage's dark background varies hugely in
-    the red channel and barely at all in brightness (measured: 40.4
-    per-channel vs 12.6 luminance).  Graded by luminance it fell under
-    the floor, so asking for a colour silently cost you the stage look.
+    """A saturated single-color part on the stage's dark background is a real
+    render: the blank guard must keep it, not discard it as "blank".
     """
     from PIL import Image
 

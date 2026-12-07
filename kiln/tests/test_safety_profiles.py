@@ -21,9 +21,8 @@ fixture's SYNTHETIC rows (``tests/fixtures/printer_catalogue_test.json``):
 ``kilntest_ptfe`` (260 C / 100 C / 8000 mm/min, PTFE-lined),
 ``kilntest_open`` (300 / 110 / 12000), ``kilntest_enclosed`` (320 / 120 /
 60 C chamber / 30000), ``kilntest_big`` (350 x 350 x 400 mm),
-``kilntest_variants`` (7500 mm/min).  The real printers' real numbers --
-the Ender 3's 250-not-260, the X1C's 300 and its 30000 mm/min, the MK4's
-290-not-300 -- are pinned beside the real rows, in kiln-pro's
+``kilntest_variants`` (7500 mm/min).  The real printers' numbers are
+pinned beside the real rows, in kiln-pro's
 ``tests/test_printer_catalogue_numbers.py``.
 """
 
@@ -570,12 +569,8 @@ class TestValidateGcodeForPrinterUnknown:
     """Unknown printer should fall back to default profile validation."""
 
     def test_unknown_printer_uses_default_limits(self) -> None:
-        """Unknown printer falls back to the generic floor (240C).
-
-        Previously the default was 300C, so 290C passed for a printer we know
-        nothing about. That is the wrong direction for an unidentified machine:
-        240C now passes and 290C does not.
-        """
+        """Unknown printer falls back to the generic floor (240C): 240C
+        passes and 290C does not."""
         r = validate_gcode_for_printer("M104 S240", "totally_unknown_printer")
         assert r.valid is True
         over = validate_gcode_for_printer("M104 S290", "totally_unknown_printer")

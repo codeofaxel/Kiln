@@ -120,7 +120,7 @@ class TestSameFrameAsThePart:
         assert tower[:, [0, 3]].min() == pytest.approx(40.0, abs=1e-3)
         assert tower[:, [0, 3]].max() == pytest.approx(50.0, abs=1e-3)
         # The part's own vertices agree — the tower is beside the part's
-        # +x face, not beside where the file's corner was before centring.
+        # +x face, not beside where the file's corner was before centering.
         pos = _positions(payload)
         assert pos[:, 0].max() == pytest.approx(20.0, abs=1e-3)
         assert by_class["skirt"]["bounds"]["min"][0] == pytest.approx(-22.0, abs=1e-3)
@@ -480,9 +480,9 @@ def _block(rect=(95.0, 95.0, 175.0, 135.0), name="part"):
 
 class TestAPrintOnThePlate:
     """What already stands on the plate is drawn from the model it was
-    printed from, set down where its G-code printed it -- never from the
-    height grid the placement verdict judges by, which reads as blocks.
-    Only its slicer additions ride the extras; the model is the plate."""
+    printed from, set down where its G-code printed it, not from the
+    placement check's own data.  Only its slicer additions ride the
+    extras; the model is the plate."""
 
     def test_the_print_stands_where_its_gcode_printed_it(self, tmp_path, twin_dir, fresh_occupants):
         mesh = _box(tmp_path / "part.stl")                    # 0..40 x 0..30 x 0..10

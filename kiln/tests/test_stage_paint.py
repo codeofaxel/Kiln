@@ -56,10 +56,8 @@ def _look() -> "stage_paint._Look":
 def probe(tmp_path: Path) -> str:
     """The calibration part: a coaster-like disc with a raised notch.
 
-    Same construction the reference statistics were recorded against —
-    trimesh primitives, 45 mm disc, 40 mm notch standing proud so hidden
-    -surface resolution is exercised (the notch VANISHED under the
-    disc's cap triangles in the painter's-algorithm prototype).
+    Trimesh primitives: a 45 mm disc and a 40 mm notch standing proud, so
+    hidden-surface resolution is exercised.
     """
     trimesh = pytest.importorskip("trimesh")
     cyl = trimesh.creation.cylinder(radius=45, height=8, sections=96)
@@ -395,11 +393,9 @@ def test_the_environment_is_brightest_overhead_and_lit_underneath() -> None:
 def test_hidden_surfaces_resolve_the_notch_stays_visible(
     probe: str, tmp_path: Path
 ) -> None:
-    """The painter's-algorithm prototype drew the disc cap OVER the notch
-    standing on it (a face large relative to the scene sorts by a
-    centroid that misrepresents it locally).  The z-buffer must keep the
-    notch's shadowed side walls visible: dark model pixels well below
-    the cap tone, inside the model silhouette."""
+    """Hidden surfaces resolve per pixel: the notch's shadowed side walls
+    stay visible as dark model pixels well below the cap tone, inside the
+    model silhouette."""
     a = _img(_render(probe, tmp_path))
     grey = a.mean(axis=2)
     model = grey > 90
@@ -494,10 +490,8 @@ def _orange(a: np.ndarray) -> np.ndarray:
 
 def test_small_parts_keep_the_plate_near_plane_clip(tmp_path: Path) -> None:
     """A 30mm part orbits the camera ~60mm out, which puts the 256mm
-    plate's near corners BEHIND the camera.  The first cut skipped the
-    whole plate when any corner failed the depth test -- a small part
-    rendered against bare backdrop with no bed, no grid, no ember cross
-    (Adam caught it in a showcase).  The plate must clip, not vanish."""
+    plate's near corners BEHIND the camera.  The plate must clip at the
+    camera, not vanish: bed, grid and ember cross still appear."""
     trimesh = pytest.importorskip("trimesh")
     disc = trimesh.creation.cylinder(radius=15, height=4, sections=64)
     disc.apply_translation([0, 0, 2])
@@ -525,11 +519,9 @@ def test_plate_texture_centre_cross_uses_js_rounding() -> None:
 
 
 def test_plate_orientation_matches_the_photograph(tmp_path: Path, probe: str) -> None:
-    """The marker experiment, pinned: at the steep pose the KILN stamp's
-    densest orange cluster landed in the LEFT half of the browser
-    photograph (recorded at x~100 of 800).  The painted plate
-    must keep that orientation -- a mirrored texture axis passes every
-    symmetric-part test and quietly ships a flipped bed."""
+    """The painted plate keeps the browser stage's texture orientation: at
+    the steep pose the KILN stamp sits in the left half of the still, so a
+    mirrored texture axis fails here."""
     views = try_paint_stage_views(
         probe, [("steep", "s")], {"steep": (30, 0, 70)},
         output_dir=str(tmp_path / "o"), width=800, height=600,
@@ -548,14 +540,7 @@ def test_every_dependency_the_painter_needs_is_a_core_dependency() -> None:
     """The painter's soft imports must be declared, or it is inert on install.
 
     ``_deps()`` returns None when any of numpy, Pillow or trimesh is missing,
-    and declining is silent by design -- the caller just gets the OpenSCAD
-    look.  So an undeclared dependency does not fail anywhere; the feature
-    simply never runs, for everyone who installed the documented way.
-
-    That shipped: on 1.4.1 Pillow was only in the ``emboss`` extra, so a clean
-    ``pip install kiln3d`` rendered ``renderer="openscad"`` and installing
-    Pillow alone flipped the same call to ``renderer="stage_paint"``.  numpy
-    and trimesh had each been promoted to core for this identical reason.
+    and declining is silent, so each must be a core dependency.
     """
     import re
 
@@ -1145,10 +1130,8 @@ def _paint(src: str, tmp_path: Path, label: str, rot) -> np.ndarray:
 def test_concurrent_paints_never_rasterize_two_views_at_once(
     probe: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A view's raster peaks near 0.8 GB, and a server paints for several
-    callers (and several angles) on parallel threads.  Two at once run a
-    2 GB host out of memory and the kernel kills the server,
-    so however many threads ask, the raster runs one at a time."""
+    """A server paints for several callers (and several angles) on parallel
+    threads; however many threads ask, the raster runs one view at a time."""
     import threading
     import time as _time
 

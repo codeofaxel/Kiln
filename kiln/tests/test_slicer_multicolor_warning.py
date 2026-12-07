@@ -1,17 +1,13 @@
 """Multicolor-flatten advisory on the slicer tool surface.
 
-A multicolor 3MF — per-object extruder assignments (compose_multicolor_3mf)
-or a painted single object (compose_painted_3mf) — sliced through a
-single-filament configuration prints ENTIRELY in one filament: measured
-with PrusaSlicer's default single-extruder config on a two-color file,
-the output had 0 tool changes and 0.00 mm of second filament.  Before the
-advisory, ``slice_model`` returned a bare green success and the user found
-out at the printer.
+A multicolor 3MF (compose_multicolor_3mf or compose_painted_3mf) sliced
+through a single-filament configuration prints in one filament;
+``slice_model`` warns when that happens.
 
 These tests cover the detection helpers and the advisory chokepoint in
 ``kiln.plugins.slicer_tools``, plus the ``slice_model`` tool wiring (real
-tool, mocked slicer — the house idiom).  The advisory warns and never
-blocks; any detection failure reads as "not multicolor".
+tool, mocked slicer).  The advisory warns and never blocks; any detection
+failure reads as "not multicolor".
 """
 
 from __future__ import annotations
@@ -176,13 +172,11 @@ class TestDetect3mfMulticolor:
         )
 
     def test_sub_triangle_painting_counts_filaments_not_strings(self, tmp_path):
-        """Sub-triangle painting multiplies distinct attribute STRINGS
-        without touching a new filament.  Here three distinct strings —
-        state 1 painted whole ("4"), and two split shapes whose leaves are
-        states 1 and 0 ("041" / "045") — reference two filaments: paint
-        state 1 plus the base filament under the unpainted halves.
-        Counting strings read this as three and warned that a correctly
-        sliced two-filament painting was losing colors."""
+        """Distinct paint encodings are counted by the filaments their leaves
+        reference, not by string.  Here three distinct strings — state 1 painted
+        whole ("4"), and two split shapes whose leaves are states 1 and 0 ("041" /
+        "045") — reference two filaments: paint state 1 and the base filament.
+        """
         path = tmp_path / "split_paint.3mf"
         model = (
             '<?xml version="1.0"?><model><resources><object id="1">'
@@ -250,9 +244,7 @@ class TestProfileFilamentSlots:
         assert _profile_filament_slots(str(tmp_path / "gone.ini")) == 1
 
     def test_bundled_profile_is_single_slot(self):
-        """Pin the premise: Kiln's bundled profiles are single-extruder
-        today, which is exactly the configuration the measured flatten
-        happened under."""
+        """Pin the premise: Kiln's bundled profiles are single-extruder."""
         from kiln.slicer_profiles import resolve_slicer_profile
 
         assert _profile_filament_slots(resolve_slicer_profile("ender3")) == 1
@@ -311,9 +303,10 @@ class TestMulticolorFlattenAdvisory:
         assert "multi_material_print" in warning
 
     def test_warns_on_painted_single_slot(self, tmp_path):
-        """Painted files now carry native paint attributes, so the
-        stronger painted-on evidence (distinct paint filaments) outranks
-        the palette count in the warning wording."""
+        """Painted files carry native paint attributes, so the painted-on evidence
+        (distinct paint filaments) outranks the palette count in the warning
+        wording.
+        """
         block, warning = _multicolor_flatten_advisory(
             _painted_3mf(tmp_path, ["#FF0000", "#FF0000", "#0000FF", None]),
             _single_slot_ini(tmp_path),
@@ -399,9 +392,9 @@ def slicer_tools():
 
 class TestSliceModelToolWiring:
     def _slice(self, slicer_tools, tmp_path, input_path: str) -> dict:
-        """Run the real slice_model tool with the slicer binary mocked
-        out (the mock writes toolless gcode, as a single-extruder slice
-        of a multicolor file measurably produces)."""
+        """Run the real slice_model tool with the slicer binary mocked out (the
+        mock writes G-code with no tool changes).
+        """
         from kiln.slicer import SliceResult
 
         gcode = _toolless_gcode(tmp_path)
@@ -453,8 +446,7 @@ class TestSliceModelToolWiring:
 
 
 class TestAdvisoryWiredIntoEveryDoor:
-    """All three slicing tools route through the one advisory helper —
-    a per-door reimplementation is how doors drift apart."""
+    """All three slicing tools route through the one advisory helper."""
 
     def test_all_three_tools_call_the_advisory(self):
         import kiln.plugins.slicer_tools as mod
@@ -477,10 +469,9 @@ class TestAdvisoryWiredIntoEveryDoor:
 
 
 class TestPartialFlattening:
-    """PrusaSlicer clamps gracefully when a painting names more filaments
-    than the config has (measured: 6 paint states on 2 extruders slices
-    exit-0, excess states folded onto the available tools) — so partial
-    loss is as silent as total loss.  Warn whenever colors are LOST."""
+    """Warn whenever a painting names more filaments than the config has slots,
+    whether some or all of its colors are lost.
+    """
 
     def _six_state_3mf(self, tmp_path):
         colors = ["#F72323", "#FF9A1F", "#FFE81F", "#23C34A", "#2366F7", "#8A2BE2"]
@@ -509,8 +500,7 @@ class TestPartialFlattening:
         assert block is None and warning is None
 
     def test_two_color_two_slot_unchanged(self, tmp_path):
-        """The pre-existing suppression case must not regress: two colors,
-        two slots — nothing lost, nothing said."""
+        """Two colors, two slots: nothing lost, nothing said."""
         path = _painted_3mf_from(
             tmp_path,
             [((0, 0, 0), (10, 0, 0), (5, 10, 0)),

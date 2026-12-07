@@ -358,8 +358,7 @@ class TestResolveMultiextruderProfile:
         assert "extruder_count = 2" in content
 
     def test_single_extruder_multi_material_not_set(self) -> None:
-        """single_extruder_multi_material must NOT be 1 — PS 2.9 CLI silently
-        produces no output when this flag is enabled."""
+        """single_extruder_multi_material must not be 1 in the generated profile."""
         path = resolve_multiextruder_profile("bambu_a1", 2)
         content = Path(path).read_text(encoding="utf-8")
         assert "single_extruder_multi_material = 1" not in content
@@ -482,12 +481,7 @@ class TestRelativeExtrusionNeedsLayerReset:
         assert "G92 E0" in emitted["layer_gcode"]
 
     def test_absolute_e_profile_gets_no_reset(self) -> None:
-        """The guard that keeps this fix from becoming a worse bug.
-
-        A per-layer ``G92 E0`` under absolute extrusion resets the extruder
-        counter mid-print; the next absolute E value would push a whole
-        layer's filament in one move.
-        """
+        """An absolute-E profile gets no per-layer ``G92 E0``."""
         for pid in ("prusa_mk4", "ender3"):
             settings = get_slicer_profile(pid).settings
             assert str(settings.get("use_relative_e_distances", "0")) != "1"
@@ -557,11 +551,9 @@ class TestRelativeExtrusionNeedsLayerReset:
 class TestWallModeIsStated:
     """Every profile Kiln writes states how thin walls and cracks are sliced.
 
-    The slicers Kiln drives do not share a default wall generator, so a
-    profile that leaves it out slices one part two ways, and the thin-wall
-    check judges against one of them (:data:`kiln.slicer_profiles.WALL_MODE`,
-    :data:`kiln.slicer_profiles.SLICE_CLOSING_RADIUS_MM`).  The stated values
-    are PrusaSlicer 2.9.4's own defaults, so its slices do not change.
+    (:data:`kiln.slicer_profiles.WALL_MODE`,
+    :data:`kiln.slicer_profiles.SLICE_CLOSING_RADIUS_MM`), so the thin-wall
+    check judges the same slice the slicer makes.
     """
 
     @staticmethod
@@ -619,11 +611,9 @@ _START_GCODE_EXEMPT: dict[str, str] = {
     for pid in (
         "bambu_x1c", "bambu_x1e", "bambu_p1s", "bambu_p2s", "bambu_a1",
         "bambu_a2l", "bambu_h2s", "bambu_p1p", "bambu_a1_mini",
-        # bambu_3mf ships no captured template for these five yet, so they
-        # take its documented fallback (the A1 start sequence, reported back
-        # on the result as start_gcode_model).  That fallback still warms up,
-        # which is what this guard is about; carrying a routine here would
-        # fight the injection exactly as it does for the nine above.
+        # bambu_3mf supplies these five printers' start sequence itself
+        # (reported on the result as start_gcode_model), and that sequence
+        # warms up, so the profile carries none.
         "bambu_h2d", "bambu_h2d_pro", "bambu_h2c", "bambu_x2d", "bambu_h3c",
     )
 }
@@ -658,7 +648,7 @@ class TestStartGcodeWarmsUpBeforeExtruding:
         return out
 
     def test_every_profile_waits_for_temperature_or_is_exempt(self) -> None:
-        """The guard that would have caught this, and catches printer 63."""
+        """Every profile waits for temperature, or is listed as exempt."""
         offenders: list[str] = []
         for pid in list_slicer_profiles():
             emitted = self._ini(resolve_slicer_profile(pid)).get("start_gcode", "")
@@ -696,17 +686,9 @@ class TestStartGcodeWarmsUpBeforeExtruding:
             assert self._ini(resolve_slicer_profile(pid))["start_gcode"] == ""
 
     def test_no_bundled_start_gcode_uses_a_template_placeholder(self) -> None:
-        """A placeholder means different things to the two slicers.
-
-        ``klipper_generic`` shipped ``EXTRUDER_TEMP={temperature}``, and
-        ``temperature`` is a VECTOR variable in both dialects: PrusaSlicer and
-        OrcaSlicer each refused to slice it — "Referencing a vector variable
-        when scalar is expected" — so the one non-Bambu profile that declared
-        a start routine produced no G-code at all, on either slicer.
-
-        :mod:`kiln.slicer_orca` translates profile KEYS but passes G-code
-        VALUES through untouched, so there is no spelling of a placeholder
-        that is correct on both sides.  Bundled start G-code uses literals.
+        """Bundled start G-code uses literal values, not slicer placeholders:
+        :mod:`kiln.slicer_orca` passes G-code values through untouched, so the
+        same text must be valid for either slicer.
         """
         raw = json.loads(_DATA_FILE.read_text(encoding="utf-8"))
         offenders = [

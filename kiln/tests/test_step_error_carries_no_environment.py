@@ -1,14 +1,9 @@
 """A failed STEP conversion's error never carries the process environment.
 
-The FreeCAD launcher prints the whole environment ahead of the script's own
-output.  When a conversion produced no result, the error quoted the first 300
-characters of that output -- which, on a machine converting through the
-launcher, is the start of the environment, alphabetically: the names that
-sort first include the ones API keys live under.  The error is shown to the
-person, handed to an agent, and logged.
-
-Pinned at the function that words the error: what the child said itself
-survives, and nothing the environment holds does.
+The error is shown to the person, handed to an agent, and logged, so it
+quotes only what the converting process said itself.  Pinned at the function
+that words the error: the child's own words survive, and nothing the
+environment holds does.
 """
 
 from __future__ import annotations

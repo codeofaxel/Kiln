@@ -290,8 +290,8 @@ def test_a_callers_pressure_advance_prints_with_its_switch_on_or_is_said_not_to(
     the settings block with the switch at 0 and no M900 in the print while
     ``applied_overrides`` echoes it.  The translator turns the switch on
     for a stated value and the receipt reads the value, the switch and the
-    command; Bambu Studio prints no pressure advance at any value, and the
-    reply says so."""
+    command; on Bambu Studio the reply names it under
+    ``overrides_not_applied``."""
     reply = _ok(_reslice(tmp_path, binary, {"pressure_advance": "0.05"}, printer_id="bambu_a1"))
     gcode = _gcode_of(reply)
     assert _gcode_setting(gcode, "pressure_advance") == "0.05"
@@ -420,7 +420,7 @@ def test_a_served_step_slice_gives_the_slicer_no_input(fake_slicer, tmp_path, mo
     assert Path(out).read_text().strip() == "stdin=devnull"
 
 
-# --- defects a review found: line boundaries and spellings -------------------
+# --- line boundaries and spellings -------------------------------------------
 
 
 def _every_line_boundary() -> list[str]:
@@ -440,15 +440,10 @@ def test_the_line_boundaries_are_derived_from_splitlines_not_listed() -> None:
 @pytest.mark.parametrize("boundary", _every_line_boundary(), ids=lambda c: f"U+{ord(c):04X}")
 @pytest.mark.parametrize("where", ["value", "key"])
 def test_every_character_a_reader_ends_a_line_at_is_refused_at_every_writer(boundary, where) -> None:
-    """The lap found ``{"notes": "x<U+2028>before_layer_gcode = M104 S266"}``
-    (also U+0085 and U+2029, and the same inside a key) on PrusaSlicer
-    putting ``M104 S266`` on 32 layers: the guard matched ``[\\x00-\\x1f\\x7f]``
-    while ``profile_with_overrides`` re-read its base with
-    ``str.splitlines()``, which also breaks on \\x1c-\\x1e, \\x85, \\u2028
-    and \\u2029, so the second layer wrote the smuggled line as a line of its
-    own.  The suite tried ``\\n``, ``\\r`` and ``\\x00`` only.  Now the refused
-    set is derived from ``splitlines`` itself, at the .ini writer, the
-    bundled resolver and the Orca preset writer alike, in a key or a value."""
+    """Every character ``str.splitlines`` ends a line at (including
+    \\x1c-\\x1e, \\x85, \\u2028 and \\u2029), in a value or a key, is refused
+    at the .ini writer, the bundled resolver and the Orca preset writer
+    alike, so no override can add a line of its own."""
     from kiln.slicer_orca import settings_to_orca_presets
     from kiln.slicer_profiles import UnsafeSettingError, profile_with_overrides, resolve_slicer_profile
 
@@ -467,8 +462,7 @@ def test_a_profile_is_read_back_one_line_per_newline_only(tmp_path) -> None:
     """A base profile carrying a line separator inside a value (a file
     Kiln did not write) is copied line for line by ``\\n`` alone, so the
     copy carries the same settings as the original and no setting the
-    value was hiding.  Before: ``splitlines`` made ``start_gcode = M104
-    S666`` a line of its own in the copy."""
+    value was hiding."""
     from kiln.slicer_orca import ini_to_settings
     from kiln.slicer_profiles import profile_origin, profile_with_overrides
 
@@ -538,16 +532,10 @@ def test_an_orca_spelling_is_moved_under_its_prusaslicer_twin_before_anything_re
     pytest.param(_prusaslicer() or "", "prusaslicer", marks=needs_prusaslicer, id="prusaslicer"),
 ])
 def test_a_temperature_in_orcas_spelling_is_judged_and_printed_like_prusaslicers(tmp_path, generic_profile, monkeypatch, binary, slicer) -> None:
-    """The lap found ``nozzle_temperature=330`` / ``nozzle_temperature_initial_layer=330``
-    on a bambu_a1 through OrcaSlicer reported applied, the print starting at
-    the material's 215 (Kiln's start routine reads ``first_layer_temperature``)
-    and reaching 330 from layer 2 with no ``profile_validation_warning``,
-    while ``temperature=330`` got one: the temperature check, the start
-    routine and the material layer all read PrusaSlicer's names, and the
-    native key sailed past every one of them to the preset.  The suite
-    stated temperatures in PrusaSlicer's spelling only.  Now the door moves
-    the key under its twin first, so both spellings make the same file and
-    get the same warning, and the G-code's own check refuses both alike."""
+    """A temperature stated under OrcaSlicer's spelling is judged against the
+    ceiling and written for the start routine and material layer exactly as
+    its PrusaSlicer spelling is: both spellings make the same file, get the
+    same warning, and are refused alike by the G-code's own check."""
     import kiln.server as srv
     from kiln.gcode import validate_gcode_for_printer
 
@@ -577,14 +565,9 @@ def test_the_same_setting_in_both_spellings_with_two_values_is_refused_at_the_do
 
 
 def test_a_key_the_file_carries_with_another_value_is_said_so_not_called_missing(tmp_path) -> None:
-    """The lap's receipt for ``hot_plate_temp=130`` on OrcaSlicer read
-    "OrcaSlicer has no hot_plate_temp setting" while the produced file
-    carried ``hot_plate_temp = 60``: the Orca-dialect reader looked only
-    under the key the translator writes a stated key to, and a plate
-    temperature is written from ``bed_temperature``, never from its own
-    name.  The suite's not-applied cases were keys the file really lacked.
-    Now a key the file carries under its own name is read there, and "has
-    no ... setting" is said only for a key the file does not carry at all."""
+    """When the produced file carries a stated key at a different value, the
+    receipt says so rather than calling the setting missing; "has no ...
+    setting" is said only for a key the file does not carry at all."""
     from kiln.slicer_receipt import overrides_in_file
 
     produced = _gcode_file(tmp_path, {"hot_plate_temp": "60", "hot_plate_temp_initial_layer": "65", "layer_height": "0.2"})
@@ -606,7 +589,7 @@ def test_at_orcaslicer_a_plate_temperature_the_file_carries_differently_is_said_
     assert "has no" not in reply["overrides_not_applied"]["hot_plate_temp"]
 
 
-# --- defects a review found: judged settings that are not numbers ------------
+# --- judged settings that are not numbers ------------------------------------
 
 
 @pytest.mark.parametrize("key, value", [
@@ -615,17 +598,10 @@ def test_at_orcaslicer_a_plate_temperature_the_file_carries_differently_is_said_
     ("chamber_temperature", "60C"), ("external_perimeter_speed", "fast"), ("default_acceleration", "5000mm"),
 ])
 def test_a_judged_setting_that_is_not_a_number_is_refused_naming_it(key, value) -> None:
-    """The lap wrote ``temperature=330abc`` (and ``330,215``, ``330;``, a bed
-    of ``130abc``) through ``reslice_with_overrides`` for a bambu_a1: the
-    temperature check's ``float()`` failed inside ``contextlib.suppress``,
-    so the key was DROPPED from the check, the reply said success with no
-    ``profile_validation_warning``, and PrusaSlicer, OrcaSlicer and Bambu
-    Studio each read the value as 330 and wrote ``M109 S330``.  The suite
-    stated every temperature as a plain number, so nothing exercised the
-    suppress.  Now a setting Kiln checks against the printer's limits is
-    refused at the override door, naming the setting, when its value is
-    not a plain number -- at every writer, under the name the check reads
-    (an Orca spelling is refused as its PrusaSlicer twin)."""
+    """A judged setting whose value is not a plain number is refused with an
+    UnreadableNumberError that names the key, so it is never left out of the
+    temperature check -- at every writer, under the name the check reads (an
+    Orca spelling is refused as its PrusaSlicer twin)."""
     from kiln.slicer_orca import prusa_key_for
     from kiln.slicer_profiles import (
         UnreadableNumberError,
@@ -699,9 +675,8 @@ def test_an_oddly_written_temperature_is_refused_before_the_real_slicer_runs(tmp
     pytest.param(_prusaslicer() or "", "prusaslicer", marks=needs_prusaslicer, id="prusaslicer"),
 ])
 def test_a_per_extruder_temperature_list_is_sliced_and_each_number_is_judged(tmp_path, generic_profile, monkeypatch, binary, slicer) -> None:
-    """``330,215`` is two extruders' temperatures.  The lap measured every
-    slicer heating the first extruder to 330 under it with no warning;
-    the same slice now carries the warning that names the 330."""
+    """``330,215`` is two extruders' temperatures; each number is judged, and
+    the slice carries the warning that names the 330."""
     import kiln.server as srv
 
     monkeypatch.setattr(srv, "_resolve_target_printer_model", lambda printer_name=None: "bambu_a1")
@@ -713,12 +688,9 @@ def test_a_per_extruder_temperature_list_is_sliced_and_each_number_is_judged(tmp
 
 @pytest.mark.parametrize("key", ["post_process", "after_slice_script", "finish_command"])
 def test_every_profile_file_kiln_writes_refuses_a_setting_that_runs_a_program(key) -> None:
-    """A ``post_process`` override reached the slicer's profile: PrusaSlicer
-    2.9.4 asked ``Continue(Y/N)?``, got no answer on a closed stdin and
-    refused, an older build would have run the program, and OrcaSlicer and
-    Bambu Studio read the same key.  Nothing in the suite stated one.  Now
-    the key, and any ``*_script`` / ``*_command`` key, is refused at every
-    writer with the reason."""
+    """Every profile file Kiln writes refuses a setting that runs a program
+    (``post_process`` and any ``*_script`` / ``*_command`` key), with the
+    reason."""
     from kiln.slicer_profiles import (
         ProgramSettingError,
         UnsafeSettingError,
@@ -757,11 +729,8 @@ def test_a_setting_that_runs_a_program_is_refused_at_every_real_slicer(tmp_path,
 
 
 def test_a_spelling_conflict_is_two_caller_values_compared_as_numbers_and_each_named_by_its_slicer() -> None:
-    """The lap found ``temperature=330`` beside ``nozzle_temperature=330.0``
-    refused as a disagreement, and the refusal calling the PrusaSlicer key
-    "OrcaSlicer's spelling" of itself.  Values that read as numbers are
-    compared as numbers, and each key is named with the slicer that
-    spells it."""
+    """Two caller values for one setting under different spellings are
+    compared as numbers, and a conflict names each by its slicer."""
     from kiln.slicer_orca import SpellingConflict, in_prusaslicer_spelling
 
     assert in_prusaslicer_spelling({"temperature": "330", "nozzle_temperature": "330.0"}) == {"temperature": "330"}
@@ -776,13 +745,11 @@ def test_a_spelling_conflict_is_two_caller_values_compared_as_numbers_and_each_n
 
 def test_kilns_own_fill_never_contradicts_the_callers_orca_spelling(tmp_path, monkeypatch) -> None:
     """``run_reslice_and_print`` fills speeds for a printer Kiln has no
-    profile for, and its pipeline fills the empty start block a wrapped
-    Bambu slice needs -- each under PrusaSlicer's names, beside whatever
-    the caller stated.  A caller's ``outer_wall_speed`` or
-    ``machine_start_gcode`` then met the fill's ``external_perimeter_speed``
-    or ``start_gcode`` at the writer and was refused as the caller
-    contradicting themselves.  Now the caller's settings are translated
-    FIRST and the fill fills only what is still unset."""
+    profile for, and the start block a wrapped Bambu slice needs, under
+    PrusaSlicer's names.  The caller's settings are translated first and the
+    fill fills only what is still unset, so a caller's
+    ``outer_wall_speed`` or ``machine_start_gcode`` is never refused as a
+    contradiction."""
     import kiln.pipelines as pipelines
     import kiln.server as srv
     from tests import _real_exports as rx
@@ -826,13 +793,9 @@ def test_kilns_own_fill_never_contradicts_the_callers_orca_spelling(tmp_path, mo
 
 @needs_prusaslicer
 def test_a_chamber_wait_and_a_repeated_word_in_a_real_slice_are_judged_by_the_g_code_gate(tmp_path, generic_profile, monkeypatch) -> None:
-    """PrusaSlicer 2.9 writes only ``M191 S200`` for
-    ``chamber_minimal_temperature=200`` with ``chamber_temperature=0``, and
-    a stated start block carries ``M104 S200 S330`` as written.  The lap
-    measured the G-code gate passing both: it read ``M141`` alone, and the
-    first ``S`` alone.  The temperature check now reads the chamber keys
-    too, and the real file is refused at the gate the print pipelines and
-    ``upload_file`` run."""
+    """A chamber wait or a repeated temperature word in a real slice's G-code
+    is judged against the target's ceiling, and the file is refused at the
+    gate the print pipelines and ``upload_file`` run."""
     import kiln.server as srv
     from kiln.gcode import scan_gcode_file
 
@@ -850,7 +813,7 @@ def test_a_chamber_wait_and_a_repeated_word_in_a_real_slice_are_judged_by_the_g_
     assert any("M104 S330 exceeds" in e or "M191 S200 exceeds" in e for e in verdict.errors), verdict.errors
 
 
-# --- defects a review found: per-slicer spellings ----------------------------
+# --- per-slicer spellings -----------------------------------------------------
 
 
 _SLICERS = [
@@ -869,20 +832,9 @@ _NOT_A_NAME = [
 
 @pytest.mark.parametrize("key", _NOT_A_NAME, ids=repr)
 def test_a_key_that_is_not_a_setting_name_is_refused_at_every_writer(key) -> None:
-    """The lap wrote ``{"temperature = 330 ;": "x"}`` and
-    ``{"post_process = /usr/bin/touch X ;": "x"}`` through
-    ``reslice_with_overrides``: the guard refused a LIST of things (a line
-    break, the word ``post_process``), the whole key passed it, and both
-    writers wrote the line ``temperature = 330 ; = x`` -- which OrcaSlicer
-    and Bambu Studio read as a real ``temperature`` of 330 (``M104 S330``,
-    no warning) and as a real ``post_process``; ``chamber_temperature = 90
-    ;`` wrote ``M141 S90`` at PrusaSlicer.  ``" temperature"`` passed the
-    same list and sliced at 330 with no warning, because the number check
-    trimmed the key to look it up while the temperature check looked up the
-    exact key.  The suite's bad keys were only ever the ones the list
-    named.  Now a key is accepted by SHAPE -- exactly the form of a setting
-    name in every slicer's option list (``SETTING_NAME``), never trimmed --
-    and anything else is refused by name at every writer, with the reason."""
+    """A key that is not a plain setting name (spaces, '=', ';' or anything
+    outside the name rule ``SETTING_NAME``, never trimmed) is refused by name
+    at every writer with a SettingNameError and the reason."""
     from kiln.slicer_orca import settings_to_orca_presets
     from kiln.slicer_profiles import (
         SettingNameError,
@@ -986,18 +938,11 @@ def test_the_rule_is_as_wide_as_the_slicers_need_and_every_judged_heater_key_is_
     "3.3e2", "3_30", "٣٣٠", "３３０", "1.3e2", "+330", "330.", ".5", "330\xa0",
 ], ids=repr)
 def test_a_number_a_slicer_reads_differently_from_python_is_refused(value) -> None:
-    """The lap wrote ``temperature=3.3e2``, ``3_30`` and
-    ``first_layer_bed_temperature=1.3e2``: Python's ``float()`` read 330,
-    330 and 130 -- so the ceiling check warned about 330 -- while
-    PrusaSlicer, OrcaSlicer and Bambu Studio each read the digits up to the
-    first character they did not understand and wrote ``M104 S3`` and
-    ``M190 S1``: a nozzle commanded to 3 degrees mid-print, a bed to 1.
-    Arabic-Indic and full-width digits were a number to Python and to no
-    slicer.  The suite's odd values were letters, which both refused
-    alike.  Now a number is the one form every slicer reads as the number
-    Kiln judged: ASCII digits, an optional decimal point with digits after
-    it, an optional leading minus -- and anything else is refused, naming
-    the setting."""
+    """A value a slicer would read differently from Python (exponents,
+    underscores, non-ASCII digits, signs, trailing dots or odd spaces) is
+    refused for a judged setting, naming the setting.  A number is ASCII
+    digits, an optional decimal point with digits after it, and an optional
+    leading minus."""
     from kiln.slicer_profiles import UnreadableNumberError, judged_numbers, one_spelling
 
     assert judged_numbers(value) is None and judged_numbers(value, per_slot=True) is None
@@ -1011,10 +956,8 @@ def test_a_number_a_slicer_reads_differently_from_python_is_refused(value) -> No
     ("0.25", [0.25], [0.0]), ("330,215.5", [330.0, 215.5], [330.0, 215.0]),
 ], ids=repr)
 def test_a_plain_number_is_read_as_the_slicers_read_it(value, numbers, whole, generic_profile) -> None:
-    """A temperature is whole degrees to every slicer (at all three,
-    ``215.5`` prints ``M109 S215`` and a bed of ``60.5`` ``M140 S60``), so
-    a heater's value is judged at the whole number the G-code
-    will carry; a speed keeps its fraction, as the slicers keep it."""
+    """A heater's value is judged at the whole number the G-code will carry;
+    a speed keeps its fraction."""
     from kiln.slicer_profiles import heater_numbers, judged_numbers, validate_profile_for_printer
 
     assert judged_numbers(value, per_slot=True) == numbers
@@ -1039,9 +982,7 @@ def test_what_kiln_judges_is_what_the_g_code_carries_for_every_accepted_form(tmp
     }
     reply = _ok(_reslice(tmp_path, binary, overrides, printer_id="bambu_a1"))
     text = Path(_gcode_of(reply)).read_text(errors="ignore")
-    # The S word wherever it sits on the line: one slicer's newer releases
-    # write a flag before it ("M104 M S215"), and a pattern that wanted the S
-    # first read that file as carrying one nozzle temperature, not two.
+    # The S word is read wherever it sits on the line, after any flags.
     hotend = {int(s) for s in re.findall(r"^M10[49]\b[^;\n]*?\bS(\d+)", text, re.M)} - {0}
     bed = {int(s) for s in re.findall(r"^M1[49]0\b[^;\n]*?\bS(\d+)", text, re.M)} - {0}
     assert hotend == {215, 216} and bed == {60, 61}, (hotend, bed)
@@ -1088,13 +1029,9 @@ def test_a_key_that_is_not_a_setting_name_is_refused_before_the_real_slicer_runs
 
 
 def test_every_key_that_commands_a_heater_is_judged_against_the_targets_ceiling(generic_profile) -> None:
-    """The lap sliced ``idle_temperature=330`` (the ooze-prevention standby
-    heat) for a bambu_a1 at all three slicers: success, no warning.  The
-    temperature check read six keys -- two per heater -- and the door's own
-    copy of that list decided whether to run it at all.  Now one table
-    (``HEATER_KEYS``, read off the three slicers' option lists) names every
-    key that commands a heater, the check judges all of them, the door
-    reads the same table, and the standby delta is judged as the heat it
+    """Every key that commands a heater, standby heats included, is judged
+    against the target's ceiling from one shared table (``HEATER_KEYS``),
+    which the door reads too; the standby delta is judged as the heat it
     adds to."""
     from kiln.slicer_profiles import (
         HEATER_KEYS,
@@ -1127,17 +1064,12 @@ def test_the_standby_heat_is_judged_like_the_printing_heat_at_the_real_slicer(tm
     assert "idle_temperature=330" in (reply.get("profile_validation_warning") or ""), reply
 
 
-# --- defects the final review found ------------------------------------------
+# --- the standby delta -------------------------------------------------------
 
 
 def test_the_standby_delta_is_judged_on_every_heat_the_hotend_prints_at(generic_profile) -> None:
-    """The review sliced ``temperature=200``, ``first_layer_temperature=290``
-    and ``standby_temperature_delta=60`` with ooze prevention for a
-    bambu_a1 (300 C): PrusaSlicer 2.9.4 wrote ``M109 S350``, and Kiln judged
-    200 + 60 and said nothing.  PrusaSlicer prints the first layer at the
-    first-layer heat, and every layer at it when ``temperature`` is 0, so
-    the delta is judged on top of each heat it can print at.  The standby
-    test above never set a first-layer heat, which is how it got past."""
+    """The standby delta is judged against the ceiling on every heat the
+    hotend prints at, the first-layer heat included."""
     from kiln.slicer_profiles import STANDBY_DELTA_KEY, validate_profile_for_printer
 
     first_layer_hot = validate_profile_for_printer(
@@ -1165,11 +1097,9 @@ def test_the_standby_delta_is_judged_on_every_heat_the_hotend_prints_at(generic_
 
 
 def test_nil_leaves_the_standby_heat_unset_and_is_not_refused() -> None:
-    """``idle_temperature=nil`` is PrusaSlicer's own way to leave the
-    standby heat unset per extruder (the delta applies instead), and vendor
-    profiles carry it; the plain-number rule refused it with no way to say
-    "unset".  ``nil`` is read as an empty slot on the keys PrusaSlicer lets
-    be unset, and nowhere else."""
+    """``idle_temperature=nil`` leaves the standby heat unset per extruder.
+    ``nil`` is read as an empty slot on the keys PrusaSlicer lets be unset,
+    and nowhere else."""
     from kiln.slicer_profiles import (
         UnreadableNumberError,
         one_spelling,

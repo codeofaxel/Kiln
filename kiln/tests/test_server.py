@@ -393,9 +393,8 @@ class TestStartPrint:
     @patch.dict("os.environ", {"KILN_SKIP_PREVIEW_GATE": "1"})
     @patch("kiln.server._get_adapter")
     def test_success(self, mock_get_adapter):
-        # KILN_SKIP_PREVIEW_GATE=1 bypasses the preview-token gate added
-        # in d1ef6f4 (incident-#0 safety hardening); production paths go
-        # through issue_preview_token() + preview_token=.
+        # KILN_SKIP_PREVIEW_GATE=1 bypasses the preview-token gate;
+        # production paths go through issue_preview_token() + preview_token=.
         adapter = MagicMock(spec=OctoPrintAdapter)
         adapter.start_print.return_value = PrintResult(
             success=True, message="Started printing benchy.gcode."
@@ -465,10 +464,8 @@ class TestCancelPrint:
 
     @patch("kiln.server._get_adapter")
     def test_preserve_temperatures_restores_targets(self, mock_get_adapter):
-        """preserve_temperatures=True re-asserts pre-cancel targets so the
-        Bambu firmware's default cool-on-cancel behaviour doesn't kill bed
-        adhesion when the caller plans to start a resume 3MF immediately
-        (mid-print decoration swap workflow)."""
+        """preserve_temperatures=True re-asserts the pre-cancel bed and nozzle
+        targets after the cancel instead of letting the printer cool to idle."""
         adapter = MagicMock(spec=OctoPrintAdapter)
         adapter.cancel_print.return_value = PrintResult(success=True, message="Print cancelled.")
         state = MagicMock()
@@ -507,13 +504,10 @@ class TestCancelPrint:
     @patch("kiln.server._get_adapter")
     def test_preserve_temperatures_default_false_preserves_legacy(self, mock_get_adapter):
         """Without the opt-in, cancel_print does not re-assert temperature
-        targets — the printer cools to idle as before.
+        targets — the printer cools to idle.
 
-        Note: get_state() IS called once during cancel (Layer 6 early-cancel
-        incident capture added in d0d076b7), but no set_*_temp calls fire
-        and no preserved_temperatures field is returned.  The legacy
-        contract is "don't keep heaters warm," not "don't touch the
-        adapter at all."
+        get_state() is called once during cancel, but no set_*_temp calls
+        fire and no preserved_temperatures field is returned.
         """
         adapter = MagicMock(spec=OctoPrintAdapter)
         adapter.cancel_print.return_value = PrintResult(success=True, message="Print cancelled.")
@@ -3608,10 +3602,8 @@ class TestWrapGcodeAs3mf:
 class TestMapPrinterHintToProfileId:
     """Direct unit tests for the slice-profile hint resolver.
 
-    Regression guard: every Bambu model Kiln ships a slicer profile for
-    must resolve from a free-form hint, including the canonical id.  The
-    A2L previously fell through to None (no branch) even though its
-    profile shipped — this pins it and the siblings against re-breakage.
+    Every Bambu model Kiln ships a slicer profile for must resolve from a
+    free-form hint, including the canonical id.
     """
 
     def test_a2l_hints_resolve(self):
@@ -4391,11 +4383,9 @@ class TestMonitorPrint:
 class TestMonitorPrintStaleness:
     """The report says when it is describing the past.
 
-    The incident this covers: a printer paused at layer 0 with an error was
-    reported as printing, off a cache that had stopped advancing.  The report
-    already had a staleness detector, and it was structurally unreachable at
-    the moment it was needed — it keys on printer-reported elapsed time, which
-    the Bambu adapter only computes above 0% completion.
+    A status cache that has stopped advancing is reported as stale even before
+    the print shows any progress, so a paused printer is not reported as
+    printing.
     """
 
     def _adapter(self, state_fields: dict, job_fields: dict):
@@ -4859,8 +4849,8 @@ class TestResolveUseAms:
         assert result["ams_mapping"] == [2]
 
     def test_auto_routes_despite_tray_now_255(self):
-        """A1/AMS Lite reports tray_now='255' even with trays loaded; auto
-        must still route to AMS.  This is the headline regression."""
+        """On an A1 with AMS Lite, auto must route to AMS whenever trays are
+        loaded."""
         from kiln.server import _resolve_use_ams
 
         adapter = MagicMock()

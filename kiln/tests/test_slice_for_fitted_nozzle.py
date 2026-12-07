@@ -1,9 +1,7 @@
 """A slice is made for the nozzle that is fitted, and says which.
 
-Every bundled profile is written for its model's stock nozzle, and every
-slicing door resolved its profile from the model alone: a machine with a
-0.6 mm nozzle fitted and on record was sliced for 0.4.  These pin the one
-rule at the place every door resolves a profile -- the size comes from the
+These pin the one rule at the place every door resolves a profile -- the
+size comes from the
 nozzle on record or the machine's own setting, the layer heights stay
 inside the window that nozzle lays well, the flow ceiling is untouched --
 and that every slice's reply names the size and where it came from.  The
@@ -686,9 +684,8 @@ class TestTheGcodeIsForTheFittedNozzle:
     @pytest.mark.parametrize("dialect", _dialects())
     @pytest.mark.parametrize("size", (0.4, 0.6, 0.8))
     def test_the_first_layer_is_not_laid_narrower_than_the_nozzle(self, slices, dialect, size):
-        """No bundled profile states a first-layer width, and the slicer's
-        own is twice the layer height whatever the nozzle: 0.4 mm lines
-        through a 0.8 mm nozzle."""
+        """No bundled profile states a first-layer width; the slice still
+        lays first-layer lines that suit the fitted nozzle."""
         reply, gcode = slices[(dialect, size)]
         width = _first_layer_line_width(gcode, layer_height=0.2)
         assert width >= size * 0.95, f"first-layer lines {width:.2f} mm wide through a {size:g} mm nozzle"

@@ -169,10 +169,9 @@ def test_a_real_export_is_read_for_its_inside_corners_alone(tmp_path):
 
 @pytest.mark.parametrize("case", ["kilometre_edge", "nan_vertex", "inf_vertex"])
 def test_a_hostile_file_is_read_with_bounded_work_and_never_raises(case):
-    """Files people upload reach this check on Kiln's servers.  An edge
-    kilometres long once made it lay a point every 1.25 mm along it (a 2 km
-    edge cost 311 MB; the cost had no ceiling), and one face with no position
-    turned every corner of the part inside out."""
+    """Files people upload reach this check on Kiln's servers, so its cost
+    stays bounded however long an edge is, and a face with no position does
+    not turn the part's corners inside out."""
     import time
     import tracemalloc
 

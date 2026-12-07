@@ -19,9 +19,9 @@ from trimesh.creation import box, cylinder
 from kiln.plugins.validation_pipeline_tools import gate_for_print
 from kiln.support_assessment import assess_support_feasibility
 
-# The 400,000-triangle cup the diagnosis was run on.  It is 20 MB, too big
-# for the fixtures folder, so this case runs where the file is and skips
-# where it is not; the reduced twin below runs everywhere.
+# A 400,000-triangle cup, 20 MB, too big for the fixtures folder, so this
+# case runs where the file is and skips where it is not; the reduced twin
+# below runs everywhere.
 _REAL_CUP = os.environ.get(
     "KILN_REAL_CUP_STL",
     "/private/tmp/claude-501/-Users-adamarreola-Kiln-pro/"
@@ -76,8 +76,7 @@ def _cup_with_pockets() -> trimesh.Trimesh:
 def _cup_with_flipped_floor(count: int = 2) -> trimesh.Trimesh:
     """The open cup with *count* triangles of its inside floor wound facing down.
 
-    The reduced twin of the real cup: the sliver at the floor that faces
-    the wrong way is exactly what made the old test call the cup sealed.
+    The reduced twin of the real cup; it is still reported as open.
     """
     cup = _open_cup()
     up = np.where((cup.face_normals[:, 2] > 0.99) & (np.abs(cup.triangles_center[:, 2] - 3.0) < 1e-6))[0][:count]
@@ -198,10 +197,8 @@ def test_a_clean_open_cup_stays_clean(tmp_path: Path, name: str, build) -> None:
 
 def test_every_region_is_judged_on_a_mesh_over_five_thousand_triangles() -> None:
     """Three sealed hollows in a 12,288-triangle block, and a block floating
-    above it whose underside needs supports that come away normally.
-
-    The old ray budget added two rays per triangle against 10,000, so on a
-    mesh this size only the first region was ever tested.
+    above it whose underside needs supports that come away normally; every
+    region is judged.
     """
     block = _placed_box((100, 40, 20), (0, 0, 10))
     vertices, faces = trimesh.remesh.subdivide(block.vertices, block.faces)
@@ -272,10 +269,10 @@ def test_thousands_of_tiny_shells_are_judged_in_bounded_time() -> None:
 
 
 def test_every_pair_of_shells_counts_against_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A pair that the bounding boxes rule out still costs a look.  Charging
-    only ray tests would let a field of shells that never nest spend nothing
-    and the loop run unbounded; past the budget the shells not reached are
-    said, never passed over."""
+    """A pair that the bounding boxes rule out still counts against the
+    budget; past the budget the shells not reached are said, never passed
+    over.
+    """
     import re
 
     import kiln.support_assessment as sa

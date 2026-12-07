@@ -1,19 +1,10 @@
 """Tests for kiln.slicer_orca — the OrcaSlicer/BambuStudio preset serializer.
 
-Two halves, and the second is the one that would have caught the bugs.
-
-The unit half pins the translation: which key becomes which, which values Orca
-wants as a per-extruder list, and the four invariants that are each a silent
-failure — a preset with ``inherits`` left in, ``from`` set to anything but
-``system``, a ``compatible_printers`` that does not name the machine, and an
-unstated ``use_relative_e_distances``.  Every one of those produces a refusal
-or a wrong slice rather than an exception, so nothing but an assertion catches
-them.
-
-The binary half drives the real slicer, because this whole feature is a claim
-about a subprocess and a mock cannot test a claim about a subprocess.  A fake
-``subprocess.run`` that writes ``plate_1.gcode`` and returns 0 passes whether
-or not the argv would slice anything at all.
+The unit half pins the key translation, the per-extruder list values and
+four invariants the serializer keeps: no ``inherits``, ``from`` set to
+``system``, ``compatible_printers`` naming the machine, and
+``use_relative_e_distances`` stated.  The binary half drives the real slicer,
+because a mocked subprocess cannot show that the argv slices.
 """
 
 from __future__ import annotations
@@ -199,10 +190,8 @@ class TestFirstLayerSettingsCross:
 
 
 class TestPresetInvariants:
-    """The four rules that fail silently when broken.
-
-    Each was measured against OrcaSlicer 2.3.2 by breaking it on purpose and
-    watching the slice refuse.
+    """The four preset rules the serializer keeps; each test breaks one and
+    expects the slice to refuse.
     """
 
     def test_presets_declare_themselves_system(self):
@@ -366,10 +355,8 @@ class TestOrcaActuallySlices:
     def test_an_origin_centred_model_is_not_left_off_the_plate(self, tmp_path):
         """The model Kiln generates sits at the origin, not at plate centre.
 
-        Orca's plate origin is a corner, so a model left where Kiln put it
-        hangs half off the bed and the slicer refuses with "no object is fully
-        inside the print volume".  Whatever this backend does about arranging,
-        the cube Kiln actually produces has to come out the other side.
+        The cube Kiln produces, centered on the origin, slices onto the
+        plate.
         """
         stl = _write_cube(str(tmp_path / "cube.stl"), centre=True)
         result = slice_file(
@@ -412,12 +399,8 @@ class TestOrcaActuallySlices:
         assert slicer_cli_family(find_slicer(_ORCA)) == "bambu"
 
     def test_a_bare_call_with_no_profile_still_slices(self, tmp_path):
-        """``slice_file("model.stl")`` is the documented form and must work.
-
-        PrusaSlicer slices on its own defaults when given no profile.  Orca's
-        defaults use relative extrusion with no per-layer reset, so the bare
-        call failed validation before it started until the generic profile
-        was wired in as the answer to "you didn't say".
+        """``slice_file("model.stl")`` is the documented form and must work:
+        with no profile given, the generic profile is used.
         """
         stl = _write_cube(str(tmp_path / "cube.stl"))
         result = slice_file(stl, output_dir=str(tmp_path / "out"), slicer_path=_ORCA)
@@ -425,12 +408,8 @@ class TestOrcaActuallySlices:
         assert os.path.getsize(result.output_path) > 10_000
 
     def test_estimates_survive_the_trailing_config_block(self, tmp_path):
-        """The numbers a user is shown have to come back, not just the file.
-
-        Orca writes its estimate comments ~585 lines from EOF, behind a config
-        block longer than PrusaSlicer's.  A parser reading a fixed tail window
-        returned an empty dict for every Orca slice while the values sat in
-        the file — a slice that worked and an estimate that silently didn't.
+        """The numbers a user is shown have to come back, not just the file:
+        estimates are read from an Orca slice wherever they appear in it.
         """
         from kiln.slicer import estimate_print
 
@@ -580,12 +559,7 @@ class TestPrusaSlicerIsUnaffected:
 
 
 class TestFilamentWeightIsNeverZero:
-    """``0 g`` was a false statement about every print Kiln ever estimated.
-
-    A slicer works weight out from filament density, which lives on a filament
-    profile; Kiln's bundled profiles describe a printer and name no filament,
-    so the slicer wrote ``0`` and the tool surface handed it to the caller as
-    a number. Nothing that gets extruded weighs nothing.
+    """A slice that extrudes plastic never reports a weight of ``0 g``.
     """
 
     def _gcode(self, tmp_path, weight="0.00", cost="0.00"):
@@ -721,11 +695,8 @@ class TestSupportsDuplicateFlag:
 
 
 class TestThePlacementIsPrintedAsHandedOver:
-    """Orca's ``--arrange`` defaults to auto, and auto re-packs
-    a 3MF that is not one of its own projects — a jar-and-lid plate approved
-    side by side along X comes out side by side along Y.  A 3MF's placement
-    is the person's; a loose STL has none and keeps Orca's own default,
-    which centres an origin-centred part (told not to, Orca refuses it)."""
+    """A 3MF keeps the placement the person approved; a loose STL, which has
+    no placement, is arranged onto the plate."""
 
     def _argv_for(self, tmp_path, input_path):
         seen: dict[str, list[str]] = {}
@@ -796,8 +767,7 @@ def _write_plate_3mf(path: str) -> dict[str, float]:
 @pytest.mark.skipif(not _installed(_ORCA), reason="needs a real OrcaSlicer")
 class TestOrcaPrintsThePlacementForReal:
     def test_a_two_object_plate_is_printed_where_it_was_placed(self, tmp_path):
-        """Fails on a slice that lets Orca arrange: measured, the two boxes
-        come back re-packed around the bed centre."""
+        """The two boxes come back where they were placed, not re-packed."""
         from kiln.slicer_geometry import parse_slicer_features
 
         placed = _write_plate_3mf(str(tmp_path / "plate.3mf"))

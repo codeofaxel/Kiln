@@ -1,22 +1,11 @@
 """Every feature prints at the profile's own pace, never at the slicer's.
 
-Every bundled profile states five speeds -- perimeters, the outer wall,
-sparse infill, the first layer and travel -- and PrusaSlicer fills each speed
-it is not given from its own defaults, which suit a 60 mm/s machine: solid
-infill 20 mm/s, the top surface 15, gap fill 20, small perimeters 15.  Under a
-profile printing sparse infill at 250 that is a floor at a twelfth of the
-machine's pace, and it is written into the G-code: every top, bottom and
-solid layer prints that slowly, and every estimate carries it.  Nothing
-structural catches it: a profile contract lists what the AUTHORS thought
-about, never what the SLICER uses; a test that checks keys present and a file
-written never sees how fast the emitted G-code prints; and CI has no slicer.
-
-So this file asks the outcome question in three layers.  The ledger and the
-effective-profile checks need no slicer and run everywhere, CI included.
-The slicer-backed checks read the real G-code of every bundled profile and
-skip only where no slicer is installed.  Orca parity rides along, because the
-second backend fills unstated keys from defaults of its own
-(:mod:`kiln.slicer_orca`, findings 4-7).
+Every feature in the emitted G-code prints at a speed the profile states or
+Kiln derives, never at a slicer default.  The ledger and effective-profile
+checks need no slicer and run everywhere, CI included.  The slicer-backed
+checks read the real G-code of every bundled profile and skip only where no
+slicer is installed; the Orca backend (:mod:`kiln.slicer_orca`) is checked
+the same way.
 """
 
 from __future__ import annotations
@@ -191,9 +180,7 @@ _SLOW_ON_PURPOSE = frozenset(
 )
 
 #: A routine feature may run no slower than this share of the profile's
-#: slowest stated routine speed.  The derived speeds bottom out at half the
-#: outer wall; the slicer's old defaults sat far below it on every fast
-#: machine.
+#: slowest stated routine speed.
 _PACE_FLOOR_SHARE = 0.4
 
 #: ...and no more than this share of the routine extrusion time may run below
@@ -310,11 +297,9 @@ class TestEveryDoorDerivesThem:
 
     def test_slowed_walls_are_never_outrun_by_a_derived_speed(self) -> None:
         """A caller that slows the inner walls and leaves the outer one alone
-        must not get holes and gap fill at half the outer wall's pace -- 75
-        mm/s for a TPU part on an A1, measured on the first cut of this rule,
-        against the slicer's old 15.  (A material no longer arrives this
-        way: it caps every feature through its melt rate,
-        kiln.slicer_material.  A caller still can.)"""
+        still gets holes and gap fill at the profile's pace, not a slicer
+        default.  (A material caps every feature through its melt rate,
+        kiln.slicer_material; a caller still can.)"""
         slowed = {"perimeter_speed": "20", "infill_speed": "20"}
         s = _ini(resolve_slicer_profile("kilntest_enclosed", overrides=slowed))
         wall = float(slowed["perimeter_speed"])
@@ -538,12 +523,11 @@ class TestOrcaCarriesThePace:
         assert process["inner_wall_acceleration"] == "5500"
         assert process["outer_wall_acceleration"] == "4500"
         assert process["sparse_infill_acceleration"] == "8000"
-        # PrusaSlicer's own fallbacks: solid infill uses infill's, the top
-        # surface solid infill's, travel the default.
+        # Each role carries the value it resolves to.
         assert process["internal_solid_infill_acceleration"] == "8000"
         assert process["top_surface_acceleration"] == "8000"
         assert process["travel_acceleration"] == "7000"
-        # Orca would otherwise clamp every one of them to its own 1500.
+        # Each is stated so the slicer applies the profile's value.
         assert machine["machine_max_acceleration_extruding"] == ["8000", "8000"]
 
     def test_stated_machine_limits_cross_with_orca_spelling(self) -> None:
@@ -918,8 +902,7 @@ class TestTheGcodeKeepsThePace:
 
     def test_no_line_asks_the_hotend_for_more_than_its_ceiling(self, prusa_slices, slice_ceilings) -> None:
         """Faster features must stay inside the flow the printer is rated
-        for.  Before the ceiling was stated, ``aon_m2_plus`` asked 36.6 mm³/s
-        of a hotend rated at 30 (its own 200 mm/s sparse infill)."""
+        for."""
         over: list[str] = []
         for pid, (settings, gcode) in sorted(prusa_slices.items()):
             ceiling = slice_ceilings[pid]

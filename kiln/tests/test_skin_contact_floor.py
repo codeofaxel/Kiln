@@ -98,20 +98,16 @@ def test_no_material_named_is_none():
     """Nothing to warn about is still nothing to say.
 
     An empty material is the caller having no material at all — distinct from
-    a material we do not recognise, which now gets the generic floor below.
+    a material we do not recognise, which gets the generic floor below.
     """
     assert di.get_skin_contact_floor("") is None
     assert di.get_skin_contact_floor("   ") is None
 
 
 def test_unknown_material_gets_the_floor_never_silence():
-    """An unrecognised material must NOT return nothing.
-
-    This reverses the previous contract deliberately.  Returning ``None``
-    made the caller skip the whole skin-contact block, and a worn part with
-    no warning reads as "no concern" when the truth is "untested" — the one
-    direction a safety floor must never fail in.  Thirteen materials shipped
-    in v1.2.0 were silent this way.
+    """An unrecognised material gets the generic floor, never nothing: a
+    worn part with no caution reads as "no concern" when the truth is
+    "untested", the one direction a safety floor must never fail in.
     """
     floor = di.get_skin_contact_floor("unobtanium")
     assert floor is not None

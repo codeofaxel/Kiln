@@ -1,16 +1,10 @@
 """A slice declared for a material is set for it: temperatures, melt rate, cooling.
 
-``slice_model(material="TPU")`` and ``slice_model(material="PLA")`` must not
-produce the same file but for ``filament_type`` and the density: 220 °C, a
-65 °C bed and 150 mm/s outer walls under a TPU label, while Kiln's own data
-says 225 °C, a 40-60 °C bed and "print slowly".  Nothing structural catches
-that: a material's settings tested as a DICTIONARY are never the G-code a
-slice of it makes, a mocked slice never slices with a material, and a helper
-with tests and no caller reads as wired.
-
-So these tests ask the outcome question: what the profile handed to the
-slicer says, what the response says, and -- where a slicer is installed --
-what the G-code does.  The resolver lives in :mod:`kiln.slicer_material`.
+``slice_model(material=...)`` must produce a file set for that material,
+with its temperatures, bed and melt-rate limit, not only ``filament_type``
+and the density.  These tests check what the profile handed to the slicer
+says, what the response says and, where a slicer is installed, what the
+G-code does.  The resolver lives in :mod:`kiln.slicer_material`.
 """
 
 from __future__ import annotations
@@ -171,7 +165,7 @@ class TestTheResolver:
 
 class TestTheSliceIsSetForTheMaterial:
     def test_a_tpu_slice_is_a_tpu_slice(self, tmp_path):
-        """The incident, at the profile the slicer is handed."""
+        """A TPU slice, read at the profile the slicer is handed."""
         seen: dict[str, Any] = {}
         result = _run_prusa(_cube(tmp_path / "c.stl"), seen, profile=resolve_slicer_profile("bambu_a1"), material="TPU")
         want = material_needs("TPU", printer_id="bambu_a1").values()
@@ -237,8 +231,7 @@ class TestTheSliceIsSetForTheMaterial:
 
     def test_every_default_slice_suits_the_material_it_says_it_is(self, tmp_path):
         """A slice that names no material says it is PLA, so its temperatures
-        are PLA's.  ``visionminer_22idex_v4`` printed a "PLA" slice at 240 °C
-        and an 80 °C bed."""
+        are PLA's, whatever the printer profile defaults to."""
         thermal = get_material_profile(PROFILE_MATERIAL).thermal
         lo, hi = thermal["print_temp_range_c"]
         bed_lo, bed_hi = thermal["bed_temp_range_c"]
@@ -368,9 +361,8 @@ class TestEveryDoorAgrees:
         assert shown["overrides"] == {k: ini[k] for k in shown["overrides"]}
 
     def test_build_material_overrides_states_no_speed_of_its_own(self):
-        """The hand-kept table that slowed TPU's inner walls and left its
-        outer wall at 150 mm/s is gone: a material slows a print through its
-        melt rate, every feature at once."""
+        """A material slows a print through its melt rate, every feature at
+        once, outer walls included."""
         from kiln.server import build_material_overrides
 
         with patch("kiln.server._check_auth", side_effect=_no_auth):
@@ -424,8 +416,8 @@ class TestEveryDoorAgrees:
         assert handed["first_layer_temperature"] == material_needs("TPU", printer_id="voron_2").values()["temperature"]
 
     def test_the_cli_no_longer_writes_a_temperature_table_of_its_own(self):
-        """``kiln slice --material`` wrote a seven-material table into the
-        profile as stated keys, so the slice kept it over Kiln's settings."""
+        """``kiln slice --material`` writes no material settings into the
+        profile as stated keys, so Kiln's settings for the material stand."""
         from kiln.cli.main import _resolve_slice_plan
 
         ctx = SimpleNamespace(obj={})
@@ -513,8 +505,8 @@ def _have_prusaslicer() -> bool:
 @pytest.mark.skipif(not _have_prusaslicer(), reason="PrusaSlicer not installed")
 class TestTheGcode:
     def test_a_tpu_slice_prints_at_tpus_temperature_and_melt_rate(self, tmp_path):
-        """Before: 220 °C, and outer walls asking for 12 mm³/s of a filament
-        rated well under a third of that."""
+        """No extruding move asks for more than the material's melt rate, and
+        the temperatures are the material's own."""
         needs = material_needs("TPU", printer_id="bambu_a1")
         assert needs.flow_ceiling, "TPU has no melt rate in Kiln's material table"
         result = slice_file(

@@ -1,18 +1,10 @@
 """Serial adapter: a cancel that tells the truth, and a printer that waits for a click.
 
-Two ways the USB adapter used to mislead, both from Marlin's own replies:
+1. An ``echo:Unknown command`` reply followed by ``ok`` counts as a
+   failure, not a success, so a cancel reports the printer's real state.
+2. A printer waiting at an M0 for the person reads as waiting, not offline.
 
-1. A command the firmware does not know is answered with an ``echo:Unknown
-   command: "M524"`` line and then a plain ``ok``.  The adapter took the
-   ``ok`` for success, so the old M0 fallback never ran and the print kept
-   going while Kiln said it was cancelled.  M0 is not a cancel in any case.
-2. A printer parked at an M0 in the file does not read its command queue, so
-   the status poll got no ``ok`` and the printer read as offline.  It does
-   print ``echo:busy: paused for user`` every few seconds meanwhile.
-
-The fake port below is scripted per command and timed in real seconds, so the
-"does not wait for the timeout" and "keeps waiting while the printer says it
-is busy" cases are measured rather than assumed.
+The fake port below is scripted per command and timed in real seconds.
 """
 
 from __future__ import annotations
@@ -190,8 +182,7 @@ class TestCancelPrint:
         text = result.message.lower()
         assert "could not pause" in text and "still be printing" in text
         assert "switched the heaters off" not in text
-        # Heaters are left alone: cutting them under a moving print only
-        # turns an unstoppable print into a cold-extrusion one.
+        # Heaters are left unchanged when the cancel cannot stop the print.
         assert "M104 S0" not in port.sent and "M140 S0" not in port.sent
         assert adapter._current_file == "BENCHY.GCO"
         assert adapter._paused is False

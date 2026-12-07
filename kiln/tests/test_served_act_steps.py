@@ -361,11 +361,11 @@ class TestWhatTheAgentIsShown:
         assert served_steps.propose("t", steps)["actions_digest"] == same
 
     def test_a_handed_file_is_named_by_its_name_not_its_path(self, handed_file):
-        """The servers build the file again on the call that runs the
-        actions, in a fresh scratch folder, and this computer saves it under
-        a fresh token: the path differs every call, the file's name does
-        not.  Before this, every upload-and-start proposal came back as a
-        changed list, forever."""
+        """The servers build the file again on the call that runs the actions, in
+        a fresh scratch folder, and this computer saves it under a fresh token:
+        the path differs every call, the file's name does not, and an unchanged
+        upload-and-start proposal still matches the list the agent approved.
+        """
         first = [_act("upload_file", "u", file_path="/srv/scratch/abc/part_resume_L9.3mf", printer_name="voron")]
         second = [_act("upload_file", "u", file_path="/srv/scratch/xyz/part_resume_L9.3mf", printer_name="voron")]
         other = [_act("upload_file", "u", file_path="/srv/scratch/xyz/part_resume_L12.3mf", printer_name="voron")]
