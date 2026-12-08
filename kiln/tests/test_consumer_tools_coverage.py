@@ -7,8 +7,8 @@ their own tests in test_consumer.py):
 - tax_jurisdiction_lookup — found, not found, failure
 - donate_info — happy path, failure
 - consumer_onboarding — happy path, failure
-- validate_shipping_address — happy path, failure
-- supported_shipping_countries — happy path, failure
+- no shipping-country or address tool: Kiln's servers answer both when an
+  order is priced and confirmed
 """
 
 from __future__ import annotations
@@ -227,66 +227,10 @@ class TestConsumerOnboarding:
         assert result["success"] is False
 
 
-# ---------------------------------------------------------------------------
-# TestValidateShippingAddress
-# ---------------------------------------------------------------------------
+class TestNoShippingListTools:
+    """Where an order can ship, and whether its address is complete, are
+    answered by Kiln's servers when the order is priced and confirmed."""
 
-
-class TestValidateShippingAddress:
-    """Tests for validate_shipping_address MCP tool."""
-
-    @patch("kiln.consumer.validate_address")
-    def test_happy_path(self, mock_validate, consumer_tools):
-        val_result = MagicMock()
-        val_result.to_dict.return_value = {"valid": True, "normalized": {"street": "123 Main St"}}
-        mock_validate.return_value = val_result
-
-        result = consumer_tools["validate_shipping_address"](
-            street="123 Main St",
-            city="Austin",
-            country="US",
-        )
-
-        assert result["success"] is True
-        assert "validation" in result
-
-    @patch("kiln.consumer.validate_address")
-    def test_failure(self, mock_validate, consumer_tools):
-        mock_validate.side_effect = RuntimeError("boom")
-
-        result = consumer_tools["validate_shipping_address"](
-            street="123 Main St",
-            city="Austin",
-            country="US",
-        )
-
-        assert result["success"] is False
-
-
-# ---------------------------------------------------------------------------
-# TestSupportedShippingCountries
-# ---------------------------------------------------------------------------
-
-
-class TestSupportedShippingCountries:
-    """Tests for supported_shipping_countries MCP tool."""
-
-    @patch("kiln.consumer.list_supported_countries")
-    def test_happy_path(self, mock_list, consumer_tools):
-        mock_list.return_value = [
-            {"code": "US", "name": "United States"},
-            {"code": "GB", "name": "United Kingdom"},
-        ]
-
-        result = consumer_tools["supported_shipping_countries"]()
-
-        assert result["success"] is True
-        assert result["count"] == 2
-
-    @patch("kiln.consumer.list_supported_countries")
-    def test_failure(self, mock_list, consumer_tools):
-        mock_list.side_effect = RuntimeError("boom")
-
-        result = consumer_tools["supported_shipping_countries"]()
-
-        assert result["success"] is False
+    def test_neither_tool_is_registered(self, consumer_tools):
+        assert "validate_shipping_address" not in consumer_tools
+        assert "supported_shipping_countries" not in consumer_tools

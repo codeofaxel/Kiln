@@ -64,7 +64,7 @@ CRAFTCLOUD_TAX_ELSEWHERE = "The checkout shows any tax for your country before y
 CRAFTCLOUD_ORDER_TERMS: tuple[str, ...] = (
     "Nothing is made until you pay on Craftcloud's checkout. The order "
     "becomes binding when you confirm the purchase there.",
-    "A custom print can't be cancelled for a change of mind. A change after "
+    "A custom print can't be canceled for a change of mind. A change after "
     "ordering is refunded minus a handling fee of up to 7%.",
     "Craftcloud refunds you in full if no print partner can make it or it "
     "ships much later than promised; Kiln refunds its own fee automatically.",

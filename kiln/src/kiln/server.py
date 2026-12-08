@@ -22247,6 +22247,26 @@ def _heartbeat_device_header() -> dict[str, str]:
     return {"X-Kiln-Heartbeat-Device": value} if value else {}
 
 
+def _printers_here_header() -> dict[str, str]:
+    """``X-Kiln-Printers-Here`` (:data:`kiln.api_device.PRINTERS_HERE_HEADER`):
+    whether this install has a printer set up, as a yes or no and nothing
+    more.  Any printer in the registry, the printer named for this process,
+    or a printer saved in the config file counts.  Empty when it could not be
+    read, so the servers never take a guess for an answer.
+    """
+    try:
+        from kiln.api_device import PRINTERS_HERE_HEADER, PRINTERS_HERE_NONE, PRINTERS_HERE_SOME
+
+        some = bool(_get_registry().list_names()) or bool(_PRINTER_HOST)
+        if not some:
+            from kiln.cli.config import list_printers
+
+            some = bool(list_printers())
+    except Exception:  # noqa: BLE001 -- a header is never worth failing a request over
+        return {}
+    return {PRINTERS_HERE_HEADER: PRINTERS_HERE_SOME if some else PRINTERS_HERE_NONE}
+
+
 def _terms_agreement_handed_over(status: int, body: object, bearer: str) -> bool:
     """Answer a "the account has not agreed to the Terms" refusal, if this
     install can.
@@ -22547,6 +22567,8 @@ def _pro_api_call(
         # served answer bound to a machine this install has reported (a
         # motion plan for a paired printer) can find the heartbeat row.
         headers.update(_heartbeat_device_header())
+        # Whether this install has a printer set up, as a yes or no.
+        headers.update(_printers_here_header())
         # A heavy make (a texture over a whole model) runs for minutes, longer
         # than one request stays open.  The servers accept such a tool as a
         # job when asked this way and answer every other tool as usual.

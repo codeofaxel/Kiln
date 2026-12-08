@@ -1,8 +1,9 @@
 """Consumer-facing tools plugin (tax, shipping, onboarding).
 
 Provides MCP tools for tax estimation, jurisdiction lookup, donation info,
-consumer onboarding, address validation, material recommendations, price
-estimates, timeline estimates, and shipping country support.
+consumer onboarding, material recommendations, price estimates and timeline
+estimates.  Where an order can ship, and whether its address is complete, is
+answered by Kiln's servers when the order is priced and confirmed.
 
 Migrated from server.py to reduce monolith size.  The original tool
 definitions in server.py remain authoritative until removed; this plugin
@@ -77,11 +78,9 @@ class _ConsumerToolsPlugin:
         - tax_jurisdiction_lookup
         - donate_info
         - consumer_onboarding
-        - validate_shipping_address
         - suggest_material_for_order
         - estimate_price
         - estimate_timeline
-        - supported_shipping_countries
     """
 
     @property
@@ -328,49 +327,6 @@ class _ConsumerToolsPlugin:
                 _logger.exception("Unexpected error in consumer_onboarding")
                 return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
-        @mcp.tool(annotations=read_only("Validate shipping address"))
-        def validate_shipping_address(
-            street: str,
-            city: str,
-            country: str,
-            state: str = "",
-            postal_code: str = "",
-        ) -> dict:
-            """Validate and normalize a shipping address for fulfillment orders.
-
-            Args:
-                street: Street address (e.g. "123 Main St").
-                city: City name.
-                country: ISO 3166-1 alpha-2 country code (e.g. "US", "GB", "DE").
-                state: State/province (recommended for US addresses).
-                postal_code: ZIP/postal code (validated per country format).
-
-            Checks required fields, validates postal codes per country (US ZIP,
-            Canadian postal, UK postcode), and returns warnings for missing optional
-            fields.  Use the ``normalized`` address in the response when placing
-            fulfillment orders.
-            """
-            from kiln.consumer import validate_address
-            from kiln.server import _error_dict
-
-            try:
-                result = validate_address(
-                    {
-                        "street": street,
-                        "city": city,
-                        "state": state,
-                        "postal_code": postal_code,
-                        "country": country,
-                    }
-                )
-                return {
-                    "success": True,
-                    "validation": result.to_dict(),
-                }
-            except Exception as exc:
-                _logger.exception("Unexpected error in validate_shipping_address")
-                return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
-
         @mcp.tool(annotations=read_only("Suggest material for an order"))
         def suggest_material_for_order(
             use_case: str,
@@ -512,27 +468,6 @@ class _ConsumerToolsPlugin:
                 }
             except Exception as exc:
                 _logger.exception("Unexpected error in estimate_timeline")
-                return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
-
-        @mcp.tool(annotations=read_only("List shipping countries"))
-        def supported_shipping_countries() -> dict:
-            """List all countries supported for fulfillment shipping.
-
-            Returns ISO country codes and full names for all 23+ countries
-            where Kiln fulfillment providers can ship manufactured parts.
-            """
-            from kiln.consumer import list_supported_countries
-            from kiln.server import _error_dict
-
-            try:
-                countries = list_supported_countries()
-                return {
-                    "success": True,
-                    "countries": countries,
-                    "count": len(countries),
-                }
-            except Exception as exc:
-                _logger.exception("Unexpected error in supported_shipping_countries")
                 return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
         _logger.debug("Registered consumer-facing tools")

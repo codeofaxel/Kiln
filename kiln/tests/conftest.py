@@ -1062,8 +1062,9 @@ def _served_public_tools_stay_here(monkeypatch):
 
 
 #: The test modules that run a goal-less make's session path for real: its
-#: own tests, and the check of the bytes it sends.
-_MAKE_SESSION_TESTS = ("test_goalless_make_on_a_plain_install", "test_outbound_guard")
+#: own tests, the check of the bytes it sends, and the closing line its
+#: answer can carry.
+_MAKE_SESSION_TESTS = ("test_goalless_make_on_a_plain_install", "test_outbound_guard", "test_mail_offer_line")
 
 
 @pytest.fixture(autouse=True)
