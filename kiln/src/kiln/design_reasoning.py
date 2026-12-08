@@ -2550,13 +2550,13 @@ def _print_aware_note(
         parts.append(f"{cautions} of the finished edges will print badly as asked; each entry's edges.cautions says how.")
     if fastener:
         parts.append(f"The holes are left as drawn for the {fastener} you named.")
-    does = ["chooses the finish edge by edge for your printer and material"] if cautions else []
+    does = ["chooses the finish edge by edge for your printer model and material"] if cautions else []
     if fastener:
         does.append(f"prepares each hole that takes the {fastener} as it rounds the corners")
     subject = (
-        "Finishing each edge and hole for your printer" if cautions and fastener
+        "Finishing each edge and hole for your printer model" if cautions and fastener
         else f"Preparing each hole for the {fastener}" if fastener
-        else "Choosing each edge's finish for your printer"
+        else "Choosing each edge's finish for your printer model"
     )
     plan = plan_offer("pro", subject).nudge(
         f"Kiln Pro {' and '.join(does)}: {upgrade_link('apply_design_reinforcements')}"

@@ -143,6 +143,15 @@ class ServedGap:
     binding_term: str
     expected_as_printed_mm: float
     mating: str
+    #: What the gap was tuned to, in the servers' own words; ``""`` when
+    #: they did not say.
+    tuned_to_said: str = ""
+
+
+def _said(block: Any) -> str:
+    """The sentence in a ``tuned_to`` block, as one line; ``""`` for none."""
+    said = block.get("said") if isinstance(block, dict) else None
+    return " ".join(said.split()) if isinstance(said, str) else ""
 
 
 class Asking:
@@ -272,6 +281,7 @@ class Asking:
                 binding_term=str(answer.get("binding_term") or ""),
                 expected_as_printed_mm=float(answer["expected_as_printed_mm"]),
                 mating=str(answer.get("mating") or mating),
+                tuned_to_said=_said(answer.get("tuned_to")),
             )
         except (KeyError, TypeError, ValueError):
             self._missed(Miss("unanswered", detail="no gap in the answer"))

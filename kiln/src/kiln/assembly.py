@@ -2085,12 +2085,13 @@ def get_clearance_recommendation(
             if running_detail.get("mating_assumed")
             else ""
         )
+        level = running_detail.get("tuned_to_said")
+        tuned = f" That gap is {level}." if level else ""
         rationale_parts.append(
-            f"These parts have to move against each other, so the gap is "
-            f"derived for this printer and material rather than taken from "
-            f"a fixed table: {base_clearance:.2f} mm, leaving about "
+            f"These parts have to move against each other, so they get a "
+            f"running gap: {base_clearance:.2f} mm, leaving about "
             f"{running_detail['expected_as_printed_mm']:.2f} mm of real "
-            f"space once the walls close in.{assumed}"
+            f"space once printed.{tuned}{assumed}"
         )
 
     if flexible:
@@ -2290,6 +2291,7 @@ def _running_clearance_view(
         "printer_id": printer_id,
         "printer_resolved": printer_resolved,
         "same_print": same_print,
+        "tuned_to_said": str(getattr(verdict, "tuned_to_said", "") or ""),
     }
     result = (verdict.recommended_mm, detail)
     if cache is not None:
@@ -2388,5 +2390,5 @@ def _screw_hole_recommendation(detail: dict[str, Any]) -> str:
         start = "find its size on a test print"
     return (
         f"{size} self-threading hole: {start}, 45° lead-in chamfer "
-        f"(a general starting point, not tuned to this printer)."
+        f"(a general starting point, not tuned to a printer)."
     )
