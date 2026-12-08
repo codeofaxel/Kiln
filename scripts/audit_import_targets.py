@@ -140,7 +140,6 @@ KNOWN_IN_PROCESS: frozenset[tuple[str, str, str]] = frozenset({
     ('kiln/src/kiln/plugins/design_tools.py', '_DesignToolsPlugin.register.compile_scad', 'kiln_pro.plugins.git_render_tools'),
     ('kiln/src/kiln/plugins/design_tools.py', '_DesignToolsPlugin.register.recommend_design_material', 'kiln_pro.skin_contact'),
     ('kiln/src/kiln/plugins/design_tools.py', '_DesignToolsPlugin.register.tweak_and_compile_scad', 'kiln_pro.plugins.git_render_tools'),
-    ('kiln/src/kiln/plugins/enterprise_tools.py', '_EnterpriseToolsPlugin.register.encryption_status', 'kiln.gcode_encryption'),
     ('kiln/src/kiln/plugins/enterprise_tools.py', '_EnterpriseToolsPlugin.register.printer_usage_summary', 'kiln_pro.billing.printer_billing'),
     ('kiln/src/kiln/plugins/fleet_tools.py', '_FleetToolsPlugin.register.route_print_job', 'kiln.job_router'),
     ('kiln/src/kiln/plugins/fleet_tools.py', '_FleetToolsPlugin.register.route_print_job', 'kiln.placement_fleet'),

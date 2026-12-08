@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generated": "2026-12-08T19:26:53.768832+00:00",
-  "tool_count": 409,
+  "generated": "2026-12-08T00:18:37.152946+00:00",
+  "tool_count": 416,
   "categories": {
     "product_generators": {
       "label": "Product Generators",
@@ -18565,6 +18565,29 @@
       "served": false
     },
     {
+      "name": "list_fleet_sites",
+      "description": "List this install's sites, with the printers at each.\n\nNeeds Kiln Enterprise.",
+      "tier": "enterprise",
+      "access": "enterprise",
+      "category": "fleet_operations",
+      "parameters": {
+        "properties": {},
+        "title": "list_fleet_sitesArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "List fleet sites",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "read"
+      },
+      "served": false
+    },
+    {
       "name": "maintenance_due",
       "description": "Which parts are due on which machines -- one list, worst first, across mixed makes.",
       "tier": "free",
@@ -18821,6 +18844,57 @@
           "output_dir": "folder"
         }
       }
+    },
+    {
+      "name": "update_printer_site",
+      "description": "Assign a printer to a physical site, with optional tags.\n\nNeeds Kiln Enterprise.",
+      "tier": "enterprise",
+      "access": "enterprise",
+      "category": "fleet_operations",
+      "parameters": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string",
+            "description": "Registered printer name."
+          },
+          "site": {
+            "title": "Site",
+            "type": "string",
+            "description": "Physical site or location label (e.g. ``\"nyc-lab\"``, ``\"chicago-floor-2\"``)."
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tags",
+            "description": "Comma-separated key=value pairs (e.g. ``\"building=A,floor=3,owner=team-alpha\"``)."
+          }
+        },
+        "required": [
+          "name",
+          "site"
+        ],
+        "title": "update_printer_siteArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Set a printer's site",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "record"
+      },
+      "served": false
     },
     {
       "name": "check_product_safety_rules",
@@ -28265,6 +28339,29 @@
       }
     },
     {
+      "name": "database_status",
+      "description": "Check which database this install uses and whether it answers.\n\nNeeds Kiln Enterprise.",
+      "tier": "enterprise",
+      "access": "enterprise",
+      "category": "teams",
+      "parameters": {
+        "properties": {},
+        "title": "database_statusArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Database status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "read"
+      },
+      "served": false
+    },
+    {
       "name": "delete_team",
       "description": "Delete a team, its memberships, and its scope grants.\n\nNeeds the organisation to be on Kiln Business.",
       "tier": "business",
@@ -28307,6 +28404,29 @@
         "schema_version": 1,
         "kind": "record"
       }
+    },
+    {
+      "name": "encryption_status",
+      "description": "Check whether G-code stored on this computer is encrypted.\n\nNeeds Kiln Enterprise.",
+      "tier": "enterprise",
+      "access": "enterprise",
+      "category": "teams",
+      "parameters": {
+        "properties": {},
+        "title": "encryption_statusArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Encryption status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "read"
+      },
+      "served": false
     },
     {
       "name": "evaluate_pr_approval",
@@ -28468,6 +28588,66 @@
           "output_path": "file"
         }
       }
+    },
+    {
+      "name": "export_audit_trail",
+      "description": "Export this install's safety audit trail as JSON or CSV.\n\nNeeds Kiln Enterprise.",
+      "tier": "enterprise",
+      "access": "enterprise",
+      "category": "teams",
+      "parameters": {
+        "properties": {
+          "start_time": {
+            "default": 0,
+            "title": "Start Time",
+            "type": "number",
+            "description": "Unix timestamp lower bound (0 = no filter)."
+          },
+          "end_time": {
+            "default": 0,
+            "title": "End Time",
+            "type": "number",
+            "description": "Unix timestamp upper bound (0 = no filter)."
+          },
+          "format": {
+            "default": "json",
+            "title": "Format",
+            "type": "string",
+            "description": "Output format, ``\"json\"`` or ``\"csv\"``."
+          },
+          "tool_name": {
+            "default": "",
+            "title": "Tool Name",
+            "type": "string",
+            "description": "Filter by MCP tool name."
+          },
+          "action": {
+            "default": "",
+            "title": "Action",
+            "type": "string",
+            "description": "Filter by action: ``\"executed\"``, ``\"blocked\"``, ``\"rate_limited\"``, ``\"auth_denied\"``, ``\"preflight_failed\"`` or ``\"dry_run\"``.  Empty for all."
+          },
+          "session_id": {
+            "default": "",
+            "title": "Session Id",
+            "type": "string",
+            "description": "Filter by agent session ID."
+          }
+        },
+        "title": "export_audit_trailArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Export safety audit trail",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "made"
+      },
+      "served": false
     },
     {
       "name": "grant_scope",
@@ -28950,6 +29130,38 @@
         "schema_version": 1,
         "kind": "read"
       }
+    },
+    {
+      "name": "lock_safety_profile",
+      "description": "Lock a safety profile so its limits cannot be changed.\n\nNeeds Kiln Enterprise.",
+      "tier": "enterprise",
+      "access": "enterprise",
+      "category": "teams",
+      "parameters": {
+        "properties": {
+          "printer_model": {
+            "title": "Printer Model",
+            "type": "string",
+            "description": "Profile identifier to lock (e.g. \"ender3\")."
+          }
+        },
+        "required": [
+          "printer_model"
+        ],
+        "title": "lock_safety_profileArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Lock a safety profile",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "action"
+      },
+      "served": false
     },
     {
       "name": "remove_approval_gate",
@@ -29509,6 +29721,38 @@
         "schema_version": 1,
         "kind": "record"
       }
+    },
+    {
+      "name": "unlock_safety_profile",
+      "description": "Unlock a previously locked safety profile.\n\nNeeds Kiln Enterprise.",
+      "tier": "enterprise",
+      "access": "enterprise",
+      "category": "teams",
+      "parameters": {
+        "properties": {
+          "printer_model": {
+            "title": "Printer Model",
+            "type": "string",
+            "description": "Profile identifier to unlock."
+          }
+        },
+        "required": [
+          "printer_model"
+        ],
+        "title": "unlock_safety_profileArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Unlock a safety profile",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "action"
+      },
+      "served": false
     },
     {
       "name": "generate_technical_drawing",

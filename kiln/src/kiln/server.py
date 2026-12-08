@@ -8052,7 +8052,7 @@ def printer_status(
             (``set_machine_repair``).  A printer that does not respond is
             reported as offline.  ``detail`` does not apply.
         by_site: With several printers, also group them by the site each
-            one is at (``update_printer_site``): ``sites`` and
+            one is at: ``sites`` and
             ``site_count`` when the plan includes it, otherwise the flat
             answer with one ``note``.
         detail: ``"full"`` (default) for everything, or ``"lite"`` for
@@ -15934,8 +15934,8 @@ def register_printer(
 # discover_printers — extracted to plugins/printer_management_tools.py
 
 
-# list_fleet_sites, update_printer_site — extracted to plugins/fleet_tools.py
-# (fleet_status_by_site is retired there: it points at fleet_status(by_site=True))
+# fleet_status_by_site is retired in plugins/fleet_tools.py: it points at
+# fleet_status(by_site=True)
 
 
 @mcp.tool(annotations=destructive("Set a printer's model"))
@@ -26760,9 +26760,7 @@ def list_snapshots(
         return _error_dict(f"Kiln couldn't list the snapshots: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
 
 
-# Enterprise admin tools -- moved to plugins/enterprise_tools.py
-# (export_audit_trail, lock_safety_profile, unlock_safety_profile,
-#  printer_usage_summary, encryption_status, database_status).  The project
+# printer_usage_summary lives in plugins/enterprise_tools.py.  The project
 # cost tools that lived here (create_project, log_project_cost,
 # project_cost_summary, client_cost_report) and seven enterprise tools were
 # retired: kiln.retired_tools.RETIRED names each one's home.

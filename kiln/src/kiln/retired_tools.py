@@ -37,7 +37,7 @@ RETIRED: dict[str, str] = {
     "sso_status": "kiln_signin",
     "manage_team_member": "list_org_members",
     "uptime_report": "kiln_health",
-    "rotate_encryption_key": "encryption_status",
+    "rotate_encryption_key": "kiln_health",
     "create_project": "print_cost_intelligence",
     "log_project_cost": "print_cost_intelligence",
     "project_cost_summary": "print_cost_intelligence",
@@ -86,8 +86,7 @@ RETIRED_NOTES: dict[str, str] = {
     "uptime_report": "Kiln's measured uptime and incidents are at https://status.kiln3d.com.",
     "rotate_encryption_key": (
         "Files in your Kiln account are encrypted on Kiln's servers with a key held "
-        "there; encryption_status says what is true of this computer. Nothing in chat "
-        "rotates a key."
+        "there. Nothing in chat rotates a key."
     ),
     "create_project": _PROJECT_COSTS_NOTE,
     "log_project_cost": _PROJECT_COSTS_NOTE,

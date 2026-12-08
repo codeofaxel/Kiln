@@ -14,7 +14,7 @@ import logging
 from typing import Any
 
 from kiln import plain_words as _plain_words
-from kiln.tool_annotations import destructive, read_only
+from kiln.tool_annotations import read_only
 
 _logger = logging.getLogger(__name__)
 
@@ -344,9 +344,7 @@ class _FleetToolsPlugin:
 
     Tools:
         - fleet_analytics
-        - list_fleet_sites
         - fleet_status_by_site (retired: points at fleet_status(by_site=True))
-        - update_printer_site
         - route_print_job
         - fleet_submit_job (retired: points at plan_multi_copy_split)
         - fleet_job_status (retired: points at split_plan_status)
@@ -428,31 +426,6 @@ class _FleetToolsPlugin:
                 return _srv._error_dict(f"Kiln couldn't put together the fleet report: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
 
         # ------------------------------------------------------------------
-        # list_fleet_sites
-        # ------------------------------------------------------------------
-
-        @mcp.tool(annotations=read_only("List fleet sites"))
-        @_srv.requires_tier(_srv.LicenseTier.ENTERPRISE)
-        def list_fleet_sites() -> dict:
-            """List all fleet sites/locations with printer counts.
-
-            Returns the distinct sites defined across registered printers.
-            Useful for multi-site fleet dashboards.
-
-            Requires Enterprise license.
-            """
-            try:
-                sites = _srv._get_registry().list_sites()
-                site_data = []
-                for site in sites:
-                    printers = _srv._get_registry().get_printers_by_site(site)
-                    site_data.append({"site": site, "printer_count": len(printers), "printers": printers})
-                return {"success": True, "sites": site_data, "count": len(site_data)}
-            except Exception as exc:
-                _logger.exception("Unexpected error in list_fleet_sites")
-                return _srv._error_dict(f"Kiln couldn't list the fleet's sites: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
-
-        # ------------------------------------------------------------------
         # fleet_status_by_site
         # ------------------------------------------------------------------
 
@@ -471,53 +444,6 @@ class _FleetToolsPlugin:
                 "`fleet_status(by_site=True)`. Nothing was changed.",
                 code="RETIRED",
             )
-
-        # ------------------------------------------------------------------
-        # update_printer_site
-        # ------------------------------------------------------------------
-
-        @mcp.tool(annotations=destructive("Set a printer's site"))
-        @_srv.requires_tier(_srv.LicenseTier.ENTERPRISE)
-        def update_printer_site(
-            name: str,
-            site: str,
-            tags: str | None = None,
-        ) -> dict:
-            """Assign a printer to a physical site/location with optional tags.
-
-            Args:
-                name: Registered printer name.
-                site: Physical site or location label (e.g. ``"nyc-lab"``,
-                    ``"chicago-floor-2"``).
-                tags: Comma-separated key=value pairs for metadata
-                    (e.g. ``"building=A,floor=3,owner=team-alpha"``).
-
-            Requires Enterprise license.
-            """
-            if err := _srv._check_auth("admin"):
-                return err
-            try:
-                parsed_tags: dict[str, str] | None = None
-                if tags:
-                    parsed_tags = {}
-                    for pair in tags.split(","):
-                        pair = pair.strip()
-                        if "=" in pair:
-                            k, v = pair.split("=", 1)
-                            parsed_tags[k.strip()] = v.strip()
-
-                _srv._get_registry().update_printer_metadata(name, site=site, tags=parsed_tags)
-                meta = _srv._get_registry().get_metadata(name)
-                return {
-                    "success": True,
-                    "message": f"Printer {name!r} assigned to site {site!r}.",
-                    "metadata": meta.to_dict(),
-                }
-            except _srv.PrinterNotFoundError:
-                return _srv._error_dict(f"Printer {name!r} not registered.", code="NOT_FOUND")
-            except Exception as exc:
-                _logger.exception("Unexpected error in update_printer_site")
-                return _srv._error_dict(f"Kiln couldn't update the printer's site: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
 
         # ------------------------------------------------------------------
         # route_print_job
