@@ -14,6 +14,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **Repair asks instead of guessing when your file's pieces could print as one part or several.** Answer once, and Kiln lays them out to print apart or joins them into one.
 - **A sealed hollow that would trap support is pointed out before you print.**
 
+### Removed
+- **`kiln order countries` and `kiln order validate-address` are gone, along with their two AI tools.** When you order a print, Kiln checks where it ships and that your address is complete as it prices and confirms the order.
+
 ### Fixed
 - **A slow printer no longer runs a command twice.** Kiln checks first instead of re-sending.
 - **A sliced file too tall or too wide for your printer is refused before it prints.**
