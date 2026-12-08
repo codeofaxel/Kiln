@@ -1191,8 +1191,8 @@ class _DesignReasoningToolsPlugin:
             :param file_path: Path to the STL file.
             :param output_path: Output path.  Defaults to overwriting the input.
             :param material: Material the verdict is judged for.  Left empty,
-                no plastic is assumed: the verdict is judged by limits that
-                hold for any plastic and ``no_plastic_named`` says so.
+                no plastic is assumed: the verdict is checked with general figures, no
+                one plastic's, and ``no_plastic_named`` says so.
             :param printer_id: Optional printer the verdict is judged for.
             :returns: Dict with rotation angles, overhang stats, the
                 printability verdict, and new dimensions.

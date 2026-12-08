@@ -1196,10 +1196,9 @@ def _step_support_assessment(
     printer_ctx: dict[str, Any] | None = None,
     layer_height_mm: float = 0.2,
 ) -> None:
-    """Step 5b: support feasibility assessment."""
-    if not material:
-        return  # Can't assess without material
-
+    """Step 5b: support feasibility assessment.  With no plastic named it
+    says whether supports are needed and whether any would be sealed inside
+    the part; which supports and how they come off are one plastic's."""
     ext = Path(working_path).suffix.lower()
     if ext != ".stl":
         return  # Only STL supported for now
@@ -1218,6 +1217,24 @@ def _step_support_assessment(
             # assessment reads the same engine itself.
             needs_supports=None if decided is _NOT_DECIDED else decided is not None,
         )
+
+        if not (material or "").strip():
+            if assessment.trapped_regions:
+                details, passed, severity = (
+                    f"Sealed hollow inside the part: {len(assessment.trapped_regions)} "
+                    f"support region(s) would print inside it. Supports inside a sealed "
+                    f"hollow can't be removed; they stay inside the part."
+                ), False, "warning"
+            elif assessment.needs_supports:
+                details, passed, severity = (
+                    f"{assessment.overhang_percentage:.0f}% overhangs. Supports recommended."
+                ), True, "info"
+            else:
+                details, passed, severity = "No supports needed.", True, "info"
+            report.checks.append(_CheckResult(
+                name="support_assessment", passed=passed, details=details, severity=severity,
+            ))
+            return
 
         report.model_info["support_assessment"] = assessment.to_dict()
 
@@ -1374,7 +1391,7 @@ def _step_estimate(report: _PipelineReport, working_path: str, material: str) ->
 
     profile = resolve_material(material) if material and material.strip() else None
     if profile is None:
-        _step_estimate_time_alone(report, working_path)
+        _step_estimate_time_alone(report, working_path, unknown=(material or "").strip())
         return
     plastic = material.strip().upper()
     cost_per_gram = profile.cost_per_kg_usd / 1000.0
@@ -1425,8 +1442,9 @@ def _step_estimate(report: _PipelineReport, working_path: str, material: str) ->
     ))
 
 
-def _step_estimate_time_alone(report: _PipelineReport, working_path: str) -> None:
-    """Step 9 with no plastic to weigh or price: the print time alone."""
+def _step_estimate_time_alone(report: _PipelineReport, working_path: str, *, unknown: str = "") -> None:
+    """Step 9 with no plastic to weigh or price: the print time alone.
+    *unknown* is a plastic that was named and Kiln has no weight or price for."""
     time_min = 0
     source = ""
     try:
@@ -1442,7 +1460,11 @@ def _step_estimate_time_alone(report: _PipelineReport, working_path: str) -> Non
             source = " (rough, from bounding box)"
     if time_min:
         report.model_info["estimated_print_time_min"] = time_min
-        details = f"~{time_min} min{source}. Name a plastic for its weight and cost."
+        ask = (
+            f"Kiln has no weight or price for `{unknown}`, so only the time is given."
+            if unknown else "Name a plastic for its weight and cost."
+        )
+        details = f"~{time_min} min{source}. {ask}"
     else:
         details = "Could not estimate — bounding box dimensions unavailable"
     report.checks.append(_CheckResult(name="estimate", passed=True, details=details, severity="info"))

@@ -10486,14 +10486,20 @@ def _analyze_printability_here(
     _self_supporting_overhang_count = judged.self_supporting_overhang_count
     _bridge_substituted_overhang_pct = judged.bridge_substituted_overhang_pct
 
-    warping = _analyze_warping(
-        triangles, vertices, bbox, material=material, overlay=judgment_overlay,
-        bed_z=z_min, layer_height=layer_height,
-    )
-    thermal_stress = _analyze_thermal_stress(
-        triangles, bbox, material=material, layer_height=layer_height,
-        overlay=judgment_overlay,
-    )
+    # How much a part warps as it cools is one plastic's: with none named
+    # it is not given.  Whether the part's footing holds it to the bed is
+    # read from its shape either way.
+    plastic_named = bool(material.strip())
+    warping = thermal_stress = None
+    if plastic_named:
+        warping = _analyze_warping(
+            triangles, vertices, bbox, material=material, overlay=judgment_overlay,
+            bed_z=z_min, layer_height=layer_height,
+        )
+        thermal_stress = _analyze_thermal_stress(
+            triangles, bbox, material=material, layer_height=layer_height,
+            overlay=judgment_overlay,
+        )
     adhesion_force = _estimate_adhesion_force(
         bed_adhesion.contact_area_mm2, bbox, material=material,
         overlay=judgment_overlay,
@@ -10702,7 +10708,7 @@ def _analyze_printability_here(
     cost: CostAnalysis | None = None
     # A weight and a cost are one plastic's: with none named, neither is given.
     with contextlib.suppress(Exception):
-        cost = None if not material.strip() else _analyze_cost(
+        cost = None if not plastic_named else _analyze_cost(
             None,  # mesh object unused — estimator reloads from file
             file_path,
             material=material,

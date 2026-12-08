@@ -373,8 +373,8 @@ class _GenerationToolsPlugin:
                     the user can fix this (``kiln install-step-backend``) or
                     is on a hosted server with nothing to install.
                 material: Filament material for printability analysis.  Left
-                    empty, no plastic is assumed: the part is judged by limits
-                    that hold for any plastic and ``no_plastic_named`` says so.
+                    empty, no plastic is assumed: the part is checked with general figures,
+                    no one plastic's, and ``no_plastic_named`` says so.
                 nozzle_diameter: Printer nozzle diameter in mm.  Leave unset to
                     check for the nozzle Kiln has for ``printer_id``.
                 layer_height: Print layer height in mm (default: the layer Kiln

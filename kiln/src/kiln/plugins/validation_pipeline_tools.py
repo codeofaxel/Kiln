@@ -693,9 +693,8 @@ class _ValidationPipelinePlugin:
             from kiln.named_plastic import judged_for_any_plastic, say_when_unnamed
 
             with judged_for_any_plastic(material) as plastic:
-                return say_when_unnamed(material, run_full_validation_pipeline(
-                    input_path, printer_id=printer_id, material=plastic,
-                ))
+                checked = run_full_validation_pipeline(input_path, printer_id=printer_id, material=plastic)
+                return say_when_unnamed(material, checked, judged=bool(checked.get("model_info")))
 
         @mcp.tool(annotations=creates("Prepare an AI model for print"))
         def prepare_ai_model_for_print(
@@ -953,7 +952,7 @@ class _ValidationPipelinePlugin:
                 "printability_verdict_text": prepared_report.get("printability_verdict_text"),
                 "next_action": next_action,
             }
-            say_when_unnamed(material, response)
+            say_when_unnamed(material, response, judged=bool(baseline.get("model_info")))
             try:
                 from kiln_pro.plugins.git_render_tools import (
                     attach_inspect_bundle,

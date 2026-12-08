@@ -593,8 +593,8 @@ class _MeshToolsPlugin:
             :param file_path: Path to a mesh (.stl, .obj, .glb) or a CAD file
                 (.step, .stp).
             :param material: Material the printability verdict is judged for.
-                Left empty, no plastic is assumed: the verdict is judged by
-                limits that hold for any plastic and ``no_plastic_named``
+                Left empty, no plastic is assumed: the verdict is checked with
+                general figures, no one plastic's, and ``no_plastic_named``
                 says so.
             :param printer_id: Optional printer the printability verdict is
                 judged for.

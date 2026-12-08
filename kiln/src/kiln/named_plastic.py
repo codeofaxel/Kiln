@@ -6,9 +6,9 @@ the caller names; called with none, it answers with :func:`ask_when_unnamed`
 instead of a figure for a plastic nobody chose.
 
 A check of a part's shape still has an answer with no plastic named: it
-judges inside :func:`judged_for_any_plastic`, by the limits that hold for
-every plastic, leaves out the figures that differ by plastic, and its reply
-says so (:func:`say_when_unnamed`).
+judges inside :func:`judged_for_any_plastic`, with general figures that are
+no one plastic's, leaves out warping, weight and cost, and its reply says so
+(:func:`say_when_unnamed`).
 """
 
 from __future__ import annotations
@@ -30,8 +30,8 @@ ASK = (
 NOT_NAMED_KEY = "no_plastic_named"
 
 JUDGED_FOR_ANY = (
-    "No plastic was named, so Kiln judged this by limits that hold for any plastic "
-    "and left out the figures that differ by plastic. Pass `material` (for example `PETG`) "
+    "No plastic was named, so Kiln checked the shape with general figures, not any one plastic's, "
+    "and left out warping, weight and cost. Pass `material` (for example `PETG`) "
     "for that plastic's own answer."
 )
 
@@ -65,9 +65,10 @@ def judged_for_any_plastic(material: Any) -> Iterator[str]:
         yield ""
 
 
-def say_when_unnamed(material: Any, reply: dict[str, Any]) -> dict[str, Any]:
-    """*reply*, saying no plastic was named when *material* names none."""
-    if not named(material) and isinstance(reply, dict) and reply.get("success") is not False:
+def say_when_unnamed(material: Any, reply: dict[str, Any], *, judged: bool = True) -> dict[str, Any]:
+    """*reply*, saying no plastic was named when *material* names none.
+    Pass ``judged=False`` when the door judged nothing (no model was read)."""
+    if judged and not named(material) and isinstance(reply, dict) and reply.get("success") is not False:
         reply[NOT_NAMED_KEY] = JUDGED_FOR_ANY
     return reply
 

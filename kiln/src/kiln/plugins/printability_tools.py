@@ -68,8 +68,8 @@ class _PrintabilityToolsPlugin:
             Pass ``material`` (and ``printer_id`` when a printer is
             registered) so the warping, thermal-stress, and adhesion checks
             run against the actual filament.  With no ``material`` named the
-            part is judged by limits that hold for any plastic, the report
-            carries no weight or cost, and ``no_plastic_named`` says so.
+            part is checked with general figures, no one plastic's, the report
+            carries no warping, weight or cost, and ``no_plastic_named`` says so.
             On the free tier those checks use conservative safe-floor
             thresholds; with Kiln Pro they are tuned to the specific
             material and printer.
