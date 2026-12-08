@@ -5511,7 +5511,7 @@ class TestEstimateMeshWeightTool:
     def test_file_not_found(self, mock_auth):
         estimate_mesh_weight = _get_plugin_tool("mesh_tools", "estimate_mesh_weight")
 
-        result = estimate_mesh_weight("/nonexistent.stl")
+        result = estimate_mesh_weight("/nonexistent.stl", material="PLA")
         assert result["success"] is False
         assert "FILE_NOT_FOUND" in result["error"]["code"]
 
@@ -5521,7 +5521,7 @@ class TestEstimateMeshWeightTool:
 
         cube_path = str(tmp_path / "cube.stl")
         _write_cube_stl(cube_path, 10.0)
-        result = estimate_mesh_weight(cube_path)
+        result = estimate_mesh_weight(cube_path, material="PLA")
         assert result["success"] is True
         assert result["estimated_weight_g"] > 0
 

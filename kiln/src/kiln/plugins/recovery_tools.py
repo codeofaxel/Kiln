@@ -917,7 +917,7 @@ class _RecoveryToolsPlugin:
         @mcp.tool(annotations=read_only("Plan an assembly split"))
         def plan_assembly_split(
             file_paths: list[str],
-            material: str = "pla",
+            material: str = "",
         ) -> dict:
             """Split a multi-file assembly across printers.
 
@@ -926,13 +926,17 @@ class _RecoveryToolsPlugin:
 
             Args:
                 file_paths: List of file paths in the assembly.
-                material: Material type (default ``"pla"``).
+                material: The plastic the parts print in. Name it: called without one, Kiln asks which and works nothing out.
             """
             import kiln.server as _srv
             from kiln.job_splitter import plan_assembly_split as _plan
 
             if err := _srv._check_auth("queue"):
                 return err
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             if not file_paths:
                 return _srv._error_dict(
                     "`file_paths` can't be empty.",

@@ -63,18 +63,18 @@ def cad_part(tmp_path, monkeypatch):
 
 
 def test_print_time_is_estimated_for_a_step_file(tools, cad_part):
-    got = tools["estimate_mesh_print_time"](cad_part)
+    got = tools["estimate_mesh_print_time"](cad_part, material="PLA")
     assert got.get("success") is True, got
     assert got["layers"] == 50  # 10 mm tall at the default 0.2 mm layer
 
 
 def test_weight_is_estimated_for_a_step_file(tools, cad_part):
-    got = tools["estimate_mesh_weight"](cad_part)
+    got = tools["estimate_mesh_weight"](cad_part, material="PLA")
     assert got.get("success") is True, got
 
 
 def test_cost_is_estimated_for_a_step_file(tools, cad_part):
-    got = tools["estimate_print_cost_from_mesh"](cad_part)
+    got = tools["estimate_print_cost_from_mesh"](cad_part, material="PLA")
     assert got.get("success") is True or got.get("status") == "success", got
 
 
@@ -86,6 +86,6 @@ def test_a_step_file_nothing_can_convert_is_refused_with_the_fix(tools, tmp_path
         raise step_import.NoBackendError()
 
     monkeypatch.setattr(step_import, "ensure_mesh_path", _no_backend)
-    got = tools["estimate_mesh_print_time"](str(step))
+    got = tools["estimate_mesh_print_time"](str(step), material="PLA")
     assert got.get("success") is False
     assert got["error"]["code"] == "NO_BACKEND" and "remedy" in got

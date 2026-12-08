@@ -702,7 +702,7 @@ class _EstimateToolsPlugin:
         @mcp.tool(annotations=read_only("Estimate material cost"))
         def estimate_material_cost(
             file_path: str,
-            material: str = "pla",
+            material: str = "",
             infill_pct: float = 20.0,
             wall_layers: int = 3,
             cost_per_kg: float = 0.0,
@@ -722,7 +722,7 @@ class _EstimateToolsPlugin:
             carbon_fiber_pla.
 
             :param file_path: Path to mesh file (.stl, .obj, or .glb).
-            :param material: Material type (default "pla").
+            :param material: The plastic the cost is for. Name it: called without one, Kiln asks which and works nothing out.
             :param infill_pct: Interior fill percentage 0-100 (default 20).
             :param wall_layers: Number of perimeter shells (default 3).
             :param cost_per_kg: Override material cost in $/kg (0 = use default).
@@ -730,6 +730,10 @@ class _EstimateToolsPlugin:
                 nozzle of the only printer it knows of, else its default.
             :returns: Dict with weight, filament length, cost, and ``nozzle``.
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             import kiln.server as _srv
 
             try:

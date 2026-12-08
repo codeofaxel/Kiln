@@ -2022,7 +2022,7 @@ class _MeshToolsPlugin:
         @mcp.tool(annotations=read_only("Estimate printed weight"))
         def estimate_mesh_weight(
             file_path: str,
-            material: str = "pla",
+            material: str = "",
             infill_percent: float = 20.0,
             wall_thickness_mm: float = 1.2,
         ) -> dict:
@@ -2035,6 +2035,7 @@ class _MeshToolsPlugin:
             :param file_path: Path to a mesh (.stl, .obj, .glb, .3mf) or a CAD
                 file (.step, .stp), which is converted automatically.
             :param material: Material name (pla, abs, petg, tpu, nylon, etc.).
+                Name it: called without one, Kiln asks which and works nothing out.
             :param infill_percent: Infill percentage 0-100 (default 20).
             :param wall_thickness_mm: Perimeter wall thickness in mm (default 1.2).
             :returns: Dict with volume, weight estimates, bounding box.
@@ -2043,6 +2044,10 @@ class _MeshToolsPlugin:
 
             if err := _check_auth("design:analyze"):
                 return err
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             # STEP in, mesh out — the one shared door, so a part that arrives
             # as CAD is estimated as it is instead of refused layers down.
             from kiln.step_import import resolve_mesh_input
@@ -2073,7 +2078,7 @@ class _MeshToolsPlugin:
             file_path: str,
             layer_height_mm: float = 0.2,
             print_speed_mm_s: float = 60.0,
-            material: str = "pla",
+            material: str = "",
         ) -> dict:
             """Rough print time estimate from mesh geometry (STL/OBJ/GLB; a STEP file is converted first).
 
@@ -2090,10 +2095,15 @@ class _MeshToolsPlugin:
                 file (.step, .stp), which is converted automatically.
             :param layer_height_mm: Layer height for slicing.
             :param print_speed_mm_s: Average print speed in mm/s.
-            :param material: Material hint (affects per-layer overhead).
+            :param material: The plastic the time is for (affects per-layer overhead).
+                Name it: called without one, Kiln asks which and works nothing out.
             :returns: Dict with estimated time, its range, layer count,
                 deposited plastic, assumptions, and note.
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             from kiln.server import _error_dict
 
             # STEP in, mesh out — the one shared door, so a part that arrives

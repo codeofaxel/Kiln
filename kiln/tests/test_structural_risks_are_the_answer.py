@@ -115,7 +115,7 @@ def test_no_structural_door_says_the_score(part, request):
     path = request.getfixturevalue(part)
     replies = {
         "design_improvement_plan": _call("design_improvement_plan", file_path=path),
-        "infer_print_settings": _call("infer_print_settings", file_path=path),
+        "infer_print_settings": _call("infer_print_settings", file_path=path, material="PLA"),
         "audit_original_design": _call("audit_original_design", file_path=path, requirements="holds a pen"),
     }
     for door, reply in replies.items():
@@ -141,7 +141,7 @@ def test_the_plan_names_the_risks_worst_first_and_what_to_do(pillar, knob):
 
 def test_the_settings_note_names_what_it_compensates_for(neck):
     # Read on the neck fixture, which grades D; the pillar fixture does not.
-    notes = _call("infer_print_settings", file_path=neck)["special_notes"]
+    notes = _call("infer_print_settings", file_path=neck, material="PLA")["special_notes"]
     said = re.compile(r"With \d+ critical structural risks? and \d+ warnings?, using high infill")
     assert any(said.match(n) for n in notes), notes
 

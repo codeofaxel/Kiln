@@ -545,10 +545,10 @@ class TestTheEstimatesFollowTheNozzle:
     def test_a_mesh_estimate(self, block, monkeypatch, tool, weight):
         _registered(monkeypatch)
         _only_record(monkeypatch, None, None)
-        stock = _call(tool, file_path=block)
-        told = _call(tool, file_path=block, nozzle_mm=0.6)
+        stock = _call(tool, file_path=block, material="PLA")
+        told = _call(tool, file_path=block, material="PLA", nozzle_mm=0.6)
         _only_record(monkeypatch, "bambu_a1", 0.6)
-        wide = _call(tool, file_path=block)
+        wide = _call(tool, file_path=block, material="PLA")
 
         assert stock["nozzle"]["source"] == "default" and stock["nozzle"]["diameter_mm"] == 0.4
         assert told["nozzle"]["source"] == "stated"

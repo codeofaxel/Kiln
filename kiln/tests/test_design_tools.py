@@ -180,7 +180,7 @@ class TestEstimatePrintCostFromMesh:
         )
         mock_cls.return_value = mock_estimator
 
-        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/model.stl")
+        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/model.stl", material="PLA")
 
         assert result["success"] is True
         assert result["total_cost_usd"] == 1.50
@@ -192,7 +192,7 @@ class TestEstimatePrintCostFromMesh:
         mock_estimator.estimate_from_mesh.side_effect = FileNotFoundError("no such file")
         mock_cls.return_value = mock_estimator
 
-        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/missing.stl")
+        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/missing.stl", material="PLA")
 
         assert result["success"] is False
         assert "no such file" in result["error"]
@@ -204,7 +204,7 @@ class TestEstimatePrintCostFromMesh:
         mock_cls.return_value = mock_estimator
 
         result = registered_tools["estimate_print_cost_from_mesh"](
-            "/tmp/model.stl", infill_percent=200.0,
+            "/tmp/model.stl", material="PLA", infill_percent=200.0,
         )
 
         assert result["success"] is False
@@ -216,7 +216,7 @@ class TestEstimatePrintCostFromMesh:
         mock_estimator.estimate_from_mesh.side_effect = RuntimeError("crash")
         mock_cls.return_value = mock_estimator
 
-        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/model.stl")
+        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/model.stl", material="PLA")
 
         assert result["success"] is False
         assert "crash" in result["error"]

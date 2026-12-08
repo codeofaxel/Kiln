@@ -1389,7 +1389,7 @@ class TestEstimateMeshWeight:
             patch("kiln.server._check_auth", return_value=_auth_error()),
             patch("kiln.design_reasoning.estimate_weight") as mock_estimate,
         ):
-            result = mesh_tools["estimate_mesh_weight"](file_path="/tmp/model.stl")
+            result = mesh_tools["estimate_mesh_weight"](file_path="/tmp/model.stl", material="PLA")
 
         assert result["success"] is False
         assert result["error"]["code"] == "AUTH_ERROR"
@@ -1400,7 +1400,7 @@ class TestEstimateMeshWeight:
     @patch("kiln.design_reasoning.estimate_weight")
     def test_happy_path(self, mock_estimate, _auth, mesh_tools) -> None:
         mock_estimate.return_value.to_dict.return_value = {"weight_grams": 42.0}
-        result = mesh_tools["estimate_mesh_weight"](file_path="/tmp/model.stl")
+        result = mesh_tools["estimate_mesh_weight"](file_path="/tmp/model.stl", material="pla")
 
         assert result["success"] is True
         assert result["weight_grams"] == 42.0

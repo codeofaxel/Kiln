@@ -295,7 +295,7 @@ class _ServiceToolsPlugin:
             model_path: str | None = None,
             model_url: str | None = None,
             prompt: str | None = None,
-            material: str = "pla",
+            material: str = "",
             intent: str | None = None,
             quantity: int = 1,
             color: str | None = None,
@@ -313,7 +313,7 @@ class _ServiceToolsPlugin:
                 model_path: Local path to a 3D model file.
                 model_url: URL to download a 3D model.
                 prompt: Text prompt for AI model generation.
-                material: Material type (default ``"pla"``).
+                material: The plastic the order is for. Name it: called without one, Kiln asks which and works nothing out.
                 intent: Print intent — ``"strong"``, ``"pretty"``, or ``"cheap"``.
                 quantity: Number of copies (default 1).
                 color: Desired color (optional).
@@ -326,6 +326,10 @@ class _ServiceToolsPlugin:
 
             if err := _srv._check_auth("print_service"):
                 return err
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
 
             try:
                 req = PrintServiceRequest(

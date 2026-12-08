@@ -36,7 +36,7 @@ DOORS = {
     "recommend_design_reinforcements": {},
     "assess_load_bearing": {},
     "design_improvement_plan": {},
-    "infer_print_settings": {},
+    "infer_print_settings": {"material": "PLA"},
     "apply_design_reinforcements": {},
     "audit_original_design": {"requirements": "holds a donut"},
     "analyze_generation_feedback": {"original_prompt": "a donut"},

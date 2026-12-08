@@ -194,9 +194,9 @@ def test_every_structural_door_says_the_same(tmp_path):
     assert gussets(pegboard) == []
     assert gussets(t_shape) == pytest.approx([20.0, 30.0], abs=0.6)  # at each arm's root
 
-    settings = _call("infer_print_settings", file_path=pegboard)
+    settings = _call("infer_print_settings", file_path=pegboard, material="PLA")
     assert not any("antilever" in n for n in settings["special_notes"]) and "antilever" not in settings["support_reason"]
-    t_settings = _call("infer_print_settings", file_path=t_shape)
+    t_settings = _call("infer_print_settings", file_path=t_shape, material="PLA")
     assert t_settings["support_enabled"] is True and t_settings["support_reason"].startswith("Prints with supports (")
 
 

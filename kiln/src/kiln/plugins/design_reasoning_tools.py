@@ -423,7 +423,7 @@ class _DesignReasoningToolsPlugin:
         @mcp.tool(annotations=read_only("Infer print settings"))
         def infer_print_settings(
             file_path: str,
-            material: str = "PLA",
+            material: str = "",
         ) -> dict:
             """Infer optimal slicer settings from structural analysis.
 
@@ -434,9 +434,14 @@ class _DesignReasoningToolsPlugin:
 
             :param file_path: Path to the STL file.
             :param material: Filament type (PLA, PETG, ABS, Nylon, TPU, ASA, PC).
+                Name it: called without one, Kiln asks which and works nothing out.
             :returns: Dict with perimeters, infill, supports, brim, layer height,
                       orientation, special notes, and confidence level.
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             try:
                 from kiln.design_reasoning import infer_print_settings as _infer
 

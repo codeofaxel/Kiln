@@ -109,9 +109,9 @@ def test_a_squat_part_with_real_contact_still_reads_low(squat):
 
 
 def test_the_adhesion_door_states_the_same_word(pillar, squat):
-    tall = _call("recommend_adhesion_settings", model_path=pillar)["recommendation"]
+    tall = _call("recommend_adhesion_settings", model_path=pillar, material="PLA")["recommendation"]
     assert (tall["adhesion_risk"], tall["brim_width_mm"]) == ("high", 8), tall
-    low = _call("recommend_adhesion_settings", model_path=squat)["recommendation"]
+    low = _call("recommend_adhesion_settings", model_path=squat, material="PLA")["recommendation"]
     assert (low["adhesion_risk"], low["brim_width_mm"]) == ("low", 0), low
 
 

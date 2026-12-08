@@ -127,7 +127,6 @@ DOORS = (
     "check_print_readiness",
     "mesh_quality_scorecard",
     "validate_and_prepare_mesh",
-    "analyze_warping_risk",
 )
 
 
@@ -139,7 +138,7 @@ def test_a_door_called_with_no_plastic_asks_its_default_as_assumed(asks, cup, do
     assert all(name == material_limits.ASSUMED_PLASTIC and assumed for name, assumed in asked), asked
 
 
-@pytest.mark.parametrize("door", DOORS)
+@pytest.mark.parametrize("door", (*DOORS, "analyze_warping_risk"))
 def test_the_same_door_with_pla_named_asks_it_as_the_persons(asks, cup, door):
     _call(door, {"file_path": cup, "material": "PLA"})
     asked = _plastic_asks(asks)

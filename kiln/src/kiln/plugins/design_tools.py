@@ -1416,7 +1416,7 @@ class _DesignToolsPlugin:
         @mcp.tool(annotations=read_only("Estimate print cost"))
         def estimate_print_cost_from_mesh(
             file_path: str,
-            material: str = "pla",
+            material: str = "",
             infill_percent: float = 20.0,
             wall_layers: int = 3,
             layer_height_mm: float = 0.2,
@@ -1439,7 +1439,7 @@ class _DesignToolsPlugin:
             Args:
                 file_path: Path to a mesh (.stl, .obj, .glb, .3mf) or a CAD
                     file (.step, .stp), which is converted automatically.
-                material: Material type (default "pla").
+                material: The plastic the cost is for. Name it: called without one, Kiln asks which and works nothing out.
                 infill_percent: Interior fill percentage 0-100 (default 20).
                 wall_layers: Number of perimeter shells (default 3).
                 layer_height_mm: Layer height in mm (default 0.2).
@@ -1452,6 +1452,10 @@ class _DesignToolsPlugin:
                 electricity_rate: Electricity cost in $/kWh (default 0.12).
                 printer_wattage: Printer power consumption in watts (default 200).
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             from kiln.assumed_nozzle import assumed_nozzle
             from kiln.cost_estimator import CostEstimator
 
@@ -2230,7 +2234,7 @@ class _DesignToolsPlugin:
         @mcp.tool(annotations=read_only("Analyze warping risk"))
         def analyze_warping_risk(
             file_path: str,
-            material: str = "pla",
+            material: str = "",
             printer_id: str = "",
         ) -> dict:
             """Analyze warping risk for a 3D model based on geometry and material.
@@ -2254,15 +2258,19 @@ class _DesignToolsPlugin:
             Args:
                 file_path: Path to a mesh (.stl, .obj, .glb, .3mf) or a CAD
                     file (.step, .stp), which is converted automatically.
-                material: Material ID (e.g. "pla", "abs", "petg"). Defaults to PLA.
-                    Used to look up thermal warping tendency.
+                material: Material ID (e.g. "pla", "abs", "petg"), used to look up
+                    thermal warping tendency. Name it: called without one, Kiln asks which and works nothing out.
                 printer_id: Optional registered printer whose real geometry
                     and calibration should inform the analysis.
 
             Examples:
                 analyze_warping_risk("/path/to/model.stl", material="abs")
-                analyze_warping_risk("/path/to/plate.stl")  # defaults to PLA
+                analyze_warping_risk("/path/to/plate.stl", material="petg")
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             # STEP in, mesh out — the one shared door, never a per-tool
             # branch, so the CAD format engineering customers actually send
             # works here instead of failing several layers down.

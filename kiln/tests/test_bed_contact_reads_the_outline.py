@@ -200,7 +200,7 @@ def test_every_door_grades_the_tube_the_same(open_tube):
         ),
         "validate_and_prepare": run_full_validation_pipeline(open_tube),
         "kiln validate": CliRunner().invoke(cli, ["validate", open_tube]).output,
-        "recommend_adhesion_settings": _call("recommend_adhesion_settings", model_path=open_tube),
+        "recommend_adhesion_settings": _call("recommend_adhesion_settings", model_path=open_tube, material="PLA"),
     }
     for door, reply in said.items():
         text = reply if isinstance(reply, str) else json.dumps(reply, default=str)

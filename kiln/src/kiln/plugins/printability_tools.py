@@ -428,7 +428,7 @@ class _PrintabilityToolsPlugin:
         @mcp.tool(annotations=read_only("Recommend adhesion settings"))
         def recommend_adhesion_settings(
             model_path: str,
-            material: str = "PLA",
+            material: str = "",
             printer_id: str | None = None,
         ) -> dict:
             """Recommend brim/raft settings for a 3D model based on geometry + material.
@@ -442,9 +442,14 @@ class _PrintabilityToolsPlugin:
                 model_path: Path to an STL or OBJ mesh file.
                 material: Filament material (e.g. ``"PLA"``, ``"ABS"``,
                     ``"PETG"``).  Affects warp risk calculation.
+                    Name it: called without one, Kiln asks which and works nothing out.
                 printer_id: Optional printer model ID (e.g. ``"bambu_a1"``).
                     Used to detect bed-slinger printers that need wider brims.
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             import kiln.server as _srv
             from kiln.printability import (
                 analyze_printability as _analyze,
