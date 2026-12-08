@@ -1,10 +1,8 @@
 """A plastic nobody named is never asked for as the person's choice.
 
-A shape check called with no plastic named reads no plastic's limits at all:
-nothing is asked of Kiln's servers and nothing of the person's daily
-allowance of plastics is spent.  Called with PLA named, it is the person's
-plastic and asked as any named one.  A slice with no plastic named asks its
-plastic as assumed.  These go through the real tool dispatcher, the way an
+A shape check called with no plastic named asks Kiln's servers for no
+plastic's limits.  Called with PLA named, it asks for PLA as for any named
+plastic.  A slice with no plastic named asks for its plastic as assumed.  These go through the real tool dispatcher, the way an
 agent calls each door, on an install without kiln-pro (Kiln's servers stood
 in).
 """
