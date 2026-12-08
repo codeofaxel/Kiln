@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-07T08:47:27.893178+00:00",
+  "generated": "2026-12-08T05:55:52.761632+00:00",
   "tool_count": 409,
   "categories": {
     "product_generators": {
@@ -4056,6 +4056,12 @@
             "default": null,
             "title": "Printed On",
             "description": "The printer the part prints on: ``{printer: <make and model>}``, or ``{bed_mm: [x, y, z], bed_from}`` when Kiln does not know the model.  Leave it out when nobody said; Kiln asks only when the part's size makes it matter."
+          },
+          "separate_parts": {
+            "default": false,
+            "title": "Separate Parts",
+            "type": "boolean",
+            "description": "For ``generate``: set true only when the person's thing is several parts that print apart (a box and its lid) and the code draws one of them above the others.  Kiln then lays each part out flat on the plate and says so. Left false, a piece drawn in the air is refused."
           }
         },
         "required": [
