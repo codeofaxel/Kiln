@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-08T05:55:52.761632+00:00",
+  "generated": "2026-12-08T19:26:53.768832+00:00",
   "tool_count": 409,
   "categories": {
     "product_generators": {
@@ -458,16 +458,16 @@
             "description": "Cover name for the derived assembly."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Default material stamped on each part."
+            "description": "The plastic stamped on each part (the glue a guide names follows it).  Leave it out with ``design_id`` and Kiln reads it from that design's own record; with no record to read, PLA is assumed.  ``plastic`` in the answer says which was used and how Kiln knew: say its ``sentence`` to the person when it has one."
           },
           "design_id": {
             "default": "",
             "title": "Design Id",
             "type": "string",
-            "description": "Kit shortcut: a design split with tracking. Used only when ``part_paths`` is empty; the plan then comes from the kit's recorded graph instead of measuring geometry."
+            "description": "Kit shortcut: a design split with tracking. With ``part_paths`` empty, the plan comes from the kit's recorded graph instead of measuring geometry.  With ``part_paths``, it only names the design whose record says which plastic the parts are made of."
           },
           "kit_id": {
             "default": "",
@@ -3322,7 +3322,7 @@
             "description": "Template slug (e.g. ``\"nameplate\"``)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
             "description": "Material for depth resolution."
@@ -11997,7 +11997,7 @@
             "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material for the assessment (e.g. \"PLA\", \"PETG-CF\"). When omitted, falls back to the drawing's title-block material callout (the customer's requirement outranks a hint), then to the material set at intake."
+            "description": "Material for the assessment (e.g. \"PLA\", \"PETG-CF\"). When omitted, falls back to the drawing's title-block material callout (the customer's requirement outranks a hint), then to the material set at intake, then to the plastic the record of ``design_id`` says it is made of.  ``verdict.plastic_note`` is set when that record was read, or names another plastic than the one assessed: say it to the person as written."
           },
           "quantity": {
             "default": 1,
@@ -12739,10 +12739,10 @@
             "description": "Shaft IT grade.  5 to 12 for \"a\" to \"h\", \"j\" and \"js\"; 4 to 7 for \"k\" to \"u\" (others are refused)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "FDM material name (for shrinkage compensation)."
+            "description": "FDM material name (for shrinkage compensation). Leave it out and PLA is assumed; ``plastic`` says which plastic the answer is for and how Kiln knew."
           },
           "printer_id": {
             "anyOf": [
@@ -12841,10 +12841,10 @@
             "description": "\"rectangular\" | \"circular\" | \"tube\"."
           },
           "material": {
-            "default": "petg",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material id (petg, pla, nylon, etc.) or a filament brand id.  A material with no strength figures is refused by name (``UNKNOWN_MATERIAL``) with the ones Kiln can judge."
+            "description": "Material id (petg, pla, nylon, etc.) or a filament brand id.  Leave it out when you give a design and version: Kiln reads the plastic from the version's own record.  Say it when the part prints in another plastic, or when no version is given.  Left out with no record to read, PETG is assumed and said.  ``plastic`` in the reply says which was judged and how Kiln knew (``stated``, ``version_record`` or ``assumed``); relay its ``sentence``.  A material with no strength figures is refused by name (``UNKNOWN_MATERIAL``) with the ones Kiln can judge."
           },
           "load_position": {
             "default": "tip",
@@ -12864,10 +12864,10 @@
             "description": "How much margin the use demands, least to most: \"prototype\", \"internal_fixture\", \"consumer_product\", \"outdoor_hardware\", \"life_safety\", \"lifting_equipment\".  Any other value is refused."
           },
           "print_orientation": {
-            "default": "along_layer",
+            "default": "",
             "title": "Print Orientation",
             "type": "string",
-            "description": "\"along_layer\" \u2014 the part bends within the layer planes (a beam printed lying flat): the strong case.  \"across_layer\" \u2014 the load pulls the layer interfaces apart (a beam printed standing upright): the weak case, derated for the material's weaker layer bond.  If unsure which applies, use \"across_layer\" \u2014 the conservative reading."
+            "description": "Leave it out when you give a design and version: Kiln reads which way up the part prints from the version as it is filed.  Say it when the part prints turned another way, or when no version is given.  \"along_layer\" \u2014 the part bends within the layer planes (a beam printed lying flat): the strong case.  \"across_layer\" \u2014 the load pulls the layer interfaces apart (a beam printed standing upright): the weak case, derated for the material's weaker layer bond.  Left out with no part to read, it is judged \"across_layer\" and said.  ``printed`` in the reply says which way was judged and how Kiln knew (``stated``, ``as_filed`` or ``assumed``); relay its ``sentence``."
           },
           "load_duration_days": {
             "default": 0.0,
@@ -12941,7 +12941,7 @@
             "default": "",
             "title": "Version Id",
             "type": "string",
-            "description": "The version of that design being checked. Give the design and version the part belongs to and the verdict is kept with that version, so the history can show what was predicted beside what happened; ``verdict_kept`` says where it was kept, or why it was not, and the answer is the same either way.  With a version, ``extras.field_history.this_version`` counts the verdicts kept for it and the reports of how its prints held.  ``pending_field_checks``, when present, lists printed parts Kiln judged that have no report yet, each with the question to ask."
+            "description": "The version of that design being checked. The section and span are always the numbers given here; Kiln never sizes them from the part.  ``basis`` says what the answer rests on, and its ``sentence`` is to be relayed with the verdict: ``stated`` (numbers given; Kiln did not check them against a part), ``fits_part`` (Kiln opened your own version and the part has room for a section that size over the span somewhere; it does not say where the load sits, so the answer is still about the numbers given), ``partly`` (the part matches the numbers over only some of the span) or ``disputed`` (the numbers cannot be this part).  For ``partly`` and ``disputed`` there is no verdict: ``passes`` is null, ``status`` is ``no_verdict``, and the sentence says what to measure; relay it and do not call the part safe or not safe. Give a design and version of your own and the verdict is kept with that version, as worked out from numbers given, so the history can show what was predicted beside what happened; a version that is not yours, and numbers that do not fit the part, keep nothing. ``verdict_kept`` says where it was kept, or why it was not.  With a version, ``extras.field_history.this_version`` counts the verdicts kept for it and the reports of how its prints held.  ``pending_field_checks``, when present, lists printed parts Kiln judged that have no report yet, each with the question to ask."
           },
           "hardware": {
             "anyOf": [
@@ -13035,7 +13035,7 @@
             "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Required when ``design_id`` is empty or no slice history exists."
+            "description": "Required when ``design_id`` is empty.  With a ``design_id`` that has no slice history it may be left out when the design's own record names its plastic: that plastic is explained, and ``plastic`` and ``note`` say so.  Given, it is the one explained, and ``note`` says when the design's record names another."
           },
           "feature_class": {
             "default": "",
@@ -13423,10 +13423,10 @@
             "description": "What is moving against what. ``\"pin_in_bore\"`` \u2014 a pin, shaft or axle turning in a hole; answers a diametral clearance (bore diameter minus pin diameter: the gap on both sides of the pin together). ``\"gear_flank\"`` \u2014 meshing gear teeth; answers tangential backlash (the play of a tooth between both flanks, along the pitch circle), plus the tooth-thinning and centre-distance forms of the same number. ``\"slot\"`` \u2014 a tongue, rail or key sliding in a groove; answers slot width minus tongue width (the gap on both sides of the tongue together). ``\"planar_face\"`` \u2014 two flat faces sliding past each other; answers the gap between them."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "What both parts print in (``\"PLA\"``, ``\"PETG\"``, ``\"ABS\"``, ``\"ASA\"``, ``\"Nylon\"``, ``\"TPU\"``). An unrecognised material takes the most conservative row."
+            "description": "What both parts print in (``\"PLA\"``, ``\"PETG\"``, ``\"ABS\"``, ``\"ASA\"``, ``\"Nylon\"``, ``\"TPU\"``). An unrecognised material takes the most conservative row. Leave it out and PLA is assumed; ``plastic`` says which plastic the answer is for and how Kiln knew."
           },
           "printer_id": {
             "anyOf": [
@@ -14307,7 +14307,7 @@
             "default": "",
             "title": "Goal Id",
             "type": "string",
-            "description": "The goal this part belongs to, when it has one (the id ``design_session`` gave).  Optional."
+            "description": "The goal this part belongs to, when it has one (the id ``design_session`` gave).  Optional.  The answer is always for the ``material`` you pass; when that goal has another plastic for its part, a ``hint`` beside a successful answer says so.  Say it to the person as written, before the verdict."
           }
         },
         "required": [
@@ -14472,7 +14472,7 @@
             "description": "optional kiln printer id; when provided and a calibration profile exists, per-printer offsets are layered on top of the FDM nominal compensation. Without it the response flags ``calibration_used.tier = \"unknown\"``."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
             "description": "``\"PLA\"``, ``\"PETG\"``, ``\"ABS\"``, ``\"ASA\"``, ``\"Nylon\"``, or ``\"TPU\"``.  Defaults to PLA."
@@ -15857,10 +15857,17 @@
             "description": "True if the joint must flex (e.g. bonding TPU) -- limits to elastomeric adhesives."
           },
           "load_bearing": {
-            "default": false,
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "title": "Load Bearing",
-            "type": "boolean",
-            "description": "True if the bond carries load -- adds an engineer-review flag (adhesive bonds on plastic are not a structural promise)."
+            "description": "True if the bond carries load -- adds an engineer-review flag (adhesive bonds on plastic are not a structural promise).  Leave it out and Kiln reads it from the goal in ``goal_id`` when that goal says whether its part carries weight; with no goal to read, the bond is taken as carrying none, and the answer says so."
           },
           "reusable": {
             "default": false,
@@ -15885,6 +15892,12 @@
             "title": "Show Math",
             "type": "boolean",
             "description": "Surface source-free engineering detail -- measurements, public standards, confidence, test substrate, and service conditions. Off by default (plain English)."
+          },
+          "goal_id": {
+            "default": "",
+            "title": "Goal Id",
+            "type": "string",
+            "description": "The goal this part belongs to, when it has one (the id ``design_session`` gave).  Optional."
           }
         },
         "required": [
@@ -15927,7 +15940,7 @@
             "description": "The part as the plan names it, e.g. \"M3 nyloc\"."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
             "description": "Filament, e.g. PLA, PETG, ABS, ASA, PC, Nylon."
@@ -16236,7 +16249,7 @@
             "description": "``\"screw\"``, ``\"rod\"``, ``\"cable\"``, ``\"bearing\"``, ``\"dowel_pin\"``, ``\"led\"``, ``\"press_fit_insert\"``, ``\"shaft\"``, ``\"tube\"``, ``\"generic\"``.  Cables get extra slack added."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
             "description": "``\"PLA\"``, ``\"PETG\"``, ``\"ABS\"``, ``\"ASA\"``, ``\"Nylon\"``, ``\"TPU\"``."
@@ -16326,10 +16339,17 @@
             "description": "``True`` if the joint will be taken apart more than once \u2014 lid screws, removable panels, modular accessories.  Pushes recommendation toward heat-set inserts."
           },
           "structural_load": {
-            "default": false,
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "title": "Structural Load",
-            "type": "boolean",
-            "description": "``True`` if the joint carries meaningful tensile / shear load (printer frame, wall bracket, anything that holds weight)."
+            "description": "``True`` if the joint carries meaningful tensile / shear load (printer frame, wall bracket, anything that holds weight).  Leave it out and Kiln reads it from the goal in ``goal_id`` when that goal says whether its part carries weight; with no goal to read, the joint is taken as carrying none, and the answer says so."
           },
           "substrate": {
             "default": "plastic_print",
@@ -16344,10 +16364,10 @@
             "description": "Optional screw size (``\"M3\"``, ``\"BT3\"``).  When provided AND the recommended joint threads into printed plastic, attaches a ``hardware`` block with compensated hole geometry."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Printed-part material the screw threads into (``\"PLA\"``, ``\"PETG\"``, ...).  Only consulted when ``fastener_size`` is set.  Defaults to ``\"PLA\"``."
+            "description": "Printed-part material the screw threads into (``\"PLA\"``, ``\"PETG\"``, ...).  Only consulted when ``fastener_size`` is set.  Leave it out and Kiln reads it from the goal in ``goal_id``; with no goal to read, PLA is assumed.  ``plastic`` beside the ``hardware`` block says which was used and how Kiln knew: say its ``sentence`` when it has one."
           },
           "printer_id": {
             "default": "",
@@ -16366,6 +16386,12 @@
             "title": "Fastener Family",
             "type": "string",
             "description": "Optional kind of screw: a machine screw (``\"machine_screw\"``, ``\"metric_machine_screw\"``, ``\"imperial_machine_screw\"``), a thread-forming one (``\"wood_screw\"``, ``\"sheet_metal_screw\"``, ``\"self_tapping_screw\"``), or ``\"heat_set_insert\"`` (the screw threads into the insert, so no ``hardware`` block). Spelling is forgiven (case, spaces, hyphens).  Only consulted when ``fastener_size`` is set.  Omitted (``\"\"``), the size alone decides.  Any other kind is sized as a machine screw (a ``BT`` size as self-tapping), and ``fastener_family_read`` says which: ``\"machine_screw\"``, not the kind sent."
+          },
+          "goal_id": {
+            "default": "",
+            "title": "Goal Id",
+            "type": "string",
+            "description": "The goal this part belongs to, when it has one (the id ``design_session`` gave).  Optional."
           }
         },
         "title": "recommend_joint_strategyArguments",
@@ -16563,7 +16589,7 @@
             "default": "",
             "title": "Goal Id",
             "type": "string",
-            "description": "The goal this part belongs to, when it has one (the id ``design_session`` gave).  Optional."
+            "description": "The goal this part belongs to, when it has one (the id ``design_session`` gave).  Optional.  When that goal says the part lives near heat and no ``max_service_temp_c`` was given, a ``hint`` says the answer was not checked against heat: say it to the person as written, and ask how hot it gets."
           }
         },
         "title": "recommend_static_dissipative_materialArguments",
@@ -19701,10 +19727,10 @@
             "description": "Extruder purge length in mm at the safe Z-lift position, default 5.0. It re-pressurizes the hotend after the cancel-to-start transition, which would otherwise leave the extruder retracted and printing air. Set lower only when the melt is known intact; set 0 only when you have primed another way."
           },
           "material_type": {
-            "default": "PLA",
+            "default": "",
             "title": "Material Type",
             "type": "string",
-            "description": "Sets the overlap layers in the resume file Kiln builds. Default ``\"PLA\"``."
+            "description": "The plastic the print is made of; it sets the overlap layers in the resume file Kiln builds and, on Bambu, the plastic the resume file declares.  Leave it out and Kiln reads it from the print's own file, else the printer's loaded spool, else its own record of the print; when none of them says, the resume is refused before the printer is touched, asking for it. ``print_material`` says which was used."
           },
           "use_ams": {
             "default": "auto",
@@ -19812,7 +19838,7 @@
             "description": "The plates to estimate, a non-empty list of dicts in the shape above; the list length is capped.  An item that is not a dict, or has no ``file_path``, is reported as an error and skipped."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
             "description": "The default material for every item that does not name its own; defaults to ``PLA``."
@@ -19880,7 +19906,7 @@
             "description": "Which plate in the file to read, counted from 1; defaults to the first."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
             "description": "The material name used to price every object not named in ``material_by_object``; defaults to ``PLA``."
@@ -20353,10 +20379,10 @@
             "description": "Output scale \u2014 the joint derives AFTER scaling."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Filament the parts print in \u2014 sets the rating basis (default PLA)."
+            "description": "Filament the parts print in \u2014 sets the rating basis.  Leave it out for a design Kiln holds (``design_id``): the plastic is read from that design's own record.  With no record to read, PLA is assumed and said. ``plastic`` in the reply says which was used."
           },
           "application_class": {
             "default": "consumer_product",
@@ -22598,10 +22624,10 @@
             "description": "Path to the mesh (STL / OBJ / 3MF / PLY / GLB)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Filament (e.g. ``\"PLA\"``, ``\"PETG\"``) for tuning."
+            "description": "Filament (e.g. ``\"PLA\"``, ``\"PETG\"``) for tuning. Leave it out for a design Kiln holds (``design_id``): the plastic is read from that design's own record.  With no record to read, PLA is assumed and said.  ``plastic`` in the reply says which was used and how Kiln knew."
           },
           "nozzle_mm": {
             "anyOf": [
@@ -22684,6 +22710,12 @@
             "title": "Keep Pieces Together",
             "type": "boolean",
             "description": "Set true only after the person says pieces that rest on each other and close a hollow belong together, such as a box meant to come out sealed.  Kiln then joins them into one part with the hollow inside, and ``fixed`` says so.  Pieces that do not touch are not joined. Never set together with ``separate_parts``."
+          },
+          "turn": {
+            "default": "",
+            "title": "Turn",
+            "type": "string",
+            "description": "Who decides the way up.  Leave empty: a design Kiln holds keeps the way up it is saved in, and a file nobody saved is turned by Kiln.  ``\"keep\"`` keeps the way up the file came in; ``\"kiln\"`` lets Kiln turn it, after the person says so."
           }
         },
         "required": [
@@ -23010,10 +23042,10 @@
             "description": "Part-to-part clearance (default 3 \u2014 the skirt/brim allowance; raise it for wide brims)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material for every part without an override."
+            "description": "Material for every part without an override. Leave it out and a tracked kit's own record is read, else PLA is assumed; ``plastic`` says which was used and how Kiln knew."
           },
           "part_materials": {
             "anyOf": [
@@ -23055,10 +23087,17 @@
             "description": "Fleet mode \u2014 ``[{\"name\", \"bed_x_mm\", \"bed_y_mm\", \"bed_z_mm\", \"materials\": [\"PLA\", ...]}, ...]``."
           },
           "layer_height_mm": {
-            "default": 0.2,
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "title": "Layer Height Mm",
-            "type": "number",
-            "description": "Layer height for time forecasts."
+            "description": "Layer height for time forecasts.  Leave it out and Kiln uses the layers the pieces were designed in when their record says (a relief made in whole layers), else 0.2 mm, said to be assumed.  With ``printers``, ``layer_height`` in the reply says which was used."
           },
           "print_speed_mm_s": {
             "default": 60.0,
@@ -23399,7 +23438,7 @@
             "description": "The model (STL, OBJ, 3MF, or a STEP file, which is analysed as Kiln's mesh of it)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
             "description": "The filament family the part prints in (``PLA``, ``PETG``, ``ABS``, ``ASA``, ``PA``, ``TPU``, ``PC``)."
@@ -24351,10 +24390,10 @@
             "description": "The layer the print had reached when power was lost.  Used with ``gcode_path``."
           },
           "material_type": {
-            "default": "PLA",
+            "default": "",
             "title": "Material Type",
             "type": "string",
-            "description": "The material, for the overlap the resume rewinds by (default PLA).  Used with ``gcode_path``."
+            "description": "The plastic the print is made of, for the overlap the resume rewinds by.  Leave it out and Kiln reads it from the print's own file, else the printer's loaded spool, else its own record of the print; when none says, the resume is refused before the printer is reached, asking for it.  ``print_material`` says which was used."
           }
         },
         "title": "recover_power_loss_printArguments",
@@ -24776,10 +24815,10 @@
             "description": "Explicit bed height."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Filament \u2014 sizes the pin joints and the glue advice."
+            "description": "Filament \u2014 sizes the pin joints and the glue advice.  Leave it out for a design Kiln holds (``design_id``): the plastic is read from that design's own record.  With no record to read, PLA is assumed and said. ``plastic`` in the reply says which was used."
           },
           "cut_axis": {
             "default": "",
@@ -25212,10 +25251,10 @@
             "description": "Height in mm (default 35, min 25)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA \u2014 warns if not heat-safe)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used. It warns if the plastic is not heat-safe."
           },
           "body_color": {
             "default": "white",
@@ -25332,10 +25371,10 @@
             "description": "Thickness in mm (default 1.2, range 0.8--2.0)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -25438,10 +25477,10 @@
             "description": "Thickness in mm (default 7, min 7)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -25551,10 +25590,10 @@
             "description": "Magnet pocket depth (default 2mm)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -25664,10 +25703,10 @@
             "description": "Outer lip width in mm (default 8)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -25776,10 +25815,10 @@
             "description": "Corner radius (default 8mm)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -25901,10 +25940,10 @@
             "description": "Thickness in mm (default 3, min 2.5)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -26068,10 +26107,10 @@
             "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           },
           "material": {
-            "default": "ASA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default ASA)."
+            "description": "The plastic it prints in.  Leave it out for ASA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "black",
@@ -26181,10 +26220,10 @@
             "description": "Wedge height in mm (default 60)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "black",
@@ -26264,10 +26303,10 @@
             "description": "Thickness in mm (default 4, min 3)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -26413,10 +26452,10 @@
             "description": "Outer corner radius for rectangle (default 8)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "navy",
@@ -26509,10 +26548,10 @@
             "description": "Bowl size \u2014 ``\"S\"``, ``\"M\"``, or ``\"L\"``."
           },
           "material": {
-            "default": "PETG",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PETG \u2014 food-safe)."
+            "description": "The plastic it prints in.  Leave it out for PETG, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -26629,10 +26668,10 @@
             "description": "Thickness in mm (default 3, min 2.5)."
           },
           "material": {
-            "default": "PETG",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PETG for durability)."
+            "description": "The plastic it prints in.  Leave it out for PETG, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -26768,10 +26807,10 @@
             "description": "Interior fillet radius; 0 = auto."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -26899,10 +26938,10 @@
             "description": "Spout overhang in mm (default 18; 0 = closed basin)."
           },
           "material": {
-            "default": "PETG",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PETG)."
+            "description": "The plastic it prints in.  Leave it out for PETG, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -26998,10 +27037,10 @@
             "description": "Thickness in mm (default 8, min 6)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
