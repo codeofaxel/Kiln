@@ -2763,9 +2763,18 @@ def infer_print_settings(
         sharp_angle_threshold_deg=sharp_angle_threshold_deg,
     )
 
-    # Material-specific defaults
-    mat = material.upper()
-    defaults = _MATERIAL_DEFAULTS.get(mat, _MATERIAL_DEFAULTS["PLA"])
+    # Material-specific defaults: the named plastic's own row, a grade
+    # reading the plastic it is a grade of.  A name with no row takes PLA's,
+    # and the reply says so.
+    from kiln.cost_estimator import resolve_material
+
+    found = resolve_material(material)
+    mat = (found.name if found is not None else str(material)).upper()
+    no_row_note = (
+        [] if mat in _MATERIAL_DEFAULTS
+        else [f"Kiln has no settings of its own for {material}, so these start from PLA's."]
+    )
+    defaults = _MATERIAL_DEFAULTS[mat if mat in _MATERIAL_DEFAULTS else "PLA"]
 
     if plan.units_question:
         # Nothing about the part was judged, so no setting is tuned to it and
@@ -2781,7 +2790,9 @@ def infer_print_settings(
             brim_reason="",
             print_orientation="",
             orientation_reason="",
-            special_notes=["These are the material's default settings; nothing about the part was judged."],
+            special_notes=[
+                "These are the material's default settings; nothing about the part was judged.", *no_row_note,
+            ],
             confidence="low",
             units_question=plan.units_question,
         )
@@ -2793,7 +2804,7 @@ def infer_print_settings(
     support, support_reason = _support_call(file_path, material)
     brim = False
     brim_reason = "Base contact area is adequate."
-    notes: list[str] = []
+    notes: list[str] = list(no_row_note)
 
     # Adjust based on structural risks
     has_thin_neck = any(r.risk_type == "thin_neck" for r in plan.risks)

@@ -5306,9 +5306,9 @@ def estimate_print_time_from_mesh(
     # Filament weight from the same deposited plastic, at the material's own
     # density.  Read from the cost estimator's table rather than restated;
     # imported here because that module imports this one.
-    from kiln.cost_estimator import BUILTIN_MATERIALS, DEFAULT_MATERIAL
+    from kiln.cost_estimator import BUILTIN_MATERIALS, DEFAULT_MATERIAL, resolve_material
 
-    profile = BUILTIN_MATERIALS.get(material.upper()) or BUILTIN_MATERIALS[DEFAULT_MATERIAL]
+    profile = resolve_material(material) or BUILTIN_MATERIALS[DEFAULT_MATERIAL]
     filament_g = plastic_mm3 / 1000.0 * profile.density_g_per_cm3
 
     return {

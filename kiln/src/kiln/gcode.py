@@ -1358,6 +1358,26 @@ def validate_gcode_for_printer(
     return result
 
 
+
+def material_temp_range(material: str | None) -> tuple[float, float, float, float] | None:
+    """The ``(hotend_min, hotend_max, bed_min, bed_max)`` row for a material
+    name, or ``None`` when the table has no row for it.
+
+    Case and spelling are free, and a grade reads the row of the plastic it
+    is a grade of (:func:`kiln.cost_estimator.resolve_material`).
+    """
+    if not material or not str(material).strip():
+        return None
+    rows = {name.upper(): row for name, row in _MATERIAL_TEMPS.items()}
+    own = rows.get(str(material).strip().upper())
+    if own is not None:
+        return own
+    from kiln.cost_estimator import resolve_material
+
+    found = resolve_material(str(material))
+    return rows.get(found.name.upper()) if found is not None else None
+
+
 def validate_gcode_for_material(
     commands: str | list[str],
     material: str,
@@ -1376,7 +1396,7 @@ def validate_gcode_for_material(
     """
     result = validate_gcode(commands, dialect=dialect)
 
-    mat_range = _MATERIAL_TEMPS.get(material)
+    mat_range = material_temp_range(material)
     if mat_range is None:
         result.warnings.append(f"Unknown material {material!r} -- skipping temperature validation.")
         return result

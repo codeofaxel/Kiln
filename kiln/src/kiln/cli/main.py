@@ -3291,7 +3291,7 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
     """
     # The material ranges the live-printer G-code checks read, so the two
     # never disagree: (tool_min, tool_max, bed_min, bed_max).
-    from kiln.gcode import _MATERIAL_TEMPS
+    from kiln.gcode import material_temp_range
     from kiln.printers.base import PrinterStatus
 
     try:
@@ -3356,7 +3356,15 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
 
         # Material check (optional)
         if material:
-            mat_range = _MATERIAL_TEMPS.get(material)
+            mat_range = material_temp_range(material)
+            if mat_range is None:
+                checks.append(
+                    {
+                        "name": "material_match",
+                        "passed": True,
+                        "message": f"No temperature range on record for {material}, so its temperatures were not checked",
+                    }
+                )
             if mat_range:
                 tool_min, tool_max, bed_min, bed_max = mat_range
                 mat_warnings: list = []
