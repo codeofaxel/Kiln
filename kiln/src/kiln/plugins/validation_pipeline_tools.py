@@ -312,7 +312,7 @@ def run_full_validation_pipeline(
     _step_material_check(report, material)
 
     # Step 9: Estimate
-    _step_estimate(report, working_path)
+    _step_estimate(report, working_path, material)
 
     # ----------------------------------------------------------
     # Step 10: Aggregate verdict
@@ -690,16 +690,19 @@ class _ValidationPipelinePlugin:
             if err := _srv._check_auth("generate"):
                 return err
 
-            return run_full_validation_pipeline(
-                input_path, printer_id=printer_id, material=material,
-            )
+            from kiln.named_plastic import judged_for_any_plastic, say_when_unnamed
+
+            with judged_for_any_plastic(material) as plastic:
+                return say_when_unnamed(material, run_full_validation_pipeline(
+                    input_path, printer_id=printer_id, material=plastic,
+                ))
 
         @mcp.tool(annotations=creates("Prepare an AI model for print"))
         def prepare_ai_model_for_print(
             input_path: str,
             target_height_mm: float = 0,
             printer_id: str = "",
-            material: str = "PLA",
+            material: str = "",
         ) -> dict:
             """Prepare any AI-generated model for printing — fixes the unit mix-up.
 
@@ -730,7 +733,9 @@ class _ValidationPipelinePlugin:
                 honored at any starting size.  If 0, only a unit mistake is
                 ever fixed; the model's designed size is otherwise kept.
             :param printer_id: Optional printer model ID for bed-fit checking.
-            :param material: Material name (default "PLA") for material checks.
+            :param material: Material name for material checks.  Left empty,
+                no plastic is assumed: the part is judged by limits that hold
+                for any plastic and ``no_plastic_named`` says so.
             :returns: Dict with original/prepared comparison, actions taken,
                 recommendations, and next_action for slicing.
             """
@@ -744,6 +749,8 @@ class _ValidationPipelinePlugin:
             # -------------------------------------------------------
             # Step 1: Baseline validation
             # -------------------------------------------------------
+            from kiln.named_plastic import say_when_unnamed
+
             baseline = validate_and_prepare(
                 input_path, printer_id=printer_id, material=material,
             )
@@ -946,6 +953,7 @@ class _ValidationPipelinePlugin:
                 "printability_verdict_text": prepared_report.get("printability_verdict_text"),
                 "next_action": next_action,
             }
+            say_when_unnamed(material, response)
             try:
                 from kiln_pro.plugins.git_render_tools import (
                     attach_inspect_bundle,

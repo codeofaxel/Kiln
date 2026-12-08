@@ -558,7 +558,7 @@ class _MeshToolsPlugin:
 
         @mcp.tool(annotations=read_only("Mesh quality scorecard"))
         def mesh_quality_scorecard(
-            file_path: str, material: str = "pla", printer_id: str = "",
+            file_path: str, material: str = "", printer_id: str = "",
         ) -> dict:
             """Assess a model — a review in words for a mesh, an intake
             report for a CAD file.  Neither carries a score or a grade.
@@ -592,8 +592,10 @@ class _MeshToolsPlugin:
 
             :param file_path: Path to a mesh (.stl, .obj, .glb) or a CAD file
                 (.step, .stp).
-            :param material: Material the printability verdict is judged for
-                (default ``"pla"``).
+            :param material: Material the printability verdict is judged for.
+                Left empty, no plastic is assumed: the verdict is judged by
+                limits that hold for any plastic and ``no_plastic_named``
+                says so.
             :param printer_id: Optional printer the printability verdict is
                 judged for.
             :returns: Dict with the printability verdict and each area's notes
@@ -615,26 +617,26 @@ class _MeshToolsPlugin:
                     return refusal
                 try:
                     from kiln.generation.validation import cad_intake_report
-                    from kiln.material_limits import assuming
+                    from kiln.named_plastic import judged_for_any_plastic, say_when_unnamed
 
-                    with assuming(material) as plastic:
-                        return {
+                    with judged_for_any_plastic(material) as plastic:
+                        return say_when_unnamed(material, {
                             "success": True,
                             **cad_intake_report(
                                 file_path, mesh_path, conversion,
                                 material=plastic,
                                 printer_id=printer_id or None,
                             ),
-                        }
+                        })
                 except Exception as exc:
                     return _error_dict(f"Kiln couldn't read the drawing: {_plain_words.said(exc)}.")
 
             try:
                 from kiln.generation.validation import design_scorecard
-                from kiln.material_limits import assuming
+                from kiln.named_plastic import judged_for_any_plastic, say_when_unnamed
 
-                with assuming(material) as plastic:
-                    return {
+                with judged_for_any_plastic(material) as plastic:
+                    return say_when_unnamed(material, {
                         "success": True,
                         "subject": "mesh",
                         **design_scorecard(
@@ -642,7 +644,7 @@ class _MeshToolsPlugin:
                             material=plastic,
                             printer_id=printer_id or None,
                         ),
-                    }
+                    })
             except Exception as exc:
                 return _error_dict(f"Kiln couldn't build the scorecard: {_plain_words.said(exc)}.")
 

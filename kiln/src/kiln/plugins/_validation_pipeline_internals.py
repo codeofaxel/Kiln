@@ -1367,16 +1367,25 @@ def _step_material_check(report: _PipelineReport, material: str) -> None:
             ))
 
 
-def _step_estimate(report: _PipelineReport, working_path: str) -> None:
-    """Step 9: print time/cost estimate."""
+def _step_estimate(report: _PipelineReport, working_path: str, material: str) -> None:
+    """Step 9: print time, and the weight and cost in *material*.  A weight
+    and a cost are one plastic's: with none named, the time alone is given."""
+    from kiln.cost_estimator import resolve_material
+
+    profile = resolve_material(material) if material and material.strip() else None
+    if profile is None:
+        _step_estimate_time_alone(report, working_path)
+        return
+    plastic = material.strip().upper()
+    cost_per_gram = profile.cost_per_kg_usd / 1000.0
     _estimate_available = False
     try:
         from kiln.generation.validation import estimate_print_time_from_mesh as _est_fn
 
-        est_result = _est_fn(working_path)
+        est_result = _est_fn(working_path, material=material.strip())
         time_min = int(est_result.get("time_min", 0))
         filament_g = round(float(est_result.get("filament_g", 0)), 1)
-        cost_usd = round(filament_g * _MATERIAL_COST_PER_GRAM, 2)
+        cost_usd = round(filament_g * cost_per_gram, 2)
         report.model_info["estimated_print_time_min"] = time_min
         report.model_info["estimated_filament_g"] = filament_g
         report.model_info["estimated_cost_usd"] = cost_usd
@@ -1393,20 +1402,20 @@ def _step_estimate(report: _PipelineReport, working_path: str) -> None:
         bbox_vol_cm3 = report.model_info.get("bounding_box_volume_cm3", 0.0) or 0.0
         if bbox_vol_cm3 > 0:
             time_min = max(1, int(round(bbox_vol_cm3 * 8)))
-            filament_g = round(bbox_vol_cm3 * _PLA_DENSITY_G_PER_CM3 * _DEFAULT_INFILL_FACTOR, 1)
-            cost_usd = round(filament_g * _MATERIAL_COST_PER_GRAM, 2)
+            filament_g = round(bbox_vol_cm3 * profile.density_g_per_cm3 * _DEFAULT_INFILL_FACTOR, 1)
+            cost_usd = round(filament_g * cost_per_gram, 2)
             report.model_info["estimated_print_time_min"] = time_min
             report.model_info["estimated_filament_g"] = filament_g
             report.model_info["estimated_cost_usd"] = cost_usd
             report.model_info["estimate_source"] = "bounding_box"
-            est_detail = f"~{time_min} min, ~{filament_g}g PLA, ~${cost_usd:.2f} (rough, from bounding box)"
+            est_detail = f"~{time_min} min, ~{filament_g}g {plastic}, ~${cost_usd:.2f} (rough, from bounding box)"
         else:
             time_min = 0
             filament_g = 0.0
             cost_usd = 0.0
             est_detail = "Could not estimate — bounding box dimensions unavailable"
     else:
-        est_detail = f"~{time_min} min, ~{filament_g}g PLA, ~${cost_usd:.2f}"
+        est_detail = f"~{time_min} min, ~{filament_g}g {plastic}, ~${cost_usd:.2f}"
 
     report.checks.append(_CheckResult(
         name="estimate",
@@ -1414,6 +1423,29 @@ def _step_estimate(report: _PipelineReport, working_path: str) -> None:
         details=est_detail,
         severity="info",
     ))
+
+
+def _step_estimate_time_alone(report: _PipelineReport, working_path: str) -> None:
+    """Step 9 with no plastic to weigh or price: the print time alone."""
+    time_min = 0
+    source = ""
+    try:
+        from kiln.generation.validation import estimate_print_time_from_mesh as _est_fn
+
+        time_min = int(_est_fn(working_path).get("time_min", 0))
+    except Exception as exc:  # noqa: BLE001 — an estimate is a courtesy, never a crash
+        report.model_info["estimate_note"] = f"exact estimate unavailable: {_plain_words.said(exc)}"
+        bbox_vol_cm3 = report.model_info.get("bounding_box_volume_cm3", 0.0) or 0.0
+        if bbox_vol_cm3 > 0:
+            time_min = max(1, int(round(bbox_vol_cm3 * 8)))
+            report.model_info["estimate_source"] = "bounding_box"
+            source = " (rough, from bounding box)"
+    if time_min:
+        report.model_info["estimated_print_time_min"] = time_min
+        details = f"~{time_min} min{source}. Name a plastic for its weight and cost."
+    else:
+        details = "Could not estimate — bounding box dimensions unavailable"
+    report.checks.append(_CheckResult(name="estimate", passed=True, details=details, severity="info"))
 
 
 # ---------------------------------------------------------------------------

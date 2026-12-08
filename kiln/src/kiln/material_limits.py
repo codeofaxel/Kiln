@@ -74,6 +74,8 @@ OWN_BASES = ("plastic", "family")
 ASSUMED_PLASTIC = "pla"
 #: The plastics read here because the person named none (:func:`assuming`).
 _assumed: ContextVar[frozenset[str]] = ContextVar("kiln_material_limits_assumed", default=frozenset())
+#: True while a check that was named no plastic judges for any plastic (:func:`for_any_plastic`).
+_any_plastic: ContextVar[bool] = ContextVar("kiln_material_limits_any_plastic", default=False)
 
 _DATA = Path(__file__).resolve().parent / "data" / "design_knowledge" / "materials.json"
 
@@ -440,6 +442,19 @@ def _the_calls_default(material: str) -> bool:
 
 
 @contextlib.contextmanager
+def for_any_plastic() -> Iterator[None]:
+    """Inside the block no plastic is assumed: a check that was named none
+    reads the general figures (:func:`assuming` hands on no plastic, and
+    :func:`limits_for` answers a door's own default with the general
+    figures), with nothing asked of Kiln's servers."""
+    token = _any_plastic.set(True)
+    try:
+        yield
+    finally:
+        _any_plastic.reset(token)
+
+
+@contextlib.contextmanager
 def assuming(material: str | None) -> Iterator[str]:
     """The plastic a check reads: *material* when the person named one, else
     :data:`ASSUMED_PLASTIC`.  Inside the block the assumed plastic's limits
@@ -449,6 +464,9 @@ def assuming(material: str | None) -> Iterator[str]:
     by a tool call that named no plastic (a door's own default) is read as
     the assumed one, under the spelling handed in."""
     plastic = ASSUMED_PLASTIC
+    if _any_plastic.get() and not (isinstance(material, str) and material.strip() and not _the_calls_default(material)):
+        yield ""
+        return
     if isinstance(material, str) and material.strip():
         if not _the_calls_default(material):
             yield material
@@ -483,7 +501,7 @@ def limits_for(
     figures, basis = _general(nozzle, layer)
     name = str(material).strip() if material else ""
     public_id = _public_id(name)
-    if not name:
+    if not name or (_any_plastic.get() and _the_calls_default(name)):
         return MaterialLimits("", None, False, nozzle, layer, figures, basis)
     from kiln import _pro_material_limits_bridge as bridge
 

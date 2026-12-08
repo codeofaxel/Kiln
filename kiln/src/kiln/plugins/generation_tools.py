@@ -337,7 +337,7 @@ class _GenerationToolsPlugin:
         @mcp.tool(annotations=creates("Validate and prepare a mesh"))
         def validate_and_prepare_mesh(
             file_path: str,
-            material: str = "PLA",
+            material: str = "",
             nozzle_diameter: float | None = None,
             layer_height: float | None = None,
             build_volume_x: float | None = None,
@@ -372,7 +372,9 @@ class _GenerationToolsPlugin:
                     with a ``remedy`` — read it rather than guessing whether
                     the user can fix this (``kiln install-step-backend``) or
                     is on a hosted server with nothing to install.
-                material: Filament material for printability analysis (default PLA).
+                material: Filament material for printability analysis.  Left
+                    empty, no plastic is assumed: the part is judged by limits
+                    that hold for any plastic and ``no_plastic_named`` says so.
                 nozzle_diameter: Printer nozzle diameter in mm.  Leave unset to
                     check for the nozzle Kiln has for ``printer_id``.
                 layer_height: Print layer height in mm (default: the layer Kiln
@@ -434,22 +436,26 @@ class _GenerationToolsPlugin:
                 bed = _door_bed(printer_id, build_volume_x, build_volume_y, build_volume_z)
                 build_volume = volume3(bed)
 
-                result = run_validation_pipeline(
-                    file_path,
-                    material=material,
-                    nozzle_diameter=nozzle_diameter,
-                    layer_height=layer_height,
-                    build_volume=build_volume,
-                    auto_repair=auto_repair,
-                    auto_scale=auto_scale,
-                    # Forwarded even though the bed is usually resolved
-                    # above: the pipeline's placement check falls back to
-                    # its own catalogue lookup for ids this door could
-                    # not resolve, so the tuned axis stays reachable here.
-                    printer_id=printer_id or None,
-                )
+                from kiln.named_plastic import JUDGED_FOR_ANY, NOT_NAMED_KEY, judged_for_any_plastic, named
+
+                with judged_for_any_plastic(material) as plastic:
+                    result = run_validation_pipeline(
+                        file_path,
+                        material=plastic,
+                        nozzle_diameter=nozzle_diameter,
+                        layer_height=layer_height,
+                        build_volume=build_volume,
+                        auto_repair=auto_repair,
+                        auto_scale=auto_scale,
+                        # Forwarded even though the bed is usually resolved
+                        # above: the pipeline's placement check falls back to
+                        # its own catalogue lookup for ids this door could
+                        # not resolve, so the tuned axis stays reachable here.
+                        printer_id=printer_id or None,
+                    )
                 return {
                     "success": True,
+                    **({} if named(material) else {NOT_NAMED_KEY: JUDGED_FOR_ANY}),
                     "passed": result.passed,
                     "verdict": result.verdict,
                     # The two keys every door that judges a part carries

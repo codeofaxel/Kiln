@@ -10700,8 +10700,9 @@ def _analyze_printability_here(
 
     # Cost analysis (gracefully degrades if unavailable).
     cost: CostAnalysis | None = None
+    # A weight and a cost are one plastic's: with none named, neither is given.
     with contextlib.suppress(Exception):
-        cost = _analyze_cost(
+        cost = None if not material.strip() else _analyze_cost(
             None,  # mesh object unused — estimator reloads from file
             file_path,
             material=material,
@@ -11513,7 +11514,7 @@ def recommend_adhesion(
             width = 8 if warping.risk_level == "critical" else 5
             raises.append((width, (
                 f"{width}mm brim: {warping.risk_level} warping risk for "
-                f"{mat_upper} — a brim holds the corners down."
+                f"{mat_upper or 'this part'} — a brim holds the corners down."
             )))
         for width, reason in raises:
             if width > brim:
@@ -11521,7 +11522,7 @@ def recommend_adhesion(
         if brim == 0 and warping is not None and warping.risk_level == "moderate":
             rationale = (
                 f"Good bed contact ({said}), no brim needed: the warping "
-                f"risk for {mat_upper} is moderate, below the level that "
+                f"risk for {mat_upper or 'this part'} is moderate, below the level that "
                 f"calls for one."
             )
 

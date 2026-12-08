@@ -361,7 +361,7 @@ def test_estimate_step_never_escapes_the_pipeline():
         pytest.skip("pipeline report type not importable")
     report.model_info["bounding_box_volume_cm3"] = 10.0
     with patch("kiln.generation.validation.estimate_print_time_from_mesh", side_effect=ValueError("Unsupported format: .3mf")):
-        internals._step_estimate(report, "part.3mf")
+        internals._step_estimate(report, "part.3mf", "pla")
     assert "estimate_note" in report.model_info
     assert report.model_info["estimated_print_time_min"] > 0
 

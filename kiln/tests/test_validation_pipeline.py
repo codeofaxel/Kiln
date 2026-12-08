@@ -1564,7 +1564,7 @@ class TestPrintTimeEstimateWithRealModule:
             patch("kiln.printability.analyze_printability", return_value=_make_mock_printability()),
             patch("kiln.generation.validation.estimate_print_time_from_mesh", fake_estimate, create=True),
         ):
-            result = _invoke_tool(stl)
+            result = _invoke_tool(stl, material="pla")
 
         info = result["model_info"]
         assert info["estimated_print_time_min"] == 45
@@ -1611,7 +1611,7 @@ class TestPrintTimeEstimateFallback:
             patch("kiln.generation.validation.estimate_print_time_from_mesh", side_effect=AttributeError("forced")),
             patch("kiln.printability.analyze_printability", side_effect=ImportError),
         ):
-            result = _invoke_tool(stl)
+            result = _invoke_tool(stl, material="pla")
 
         info = result["model_info"]
 

@@ -1174,7 +1174,7 @@ class _DesignReasoningToolsPlugin:
         def optimize_print_orientation(
             file_path: str,
             output_path: str = "",
-            material: str = "pla",
+            material: str = "",
             printer_id: str = "",
         ) -> dict:
             """Auto-rotate a mesh to minimize overhangs and maximize bed contact.
@@ -1190,7 +1190,9 @@ class _DesignReasoningToolsPlugin:
 
             :param file_path: Path to the STL file.
             :param output_path: Output path.  Defaults to overwriting the input.
-            :param material: Material the verdict is judged for (default ``"pla"``).
+            :param material: Material the verdict is judged for.  Left empty,
+                no plastic is assumed: the verdict is judged by limits that
+                hold for any plastic and ``no_plastic_named`` says so.
             :param printer_id: Optional printer the verdict is judged for.
             :returns: Dict with rotation angles, overhang stats, the
                 printability verdict, and new dimensions.
@@ -1199,16 +1201,16 @@ class _DesignReasoningToolsPlugin:
                 return err
             try:
                 from kiln.generation.validation import optimize_orientation
-                from kiln.material_limits import assuming
+                from kiln.named_plastic import judged_for_any_plastic, say_when_unnamed
 
-                with assuming(material) as plastic:
+                with judged_for_any_plastic(material) as plastic:
                     result = optimize_orientation(
                         file_path,
                         output_path=output_path or None,
                         material=plastic,
                         printer_id=printer_id or None,
                     )
-                response = {"success": True, **result}
+                response = say_when_unnamed(material, {"success": True, **result})
                 try:
                     from kiln_pro.plugins.git_render_tools import (
                         attach_inspect_bundle,
@@ -1237,7 +1239,7 @@ class _DesignReasoningToolsPlugin:
             bed_y_mm: float = 0.0,
             bed_z_mm: float = 0.0,
             printer_id: str = "",
-            material: str = "pla",
+            material: str = "",
         ) -> dict:
             """Single-call print readiness check with optional auto-repair.
 
@@ -1311,10 +1313,10 @@ class _DesignReasoningToolsPlugin:
                     resolved = resolve_build_volume(printer_id)
                     resolved_model_id = resolved[0] if resolved else None
 
-                from kiln.material_limits import assuming
+                from kiln.named_plastic import judged_for_any_plastic, say_when_unnamed
 
-                with assuming(material) as plastic:
-                    response = {
+                with judged_for_any_plastic(material) as plastic:
+                    response = say_when_unnamed(material, {
                         "success": True,
                         **can_print_now(
                             file_path,
@@ -1324,7 +1326,7 @@ class _DesignReasoningToolsPlugin:
                             printer_id=printer_id or None,
                             material=plastic,
                         ),
-                    }
+                    })
                 if resolved_model_id and bed.volume is not None:
                     response["bed_size_source"] = "printer_intelligence"
                     response["bed_size_model_id"] = resolved_model_id

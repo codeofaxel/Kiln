@@ -127,7 +127,7 @@ class TestThePipelineReadsWhatTheEstimatorReturns:
         from kiln.plugins import _validation_pipeline_internals as internals
 
         report = internals._PipelineReport()
-        internals._step_estimate(report, _box(tmp_path / "cube.stl", 20, 20, 20))
+        internals._step_estimate(report, _box(tmp_path / "cube.stl", 20, 20, 20), "pla")
         info = report.model_info
         assert info["estimated_print_time_min"] >= 11      # lower bound for this cube's estimate
         assert info["estimated_filament_g"] > 3

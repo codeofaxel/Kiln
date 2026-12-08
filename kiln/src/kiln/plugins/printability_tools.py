@@ -50,7 +50,7 @@ class _PrintabilityToolsPlugin:
             build_volume_x: float | None = None,
             build_volume_y: float | None = None,
             build_volume_z: float | None = None,
-            material: str = "pla",
+            material: str = "",
             printer_id: str = "",
             plate_number: int | None = None,
         ) -> dict:
@@ -67,7 +67,9 @@ class _PrintabilityToolsPlugin:
 
             Pass ``material`` (and ``printer_id`` when a printer is
             registered) so the warping, thermal-stress, and adhesion checks
-            run against the actual filament instead of generic PLA defaults.
+            run against the actual filament.  With no ``material`` named the
+            part is judged by limits that hold for any plastic, the report
+            carries no weight or cost, and ``no_plastic_named`` says so.
             On the free tier those checks use conservative safe-floor
             thresholds; with Kiln Pro they are tuned to the specific
             material and printer.
@@ -102,7 +104,7 @@ class _PrintabilityToolsPlugin:
                 build_volume_y: Bed Y size in mm (see ``build_volume_x``).
                 build_volume_z: Bed Z size in mm (see ``build_volume_x``).
                 material: Material ID for warping / thermal-stress / adhesion
-                    analysis (default ``"pla"``).
+                    analysis.  Left empty, no plastic is assumed.
                 printer_id: Optional registered printer whose real geometry
                     and calibration should inform the analysis.
                 plate_number: For a slicer project with several plates,
@@ -128,16 +130,19 @@ class _PrintabilityToolsPlugin:
                 from kiln.assumed_nozzle import assumed_nozzle
 
                 nozzle = assumed_nozzle(printer_id or None, stated=nozzle_diameter, or_only_printer=True)
-                report = _analyze(
-                    file_path,
-                    nozzle_diameter=nozzle.diameter_mm,
-                    layer_height=layer_height,
-                    max_overhang_angle=max_overhang_angle,
-                    build_volume=build_volume,
-                    material=material,
-                    printer_id=printer_id or None,
-                    plate_number=plate_number,
-                )
+                from kiln.named_plastic import JUDGED_FOR_ANY, NOT_NAMED_KEY, judged_for_any_plastic, named
+
+                with judged_for_any_plastic(material) as plastic:
+                    report = _analyze(
+                        file_path,
+                        nozzle_diameter=nozzle.diameter_mm,
+                        layer_height=layer_height,
+                        max_overhang_angle=max_overhang_angle,
+                        build_volume=build_volume,
+                        material=plastic,
+                        printer_id=printer_id or None,
+                        plate_number=plate_number,
+                    )
                 # Which nozzle the check ran for, said beside the verdict.
                 if getattr(report, "nozzle", None) is not None:
                     report.nozzle = nozzle.to_dict()
@@ -180,6 +185,8 @@ class _PrintabilityToolsPlugin:
                     ),
                     REPLY_KEY: bed.to_dict(span),
                 }
+                if not named(material):
+                    resp[NOT_NAMED_KEY] = JUDGED_FOR_ANY
 
                 # The widest of the fastener-advice seams: this one
                 # reaches ANY mesh, however it was made.  The trigger is
