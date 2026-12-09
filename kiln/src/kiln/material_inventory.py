@@ -1087,7 +1087,7 @@ def _served_only(question: str, db: Any, *, feature: str, params: dict[str, Any]
         if not offer.covered:
             refused: dict[str, Any] = {"success": False, "code": "PLAN_REQUIRED", "error": offer.words}
             if offer.buying:
-                refused["sells"] = SERVED_QUESTIONS[question]
+                refused["upgrade_hint"] = SERVED_QUESTIONS[question]
             return None, refused
     from kiln import _pro_fleet_materials_bridge as bridge
 
@@ -1128,18 +1128,20 @@ def spool_tracking(db: Any, *, days: int, tool: str, src: str = "agent") -> dict
     Kiln Business, what the plan adds; a paying caller Kiln cannot confirm,
     the plan check's own words, never sold the plan.
     """
+    from kiln.served_answer import read_refusal
     from kiln.tiers_and_terms import claim_once, upgrade_link
 
     answer, refused = inventory_answer("spools", db, feature="Spool tracking", days=days)
     if refused is None:
         return {"spool_tracking": answer}
-    if refused.get("code") not in ("PLAN_REQUIRED", "ACCOUNT_REQUIRED"):
-        return {"spool_tracking_note": refused.get("error")}
+    said = read_refusal(refused)
+    if said.code not in ("PLAN_REQUIRED", "ACCOUNT_REQUIRED"):
+        return {"spool_tracking_note": said.words()}
     if not claim_once(f"{tool}:spool_tracking"):
         return {}
-    if refused.get("sells"):
+    if refused.get("upgrade_hint"):
         return {"spool_tracking_note": SPOOL_TRACKING_LINE.format(link=upgrade_link(tool, src))}
-    return {"spool_tracking_note": refused["error"]} if refused.get("error") else {}
+    return {"spool_tracking_note": said.said} if said.said else {}
 
 
 #: The questions one named printer answers for itself, on every plan.
