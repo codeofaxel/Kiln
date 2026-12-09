@@ -886,6 +886,27 @@ def _payload_for_sliced_file(path: str, plate_printer: str | None) -> dict:
     }
 
 
+#: Tokens whose sliced file's lines this process handed to a panel, newest
+#: last.  A panel's word that it drew a file counts only for one of these.
+_LINES_HANDED_MAX = 64
+_lines_handed: dict[str, None] = {}
+
+
+def _note_lines_handed(token: str | None, payload: Any) -> None:
+    """Remember that *payload* carried a sliced file's lines for *token*."""
+    from kiln.preview_evidence import TOOLPATH_PAYLOAD_KIND
+
+    if not token or not isinstance(payload, dict):
+        return
+    if payload.get("kind") != TOOLPATH_PAYLOAD_KIND or not payload.get("gcode_gz_base64"):
+        return
+    with _lock:
+        _lines_handed.pop(token, None)
+        _lines_handed[token] = None
+        while len(_lines_handed) > _LINES_HANDED_MAX:
+            _lines_handed.pop(next(iter(_lines_handed)))
+
+
 def _shown_by_handing_over(payload: Any) -> bool:
     """Whether handing *payload* to the panel is itself the look.  It is for
     a model.  A sliced file is shown only once the panel says it drew it
@@ -900,16 +921,23 @@ def _shown_by_handing_over(payload: Any) -> bool:
 
 def _sliced_file_drawn(token: str, path: str, layers: Any) -> dict:
     """The panel says it drew *layers* layers of the sliced file at *path*:
-    the look the print gate reads for a sliced file."""
+    the look the print gate reads for a sliced file.  Believed only for a
+    token whose lines this process handed over."""
     from kiln.stage_link import _SLICED_SUFFIXES
 
     drew = isinstance(layers, int) and not isinstance(layers, bool) and layers > 0
-    if not drew or Path(path).suffix.lower() not in _SLICED_SUFFIXES or not os.path.isfile(path):
+    with _lock:
+        handed = token in _lines_handed
+    if (
+        not drew
+        or not handed
+        or Path(path).suffix.lower() not in _SLICED_SUFFIXES
+        or not os.path.isfile(path)
+    ):
         return {"success": False, "error": "Nothing was drawn for that token."}
     from kiln.preview_evidence import record as _record_evidence
 
     _record_evidence("stage", path, via="panel_drawn")
-    _fetch_arrived(token)
     return {"success": True}
 
 
@@ -1095,6 +1123,7 @@ def _register_payload_verb(mcp: Any) -> bool:
 
             if _shown_by_handing_over(payload):
                 _record_evidence("stage", mesh, via="panel_fetch")
+            _note_lines_handed(artifact_token, payload)
             # ...and proof that fetches reach this process at all, which
             # is what the link fallback waits on.  Beside the result, never
             # inside it: the lean payload contract is the panel's.
@@ -1602,6 +1631,7 @@ def _install_result_hook(mcp: Any) -> bool:
 
                     if _shown_by_handing_over(payload):
                         _record_evidence("stage", mesh, via="inline")
+                    _note_lines_handed(token, payload)
                     _drawn(token)
                     # A STEP import's analytic truth rides the payload so
                     # the stage labels the model as CAD over its display
@@ -1706,6 +1736,7 @@ def _reset_for_tests() -> None:
     global _last_shown
     _last_shown = None
     _shown_tokens.clear()
+    _lines_handed.clear()
     _tokens.clear()
     _awaiting_fetch.clear()
     _fetches_stalled = False

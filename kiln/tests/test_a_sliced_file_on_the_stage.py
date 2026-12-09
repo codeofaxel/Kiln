@@ -110,6 +110,12 @@ class TestTheStageDrawsTheFileItself:
         refusal, _ = preview_evidence.judge(found, "stage", host_renders=True, panel_proven=True)
         assert refusal is not None
 
+    def test_a_panel_never_handed_the_lines_is_not_believed(self, found):
+        _, sc = _shown(found)
+        assert _panel_says_drawn(sc, 2).get("success") is False, "it says it drew what it was never given"
+        refusal, _ = preview_evidence.judge(found, "stage", host_renders=True, panel_proven=True)
+        assert refusal is not None
+
     def test_lines_that_ride_the_result_are_not_a_look_either(self, found, monkeypatch):
         monkeypatch.setenv("KILN_STAGE_INLINE_GEOMETRY", "1")
         _shown(found)
@@ -131,6 +137,7 @@ class TestTheStageDrawsTheFileItself:
         _, sc = _shown(found)
         payload = _panel_fetches(sc)
         assert "gcode_gz_base64" not in payload and payload["toolpath_note"]
+        assert _panel_says_drawn(sc, 2).get("success") is False, "no lines went over, so nothing was drawn"
         refusal, _ = preview_evidence.judge(found, "stage", host_renders=True, panel_proven=True)
         assert refusal is not None
 
