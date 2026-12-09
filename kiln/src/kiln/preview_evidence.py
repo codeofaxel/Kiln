@@ -39,6 +39,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -74,6 +75,8 @@ CODE_NOT_STAGEABLE = "NOT_STAGEABLE"
 
 # The stage payload for a sliced file drawn from its own printed lines.
 TOOLPATH_PAYLOAD_KIND = "kiln.toolpath.v1"
+# What a stage document carries when it tells Kiln it drew a sliced file.
+_STAGE_SAYS_DRAWN = "drawn_layers"
 
 # What a person is told when a print file has no picture Kiln can show.
 # One sentence, said the same at the stage door and at the gate.
@@ -292,8 +295,36 @@ def stage_draws_sliced_files() -> bool:
         if not local_stage.enabled():
             return False
         document = stage_cache.document()
-        return bool(document) and TOOLPATH_PAYLOAD_KIND in document
+        return bool(document) and TOOLPATH_PAYLOAD_KIND in document and _STAGE_SAYS_DRAWN in document
     except Exception:  # noqa: BLE001 -- no stage is the ordinary case
+        return False
+
+
+_PRINTING_MOVE = re.compile(
+    r"^\s*G0*[123]\b(?=[^;]*\b[XY]-?[\d.])[^;]*\bE(?!-)(?!0*\.?0*(?:\s|;|$))[\d.]",
+    re.IGNORECASE,
+)
+
+
+def sliced_file_prints_something(file_path: str | os.PathLike[str]) -> bool:
+    """Whether the sliced file at *file_path* lays down any plastic: at least
+    two moves that travel and feed.  A file that only heats or homes, and a
+    file that is not G-code at all, has no print to show.  Never raises."""
+    try:
+        from kiln import binary_gcode
+
+        with binary_gcode.text_file(file_path) as text_path:
+            if not text_path:
+                return False
+            found = 0
+            with open(text_path, encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    if _PRINTING_MOVE.match(line):
+                        found += 1
+                        if found >= 2:
+                            return True
+        return False
+    except Exception:  # noqa: BLE001 -- an unreadable file shows nothing
         return False
 
 
@@ -357,6 +388,8 @@ def _resolve_stage_file(file_path: str | os.PathLike[str]) -> tuple[str | None, 
         )
         return mesh, f"{drawn} ({name} carries {carried})" + _extras_clause(mesh), False
     if suffix in _GCODE_SUFFIXES and stage_draws_sliced_files():
+        if not sliced_file_prints_something(path):
+            return None, f"{name} lays down no plastic, so there is no print to show", False
         return path, f"the printed lines of {name}, layer by layer, drawn from the sliced file itself", False
     return None, (
         f"{name} carries {carried}, and this machine has no record of the mesh it was "
