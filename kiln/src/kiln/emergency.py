@@ -68,6 +68,36 @@ def _as_float(value: Any) -> float | None:
         return None
 
 
+def _printer_registry() -> Any:
+    """The registry a stop reaches printers through: the server's own once
+    it has one, else the shared one every other door fills (a terminal
+    command puts the printers it names there)."""
+    try:
+        from kiln.server import _registry as registry
+    except ImportError:
+        registry = None
+    if registry is None:
+        from kiln.registry import get_printer_registry
+
+        registry = get_printer_registry()
+    return registry
+
+
+def _machine_names(printer_id: str) -> list[str]:
+    """Every name *printer_id*'s machine is known by, the registered one first."""
+    try:
+        from kiln.registry import printer_names
+
+        return printer_names(printer_id) or [printer_id]
+    except Exception:  # noqa: BLE001 -- the name as given
+        return [printer_id]
+
+
+def _latch_moment(latch: Any) -> float:
+    """When *latch* last changed: its stop or its clear, whichever is later."""
+    return max(latch.triggered_at or 0.0, latch.cleared_at or 0.0)
+
+
 # ---------------------------------------------------------------------------
 # G-code sequences for FDM emergency shutdown
 # ---------------------------------------------------------------------------
@@ -270,60 +300,90 @@ class EmergencyCoordinator:
 
     def _load_persisted_state(self) -> None:
         """Restore latched state from persistence (best effort)."""
+        self.refresh_from_disk()
+
+    def _read_persisted(self) -> dict[str, EmergencyLatch] | None:
+        """The latches saved on disk, every stopped printer among them
+        latched; ``None`` when nothing could be read."""
         if not self._persist_enabled:
-            return
+            return None
         try:
             from kiln.persistence import get_db
 
             raw = get_db().get_setting(_PERSIST_SETTING_KEY, "")
-            if not raw:
-                return
-            payload = json.loads(raw)
+            payload = json.loads(raw) if raw else {}
         except Exception as exc:
             logger.debug("Emergency state load skipped: %s", exc)
-            return
-
+            return None
         if not isinstance(payload, dict):
+            return None
+
+        saved: dict[str, EmergencyLatch] = {}
+        raw_latches = payload.get("latches", {})
+        if isinstance(raw_latches, dict):
+            for printer_id, item in raw_latches.items():
+                if not isinstance(item, dict):
+                    continue
+                pid = str(printer_id).strip()
+                if not pid:
+                    continue
+                saved[pid] = EmergencyLatch(
+                    printer_id=pid,
+                    latched=bool(item.get("latched", False)),
+                    reason=str(item.get("reason")) if item.get("reason") is not None else None,
+                    source=str(item.get("source")) if item.get("source") is not None else None,
+                    triggered_at=_as_float(item.get("triggered_at")),
+                    cleared_at=_as_float(item.get("cleared_at")),
+                    cleared_by=str(item.get("cleared_by")) if item.get("cleared_by") is not None else None,
+                    ack_note=str(item.get("ack_note")) if item.get("ack_note") is not None else None,
+                )
+        stopped = payload.get("stopped_printers", [])
+        if isinstance(stopped, list):
+            for item in stopped:
+                pid = str(item).strip()
+                if pid:
+                    saved.setdefault(pid, EmergencyLatch(printer_id=pid)).latched = True
+        return saved
+
+    def refresh_from_disk(self) -> None:
+        """Take in the stops and clears another Kiln process saved (a
+        terminal command, the folder watcher, the server).  Per printer the
+        later of the two records stands, a stop when they are as recent.
+        A store that cannot be read leaves what this process holds."""
+        saved = self._read_persisted()
+        if not saved:
             return
-
         with self._lock:
-            stopped = payload.get("stopped_printers", [])
-            if isinstance(stopped, list):
-                self._stopped_printers = {str(x) for x in stopped if str(x).strip()}
+            self._merge_saved_locked(saved)
 
-            raw_latches = payload.get("latches", {})
-            if isinstance(raw_latches, dict):
-                for printer_id, item in raw_latches.items():
-                    if not isinstance(item, dict):
-                        continue
-                    pid = str(printer_id).strip()
-                    if not pid:
-                        continue
-                    self._latches[pid] = EmergencyLatch(
-                        printer_id=pid,
-                        latched=bool(item.get("latched", False)),
-                        reason=str(item.get("reason")) if item.get("reason") is not None else None,
-                        source=str(item.get("source")) if item.get("source") is not None else None,
-                        triggered_at=_as_float(item.get("triggered_at")),
-                        cleared_at=_as_float(item.get("cleared_at")),
-                        cleared_by=str(item.get("cleared_by")) if item.get("cleared_by") is not None else None,
-                        ack_note=str(item.get("ack_note")) if item.get("ack_note") is not None else None,
-                    )
-            # Keep stopped set and latch states consistent.
-            for printer_id in list(self._stopped_printers):
-                latch = self._latches.get(printer_id)
-                if latch is None:
-                    self._latches[printer_id] = EmergencyLatch(printer_id=printer_id, latched=True)
-                else:
-                    latch.latched = True
-            for printer_id, latch in self._latches.items():
-                if latch.latched:
-                    self._stopped_printers.add(printer_id)
+    def _merge_saved_locked(self, saved: dict[str, EmergencyLatch]) -> None:
+        """Adopt each saved latch newer than this process's (requires self._lock)."""
+        for pid, theirs in saved.items():
+            ours = self._latches.get(pid)
+            ours_latched = pid in self._stopped_printers or bool(ours and ours.latched)
+            if ours is not None:
+                if _latch_moment(theirs) < _latch_moment(ours):
+                    continue
+                if _latch_moment(theirs) == _latch_moment(ours) and (ours_latched or not theirs.latched):
+                    continue
+            elif ours_latched and not theirs.latched:
+                continue
+            self._latches[pid] = theirs
+            if theirs.latched:
+                self._stopped_printers.add(pid)
+            else:
+                self._stopped_printers.discard(pid)
 
-    def _persist_state_locked(self) -> None:
-        """Persist stopped/latch state (requires self._lock)."""
+    def _persist_state_locked(self, *, take_in_saved: bool = True) -> None:
+        """Persist stopped/latch state (requires self._lock), first taking in
+        what another process saved since, so a process that read the store
+        earlier never writes over a newer stop."""
         if not self._persist_enabled:
             return
+        if take_in_saved:
+            saved = self._read_persisted()
+            if saved:
+                self._merge_saved_locked(saved)
         payload = {
             "version": 1,
             "updated_at": time.time(),
@@ -336,6 +396,10 @@ class EmergencyCoordinator:
             get_db().set_setting(_PERSIST_SETTING_KEY, json.dumps(payload, sort_keys=True))
         except Exception as exc:
             logger.debug("Emergency state persist skipped: %s", exc)
+
+    def _is_latched_locked(self, printer_id: str) -> bool:
+        latch = self._latches.get(printer_id)
+        return printer_id in self._stopped_printers or bool(latch and latch.latched)
 
     def _ensure_latch_locked(self, printer_id: str) -> EmergencyLatch:
         latch = self._latches.get(printer_id)
@@ -378,7 +442,9 @@ class EmergencyCoordinator:
         :class:`~kiln.events.EventType` event if the events system is
         importable.
 
-        :param printer_id: Identifier of the printer to stop.
+        :param printer_id: Identifier of the printer to stop.  The stop is
+            filed under the name the printer is registered under, whatever
+            name was given for it.
         :param reason: Why the stop was triggered.
         :param source: Human/agent/system source label for audit context.
         :param note: Optional short note for the latch record.
@@ -387,6 +453,7 @@ class EmergencyCoordinator:
         printer_id = printer_id.strip()
         if not printer_id:
             raise ValueError("printer_id is required")
+        printer_id = _machine_names(printer_id)[0]
 
         now = time.time()
         gcode_sent: list[str] = []
@@ -563,13 +630,7 @@ class EmergencyCoordinator:
             for key in self._interlocks:
                 printer_ids.add(key[0])
 
-        # Also pull from the registry if available.
-        try:
-            from kiln.server import _registry as registry
-
-            printer_ids.update(registry.list_names())
-        except ImportError:
-            pass
+        printer_ids.update(_printer_registry().list_names())
 
         ordered = sorted(printer_ids)
         if not ordered:
@@ -739,24 +800,32 @@ class EmergencyCoordinator:
                 self._interlocks[(new_name, key[1])] = interlock
                 moved["interlocks"] += 1
             if any(moved.values()):
-                self._persist_state_locked()
+                self._persist_state_locked(take_in_saved=False)
         return moved
 
     def is_stopped(self, printer_id: str) -> bool:
-        """Check whether a printer is currently in emergency stop state.
+        """Check whether a printer is currently in emergency stop state,
+        under any name its machine is known by, reading what other Kiln
+        processes saved first.
 
         :param printer_id: Printer to check.
         :returns: ``True`` if the printer has been stopped and not yet
             cleared.
         """
+        names = _machine_names(printer_id)
+        self.refresh_from_disk()
         with self._lock:
-            latch = self._latches.get(printer_id)
-            return printer_id in self._stopped_printers or bool(latch and latch.latched)
+            return any(self._is_latched_locked(name) for name in [printer_id, *names])
 
     def get_latch_status(self, printer_id: str) -> dict[str, Any]:
-        """Return emergency latch + critical interlock status for a printer."""
+        """Return emergency latch + critical interlock status for a printer:
+        the stop filed under any name its machine is known by, reading what
+        other Kiln processes saved first."""
+        names = _machine_names(printer_id)
+        self.refresh_from_disk()
         with self._lock:
-            return self._latch_status_locked(printer_id)
+            latched_as = next((n for n in [printer_id, *names] if self._is_latched_locked(n)), printer_id)
+            return self._latch_status_locked(latched_as)
 
     def list_latch_statuses(
         self,
@@ -764,6 +833,7 @@ class EmergencyCoordinator:
         include_unlatched: bool = False,
     ) -> list[dict[str, Any]]:
         """Return latch status for known printers."""
+        self.refresh_from_disk()
         with self._lock:
             known: set[str] = set(self._stopped_printers)
             known.update(self._latches.keys())
@@ -783,8 +853,8 @@ class EmergencyCoordinator:
         """Acknowledge and clear an emergency stop for a printer.
 
         The stop can only be cleared if ALL critical interlocks for the
-        printer are currently engaged.  Returns a structured result for
-        API/CLI usage.
+        printer are currently engaged.  Clears the stop under every name the
+        machine is known by.  Returns a structured result for API/CLI usage.
         """
         printer_id = (printer_id or "").strip()
         if not printer_id:
@@ -799,10 +869,14 @@ class EmergencyCoordinator:
         actor = (acknowledged_by or "").strip() or "operator"
         note = (ack_note or "").strip() or None
         now = time.time()
+        names = _machine_names(printer_id)
+        self.refresh_from_disk()
 
         with self._lock:
+            latched = [name for name in names if self._is_latched_locked(name)]
+            printer_id = latched[0] if latched else names[0]
             status_before = self._latch_status_locked(printer_id)
-            if not bool(status_before.get("latched")):
+            if not latched:
                 return {
                     "success": False,
                     "cleared": False,
@@ -811,7 +885,7 @@ class EmergencyCoordinator:
                     "message": f"Printer '{printer_id}' is not latched.",
                 }
 
-            blockers = self._critical_interlock_blockers_locked(printer_id)
+            blockers = sorted({b for name in latched for b in self._critical_interlock_blockers_locked(name)})
             if blockers:
                 return {
                     "success": False,
@@ -824,13 +898,14 @@ class EmergencyCoordinator:
                     ),
                 }
 
-            self._stopped_printers.discard(printer_id)
-            latch = self._ensure_latch_locked(printer_id)
-            latch.latched = False
-            latch.cleared_at = now
-            latch.cleared_by = actor
-            if note:
-                latch.ack_note = note
+            for name in latched:
+                self._stopped_printers.discard(name)
+                latch = self._ensure_latch_locked(name)
+                latch.latched = False
+                latch.cleared_at = now
+                latch.cleared_by = actor
+                if note:
+                    latch.ack_note = note
             self._persist_state_locked()
             status_after = self._latch_status_locked(printer_id)
 
@@ -916,16 +991,7 @@ class EmergencyCoordinator:
         # module load time.
         from kiln.printers.base import PrinterError
 
-        # Get the server's registry singleton.  If unavailable, we
-        # cannot reach the printer at all.
-        try:
-            from kiln.server import _registry as registry
-        except ImportError:
-            from kiln.registry import PrinterRegistry
-
-            registry = PrinterRegistry()
-
-        adapter = registry.get(printer_id)
+        adapter = _printer_registry().get(printer_id)
         end_pause_hold(adapter)
 
         gcode = list(_FDM_EMERGENCY_GCODE)
@@ -1008,14 +1074,7 @@ class EmergencyCoordinator:
         Never raises — returns the actions performed (for the stop record).
         """
         try:
-            from kiln.server import _registry as registry
-        except ImportError:
-            from kiln.registry import PrinterRegistry
-
-            registry = PrinterRegistry()
-
-        try:
-            adapter = registry.get(printer_id)
+            adapter = _printer_registry().get(printer_id)
         except Exception:
             return []
 

@@ -39,6 +39,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -71,6 +72,11 @@ CODE_UNKNOWN_DOOR = "PREVIEW_DOOR_UNKNOWN"
 CODE_NOT_USED = "PREVIEW_DOOR_NOT_USED"
 CODE_SKIPPED = "PREVIEW_DOOR_SKIPPED"
 CODE_NOT_STAGEABLE = "NOT_STAGEABLE"
+
+# The stage payload for a sliced file drawn from its own printed lines.
+TOOLPATH_PAYLOAD_KIND = "kiln.toolpath.v1"
+# What a stage document carries when it tells Kiln it drew a sliced file.
+_STAGE_SAYS_DRAWN = "drawn_layers"
 
 # What a person is told when a print file has no picture Kiln can show.
 # One sentence, said the same at the stage door and at the gate.
@@ -276,6 +282,52 @@ def _extras_clause(staged: str) -> str:
     return "; its skirt, brim and prime tower aren't drawn, because this machine has no record of that slice"
 
 
+def stage_draws_sliced_files() -> bool:
+    """Whether the stage on this computer can draw a sliced file from its
+    own printed lines.
+
+    Read from the stage document this computer holds: a file is only ever
+    called shown by a stage that can draw it.  Never raises.
+    """
+    try:
+        from kiln import local_stage, stage_cache
+
+        if not local_stage.enabled():
+            return False
+        document = stage_cache.document()
+        return bool(document) and TOOLPATH_PAYLOAD_KIND in document and _STAGE_SAYS_DRAWN in document
+    except Exception:  # noqa: BLE001 -- no stage is the ordinary case
+        return False
+
+
+_PRINTING_MOVE = re.compile(
+    r"^\s*G0*[123]\b(?=[^;]*\b[XY]-?[\d.])[^;]*\bE(?!-)(?!0*\.?0*(?:\s|;|$))[\d.]",
+    re.IGNORECASE,
+)
+
+
+def sliced_file_prints_something(file_path: str | os.PathLike[str]) -> bool:
+    """Whether the sliced file at *file_path* lays down any plastic: at least
+    two moves that travel and feed.  A file that only heats or homes, and a
+    file that is not G-code at all, has no print to show.  Never raises."""
+    try:
+        from kiln import binary_gcode
+
+        with binary_gcode.text_file(file_path) as text_path:
+            if not text_path:
+                return False
+            found = 0
+            with open(text_path, encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    if _PRINTING_MOVE.match(line):
+                        found += 1
+                        if found >= 2:
+                            return True
+        return False
+    except Exception:  # noqa: BLE001 -- an unreadable file shows nothing
+        return False
+
+
 def stage_file_for(file_path: str | os.PathLike[str]) -> tuple[str | None, str]:
     """Which file Kiln's stage draws for *file_path*, and what that is, in a
     clause — or ``None`` and why the stage cannot draw it.
@@ -288,6 +340,9 @@ def stage_file_for(file_path: str | os.PathLike[str]) -> tuple[str | None, str]:
       file, are drawn as the mesh this machine sliced them from, while the
       slice ledger still knows it (:func:`design_mesh_for`), never as the
       placeholder.
+    * A raw G-code file with no mesh on record is drawn as itself, from its
+      printed lines, where this computer's stage can draw those
+      (:func:`stage_draws_sliced_files`).
 
     Staging the STL that ``extract_model_from_3mf`` wrote is not evidence
     for the print file; staging the archive itself signs it off.
@@ -332,6 +387,10 @@ def _resolve_stage_file(file_path: str | os.PathLike[str]) -> tuple[str | None, 
             else f"{os.path.basename(mesh)}, the mesh this machine sliced {name} from"
         )
         return mesh, f"{drawn} ({name} carries {carried})" + _extras_clause(mesh), False
+    if suffix in _GCODE_SUFFIXES and stage_draws_sliced_files():
+        if not sliced_file_prints_something(path):
+            return None, f"{name} lays down no plastic, so there is no print to show", False
+        return path, f"the printed lines of {name}, layer by layer, drawn from the sliced file itself", False
     return None, (
         f"{name} carries {carried}, and this machine has no record of the mesh it was "
         f"sliced from. {NO_MODEL_REMEDY}"
@@ -499,6 +558,28 @@ def judge(
     if no_model and ev[DOOR_STAGE] is None and ev[DOOR_URL] is None and ev[DOOR_PNG] is None:
         return _refusal(f"{name} can't be approved for printing: {NO_MODEL_REMEDY}.", CODE_NOT_STAGEABLE), verdict
 
+    # A sliced file drawn from its own lines has two doors, the panel and
+    # the browser link, and no still picture.  Where this host draws no
+    # panel and the link was refused, no door is left: said once, with what
+    # works, in place of a sentence that names a door that cannot open.
+    if (
+        _staged == os.path.abspath(path)
+        and Path(path).suffix.lower() in _GCODE_SUFFIXES
+        and ev[DOOR_STAGE] is None
+        and ev["url_refusal"] is not None
+        and not _live_link(ev[DOOR_URL])
+        and stage_unavailable_reason(path, host_renders=host_renders, panel_proven=panel_proven) is not None
+    ):
+        from kiln.stage_link import refusal_sentence
+
+        return _refusal(
+            f"{name} can't be shown here: this app draws no 3D panel, and no browser link "
+            f"could be issued: {refusal_sentence(ev['url_refusal'].get('reason'))}. Open it in an "
+            "app that draws Kiln's 3D stage, give Kiln the model it came from, or slice it "
+            "through Kiln here.",
+            CODE_NOT_STAGEABLE,
+        ), verdict
+
     # The door is named: an existing file reaches the stage only through
     # show_on_stage, and a sentence that says "open the stage" without
     # saying how sends an agent to the link door.
@@ -596,6 +677,14 @@ def judge(
     }
     verdict["evidence"][DOOR_PNG] = ev[DOOR_PNG]
     return None, verdict
+
+
+def _live_link(link: dict[str, Any] | None) -> bool:
+    """Whether a viewer link on record can still be opened."""
+    if link is None:
+        return False
+    expires_at = link.get("expires_at")
+    return not isinstance(expires_at, (int, float)) or expires_at > time.time()
 
 
 def _stale_note(path: str, door: str) -> str:

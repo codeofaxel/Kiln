@@ -17506,7 +17506,8 @@ def set_material(
     never report the recorded material back as confirmed or sensed.
 
     Args:
-        printer_name: Target printer name.
+        printer_name: Target printer name; recorded under the name the
+            printer is registered under.
         material: Material type (PLA, PETG, ABS, etc.).
         color: Optional filament color.
         spool_id: Optional ID of a tracked spool (see ``list_spools``).
@@ -17520,7 +17521,7 @@ def set_material(
         return err
     try:
         mat = _get_material_tracker().set_material(
-            printer_name=printer_name,
+            printer_name=_resolve_effective_printer_name(printer_name),
             material_type=material,
             color=color,
             spool_id=spool_id,
@@ -17546,8 +17547,10 @@ def get_material(printer_name: str | None = None) -> dict:
         printer_name: Target printer.  Omit for the default printer.
     """
     try:
-        name = printer_name or "default"
-        materials = _get_material_tracker().get_all_materials(name)
+        from kiln.loaded_plastic import loaded_rows
+
+        tracker = _get_material_tracker()
+        materials = loaded_rows(_resolve_effective_printer_name(printer_name), db=tracker._db)
         return {
             "success": True,
             "materials": [m.to_dict() for m in materials],
@@ -17578,7 +17581,7 @@ def check_material_match(
         printer_name: Target printer.  Omit to resolve the active printer.
     """
     try:
-        name = printer_name or _material_store_name()
+        name = _resolve_effective_printer_name(printer_name) if printer_name else _material_store_name()
         report = _material_match_report(name, expected_material)
         result: dict[str, Any] = {
             "success": True,
@@ -17769,8 +17772,10 @@ def bed_level_status(printer_name: str | None = None) -> dict:
         printer_name: Target printer.  Omit for the default printer.
     """
     try:
-        name = printer_name or "default"
-        status = _get_bed_level_mgr().check_needed(name)
+        from kiln.registry import printer_names
+
+        name = _resolve_effective_printer_name(printer_name)
+        status = _get_bed_level_mgr().check_needed(name, also=printer_names(name))
         return {"success": True, "status": status.to_dict()}
     except Exception as exc:
         logger.exception("Unexpected error in bed_level_status")
@@ -17804,12 +17809,8 @@ def trigger_bed_level(printer_name: str | None = None) -> dict:
     if err := _check_auth("calibrate"):
         return err
     try:
-        if printer_name:
-            adapter = _get_registry().get(printer_name)
-            name = printer_name
-        else:
-            adapter = _get_adapter()
-            name = "default"
+        adapter = _get_registry().get(printer_name) if printer_name else _get_adapter()
+        name = _resolve_effective_printer_name(printer_name)
 
         result = _get_bed_level_mgr().trigger_level(
             name, adapter, triggered_by="manual", printer_id=_leveling_printer_model(printer_name),
@@ -17848,7 +17849,7 @@ def set_leveling_policy(
 
         if (refused := leveling_command_refusal(gcode_command, _leveling_printer_model(printer_name))) is not None:
             return _error_dict(f"{refused} The leveling rule was not changed.", code="VALIDATION_ERROR")
-        name = printer_name or "default"
+        name = _resolve_effective_printer_name(printer_name)
         policy = LevelingPolicy(
             enabled=enabled,
             max_prints_between_levels=max_prints,

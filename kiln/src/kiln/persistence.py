@@ -1705,7 +1705,7 @@ class KilnDB:
     )
 
     #: ``settings`` keys that end in the printer's name (``prefix<name>``).
-    PRINTER_NAME_SETTING_PREFIXES: tuple[str, ...] = ("leveling_policy:", "cancel_intent:")
+    PRINTER_NAME_SETTING_PREFIXES: tuple[str, ...] = ("leveling_policy:", "leveling_prints:", "cancel_intent:")
 
     def rows_under_printer_name(self, name: str) -> dict[str, int]:
         """How many rows each name-keyed table holds under *name*, in any

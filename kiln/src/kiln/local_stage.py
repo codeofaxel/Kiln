@@ -698,6 +698,31 @@ def _result_as_dict(result: Any) -> dict | None:
     return None
 
 
+#: Said in place of the still-picture hint for a sliced file, which has none.
+_SLICED_NO_STILL = (
+    " A sliced file has no still picture: it is shown in an app that draws Kiln's 3D "
+    "stage or through the browser link, or give Kiln the model it came from."
+)
+
+
+def _sliced_suffixes() -> frozenset[str]:
+    from kiln.stage_link import _SLICED_SUFFIXES
+
+    return _SLICED_SUFFIXES
+
+
+def _stage_draws(path: Path) -> bool:
+    """Whether the stage draws the file at *path*: a mesh, or a sliced file
+    where this computer's stage can draw one from its printed lines."""
+    suffix = path.suffix.lower()
+    if suffix in _MESH_SUFFIXES:
+        return True
+    from kiln.preview_evidence import stage_draws_sliced_files
+    from kiln.stage_link import _SLICED_SUFFIXES
+
+    return suffix in _SLICED_SUFFIXES and stage_draws_sliced_files()
+
+
 def token_for_call_result(result: Any) -> str | None:
     """Mint a stage token for a finished ``CallToolResult``, or ``None``.
 
@@ -733,7 +758,7 @@ def token_for_call_result(result: Any) -> str | None:
             if not mesh:
                 continue
             path = Path(mesh)
-            if path.suffix.lower() not in _MESH_SUFFIXES or not path.is_file():
+            if not path.is_file() or not _stage_draws(path):
                 continue
             if hosted_token:
                 return _adopt(hosted_token, mesh)
@@ -805,6 +830,11 @@ def _payload_for_mesh(
     downloaded or generated file came from (:func:`kiln.arrival.stage_block`),
     so every door's stage says it, not just the result that opened it.
     """
+    from kiln.stage_link import _SLICED_SUFFIXES
+
+    if Path(mesh).suffix.lower() in _SLICED_SUFFIXES:
+        return _payload_for_sliced_file(mesh, plate_printer)
+
     from kiln import assembly_stage, joint_stage, mechanism_stage
     from kiln.arrival import stage_block
     from kiln.stage_plate import attach_stage_plate
@@ -841,6 +871,87 @@ def _payload_for_mesh(
     if arrival:
         payload["arrival"] = arrival
     return payload
+
+
+def _payload_for_sliced_file(path: str, plate_printer: str | None) -> dict:
+    """The stage payload for a sliced file drawn from its own printed lines:
+    the file's G-code, gzipped, and the plate it prints on.
+
+    A file too large to hand over, or a binary one that cannot be read in
+    full, carries a ``toolpath_note`` in place of the lines.
+    """
+    from kiln import binary_gcode
+    from kiln.local_monitor import _twin_toolpath
+    from kiln.preview_evidence import TOOLPATH_PAYLOAD_KIND
+    from kiln.stage_plate import resolve_stage_plate
+
+    with binary_gcode.text_file(path) as text_path:
+        packed = (
+            _twin_toolpath(text_path)
+            if text_path
+            else {"toolpath_note": "this sliced file could not be read in full"}
+        )
+    return {
+        "kind": TOOLPATH_PAYLOAD_KIND,
+        "file_name": os.path.basename(path),
+        "plate": resolve_stage_plate(plate_printer),
+        **packed,
+    }
+
+
+#: Tokens whose sliced file's lines this process handed to a panel, newest
+#: last.  A panel's word that it drew a file counts only for one of these.
+_LINES_HANDED_MAX = 64
+_lines_handed: dict[str, None] = {}
+
+
+def _note_lines_handed(token: str | None, payload: Any) -> None:
+    """Remember that *payload* carried a sliced file's lines for *token*."""
+    from kiln.preview_evidence import TOOLPATH_PAYLOAD_KIND
+
+    if not token or not isinstance(payload, dict):
+        return
+    if payload.get("kind") != TOOLPATH_PAYLOAD_KIND or not payload.get("gcode_gz_base64"):
+        return
+    with _lock:
+        _lines_handed.pop(token, None)
+        _lines_handed[token] = None
+        while len(_lines_handed) > _LINES_HANDED_MAX:
+            _lines_handed.pop(next(iter(_lines_handed)))
+
+
+def _shown_by_handing_over(payload: Any) -> bool:
+    """Whether handing *payload* to the panel is itself the look.  It is for
+    a model.  A sliced file is shown only once the panel says it drew it
+    (:func:`_sliced_file_drawn`): its lines can be handed over and end on a
+    card that draws nothing."""
+    if not isinstance(payload, dict):
+        return False
+    from kiln.preview_evidence import TOOLPATH_PAYLOAD_KIND
+
+    return payload.get("kind") != TOOLPATH_PAYLOAD_KIND
+
+
+def _sliced_file_drawn(token: str, path: str, layers: Any) -> dict:
+    """The panel says it drew *layers* layers of the sliced file at *path*:
+    the look the print gate reads for a sliced file.  Believed only for a
+    token whose lines this process handed over."""
+    from kiln.stage_link import _SLICED_SUFFIXES
+
+    drew = isinstance(layers, int) and not isinstance(layers, bool) and layers > 0
+    with _lock:
+        handed = token in _lines_handed
+    if (
+        not drew
+        or not handed
+        or Path(path).suffix.lower() not in _SLICED_SUFFIXES
+        or not os.path.isfile(path)
+    ):
+        return {"success": False, "error": "Nothing was drawn for that token."}
+    from kiln.preview_evidence import record as _record_evidence
+
+    _record_evidence("stage", path, via="panel_drawn")
+    return {"success": True}
 
 
 def _inline_payload(token: str) -> dict | None:
@@ -1002,16 +1113,19 @@ def _register_payload_verb(mcp: Any) -> bool:
             meta={"ui": {"resourceUri": MESH_VIEWER_RESOURCE_URI,
                          "visibility": ["app"]}},
         )
-        def kiln_viewer_payload(artifact_token: str) -> dict:
+        def kiln_viewer_payload(artifact_token: str, drawn_layers: int | None = None) -> dict:
             """Internal support for Kiln's inline 3D viewer.
 
             Returns the viewer-grade mesh payload for a token the viewer was
             handed.  Called by the rendered panel itself; not useful to call
-            directly.
+            directly.  With ``drawn_layers`` the panel is saying it has drawn
+            that many layers of a sliced file, and nothing is returned.
             """
             mesh = resolve(artifact_token)
             if not mesh:
                 return {"success": False, "error": "Unknown or expired viewer token."}
+            if drawn_layers is not None:
+                return _sliced_file_drawn(artifact_token, mesh, drawn_layers)
             try:
                 payload = _payload_for_mesh(mesh)
             except Exception as exc:  # noqa: BLE001
@@ -1020,7 +1134,9 @@ def _register_payload_verb(mcp: Any) -> bool:
             # stage showed it.  Recorded by this door, for the print gate.
             from kiln.preview_evidence import record as _record_evidence
 
-            _record_evidence("stage", mesh, via="panel_fetch")
+            if _shown_by_handing_over(payload):
+                _record_evidence("stage", mesh, via="panel_fetch")
+            _note_lines_handed(artifact_token, payload)
             # ...and proof that fetches reach this process at all, which
             # is what the link fallback waits on.  Beside the result, never
             # inside it: the lean payload contract is the panel's.
@@ -1298,6 +1414,7 @@ def _shown(
         )
     else:
         base = "this host draws no MCP Apps panel"
+    sliced = bool(mesh) and Path(mesh).suffix.lower() in _sliced_suffixes()
     if linked:
         reason = (
             PANEL_FETCH_FALLBACK_NOTE if opens and stalled else
@@ -1307,7 +1424,7 @@ def _shown(
     if link_pending:
         reason = (
             f"{base}, and the browser link is still uploading — it rides the "
-            "next result for this file, or call `visualize_model` for it"
+            "next result for this file" + ("" if sliced else ", or call `visualize_model` for it")
         )
         return {"door": "none", "file": file, "reason": reason}
     refusal = last_refusal(mesh) if mesh else None
@@ -1330,8 +1447,8 @@ def _shown(
         )
         reason = (
             f"{base}, and Kiln's 3D view — a model you can turn over in the "
-            f"browser — comes with a free Kiln sign-in; {state}. For a still "
-            "picture now, call `visualize_model`."
+            f"browser — comes with a free Kiln sign-in; {state}."
+            + (_SLICED_NO_STILL if sliced else " For a still picture now, call `visualize_model`.")
         )
         return {
             "door": "none", "file": file, "reason": reason,
@@ -1339,7 +1456,8 @@ def _shown(
         }
     reason = (
         f"{base}, and no browser link could be issued: "
-        f"{refusal_sentence(refusal)}. For a still picture, call `visualize_model`."
+        f"{refusal_sentence(refusal)}."
+        + (_SLICED_NO_STILL if sliced else " For a still picture, call `visualize_model`.")
     )
     return {"door": "none", "file": file, "reason": reason}
 
@@ -1526,7 +1644,9 @@ def _install_result_hook(mcp: Any) -> bool:
                     # panel — the inline route's equivalent of a fetch.
                     from kiln.preview_evidence import record as _record_evidence
 
-                    _record_evidence("stage", mesh, via="inline")
+                    if _shown_by_handing_over(payload):
+                        _record_evidence("stage", mesh, via="inline")
+                    _note_lines_handed(token, payload)
                     _drawn(token)
                     # A STEP import's analytic truth rides the payload so
                     # the stage labels the model as CAD over its display
@@ -1631,6 +1751,7 @@ def _reset_for_tests() -> None:
     global _last_shown
     _last_shown = None
     _shown_tokens.clear()
+    _lines_handed.clear()
     _tokens.clear()
     _awaiting_fetch.clear()
     _fetches_stalled = False

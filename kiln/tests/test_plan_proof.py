@@ -21,6 +21,9 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from kiln import account_plan, plan_proof
 from kiln.account_plan import LicenseTier
 
+#: The package's own value, read before any fixture replaces it.
+SHIPPED_CUTOFF = plan_proof.UNPROVEN_PLAN_HONOURED_UNTIL
+
 ACCOUNT = "acct-1111"
 OTHER_ACCOUNT = "acct-2222"
 MACHINE = "machine-aaaa"
@@ -208,6 +211,29 @@ class TestAProvenPlan:
         )
         with _account_unreachable():
             _is(LicenseTier.FREE)
+
+
+class TestThePackageAsShipped:
+    """With the package's own value, a paid plan with no proof never counts."""
+
+    def test_no_moment_honours_a_plan_with_no_proof(self, monkeypatch):
+        monkeypatch.setattr(plan_proof, "UNPROVEN_PLAN_HONOURED_UNTIL", SHIPPED_CUTOFF)
+        assert not plan_proof.unproven_plan_still_honoured(0.0)
+        assert not plan_proof.unproven_plan_still_honoured(time.time())
+
+    def test_a_typed_in_plan_reads_free_offline(self, plain_install, monkeypatch):
+        monkeypatch.setattr(plan_proof, "UNPROVEN_PLAN_HONOURED_UNTIL", SHIPPED_CUTOFF)
+        _sign_in(plain_install, plan_checked_at=int(time.time()) + 365 * 24 * 3600)
+        with _account_unreachable():
+            _is(LicenseTier.FREE)
+
+    def test_online_the_account_answer_restores_a_paying_plan(
+        self, plain_install, monkeypatch
+    ):
+        monkeypatch.setattr(plan_proof, "UNPROVEN_PLAN_HONOURED_UNTIL", SHIPPED_CUTOFF)
+        _sign_in(plain_install, checked_ago_s=31 * 60)
+        with _account_answers({"tier": "business", "plan_proof": _proof()}):
+            assert account_plan.get_tier() is LicenseTier.BUSINESS
 
 
 class TestASignInWithNoProof:

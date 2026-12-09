@@ -20,7 +20,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
@@ -37,6 +37,8 @@ _T = TypeVar("_T")
 
 # Per-printer timeout for fleet queries (seconds).
 _FLEET_QUERY_TIMEOUT: float = 10.0
+# Extra time a fleet query allows printers queued behind the first twenty.
+_FLEET_QUERY_SLACK: float = 5.0
 
 
 @dataclass
@@ -538,17 +540,28 @@ class PrinterRegistry:
             with internal_read():
                 return query_fn(name, adapter)
 
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        pool = ThreadPoolExecutor(max_workers=max_workers)
+        try:
             future_to_name = {
                 pool.submit(_query_as_kiln, name, adapter): (name, adapter)
                 for name, adapter in printers.items()
             }
-            for future in as_completed(future_to_name, timeout=_FLEET_QUERY_TIMEOUT + 5):
-                name, adapter = future_to_name[future]
+            done, _late = wait(future_to_name, timeout=_FLEET_QUERY_TIMEOUT + _FLEET_QUERY_SLACK)
+            for future, (name, adapter) in future_to_name.items():
+                if future not in done:
+                    # A printer that has not answered is one row of its own,
+                    # never the whole answer.
+                    late = TimeoutError(f"no answer within {_FLEET_QUERY_TIMEOUT + _FLEET_QUERY_SLACK:g} s")
+                    results.append(error_fn(name, adapter, late))
+                    continue
                 try:
-                    results.append(future.result(timeout=_FLEET_QUERY_TIMEOUT))
+                    results.append(future.result())
                 except Exception as exc:
                     results.append(error_fn(name, adapter, exc))
+        finally:
+            # The read answers at its time limit; a printer still talking
+            # finishes on its own thread.
+            pool.shutdown(wait=False, cancel_futures=True)
 
         return results
 
@@ -817,6 +830,70 @@ def register_default_singleton(registry: PrinterRegistry) -> None:
     global _registry_singleton
     with _registry_singleton_lock:
         _registry_singleton = registry
+
+
+def printer_names(printer: Any) -> list[str]:
+    """Every name one machine's records may be filed under, the name it is
+    registered under first.
+
+    *printer* is an adapter or a name a person gave.  The names are the
+    registered name a mention resolves to (the saved printer's name when
+    no printer is registered in this process), every other name registered
+    for the same machine, the names a door gives the adapter, and, when
+    the saved active printer is the one meant, both ``"default"`` and its
+    saved name (the server registers it under both).  A name that resolves
+    to nothing is returned as given.  Never raises.
+    """
+    names: list[str] = []
+
+    def add(name: Any) -> None:
+        if isinstance(name, str) and name.strip() and name.strip() not in names:
+            names.append(name.strip())
+
+    try:
+        registry = _registry_singleton
+        adapter: Any = None
+        if isinstance(printer, str):
+            resolved = registry.resolve_name(printer.strip()) if registry is not None and printer.strip() else None
+            if resolved is not None:
+                add(resolved)
+                adapter = registry.list_all().get(resolved)
+            elif registry is None or registry.name_count == 0:
+                add(_saved_printer_name(printer.strip()) or printer)
+            else:
+                add(printer)
+        elif printer is not None:
+            from kiln.printers.base import outcome_printer_name
+
+            adapter = printer
+            add(outcome_printer_name(adapter))
+        if adapter is not None:
+            if registry is not None:
+                for name in registry.names_for(adapter):
+                    add(name)
+            for name in getattr(adapter, "_kiln_latch_names", ()) or ():
+                add(name)
+        active = _saved_printer_name(None)
+        if active and active != "default":
+            if "default" in names:
+                add(active)
+            elif active in names:
+                add("default")
+    except Exception:  # noqa: BLE001 -- the names known so far
+        logger.debug("printer names not resolved", exc_info=True)
+    return names
+
+
+def _saved_printer_name(printer_name: str | None) -> str | None:
+    """The saved printer *printer_name* resolves to, else ``None``."""
+    if printer_name is not None and not printer_name:
+        return None
+    try:
+        from kiln.cli.config import configured_printer_name
+
+        return configured_printer_name(printer_name or None)
+    except Exception:  # noqa: BLE001 -- no saved printers to read
+        return None
 
 
 # Backwards-compat alias used by ``kiln.heartbeat``.  Kept as a thin

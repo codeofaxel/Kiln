@@ -556,13 +556,18 @@ def _notify_preview_if_available(preview_path: str) -> bool:
 
 
 def _resolve_emergency_printer_name(ctx: click.Context, printer_name: str | None = None) -> str:
-    """Resolve printer identifier used for emergency latch checks."""
+    """Resolve printer identifier used for emergency latch checks: the name
+    the printer meant is saved under, the one a stop is filed under."""
+    from kiln.registry import printer_names
+
+    name = "default"
     if printer_name and printer_name.strip():
-        return printer_name.strip()
-    selected = (ctx.obj or {}).get("printer")
-    if isinstance(selected, str) and selected.strip():
-        return selected.strip()
-    return "default"
+        name = printer_name.strip()
+    else:
+        selected = (ctx.obj or {}).get("printer")
+        if isinstance(selected, str) and selected.strip():
+            name = selected.strip()
+    return (printer_names(name) or [name])[0]
 
 
 def _emergency_latch_status(printer_name: str) -> dict[str, Any] | None:
@@ -804,13 +809,48 @@ def _get_adapter_from_ctx(ctx: click.Context):
             hint = "\n  Quick fix: kiln setup"
         raise click.ClickException(f"Invalid printer config for {pname!r}: {err}{hint}")
 
-    adapter = _make_adapter(cfg)
-    # Handed out by a door: its starts must carry a sign-off, exactly as a
-    # registry-issued adapter's must.  See kiln.print_signoff.
-    from kiln.print_signoff import require_signoff
+    from kiln.cli.config import configured_printer_name
+    from kiln.emergency_start import also_latched_as
 
+    adapter = _door_adapter(cfg, configured_printer_name(printer_name))
+    also_latched_as(adapter, _resolve_emergency_printer_name(ctx, printer_name))
+    return adapter
+
+
+def _door_adapter(cfg: dict[str, Any], name: str | None):
+    """An adapter a command hands out to start prints on: named as the tools
+    name the same printer, so every record about it (needs repair, the plastic
+    and nozzle on record, the leveling schedule, an emergency stop) is read
+    for it, and marked so its starts must carry a sign-off, exactly as a
+    registry-issued adapter's must (:mod:`kiln.print_signoff`)."""
+    from kiln.print_signoff import require_signoff
+    from kiln.printers.base import name_printer_for_outcomes
+
+    adapter = _make_adapter(cfg)
+    if name:
+        name_printer_for_outcomes(adapter, name)
     require_signoff(adapter)
     return adapter
+
+
+def _reach_saved_printers(wanted: dict[str, str | None]) -> None:
+    """Register saved printers in the registry a stop reaches printers
+    through, the way the server registers them.  *wanted* maps each name to
+    register to the saved printer it is (``None``: the active one).  A name
+    already registered is left as it is; a printer that cannot be built from
+    its saved settings is left out, and the stop says it was not reached."""
+    from kiln.registry import get_printer_registry
+
+    registry = get_printer_registry()
+    for name, saved in wanted.items():
+        if not name or name in registry:
+            continue
+        try:
+            cfg = load_printer_config(saved)
+            if validate_printer_config(cfg)[0]:
+                registry.register(name, _door_adapter(cfg, name))
+        except Exception:  # noqa: BLE001 -- the stop reports the printer it could not reach
+            logger.debug("saved printer %r not put in reach of the stop", name, exc_info=True)
 
 
 def _drop_print_records() -> None:
@@ -860,9 +900,12 @@ def cli_gate(
     second, and a shell with nobody at it gets the refusal, unless a
     standing window a person opened covers this printer.
     """
+    from kiln.cli.config import configured_printer_name
     from kiln.print_signoff import CODE_NOT_CONFIRMED
     from kiln.server import _preview_gate_error
 
+    # Named as the printer handle is (_door_adapter), so the yes covers it.
+    printer_name = configured_printer_name(printer_name) or printer_name
     block = _preview_gate_error(tool, file_path, preview_token, printer_name=printer_name)
     if block is None:
         return _standing_window_after_gate(json_mode)
@@ -987,6 +1030,8 @@ def _refuse_a_watcher_over_every_printer(names: list[str], json_mode: bool) -> N
 
 def _load_fleet_adapters(printer_filter: str | None = None) -> tuple[dict[str, Any], list[str]]:
     """Load adapters for configured printers, optionally narrowed to one printer."""
+    from kiln.cli.config import configured_printer_name
+
     errors: list[str] = []
     adapters: dict[str, Any] = {}
 
@@ -1005,7 +1050,8 @@ def _load_fleet_adapters(printer_filter: str | None = None) -> tuple[dict[str, A
             if not ok:
                 errors.append(f"{name}: invalid config ({err})")
                 continue
-            adapters[name] = _make_adapter(cfg)
+            resolved = configured_printer_name(name) or name
+            adapters[resolved] = _door_adapter(cfg, resolved)
         except Exception as exc:
             errors.append(f"{name}: {_plain_words.said(exc)}")
     return adapters, errors
@@ -4098,6 +4144,28 @@ def resume(ctx: click.Context, json_mode: bool, force: bool, hardware_confirmed:
 # ---------------------------------------------------------------------------
 
 
+def _say_the_stop(data: dict[str, Any], missed: list[str], json_mode: bool) -> None:
+    """Say how an emergency stop went: success only when every printer it
+    was aimed at confirmed it, the records either way.  A stop that did not
+    reach a printer exits 1 and tells the person to stop it at the machine."""
+    if not missed:
+        click.echo(format_response("success", data=data, json_mode=json_mode))
+        return
+    from kiln.registry import printer_names
+
+    names = ", ".join(next((n for n in printer_names(m) if n != "default"), m) for m in missed)
+    error = {
+        "code": "EMERGENCY_STOP_NOT_CONFIRMED",
+        "message": (
+            f"Kiln could not confirm the emergency stop reached {names}. Kiln will start nothing on "
+            f"{'it' if len(missed) == 1 else 'them'} until the stop is cleared. If a printer is still "
+            "moving or heating, switch it off at its power switch."
+        ),
+    }
+    click.echo(format_response("error", data=data, error=error, json_mode=json_mode))
+    sys.exit(1)
+
+
 @cli.command("emergency-stop")
 @click.option("--printer", "printer_name", default=None, help="Target printer name (default: active printer).")
 @click.option("--all", "all_printers", is_flag=True, help="Stop all known printers.")
@@ -4148,22 +4216,26 @@ def emergency_stop_cmd(
 
         coord = get_emergency_coordinator()
         if all_printers:
+            from kiln.cli.config import configured_printer_name
+
+            saved: dict[str, str | None] = {name: name for name in _list_configured_printer_names()}
+            if configured_printer_name(None):
+                saved["default"] = None
+            _reach_saved_printers(saved)
             records = coord.emergency_stop_all(reason=reason_enum, source=source, note=note)
             payload = {
                 "count": len(records),
                 "results": [r.to_dict() for r in records],
             }
-            click.echo(format_response("success", data=payload, json_mode=json_mode))
+            missed = [r.printer_id for r in records if not r.success]
+            _say_the_stop(payload, missed, json_mode)
             return
 
         target = _resolve_emergency_printer_name(ctx, printer_name)
+        _reach_saved_printers({target: (printer_name or "").strip() or (ctx.obj or {}).get("printer") or None})
         record = coord.emergency_stop(target, reason=reason_enum, source=source, note=note)
-        click.echo(
-            format_response(
-                "success",
-                data={"printer": target, "emergency_stop": record.to_dict()},
-                json_mode=json_mode,
-            )
+        _say_the_stop(
+            {"printer": target, "emergency_stop": record.to_dict()}, [] if record.success else [target], json_mode,
         )
     except Exception as exc:
         click.echo(
@@ -4855,8 +4927,10 @@ def machine_repair_cmd(machine_name: str, status: str | None, kind: str | None, 
     """Mark a printer as needing repair, or as repaired.
 
     Runs the same tool the MCP server exposes (set_machine_repair). NEEDED
-    takes the printer out of routing until it is marked DONE; a print you
-    start on it yourself still runs, with a warning. DONE records the
+    takes the printer out of service until it is marked DONE: no queued
+    job, standing-window or always-allow print starts on it, a new job for
+    it is not queued, and routing skips it. A print you start on it
+    yourself still runs, with a warning. DONE records the
     repair (--kind says what was done) and from then on Kiln judges the
     printer by its next prints; earlier ones stop counting against it,
     and nothing is deleted. CLEAR takes back the latest mark.
@@ -7454,8 +7528,14 @@ def queue_submit_cmd(
     Free tier: up to 10 queued jobs.  Pro: unlimited.
     """
     try:
+        from kiln.machine_repairs import queue_refusal
         from kiln.plugins.queue_tools import submit_job as _submit_job
 
+        # A printer the person marked needs repair is out of the queue: said
+        # before the person at the terminal is asked to approve the print.
+        if refused := queue_refusal(printer):
+            click.echo(format_error(refused["reason"], code=refused["code"], json_mode=json_mode))
+            sys.exit(1)
         if not preview_token:
             # The file is on the printer, so there is nothing to draw; a
             # person at the terminal is told so and asked.  The yes is

@@ -2494,6 +2494,15 @@ class PrinterAdapter(ABC):
         from kiln import print_keeping
 
         keep_record = print_keeping.requested(kwargs.pop("keep_record", None))
+        # A printer stopped with the emergency stop starts nothing until the
+        # stop is cleared, whoever asks and through whichever door.
+        from kiln.emergency_start import start_refusal as _stopped
+
+        stopped = _stopped(self)
+        if stopped is not None:
+            return CodedPrintResult(
+                success=False, message=stopped["reason"], refused_before_send=True, code=stopped["code"],
+            )
         # The plate printed is worked out once, here: the gate, every reader
         # and the printer's own command all read this value.
         from kiln.printers.print_gate import PLATE_NUMBER_REFUSED, printed_plate_number
@@ -2540,6 +2549,19 @@ class PrinterAdapter(ABC):
             if code:
                 return CodedPrintResult(success=False, message=message, refused_before_send=True, code=code)
             return PrintResult(success=False, message=message, refused_before_send=True)
+        # Read before the consent backstop consumes it: whether a person
+        # asked for this print in this call, for the repair rule below.
+        try:
+            from kiln.print_signoff import a_person_asked_now, current
+
+            asking = current()
+            if asking is not None and not asking.covers(
+                file_name=file_name, printer_name=getattr(self, "_kiln_registered_name", None) or None,
+            ):
+                asking = None
+            person_asked = a_person_asked_now(asking)
+        except Exception:  # noqa: BLE001 -- unreadable reads as nobody asking
+            person_asked = False
         # The consent backstop
         try:
             from kiln.print_signoff import adapter_verdict
@@ -2559,6 +2581,34 @@ class PrinterAdapter(ABC):
                     success=False, message=unsigned["reason"], refused_before_send=True, code=unsigned["code"],
                 )
             return PrintResult(success=False, message=unsigned["reason"], refused_before_send=True)
+        # What the person said about this printer holds for a print nobody
+        # asked for in this call: repair, plastic, nozzle, leveling.
+        try:
+            from kiln import bed_leveling, loaded_plastic, nozzle_size_check
+            from kiln.machine_repairs import unattended_refusal
+            from kiln.print_signoff import signoff_required, verified_resume
+            from kiln.printers.print_gate import _resolve_local_job
+
+            out_of_service = None
+            if signoff_required(self):
+                local_copy = kept[0] if kept else _resolve_local_job(file_name, kwargs)
+                out_of_service = (
+                    unattended_refusal(self, file_name, person_asked)
+                    or loaded_plastic.unattended_refusal(self, file_name, local_copy, person_asked)
+                    or nozzle_size_check.recorded_size_refusal(self, file_name, local_copy, person_asked)
+                    or bed_leveling.unattended_refusal(
+                        self, person_asked or _continues_held_print(self, file_name)
+                        or verified_resume(file_name, kwargs, adapter=self),
+                    )
+                )
+        except Exception:  # noqa: BLE001 -- a record that cannot be read refuses nothing
+            out_of_service = None
+        if out_of_service is not None:
+            _discard_copies(kept)
+            return CodedPrintResult(
+                success=False, message=out_of_service["reason"], refused_before_send=True,
+                code=out_of_service["code"],
+            )
         # How this print is kept: decided once, before anything is sent.  A
         # print that carries on the one held for this printer keeps its way.
         continuing = is_resume_mode_3mf(file_name) or _continues_held_print(self, file_name)
@@ -2631,6 +2681,13 @@ class PrinterAdapter(ABC):
                 _logging.getLogger(__name__).debug(
                     "engagement not recorded", exc_info=True
                 )
+            if not continuing:
+                try:
+                    from kiln.bed_leveling import note_print_started as _count_toward_leveling
+
+                    _count_toward_leveling(self)
+                except Exception:  # noqa: BLE001 — bookkeeping never blocks a print
+                    pass
             print_keeping.print_started(outcome_printer_name(self), file_name, keeping)
             result.print_kept = keeping.level
             result.print_kept_said = keeping.said

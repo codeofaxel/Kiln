@@ -66,6 +66,8 @@ _MAX_IN_FLIGHT = 3
 #: Extensions the stage can open.  Checked before reading the file so an
 #: unrelated artifact never gets uploaded looking for a link.
 _MESH_SUFFIXES = frozenset({".stl", ".3mf", ".obj"})
+#: Sliced print files the stage draws from their own printed lines.
+_SLICED_SUFFIXES = frozenset({".gcode", ".gco", ".bgcode"})
 
 #: The one bearer value the server refused with 401/403 this process.
 #: Compared by VALUE: a fresh sign-in mints a different token and uploads
@@ -463,7 +465,7 @@ def stage_link_for(
         return None
 
     try:
-        if path.suffix.lower() not in _MESH_SUFFIXES or not path.is_file():
+        if path.suffix.lower() not in _MESH_SUFFIXES | _SLICED_SUFFIXES or not path.is_file():
             return None
         size = path.stat().st_size
     except OSError:
@@ -794,7 +796,7 @@ def _stage_named(d: dict) -> tuple[bool, str | None]:
         if not (isinstance(value, str) and value):
             continue
         if set(key.lower().split("_")) & set(_STAGE_MARKERS):
-            return True, (value if Path(value).suffix.lower() in _MESH_SUFFIXES else None)
+            return True, (value if Path(value).suffix.lower() in _MESH_SUFFIXES | _SLICED_SUFFIXES else None)
     return False, None
 
 

@@ -1361,3 +1361,34 @@ class TestTheMarginIsNotAWarning:
 
     def test_a_named_width_the_margin_cuts_is_still_said(self, tmp_path):
         assert self._margin_warnings(tmp_path, absolute_size_mm=26.0)
+
+
+@pytest.mark.use_real_openscad_probe
+class TestAFailedOpenSCADCheckIsNotForever:
+    """One failed check is trusted for a minute, then made again, so one slow
+    check does not refuse every later make until a restart."""
+
+    def test_a_failed_check_is_made_again_after_a_minute(self, monkeypatch):
+        import kiln.emboss_generator as mod
+
+        answers = [subprocess.TimeoutExpired(["openscad", "--version"], 5),
+                   subprocess.CompletedProcess(["openscad"], 0, stdout="", stderr="OpenSCAD version 2024.12.19")]
+
+        def fake_run(cmd, **kwargs):
+            answer = answers.pop(0)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        clock = [1000.0]
+        monkeypatch.setattr(mod, "run_openscad", fake_run)
+        monkeypatch.setattr(mod.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(mod, "_openscad_probe_cache", {})
+        monkeypatch.setattr(mod, "_openscad_probe_failed_at", {}, raising=False)
+
+        assert mod._probe_openscad_runs("/x/openscad")[0] is False
+        clock[0] += 10
+        assert mod._probe_openscad_runs("/x/openscad")[0] is False  # still within the minute
+        assert len(answers) == 1, "a failure inside the minute is not checked again"
+        clock[0] += 60
+        assert mod._probe_openscad_runs("/x/openscad") == (True, None)
