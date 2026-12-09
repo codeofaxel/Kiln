@@ -833,6 +833,26 @@ def _door_adapter(cfg: dict[str, Any], name: str | None):
     return adapter
 
 
+def _reach_saved_printers(wanted: dict[str, str | None]) -> None:
+    """Register saved printers in the registry a stop reaches printers
+    through, the way the server registers them.  *wanted* maps each name to
+    register to the saved printer it is (``None``: the active one).  A name
+    already registered is left as it is; a printer that cannot be built from
+    its saved settings is left out, and the stop says it was not reached."""
+    from kiln.registry import get_printer_registry
+
+    registry = get_printer_registry()
+    for name, saved in wanted.items():
+        if not name or name in registry:
+            continue
+        try:
+            cfg = load_printer_config(saved)
+            if validate_printer_config(cfg)[0]:
+                registry.register(name, _door_adapter(cfg, name))
+        except Exception:  # noqa: BLE001 -- the stop reports the printer it could not reach
+            logger.debug("saved printer %r not put in reach of the stop", name, exc_info=True)
+
+
 def _drop_print_records() -> None:
     """A yes, and the clearance it earned, end with the command that earned
     them.  Registered on the CLI's own context, so every command closes
@@ -4174,6 +4194,12 @@ def emergency_stop_cmd(
 
         coord = get_emergency_coordinator()
         if all_printers:
+            from kiln.cli.config import configured_printer_name
+
+            saved: dict[str, str | None] = {name: name for name in _list_configured_printer_names()}
+            if configured_printer_name(None):
+                saved["default"] = None
+            _reach_saved_printers(saved)
             records = coord.emergency_stop_all(reason=reason_enum, source=source, note=note)
             payload = {
                 "count": len(records),
@@ -4183,6 +4209,7 @@ def emergency_stop_cmd(
             return
 
         target = _resolve_emergency_printer_name(ctx, printer_name)
+        _reach_saved_printers({target: (printer_name or "").strip() or (ctx.obj or {}).get("printer") or None})
         record = coord.emergency_stop(target, reason=reason_enum, source=source, note=note)
         click.echo(
             format_response(

@@ -95,22 +95,39 @@ def plastic_of_job(file_name: str | None, metadata: dict[str, Any] | None = None
     return None
 
 
-def loaded_plastics(printer_name: str | None, *, db: Any = None) -> list[str]:
-    """Every plastic Kiln has on record as loaded on *printer_name*, one per
-    slot, upper-cased; empty when nothing is on record."""
-    if not printer_name:
+def loaded_rows(printer: Any, *, db: Any = None) -> list[Any]:
+    """What Kiln has on record as loaded on *printer* (an adapter or a name),
+    one row per slot: read under every name the machine is known by, and in
+    each slot the newest record under any of them.  Empty when nothing is on
+    record or the record cannot be read."""
+    if not printer:
         return []
     try:
         from kiln.materials import MaterialTracker
+        from kiln.registry import printer_names
 
         if db is None:
             from kiln.persistence import get_db
 
             db = get_db()
-        rows = MaterialTracker(db=db).get_all_materials(str(printer_name))
+        tracker = MaterialTracker(db=db)
+        newest: dict[int, Any] = {}
+        for name in printer_names(printer) or [str(printer)]:
+            for row in tracker.get_all_materials(name):
+                held = newest.get(row.tool_index)
+                if held is None or (row.loaded_at or 0.0) > (held.loaded_at or 0.0):
+                    newest[row.tool_index] = row
     except Exception:  # noqa: BLE001 -- a record that cannot be read is no record
         logger.debug("loaded plastic not read", exc_info=True)
         return []
+    return [newest[slot] for slot in sorted(newest)]
+
+
+def loaded_plastics(printer_name: Any, *, db: Any = None) -> list[str]:
+    """Every plastic Kiln has on record as loaded on *printer_name* (a name
+    or an adapter), one per slot, upper-cased; empty when nothing is on
+    record."""
+    rows = loaded_rows(printer_name, db=db)
     out: list[str] = []
     for row in rows:
         kind = _plastic_name(getattr(row, "material_type", None))
@@ -152,8 +169,10 @@ def unattended_refusal(
         return None
     try:
         name = getattr(adapter, "_kiln_registered_name", None) or None
+        if not name:
+            return None
         wanted = plastic_of_file(local_copy) or plastic_of_job(file_name)
-        loaded = loaded_plastics(name, db=db)
+        loaded = loaded_plastics(adapter, db=db)
         if verdict(wanted, loaded) != DIFFERS:
             return None
         from kiln.quoted_text import fence

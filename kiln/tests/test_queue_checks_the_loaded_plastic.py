@@ -324,3 +324,64 @@ def test_routing_offers_every_plastic_on_record(db):
     _load(db, "a1", "PETG", tool=1)
     (candidate,) = collect_routing_candidates(adapters={"a1": printer}, material="PETG")
     assert candidate["supported_materials"] == ["PLA", "PETG"]
+
+
+# ---------------------------------------------------------------------------
+# A plastic recorded under any of the printer's names
+# ---------------------------------------------------------------------------
+
+
+def _in_the_registry(monkeypatch, *names: str) -> dict[str, _Printer]:
+    """One machine under each of *names*, in the registry every door reads."""
+    from kiln import registry as registry_mod
+
+    registry = registry_mod.PrinterRegistry()
+    monkeypatch.setattr(registry_mod, "_registry_singleton", registry)
+    monkeypatch.setattr(server, "_registry", registry)
+    printers = {}
+    for name in names:
+        printers[name] = _Printer("SERIAL-A")
+        registry.register(name, printers[name])
+    return printers
+
+
+@pytest.fixture
+def sliced_for_petg(tmp_path, monkeypatch):
+    import kiln.monitor_twin as twin
+
+    local = _sliced_for(tmp_path, "PETG")
+    monkeypatch.setattr(twin, "sliced_entry_for", lambda name: {"output": local})
+    return local
+
+
+def _queued_start(printer: _Printer, name: str):
+    print_signoff.grant("scheduler", "part.gcode", name, source=print_signoff.SOURCE_QUEUED)
+    return printer.start_print("part.gcode")
+
+
+def test_a_plastic_set_by_a_nickname_holds_the_printer(monkeypatch, db, sliced_for_petg):
+    printer = _in_the_registry(monkeypatch, "a1")["a1"]
+    monkeypatch.setattr(server, "_material_tracker", MaterialTracker(db=db))
+    assert server.set_material(printer_name="my a1", material="PLA")["success"]
+    result = _queued_start(printer, "a1")
+    assert printer.sent == [] and result.code == lp.PLASTIC_DIFFERS_CODE
+    assert server.get_material("my a1")["materials"][0]["material_type"] == "PLA"
+
+
+@pytest.mark.parametrize(("recorded", "started"), [("default", "a1"), ("a1", "default")])
+def test_a_plastic_under_default_holds_the_saved_name_and_the_reverse(monkeypatch, db, sliced_for_petg, recorded, started):
+    printers = _in_the_registry(monkeypatch, "default", "a1")
+    _load(db, recorded, "PLA")
+    result = _queued_start(printers[started], started)
+    assert printers[started].sent == [] and result.code == lp.PLASTIC_DIFFERS_CODE
+
+
+def test_the_newest_plastic_in_a_slot_is_the_one_loaded(monkeypatch, db, sliced_for_petg):
+    import time
+
+    printers = _in_the_registry(monkeypatch, "default", "a1")
+    _load(db, "a1", "PETG")
+    time.sleep(0.01)
+    _load(db, "default", "PLA")
+    result = _queued_start(printers["a1"], "a1")
+    assert printers["a1"].sent == [] and result.code == lp.PLASTIC_DIFFERS_CODE

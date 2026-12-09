@@ -455,6 +455,7 @@ def _in_the_registry(monkeypatch, *names: str, serial: str = "SERIAL-A") -> dict
 
     registry = registry_mod.PrinterRegistry()
     monkeypatch.setattr(registry_mod, "_registry_singleton", registry)
+    monkeypatch.setattr(server, "_registry", registry)
     printers = {}
     for name in names:
         printers[name] = _Printer(serial)

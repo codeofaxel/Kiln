@@ -17506,7 +17506,8 @@ def set_material(
     never report the recorded material back as confirmed or sensed.
 
     Args:
-        printer_name: Target printer name.
+        printer_name: Target printer name; recorded under the name the
+            printer is registered under.
         material: Material type (PLA, PETG, ABS, etc.).
         color: Optional filament color.
         spool_id: Optional ID of a tracked spool (see ``list_spools``).
@@ -17520,7 +17521,7 @@ def set_material(
         return err
     try:
         mat = _get_material_tracker().set_material(
-            printer_name=printer_name,
+            printer_name=_resolve_effective_printer_name(printer_name),
             material_type=material,
             color=color,
             spool_id=spool_id,
@@ -17546,8 +17547,10 @@ def get_material(printer_name: str | None = None) -> dict:
         printer_name: Target printer.  Omit for the default printer.
     """
     try:
-        name = printer_name or "default"
-        materials = _get_material_tracker().get_all_materials(name)
+        from kiln.loaded_plastic import loaded_rows
+
+        tracker = _get_material_tracker()
+        materials = loaded_rows(_resolve_effective_printer_name(printer_name), db=tracker._db)
         return {
             "success": True,
             "materials": [m.to_dict() for m in materials],
@@ -17578,7 +17581,7 @@ def check_material_match(
         printer_name: Target printer.  Omit to resolve the active printer.
     """
     try:
-        name = printer_name or _material_store_name()
+        name = _resolve_effective_printer_name(printer_name) if printer_name else _material_store_name()
         report = _material_match_report(name, expected_material)
         result: dict[str, Any] = {
             "success": True,

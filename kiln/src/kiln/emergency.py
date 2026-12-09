@@ -68,6 +68,21 @@ def _as_float(value: Any) -> float | None:
         return None
 
 
+def _printer_registry() -> Any:
+    """The registry a stop reaches printers through: the server's own once
+    it has one, else the shared one every other door fills (a terminal
+    command puts the printers it names there)."""
+    try:
+        from kiln.server import _registry as registry
+    except ImportError:
+        registry = None
+    if registry is None:
+        from kiln.registry import get_printer_registry
+
+        registry = get_printer_registry()
+    return registry
+
+
 def _machine_names(printer_id: str) -> list[str]:
     """Every name *printer_id*'s machine is known by, the registered one first."""
     try:
@@ -615,13 +630,7 @@ class EmergencyCoordinator:
             for key in self._interlocks:
                 printer_ids.add(key[0])
 
-        # Also pull from the registry if available.
-        try:
-            from kiln.server import _registry as registry
-
-            printer_ids.update(registry.list_names())
-        except ImportError:
-            pass
+        printer_ids.update(_printer_registry().list_names())
 
         ordered = sorted(printer_ids)
         if not ordered:
@@ -982,16 +991,7 @@ class EmergencyCoordinator:
         # module load time.
         from kiln.printers.base import PrinterError
 
-        # Get the server's registry singleton.  If unavailable, we
-        # cannot reach the printer at all.
-        try:
-            from kiln.server import _registry as registry
-        except ImportError:
-            from kiln.registry import PrinterRegistry
-
-            registry = PrinterRegistry()
-
-        adapter = registry.get(printer_id)
+        adapter = _printer_registry().get(printer_id)
         end_pause_hold(adapter)
 
         gcode = list(_FDM_EMERGENCY_GCODE)
@@ -1074,14 +1074,7 @@ class EmergencyCoordinator:
         Never raises — returns the actions performed (for the stop record).
         """
         try:
-            from kiln.server import _registry as registry
-        except ImportError:
-            from kiln.registry import PrinterRegistry
-
-            registry = PrinterRegistry()
-
-        try:
-            adapter = registry.get(printer_id)
+            adapter = _printer_registry().get(printer_id)
         except Exception:
             return []
 
