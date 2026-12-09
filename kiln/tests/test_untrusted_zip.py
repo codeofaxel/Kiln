@@ -25,6 +25,7 @@ from kiln.untrusted_zip import (
     UntrustedArchiveError,
     UntrustedZipFile,
     open_untrusted_zip,
+    replace_member,
 )
 from tests._child_memory import CHILD_PEAK_MB_FUNCTION
 
@@ -128,6 +129,29 @@ class TestHostileArchivesRefused:
         err = UntrustedArchiveError("x")
         assert isinstance(err, zipfile.BadZipFile)
         assert isinstance(err, ValueError)
+
+
+class TestReplacingOneMember:
+    def test_a_second_write_replaces_the_member_and_keeps_the_rest(self, tmp_path):
+        path = _zip(tmp_path / "part.3mf", {"3D/3dmodel.model": _TINY_MODEL})
+        assert replace_member(path, "Metadata/note.json", '{"v": 1}')
+        assert replace_member(path, "Metadata/note.json", '{"v": 2}')
+        with zipfile.ZipFile(path) as zf:
+            names = zf.namelist()
+            assert names.count("Metadata/note.json") == 1
+            assert zf.read("Metadata/note.json") == b'{"v": 2}'
+            assert zf.read("3D/3dmodel.model") == _TINY_MODEL
+
+    def test_an_archive_the_guard_refuses_is_left_as_it_was(self, tmp_path):
+        path = _zip(
+            tmp_path / "bz2.3mf",
+            {"3D/3dmodel.model": _TINY_MODEL},
+            method_overrides={"3D/3dmodel.model": zipfile.ZIP_BZIP2},
+        )
+        before = Path(path).read_bytes()
+        assert replace_member(path, "Metadata/note.json", "{}") is False
+        assert Path(path).read_bytes() == before
+        assert sorted(os.listdir(tmp_path)) == ["bz2.3mf"]
 
 
 def test_hosted_readers_stay_bounded_on_a_bomb(tmp_path):

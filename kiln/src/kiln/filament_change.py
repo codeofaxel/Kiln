@@ -21,7 +21,6 @@ import json
 import logging
 import os
 import re
-import zipfile
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -83,8 +82,10 @@ def part_with_change(
         )
         if not made.get("success"):
             return {"error": f"the print file could not be written ({made.get('error')})"}
-        with zipfile.ZipFile(made["output_path"], "a") as zf:
-            zf.writestr(MEMBER, json.dumps(note, sort_keys=True))
+        from kiln.untrusted_zip import replace_member
+
+        if not replace_member(made["output_path"], MEMBER, json.dumps(note, sort_keys=True)):
+            return {"error": "the print file could not take the filament change"}
         return {"output_3mf": made["output_path"]}
     except Exception as exc:  # noqa: BLE001 -- the carved part still stands
         logger.debug("filament change file not written for %s", stl_path, exc_info=True)

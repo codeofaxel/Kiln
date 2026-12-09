@@ -28,9 +28,14 @@ the upload doors cap.
 from __future__ import annotations
 
 import contextlib
+import logging
+import os
+import tempfile
 import zipfile
 from collections.abc import Iterator
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 _MiB = 1024 * 1024
 
@@ -145,3 +150,25 @@ def open_untrusted_zip(file: Any, **kwargs: Any) -> Iterator[UntrustedZipFile]:
         yield zf
     finally:
         zf.close()
+
+
+def replace_member(path: str, member: str, data: str | bytes) -> bool:
+    """Write *data* as *member* of the ZIP at *path*, replacing any copy it
+    held; every other member is kept, read through :func:`open_untrusted_zip`.
+    Returns whether the file now holds it; on ``False`` *path* is unchanged."""
+    folder = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=".kiln_zip_", suffix=os.path.splitext(path)[1], dir=folder)
+    os.close(fd)
+    try:
+        with open_untrusted_zip(path) as src, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
+            for item in src.infolist():
+                if item.filename != member:
+                    dst.writestr(item, src.read(item.filename))
+            dst.writestr(member, data)
+        os.replace(tmp, path)
+        return True
+    except Exception:  # noqa: BLE001 -- a file that cannot take the member keeps what it had
+        logger.debug("%s not written into %s", member, path, exc_info=True)
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        return False

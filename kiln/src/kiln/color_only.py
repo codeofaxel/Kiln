@@ -25,13 +25,9 @@ A file without one is an ordinary print.  Nothing here raises.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import os
-import shutil
-import tempfile
-import zipfile
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -113,22 +109,9 @@ def write_into_3mf(path: str, note: dict[str, Any] | None) -> bool:
     checked = _validated(note)
     if checked is None or not path or not os.path.isfile(path):
         return False
-    folder = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(prefix=".color_only_", suffix=".3mf", dir=folder)
-    os.close(fd)
-    try:
-        with zipfile.ZipFile(path) as src, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
-            for item in src.infolist():
-                if item.filename != MEMBER:
-                    dst.writestr(item, src.read(item.filename))
-            dst.writestr(MEMBER, json.dumps(checked, sort_keys=True))
-        shutil.move(tmp, path)
-        return True
-    except Exception:  # noqa: BLE001 -- a file that cannot take the note keeps none
-        logger.debug("color-only note not written into %s", path, exc_info=True)
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        return False
+    from kiln.untrusted_zip import replace_member
+
+    return replace_member(path, MEMBER, json.dumps(checked, sort_keys=True))
 
 
 def read_note(path: str | None) -> dict[str, Any] | None:
