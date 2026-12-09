@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,18 @@ UNKNOWN = "unknown"
 #: The code a start nobody asked for in that moment is refused with when the
 #: printer has another plastic loaded than its file was sliced for.
 PLASTIC_DIFFERS_CODE = "LOADED_PLASTIC_DIFFERS"
+
+#: What a plastic's name may be: letters, digits, ``+`` and ``-``, no spaces,
+#: at most 16 characters (``PLA``, ``PLA+``, ``PETG-CF``).  A name read from a
+#: print file or a record is anyone's text; anything else is no plastic, so no
+#: sentence Kiln writes ever carries more than a word from it.
+_PLASTIC_NAME = re.compile(r"[A-Z0-9][A-Z0-9+-]{0,15}")
+
+
+def _plastic_name(raw: Any) -> str | None:
+    """*raw* as a plastic's name, upper-cased, or ``None`` when it is not one."""
+    text = str(raw or "").strip().upper()
+    return text if _PLASTIC_NAME.fullmatch(text) else None
 
 
 def plastic_of_file(path: str | None) -> str | None:
@@ -55,18 +68,18 @@ def plastic_of_file(path: str | None) -> str | None:
         logger.debug("plastic of a print file not read", exc_info=True)
         return None
     label = str(label or "").strip()
-    if not label or "+" in label:
+    if " + " in label:
         return None
-    return label.upper()
+    return _plastic_name(label)
 
 
 def plastic_of_job(file_name: str | None, metadata: dict[str, Any] | None = None) -> str | None:
     """The plastic a print was sliced for: the job's own record, else the
     file itself when it is on this computer, else the copy Kiln sliced under
     that name.  ``None`` when none of them says."""
-    stated = (metadata or {}).get("material_type")
-    if isinstance(stated, str) and stated.strip():
-        return stated.strip().upper()
+    stated = _plastic_name((metadata or {}).get("material_type"))
+    if stated:
+        return stated
     if file_name and os.path.isfile(str(file_name)):
         return plastic_of_file(str(file_name))
     try:
@@ -100,7 +113,7 @@ def loaded_plastics(printer_name: str | None, *, db: Any = None) -> list[str]:
         return []
     out: list[str] = []
     for row in rows:
-        kind = str(getattr(row, "material_type", "") or "").strip().upper()
+        kind = _plastic_name(getattr(row, "material_type", None))
         if kind and kind != "UNKNOWN" and kind not in out:
             out.append(kind)
     return out

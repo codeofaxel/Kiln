@@ -310,6 +310,39 @@ class TestTheQueue:
         assert waiting.metadata["waiting"]["kind"] == "repair"
 
 
+class TestQueueing:
+    """A printer marked needs repair is out of the queue: a new job for it is
+    refused before any approval is asked for, and nothing is queued."""
+
+    @pytest.fixture
+    def marked(self, db, monkeypatch, tmp_path):
+        from kiln.queue import PrintQueue
+
+        monkeypatch.setenv("KILN_SKIP_PREVIEW_GATE", "1")
+        monkeypatch.setattr(server, "_check_auth", lambda *_a, **_k: None)
+        queue = PrintQueue(db_path=str(tmp_path / "q.db"))
+        monkeypatch.setattr(server, "_get_queue", lambda: queue)
+        printer = _Printer("SERIAL-Q")
+        server._get_registry().register("q1", printer)
+        pr.mark(printer, "needed", db=db)
+        yield queue
+        server._get_registry().unregister("q1")
+
+    def test_a_job_for_the_marked_printer_is_refused_and_not_queued(self, marked):
+        from kiln.plugins.queue_tools import submit_job
+
+        out = submit_job(file_name="part.gcode", printer_name="q1")
+        assert out["success"] is False and out["error"]["code"] == pr.NEEDS_REPAIR_CODE
+        assert "q1 is marked needs repair, so Kiln won't queue a print for it." in out["error"]["message"]
+        assert marked.list_jobs() == []
+
+    def test_a_job_for_any_printer_is_queued_as_before(self, marked):
+        from kiln.plugins.queue_tools import submit_job
+
+        out = submit_job(file_name="part.gcode")
+        assert out["success"] is True and len(marked.list_jobs()) == 1
+
+
 # ---------------------------------------------------------------------------
 # Job routing, probed or not
 # ---------------------------------------------------------------------------

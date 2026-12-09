@@ -148,6 +148,13 @@ def submit_job(
 
     if err := _srv._check_auth("queue"):
         return err
+    # A printer the person marked needs repair is out of the queue: asked
+    # before any approval is asked for, so nobody approves a print that
+    # cannot be queued.
+    from kiln.machine_repairs import queue_refusal
+
+    if refused := queue_refusal(printer_name):
+        return _srv._error_dict(refused["reason"], code=refused["code"])
     if block := _srv._preview_gate_error("submit_job", file_name, preview_token, printer_name=printer_name):
         return block
     from kiln import print_signoff

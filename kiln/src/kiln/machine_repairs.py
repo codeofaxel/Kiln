@@ -583,6 +583,28 @@ def unattended_refusal(
     }
 
 
+def queue_refusal(printer_name: str | None, *, db: Any = None) -> dict[str, str] | None:
+    """The refusal for queuing a print for *printer_name* while the person
+    has it marked needs repair; ``None`` for a job for any printer, a printer
+    in good standing, or a record that cannot be read."""
+    name = str(printer_name or "").strip()
+    if not name:
+        return None
+    try:
+        summary = condition(name, db=db)
+    except Exception:  # noqa: BLE001 -- a record that cannot be read refuses nothing
+        return None
+    if summary.get("state") != "needs_repair":
+        return None
+    return {
+        "reason": (
+            f"{name} is marked needs repair, so Kiln won't queue a print for it. Queue it for another "
+            f"printer or for any printer, or mark {name} repaired with set_machine_repair once it is fixed."
+        ),
+        "code": NEEDS_REPAIR_CODE,
+    }
+
+
 def start_warning(adapter: Any, *, db: Any = None) -> str | None:
     """One sentence for a person's own start on a printer marked needs
     repair; ``None`` otherwise.  A warning, never a refusal: the person
@@ -704,5 +726,6 @@ __all__ = [
     "shared_code",
     "start_warning",
     "unattended_refusal",
+    "queue_refusal",
     "NEEDS_REPAIR_CODE",
 ]
