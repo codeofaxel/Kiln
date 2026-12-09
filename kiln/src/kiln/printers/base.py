@@ -2572,15 +2572,22 @@ class PrinterAdapter(ABC):
                     success=False, message=unsigned["reason"], refused_before_send=True, code=unsigned["code"],
                 )
             return PrintResult(success=False, message=unsigned["reason"], refused_before_send=True)
-        # A printer the person marked needs repair takes no print nobody
+        # A printer the person marked needs repair, or one with another
+        # plastic loaded than the file was sliced for, takes no print nobody
         # asked for in this call.
         try:
+            from kiln import loaded_plastic
             from kiln.machine_repairs import unattended_refusal
             from kiln.print_signoff import signoff_required
+            from kiln.printers.print_gate import _resolve_local_job
 
-            out_of_service = (
-                unattended_refusal(self, file_name, person_asked) if signoff_required(self) else None
-            )
+            out_of_service = None
+            if signoff_required(self):
+                out_of_service = unattended_refusal(self, file_name, person_asked) or (
+                    loaded_plastic.unattended_refusal(
+                        self, file_name, kept[0] if kept else _resolve_local_job(file_name, kwargs), person_asked,
+                    )
+                )
         except Exception:  # noqa: BLE001 -- a record that cannot be read refuses nothing
             out_of_service = None
         if out_of_service is not None:

@@ -12,6 +12,7 @@ from typing import Any
 from kiln import plain_words as _plain_words
 from kiln.cli_command import kiln_command
 from kiln.events import EventBus, EventType
+from kiln.loaded_plastic import PLASTIC_DIFFERS_CODE
 from kiln.machine_repairs import NEEDS_REPAIR_CODE
 from kiln.print_signoff import grant_from_record, record_refusal
 from kiln.print_start_verdict import resolve_print_start
@@ -126,6 +127,8 @@ WAIT_SWITCH = "switch"
 WAIT_RECOVERING = "recovering"
 #: A job held off a printer the person marked needs repair.
 WAIT_REPAIR = "repair"
+#: A job held off a printer with another plastic loaded than it was sliced for.
+WAIT_PLASTIC = "plastic"
 
 _START_RECORD_SLACK_S = 120.0
 
@@ -316,6 +319,32 @@ def repair_wait_sentence(job: Any, printers: list[str]) -> str:
     )
 
 
+def plastic_wait_sentence(job: Any, printers: list[str], wanted: str | None, loaded: dict[str, list[str]]) -> str:
+    """What a job held off printers with another plastic loaded says: what it
+    was sliced for, what Kiln last heard is loaded, and what lets it go."""
+    from kiln.loaded_plastic import loaded_words
+
+    name = _job_label(job)
+    was = _verb(name, "it was", "they were")
+    sliced = f"sliced for {wanted}" if wanted else "sliced for another plastic"
+    pinned = getattr(job, "printer_name", None)
+    if pinned:
+        has = loaded_words(loaded.get(pinned) or [])
+        on = f"{pinned}, which has {has} loaded, as Kiln last heard" if has else pinned
+        need = wanted or "the plastic it was sliced for"
+        return (
+            f"{_cap(name)} {_verb(name, 'is', 'are')} for {on}, and {was} {sliced}. "
+            f"{_cap(_verb(name, 'it waits', 'they wait'))} until {need} is loaded there and Kiln is told with "
+            "set_material."
+        )
+    marked = _listed(printers)
+    return (
+        f"{_cap(name)} did not start on {marked}: {was} {sliced}, and Kiln last heard another plastic is "
+        f"loaded there. {_cap(_verb(name, 'it waits', 'they wait'))} for a printer with "
+        f"{wanted or 'that plastic'} loaded."
+    )
+
+
 def turn_wait_sentence(file_name: str, printer_name: str | None, busy: list[str], *, label: str | None = None) -> str:
     """What a job waiting its turn says: whose print it waits for, and that it keeps its place."""
     name = label or _file_label(file_name)
@@ -451,6 +480,11 @@ class JobScheduler:
         self._lock = threading.Lock()
         self._plate_announced: dict[str, tuple[str, str]] = {}
         self._plate_answers: dict[tuple[str, str], tuple[tuple[str, str], Any]] = {}
+        #: The plastic each queued job was sliced for, read once per job.
+        self._job_plastics: dict[str, str | None] = {}
+        #: A job the printer itself turned away for its plastic, with the
+        #: plastic on record then: held off that printer until the record moves.
+        self._plastic_held: dict[tuple[str, str], tuple[str, ...]] = {}
         # One printer at a time: the wait for another printer's print.
         self._turn_wait: TurnWait | None = None
         self._last_ending: dict[str, str] = {}
@@ -1337,6 +1371,9 @@ class JobScheduler:
                 if wait.get("kind") == WAIT_REPAIR and printer_name not in wait["printers"]:
                     wait["printers"].append(printer_name)
             return None
+        candidates = self._plastic_ready(printer_name, candidates, waits)
+        if not candidates:
+            return None
         from kiln import plate_state
 
         try:
@@ -1372,6 +1409,42 @@ class JobScheduler:
                 "camera": bool(plate_state.knows_a_camera(adapter)),
             }
         return startable
+
+    def _job_plastic(self, job: Any) -> str | None:
+        """The plastic *job* was sliced for, read once (:mod:`kiln.loaded_plastic`)."""
+        if job.id not in self._job_plastics:
+            from kiln.loaded_plastic import plastic_of_job
+
+            self._job_plastics[job.id] = plastic_of_job(job.file_name, job.metadata)
+        return self._job_plastics[job.id]
+
+    def _plastic_ready(
+        self, printer_name: str, candidates: list[Any], waits: dict[str, dict[str, Any]],
+    ) -> list[Any]:
+        """The jobs *printer_name* may take as far as its loaded plastic goes.
+        A job sliced for another plastic than every slot on record holds
+        waits, and says why; an unknown on either side holds nothing."""
+        from kiln import loaded_plastic
+
+        loaded = loaded_plastic.loaded_plastics(printer_name)
+        if not loaded:
+            return candidates
+        ready: list[Any] = []
+        for job in candidates:
+            wanted = self._job_plastic(job)
+            turned_away = self._plastic_held.get((job.id, printer_name)) == tuple(loaded)
+            if not turned_away and loaded_plastic.verdict(wanted, loaded) != loaded_plastic.DIFFERS:
+                ready.append(job)
+                continue
+            wait = waits.get(job.id)
+            if wait is None or wait.get("kind") == WAIT_REPAIR:
+                wait = waits[job.id] = {
+                    "kind": WAIT_PLASTIC, "code": PLASTIC_DIFFERS_CODE, "printers": [], "wanted": wanted, "loaded": {},
+                }
+            if wait.get("kind") == WAIT_PLASTIC and printer_name not in wait["printers"]:
+                wait["printers"].append(printer_name)
+                wait["loaded"][printer_name] = loaded
+        return ready
 
     def _marked_needs_repair(self, printer_name: str) -> bool:
         """Whether the person marked *printer_name* needs repair.  A record
@@ -1545,6 +1618,10 @@ class JobScheduler:
             self._queue.note_waiting(job.id, self._written_wait(job, wait, plate_blocks))
         for key in [k for k in self._plate_answers if k[0] not in queued_ids]:
             del self._plate_answers[key]
+        for key in [k for k in self._plastic_held if k[0] not in queued_ids]:
+            del self._plastic_held[key]
+        for job_id in [k for k in self._job_plastics if k not in queued_ids]:
+            del self._job_plastics[job_id]
         fresh = [job for job in switching if job.id not in self._switch_announced]
         if fresh and queue_on is not None:
             first = fresh[0]
@@ -1569,6 +1646,8 @@ class JobScheduler:
         note = {k: v for k, v in wait.items() if not k.startswith("_")}
         if note.get("kind") == WAIT_REPAIR:
             note["sentence"] = repair_wait_sentence(job, printers)
+        if note.get("kind") == WAIT_PLASTIC:
+            note["sentence"] = plastic_wait_sentence(job, printers, wait.get("wanted"), wait.get("loaded") or {})
         if note.get("kind") == WAIT_PLATE:
             camera = any(plate_blocks.get(p, {}).get("camera") for p in printers)
             note["sentence"] = plate_wait_sentence(
@@ -1861,6 +1940,20 @@ class JobScheduler:
                     # in line, untouched, and says why.
                     self._queue.requeue(next_job.id)
                     waits[next_job.id] = {"kind": WAIT_REPAIR, "code": NEEDS_REPAIR_CODE, "printers": [printer_name]}
+                    continue
+                if getattr(result, "code", "") == PLASTIC_DIFFERS_CODE:
+                    # The printer's copy of the file named the plastic the
+                    # queue could not read: the job goes back in line, held
+                    # off this printer until its plastic on record changes.
+                    from kiln.loaded_plastic import loaded_plastics
+
+                    loaded = loaded_plastics(printer_name)
+                    self._plastic_held[(next_job.id, printer_name)] = tuple(loaded)
+                    self._queue.requeue(next_job.id)
+                    waits[next_job.id] = {
+                        "kind": WAIT_PLASTIC, "code": PLASTIC_DIFFERS_CODE, "printers": [printer_name],
+                        "wanted": self._job_plastic(next_job), "loaded": {printer_name: loaded},
+                    }
                     continue
                 if getattr(result, "code", "") in _TURN_CODES:
                     # Another printer's turn

@@ -184,15 +184,6 @@ def collect_routing_candidates(
 
     by_machine = version_results_by_machine(tracker_db, version_id)
 
-    tracker = None
-    if tracker_db is not None:
-        try:
-            from kiln.materials import MaterialTracker
-
-            tracker = MaterialTracker(db=tracker_db)
-        except Exception:
-            tracker = None
-
     for name, adapter in adapters.items():
         if file_ext and not adapter_supports_extension(adapter, file_ext):
             continue
@@ -218,17 +209,17 @@ def collect_routing_candidates(
         except Exception:
             status = "offline"
 
+        # Every slot on record, read the way the queue reads it
+        # (:mod:`kiln.loaded_plastic`), so the two never disagree about what
+        # a printer has loaded.
         supported_materials: list[str] = []
-        if tracker is not None:
-            try:
-                loaded = tracker.get_material(name, tool_index=0)
-                loaded_material = normalise_material_type(
-                    getattr(loaded, "material_type", None)
-                )
-                if loaded_material:
-                    supported_materials = [loaded_material]
-            except Exception:
-                supported_materials = []
+        if tracker_db is not None:
+            from kiln.loaded_plastic import loaded_plastics
+
+            for kind in loaded_plastics(name, db=tracker_db):
+                canonical = normalise_material_type(kind)
+                if canonical and canonical not in supported_materials:
+                    supported_materials.append(canonical)
 
         success_rate: float | None = None
         if tracker_db is not None:
