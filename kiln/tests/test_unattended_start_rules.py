@@ -267,11 +267,25 @@ def test_a_yes_stored_under_an_open_window_still_starts(monkeypatch):
     assert printer.start_print(FILE).success and printer.sent == [FILE]
 
 
-def test_a_stored_yes_for_one_printer_is_not_granted_on_another(monkeypatch):
+def test_a_stored_yes_is_judged_for_the_printer_it_was_given_for(monkeypatch):
+    """A window is asked about the printer the yes was given for, so a
+    pipeline that names its printer another way is not turned away."""
     monkeypatch.delenv("KILN_SKIP_PREVIEW_GATE", raising=False)
-    record = {"source": print_consent.SOURCE_ELICITED, "printer_name": "a1"}
-    assert print_signoff.grant_from_record(record, tool="pipeline", file_name=FILE, printer_name="b1") is None
-    assert print_signoff.grant_from_record(record, tool="pipeline", file_name=FILE, printer_name="a1") is not None
+    window = _window()
+    record = {"source": print_consent.SOURCE_WINDOW, "window_id": window.id, "printer_name": "a1"}
+    assert print_signoff.grant_from_record(record, tool="pipeline", file_name=FILE, printer_name=None) is not None
+
+
+def test_a_resumed_print_is_not_held_for_leveling(db, monkeypatch):
+    """A print carried on after an interruption has a part on the bed;
+    leveling then would drive the probe into it."""
+    from kiln.printers import base
+
+    printer = _registered()
+    _leveling_due(db)
+    monkeypatch.setattr(base, "_continues_held_print", lambda adapter, name: True)
+    _unattended()
+    assert printer.start_print(FILE).success and printer.sent == [FILE]
 
 
 # ---------------------------------------------------------------------------

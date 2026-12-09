@@ -122,6 +122,8 @@ _TURN_CODES = frozenset({"TIER_CONCURRENT_PRINT_LIMIT", "TIER_SINGLE_PRINTER_LIM
 #: Refusals the start step gives for what the person said about the printer,
 #: after which a queued job waits in line rather than failing.
 _START_RULE_CODES = frozenset({RECORDED_DIFFERS_CODE, LEVELING_DUE_CODE, LATCHED_CODE})
+#: How long a job the start step held waits before it is offered to that printer again.
+_RULE_HOLD_S = 120.0
 
 WAIT_PLATE = "plate"
 WAIT_TURN = "turn"
@@ -492,6 +494,7 @@ class JobScheduler:
         #: The plastic each queued job was sliced for, read once per job.
         self._job_plastics: dict[str, str | None] = {}
         self._job_nozzles: dict[str, float | None] = {}
+        self._rule_held: dict[tuple[str, str], tuple[float, str, str]] = {}
         #: A job the printer itself turned away for its plastic, with the
         #: plastic on record then: held off that printer until the record moves.
         self._plastic_held: dict[tuple[str, str], tuple[str, ...]] = {}
@@ -1476,8 +1479,12 @@ class JobScheduler:
             return candidates
         due = bed_leveling.unattended_refusal(adapter, False)
         ready: list[Any] = []
+        now = time.monotonic()
         for job in candidates:
             refusal = due
+            held = self._rule_held.get((job.id, printer_name))
+            if refusal is None and held is not None and now - held[0] < _RULE_HOLD_S:
+                refusal = {"code": held[1], "reason": held[2]}
             if refusal is None:
                 if job.id not in self._job_nozzles:
                     self._job_nozzles[job.id] = nozzle_size_check.nozzle_of_job(job.file_name)
@@ -2016,6 +2023,9 @@ class JobScheduler:
                     # between the pick and the start: the job goes back in
                     # line, untouched, and says why.
                     self._queue.requeue(next_job.id)
+                    self._rule_held[(next_job.id, printer_name)] = (
+                        time.monotonic(), str(result.code), str(result.message or ""),
+                    )
                     self._hold_by_rule(next_job, printer_name, str(result.code), str(result.message or ""), waits)
                     continue
                 if getattr(result, "code", "") in _TURN_CODES:

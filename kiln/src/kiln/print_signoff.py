@@ -660,12 +660,13 @@ def grant_from_record(
     if not isinstance(record, dict):
         return None
     # A stored yes is asked again at every re-grant, whichever door stored
-    # it (a queue, a pipeline paused and resumed later), by the one rule the
-    # queue asks before it sends a job: the printer inside what the yes
-    # covered, the standing window it rested on still open, always allow
-    # still on and the plate seen clear.  Refused, nothing is granted, and
-    # the adapter's own backstop turns the start away, saying why.
-    refusal = record_refusal(record, printer_name)
+    # it (a queue, a pipeline paused and resumed later): the standing window
+    # it rested on still open, and always allow still on for the machine it
+    # is sent to with the plate seen clear.  Refused, nothing is granted,
+    # and the adapter's own backstop turns the start away, saying why.
+    source = str(record.get("source") or "")
+    judged = printer_name if source == SOURCE_ALWAYS else (record.get("printer_name") or printer_name)
+    refusal = record_refusal(record, judged)
     if refusal:
         logger.warning("stored clearance not re-granted: %s", refusal)
         clear()

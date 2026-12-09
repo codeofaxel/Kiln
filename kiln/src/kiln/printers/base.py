@@ -2596,7 +2596,9 @@ class PrinterAdapter(ABC):
                     unattended_refusal(self, file_name, person_asked)
                     or loaded_plastic.unattended_refusal(self, file_name, local_copy, person_asked)
                     or nozzle_size_check.recorded_size_refusal(self, file_name, local_copy, person_asked)
-                    or bed_leveling.unattended_refusal(self, person_asked)
+                    or bed_leveling.unattended_refusal(
+                        self, person_asked or is_resume_mode_3mf(file_name) or _continues_held_print(self, file_name),
+                    )
                 )
         except Exception:  # noqa: BLE001 -- a record that cannot be read refuses nothing
             out_of_service = None

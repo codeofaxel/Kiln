@@ -490,8 +490,8 @@ def _why_due(status: LevelingStatus) -> str:
         count = status.prints_since_level
         return f"{count} print{'s' if count != 1 else ''} since it was last leveled"
     if status.last_leveled_at is not None:
-        hours = (time.time() - status.last_leveled_at) / 3600.0
-        return f"{hours:.0f} hours since it was last leveled"
+        hours = round((time.time() - status.last_leveled_at) / 3600.0)
+        return f"{hours} hour{'s' if hours != 1 else ''} since it was last leveled"
     return "its schedule says so"
 
 

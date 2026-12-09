@@ -875,9 +875,12 @@ def cli_gate(
     second, and a shell with nobody at it gets the refusal, unless a
     standing window a person opened covers this printer.
     """
+    from kiln.cli.config import configured_printer_name
     from kiln.print_signoff import CODE_NOT_CONFIRMED
     from kiln.server import _preview_gate_error
 
+    # Named as the printer handle is (_door_adapter), so the yes covers it.
+    printer_name = configured_printer_name(printer_name) or printer_name
     block = _preview_gate_error(tool, file_path, preview_token, printer_name=printer_name)
     if block is None:
         return _standing_window_after_gate(json_mode)
