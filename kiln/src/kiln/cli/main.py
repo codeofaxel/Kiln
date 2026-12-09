@@ -804,11 +804,26 @@ def _get_adapter_from_ctx(ctx: click.Context):
             hint = "\n  Quick fix: kiln setup"
         raise click.ClickException(f"Invalid printer config for {pname!r}: {err}{hint}")
 
-    adapter = _make_adapter(cfg)
-    # Handed out by a door: its starts must carry a sign-off, exactly as a
-    # registry-issued adapter's must.  See kiln.print_signoff.
-    from kiln.print_signoff import require_signoff
+    from kiln.cli.config import configured_printer_name
+    from kiln.emergency_start import also_latched_as
 
+    adapter = _door_adapter(cfg, configured_printer_name(printer_name))
+    also_latched_as(adapter, _resolve_emergency_printer_name(ctx))
+    return adapter
+
+
+def _door_adapter(cfg: dict[str, Any], name: str | None):
+    """An adapter a command hands out to start prints on: named as the tools
+    name the same printer, so every record about it (needs repair, the plastic
+    and nozzle on record, the leveling schedule, an emergency stop) is read
+    for it, and marked so its starts must carry a sign-off, exactly as a
+    registry-issued adapter's must (:mod:`kiln.print_signoff`)."""
+    from kiln.print_signoff import require_signoff
+    from kiln.printers.base import name_printer_for_outcomes
+
+    adapter = _make_adapter(cfg)
+    if name:
+        name_printer_for_outcomes(adapter, name)
     require_signoff(adapter)
     return adapter
 
@@ -987,6 +1002,8 @@ def _refuse_a_watcher_over_every_printer(names: list[str], json_mode: bool) -> N
 
 def _load_fleet_adapters(printer_filter: str | None = None) -> tuple[dict[str, Any], list[str]]:
     """Load adapters for configured printers, optionally narrowed to one printer."""
+    from kiln.cli.config import configured_printer_name
+
     errors: list[str] = []
     adapters: dict[str, Any] = {}
 
@@ -1005,7 +1022,8 @@ def _load_fleet_adapters(printer_filter: str | None = None) -> tuple[dict[str, A
             if not ok:
                 errors.append(f"{name}: invalid config ({err})")
                 continue
-            adapters[name] = _make_adapter(cfg)
+            resolved = configured_printer_name(name) or name
+            adapters[resolved] = _door_adapter(cfg, resolved)
         except Exception as exc:
             errors.append(f"{name}: {_plain_words.said(exc)}")
     return adapters, errors

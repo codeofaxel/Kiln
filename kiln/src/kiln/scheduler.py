@@ -10,10 +10,13 @@ from datetime import datetime, timezone
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln.bed_leveling import LEVELING_DUE_CODE
 from kiln.cli_command import kiln_command
+from kiln.emergency_start import LATCHED_CODE
 from kiln.events import EventBus, EventType
 from kiln.loaded_plastic import PLASTIC_DIFFERS_CODE
 from kiln.machine_repairs import NEEDS_REPAIR_CODE
+from kiln.nozzle_size_check import RECORDED_DIFFERS_CODE
 from kiln.print_signoff import grant_from_record, record_refusal
 from kiln.print_start_verdict import resolve_print_start
 from kiln.printers.base import PrinterEngagementError, PrinterError, PrinterStatus, status_is_unreachable
@@ -116,6 +119,9 @@ TURN_RECHECK_S = 300.0
 
 #: The start-gate codes that mean "not yet, it is another printer's turn".
 _TURN_CODES = frozenset({"TIER_CONCURRENT_PRINT_LIMIT", "TIER_SINGLE_PRINTER_LIMIT"})
+#: Refusals the start step gives for what the person said about the printer,
+#: after which a queued job waits in line rather than failing.
+_START_RULE_CODES = frozenset({RECORDED_DIFFERS_CODE, LEVELING_DUE_CODE, LATCHED_CODE})
 
 WAIT_PLATE = "plate"
 WAIT_TURN = "turn"
@@ -129,6 +135,9 @@ WAIT_RECOVERING = "recovering"
 WAIT_REPAIR = "repair"
 #: A job held off a printer with another plastic loaded than it was sliced for.
 WAIT_PLASTIC = "plastic"
+#: A job held off a printer by a nozzle size on record, a leveling schedule
+#: or an emergency stop; the start step's own sentence says which.
+WAIT_START_RULE = "start_rule"
 
 _START_RECORD_SLACK_S = 120.0
 
@@ -482,6 +491,7 @@ class JobScheduler:
         self._plate_answers: dict[tuple[str, str], tuple[tuple[str, str], Any]] = {}
         #: The plastic each queued job was sliced for, read once per job.
         self._job_plastics: dict[str, str | None] = {}
+        self._job_nozzles: dict[str, float | None] = {}
         #: A job the printer itself turned away for its plastic, with the
         #: plastic on record then: held off that printer until the record moves.
         self._plastic_held: dict[tuple[str, str], tuple[str, ...]] = {}
@@ -1374,6 +1384,9 @@ class JobScheduler:
         candidates = self._plastic_ready(printer_name, candidates, waits)
         if not candidates:
             return None
+        candidates = self._start_rules_ready(printer_name, candidates, waits)
+        if not candidates:
+            return None
         from kiln import plate_state
 
         try:
@@ -1445,6 +1458,46 @@ class JobScheduler:
                 wait["printers"].append(printer_name)
                 wait["loaded"][printer_name] = loaded
         return ready
+
+    def _start_rules_ready(
+        self, printer_name: str, candidates: list[Any], waits: dict[str, dict[str, Any]],
+    ) -> list[Any]:
+        """The jobs *printer_name* may take as far as the rest of what the
+        person said about it goes: their leveling schedule, and the nozzle
+        size on record.  The same rules the start step holds
+        (:func:`kiln.bed_leveling.unattended_refusal`,
+        :func:`kiln.nozzle_size_check.recorded_size_refusal`), asked here so a
+        held job waits in line and says why instead of being sent."""
+        from kiln import bed_leveling, nozzle_size_check
+
+        try:
+            adapter = self._registry.get(printer_name)
+        except Exception:  # noqa: BLE001 -- the dispatch says what is wrong with the printer
+            return candidates
+        due = bed_leveling.unattended_refusal(adapter, False)
+        ready: list[Any] = []
+        for job in candidates:
+            refusal = due
+            if refusal is None:
+                if job.id not in self._job_nozzles:
+                    self._job_nozzles[job.id] = nozzle_size_check.nozzle_of_job(job.file_name)
+                if self._job_nozzles[job.id] is not None:
+                    refusal = nozzle_size_check.recorded_size_refusal(adapter, job.file_name, None, False)
+            if refusal is None:
+                ready.append(job)
+                continue
+            self._hold_by_rule(job, printer_name, refusal["code"], refusal["reason"], waits)
+        return ready
+
+    @staticmethod
+    def _hold_by_rule(job: Any, printer_name: str, code: str, sentence: str, waits: dict[str, dict[str, Any]]) -> None:
+        """Note that *job* waits off *printer_name* for a start rule, saying why."""
+        wait = waits.get(job.id)
+        if wait is None or wait.get("kind") == WAIT_REPAIR:
+            wait = waits[job.id] = {"kind": WAIT_START_RULE, "code": code, "printers": [], "_sentences": {}}
+        if wait.get("kind") == WAIT_START_RULE and printer_name not in wait["printers"]:
+            wait["printers"].append(printer_name)
+            wait["_sentences"][printer_name] = sentence
 
     def _marked_needs_repair(self, printer_name: str) -> bool:
         """Whether the person marked *printer_name* needs repair.  A record
@@ -1648,6 +1701,9 @@ class JobScheduler:
             note["sentence"] = repair_wait_sentence(job, printers)
         if note.get("kind") == WAIT_PLASTIC:
             note["sentence"] = plastic_wait_sentence(job, printers, wait.get("wanted"), wait.get("loaded") or {})
+        if note.get("kind") == WAIT_START_RULE:
+            said = wait.get("_sentences") or {}
+            note["sentence"] = " ".join(dict.fromkeys(str(said[p]) for p in printers if said.get(p)))
         if note.get("kind") == WAIT_PLATE:
             camera = any(plate_blocks.get(p, {}).get("camera") for p in printers)
             note["sentence"] = plate_wait_sentence(
@@ -1954,6 +2010,13 @@ class JobScheduler:
                         "kind": WAIT_PLASTIC, "code": PLASTIC_DIFFERS_CODE, "printers": [printer_name],
                         "wanted": self._job_plastic(next_job), "loaded": {printer_name: loaded},
                     }
+                    continue
+                if getattr(result, "code", "") in _START_RULE_CODES:
+                    # Something the person said about this printer changed
+                    # between the pick and the start: the job goes back in
+                    # line, untouched, and says why.
+                    self._queue.requeue(next_job.id)
+                    self._hold_by_rule(next_job, printer_name, str(result.code), str(result.message or ""), waits)
                     continue
                 if getattr(result, "code", "") in _TURN_CODES:
                     # Another printer's turn

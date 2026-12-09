@@ -446,6 +446,9 @@ def changed_from(path: str) -> tuple[str, str] | None:
 
 
 _current: ContextVar[Clearance | None] = ContextVar("kiln_print_clearance", default=None)
+#: Why the last stored yes was not granted again (:func:`grant_from_record`):
+#: the file it was for and the sentence, so the start step's refusal says why.
+_not_regranted: ContextVar[tuple[str, str] | None] = ContextVar("kiln_not_regranted", default=None)
 
 
 def grant(
@@ -656,17 +659,19 @@ def grant_from_record(
     aimed at the file actually being started."""
     if not isinstance(record, dict):
         return None
-    if str(record.get("source") or "") == SOURCE_ALWAYS:
-        # A yes nobody gave in person is asked again at every re-grant,
-        # whichever door stored it (a queue, a pipeline paused and resumed
-        # later): always allow still on for this machine, and the plate
-        # seen clear.  Refused, nothing is granted, and the adapter's own
-        # backstop turns the start away.
-        refusal = record_refusal(record, printer_name)
-        if refusal:
-            logger.warning("stored always-allow clearance not re-granted: %s", refusal)
-            clear()
-            return None
+    # A stored yes is asked again at every re-grant, whichever door stored
+    # it (a queue, a pipeline paused and resumed later), by the one rule the
+    # queue asks before it sends a job: the printer inside what the yes
+    # covered, the standing window it rested on still open, always allow
+    # still on and the plate seen clear.  Refused, nothing is granted, and
+    # the adapter's own backstop turns the start away, saying why.
+    refusal = record_refusal(record, printer_name)
+    if refusal:
+        logger.warning("stored clearance not re-granted: %s", refusal)
+        clear()
+        _not_regranted.set((_norm(file_name), refusal))
+        return None
+    _not_regranted.set(None)
     return grant(
         tool, file_name, printer_name,
         source=str(record.get("source") or SOURCE_QUEUED),
@@ -852,6 +857,10 @@ def adapter_verdict(
             logger.debug("approved-bytes check could not decide; allowing", exc_info=True)
             return None
     name = os.path.basename(str(file_name or "")) or "this file"
+    stored = _not_regranted.get()
+    if stored is not None and stored[0] == _norm(file_name):
+        _not_regranted.set(None)
+        return {"reason": f"{name} was {stored[1]}", "code": CODE_NOT_CONFIRMED}
     return {
         "reason": (
             f"{name} was not started: no preview sign-off reached the printer. Every door that "
@@ -865,4 +874,5 @@ def adapter_verdict(
 
 def _reset_for_tests() -> None:
     _current.set(None)
+    _not_regranted.set(None)
     _copies.set(())

@@ -2494,6 +2494,15 @@ class PrinterAdapter(ABC):
         from kiln import print_keeping
 
         keep_record = print_keeping.requested(kwargs.pop("keep_record", None))
+        # A printer stopped with the emergency stop starts nothing until the
+        # stop is cleared, whoever asks and through whichever door.
+        from kiln.emergency_start import start_refusal as _stopped
+
+        stopped = _stopped(self)
+        if stopped is not None:
+            return CodedPrintResult(
+                success=False, message=stopped["reason"], refused_before_send=True, code=stopped["code"],
+            )
         # The plate printed is worked out once, here: the gate, every reader
         # and the printer's own command all read this value.
         from kiln.printers.print_gate import PLATE_NUMBER_REFUSED, printed_plate_number
@@ -2572,21 +2581,22 @@ class PrinterAdapter(ABC):
                     success=False, message=unsigned["reason"], refused_before_send=True, code=unsigned["code"],
                 )
             return PrintResult(success=False, message=unsigned["reason"], refused_before_send=True)
-        # A printer the person marked needs repair, or one with another
-        # plastic loaded than the file was sliced for, takes no print nobody
-        # asked for in this call.
+        # What the person said about this printer holds for a print nobody
+        # asked for in this call: repair, plastic, nozzle, leveling.
         try:
-            from kiln import loaded_plastic
+            from kiln import bed_leveling, loaded_plastic, nozzle_size_check
             from kiln.machine_repairs import unattended_refusal
             from kiln.print_signoff import signoff_required
             from kiln.printers.print_gate import _resolve_local_job
 
             out_of_service = None
             if signoff_required(self):
-                out_of_service = unattended_refusal(self, file_name, person_asked) or (
-                    loaded_plastic.unattended_refusal(
-                        self, file_name, kept[0] if kept else _resolve_local_job(file_name, kwargs), person_asked,
-                    )
+                local_copy = kept[0] if kept else _resolve_local_job(file_name, kwargs)
+                out_of_service = (
+                    unattended_refusal(self, file_name, person_asked)
+                    or loaded_plastic.unattended_refusal(self, file_name, local_copy, person_asked)
+                    or nozzle_size_check.recorded_size_refusal(self, file_name, local_copy, person_asked)
+                    or bed_leveling.unattended_refusal(self, person_asked)
                 )
         except Exception:  # noqa: BLE001 -- a record that cannot be read refuses nothing
             out_of_service = None

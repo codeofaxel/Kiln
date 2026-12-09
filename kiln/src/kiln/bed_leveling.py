@@ -218,6 +218,13 @@ class BedLevelManager:
 
         with self._lock:
             prints_since = self._prints_since.get(printer_name, 0)
+        # The prints on record count too, so the count survives a restart
+        # and is the same in every process that reads it.
+        if self._db is not None:
+            try:
+                prints_since = max(prints_since, _prints_on_record_since(self._db, printer_name, last_leveled_at))
+            except Exception:  # noqa: BLE001 -- a count that cannot be read adds nothing
+                logger.debug("prints since leveling not read", exc_info=True)
 
         needs = False
         reason = None
@@ -455,3 +462,66 @@ class BedLevelManager:
                 "message": f"The bed leveling didn't finish: {_plain_words.said(exc)}.",
                 **_plain_words.detail_field(exc),
             }
+
+
+def _prints_on_record_since(db: Any, printer_name: str, since: float | None) -> int:
+    """The prints on record for *printer_name* that finished since *since*
+    (every one with *since* ``None``)."""
+    query = "SELECT COUNT(*) FROM print_history WHERE printer_name = ?"
+    params: tuple[Any, ...] = (printer_name,)
+    if since is not None:
+        query += " AND COALESCE(completed_at, created_at) >= ?"
+        params = (printer_name, since)
+    row = db._conn.execute(query, params).fetchone()
+    return int(row[0]) if row else 0
+
+
+#: The code a start nobody asked for carries when the person's leveling
+#: schedule says the bed is due to be leveled.
+LEVELING_DUE_CODE = "LEVELING_DUE"
+
+
+def _why_due(status: LevelingStatus) -> str:
+    """Which part of the person's schedule says leveling is due, in words."""
+    policy = status.policy or LevelingPolicy()
+    if status.last_leveled_at is None and policy.auto_before_first_print:
+        return "Kiln has no record of it being leveled"
+    if status.prints_since_level >= policy.max_prints_between_levels:
+        count = status.prints_since_level
+        return f"{count} print{'s' if count != 1 else ''} since it was last leveled"
+    if status.last_leveled_at is not None:
+        hours = (time.time() - status.last_leveled_at) / 3600.0
+        return f"{hours:.0f} hours since it was last leveled"
+    return "its schedule says so"
+
+
+def unattended_refusal(adapter: Any, a_person_asked: bool, *, db: Any = None) -> dict[str, str] | None:
+    """The refusal for a start no person asked for in the call making it, on
+    a printer whose leveling schedule (:meth:`BedLevelManager.set_policy`)
+    says the bed is due to be leveled; ``None`` otherwise.  A schedule that
+    cannot be read refuses nothing."""
+    if a_person_asked:
+        return None
+    try:
+        name = getattr(adapter, "_kiln_registered_name", None) or None
+        if not name:
+            return None
+        if db is None:
+            from kiln import persistence
+
+            db = persistence.get_db()
+        status = BedLevelManager(db=db).check_needed(name)
+        if not status.needs_leveling:
+            return None
+        return {
+            "reason": (
+                f"Your leveling schedule says {name} is due to be leveled ({_why_due(status)}), and nobody "
+                "is there to level it, so Kiln did not start this print without you. Level the bed with "
+                "`trigger_bed_level`, or start the print yourself."
+            ),
+            "code": LEVELING_DUE_CODE,
+        }
+    except Exception:  # noqa: BLE001 -- a check that cannot run refuses nothing
+        logger.debug("leveling schedule not read at start", exc_info=True)
+        return None
+
