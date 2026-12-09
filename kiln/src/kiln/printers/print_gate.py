@@ -1922,6 +1922,11 @@ def run_adapter_gate(
                 "was not made by a current Kiln and is not safe to start. Delete it from "
                 "the printer (delete_file) and re-slice through Kiln."
             ).strip()
+    if not verdict.get("blocked"):
+        from kiln.before_a_print import held_start
+
+        if (held := held_start(file_name, kwargs)) is not None:
+            return held
     if override and verdict.get("overridden"):
         _oversize_grants.pop((printer_id or "").lower(), None)
     return verdict if verdict.get("blocked") else None
