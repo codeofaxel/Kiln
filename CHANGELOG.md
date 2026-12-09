@@ -19,16 +19,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 - **Queued prints now wait for the right plastic, and skip printers you've marked for repair.**
-<<<<<<< HEAD
+- **Prints nobody is watching now also wait for a cleared emergency stop, the right nozzle, and your leveling schedule.**
 - **A slow printer no longer runs a command twice.** Kiln checks first instead of re-sending.
 - **A sliced file too tall or too wide for your printer is refused before it prints.**
 - **Prusa .bgcode files are size-checked too.**
 - **Fewer false alarms on hinged and print-in-place parts.**
 - **Pictures of your part, including one Kiln just made, now show up in every chat app.**
 - **Bambu Studio and OrcaSlicer slices now use the maker's bed temperature for the plate.** When a plastic doesn't suit the plate, Kiln says so plainly instead of slicing it anyway.
-=======
-- **Prints nobody is watching now also wait for a cleared emergency stop, the right nozzle, and your leveling schedule.**
->>>>>>> db8eec583 (a stored yes is judged for the printer it was given for; the terminal's yes names the printer as its handle does; a print carried on is not held for leveling)
 
 ## [1.6.0] - 2026-11-24
 
