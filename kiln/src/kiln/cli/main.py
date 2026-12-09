@@ -4144,6 +4144,28 @@ def resume(ctx: click.Context, json_mode: bool, force: bool, hardware_confirmed:
 # ---------------------------------------------------------------------------
 
 
+def _say_the_stop(data: dict[str, Any], missed: list[str], json_mode: bool) -> None:
+    """Say how an emergency stop went: success only when every printer it
+    was aimed at confirmed it, the records either way.  A stop that did not
+    reach a printer exits 1 and tells the person to stop it at the machine."""
+    if not missed:
+        click.echo(format_response("success", data=data, json_mode=json_mode))
+        return
+    from kiln.registry import printer_names
+
+    names = ", ".join(next((n for n in printer_names(m) if n != "default"), m) for m in missed)
+    error = {
+        "code": "EMERGENCY_STOP_NOT_CONFIRMED",
+        "message": (
+            f"Kiln could not confirm the emergency stop reached {names}. Kiln will start nothing on "
+            f"{'it' if len(missed) == 1 else 'them'} until the stop is cleared. If a printer is still "
+            "moving or heating, switch it off at its power switch."
+        ),
+    }
+    click.echo(format_response("error", data=data, error=error, json_mode=json_mode))
+    sys.exit(1)
+
+
 @cli.command("emergency-stop")
 @click.option("--printer", "printer_name", default=None, help="Target printer name (default: active printer).")
 @click.option("--all", "all_printers", is_flag=True, help="Stop all known printers.")
@@ -4205,18 +4227,15 @@ def emergency_stop_cmd(
                 "count": len(records),
                 "results": [r.to_dict() for r in records],
             }
-            click.echo(format_response("success", data=payload, json_mode=json_mode))
+            missed = [r.printer_id for r in records if not r.success]
+            _say_the_stop(payload, missed, json_mode)
             return
 
         target = _resolve_emergency_printer_name(ctx, printer_name)
         _reach_saved_printers({target: (printer_name or "").strip() or (ctx.obj or {}).get("printer") or None})
         record = coord.emergency_stop(target, reason=reason_enum, source=source, note=note)
-        click.echo(
-            format_response(
-                "success",
-                data={"printer": target, "emergency_stop": record.to_dict()},
-                json_mode=json_mode,
-            )
+        _say_the_stop(
+            {"printer": target, "emergency_stop": record.to_dict()}, [] if record.success else [target], json_mode,
         )
     except Exception as exc:
         click.echo(

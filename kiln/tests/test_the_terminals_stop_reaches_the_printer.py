@@ -147,3 +147,22 @@ def test_a_stop_of_every_printer_reaches_every_saved_printer(printers, monkeypat
     reply = _stop("--all")
     assert printers["a1"].stops >= 1 and printers["b2"].stops >= 1
     assert all(r["success"] for r in reply["data"]["results"])
+
+
+def test_a_stop_the_printer_did_not_confirm_is_not_called_a_success(printers, monkeypatch):
+    from kiln.cli import main as cli_main
+
+    def refuses() -> PrintResult:
+        return PrintResult(success=False, message="no answer")
+
+    def unreachable(commands: list[str]) -> bool:
+        raise ConnectionError("printer unreachable")
+
+    monkeypatch.setattr(printers["a1"], "emergency_stop", refuses)
+    monkeypatch.setattr(printers["a1"], "send_gcode", unreachable)
+    result = CliRunner().invoke(cli_main.cli, ["emergency-stop", "--json"], catch_exceptions=False)
+    reply = json.loads(result.output)
+    assert result.exit_code == 1 and reply["status"] == "error"
+    assert reply["error"]["code"] == "EMERGENCY_STOP_NOT_CONFIRMED"
+    assert "reached a1." in reply["error"]["message"] and "power switch" in reply["error"]["message"]
+    assert reply["data"]["emergency_stop"]["success"] is False
