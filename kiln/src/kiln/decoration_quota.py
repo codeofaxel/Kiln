@@ -40,6 +40,21 @@ FREE_TIER_DECORATION_LIMIT: int = 3
 DEFAULT_QUOTA_PATH: Path = Path.home() / ".kiln" / "decoration_usage.json"
 
 
+def _counts_here() -> bool:
+    """Whether this process keeps the decoration count.
+
+    A person's own install does.  A server that answers many accounts from
+    one process does not: one file there would be one count for every
+    account, and such a server counts each account's decorations itself.
+    """
+    try:
+        from kiln.runtime_env import is_hosted_multitenant
+
+        return not is_hosted_multitenant()
+    except Exception:  # noqa: BLE001 -- a person's own install, as by default
+        return True
+
+
 # ---------------------------------------------------------------------------
 # Quota status dataclass
 # ---------------------------------------------------------------------------
@@ -177,6 +192,8 @@ class DecorationQuota:
             ``(False, error_dict)`` if the quota would be exceeded
             (counter NOT incremented).
         """
+        if not _counts_here():
+            return True, None
         tier = self._get_tier()
         unlimited = self._is_unlimited(tier)
         month = self._current_month()
@@ -208,6 +225,8 @@ class DecorationQuota:
 
     def increment(self) -> None:
         """Unconditionally increment the decoration counter."""
+        if not _counts_here():
+            return
         month = self._current_month()
         with self._lock:
             data = self._read()
@@ -223,6 +242,8 @@ class DecorationQuota:
         boolean, bad content).  Floors at zero, and a month rollover between consume
         and refund leaves the fresh month's counter alone.
         """
+        if not _counts_here():
+            return
         month = self._current_month()
         with self._lock:
             data = self._read()
