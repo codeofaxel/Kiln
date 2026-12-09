@@ -664,9 +664,9 @@ def grant_from_record(
     # it rested on still open, and always allow still on for the machine it
     # is sent to with the plate seen clear.  Refused, nothing is granted,
     # and the adapter's own backstop turns the start away, saying why.
-    source = str(record.get("source") or "")
-    judged = printer_name if source == SOURCE_ALWAYS else (record.get("printer_name") or printer_name)
-    refusal = record_refusal(record, judged)
+    # Judged for the printer it is about to be sent to; a start that names
+    # none is judged for the printer the yes was given for.
+    refusal = record_refusal(record, printer_name or record.get("printer_name") or None)
     if refusal:
         logger.warning("stored clearance not re-granted: %s", refusal)
         clear()

@@ -2586,7 +2586,7 @@ class PrinterAdapter(ABC):
         try:
             from kiln import bed_leveling, loaded_plastic, nozzle_size_check
             from kiln.machine_repairs import unattended_refusal
-            from kiln.print_signoff import signoff_required
+            from kiln.print_signoff import signoff_required, verified_resume
             from kiln.printers.print_gate import _resolve_local_job
 
             out_of_service = None
@@ -2597,7 +2597,8 @@ class PrinterAdapter(ABC):
                     or loaded_plastic.unattended_refusal(self, file_name, local_copy, person_asked)
                     or nozzle_size_check.recorded_size_refusal(self, file_name, local_copy, person_asked)
                     or bed_leveling.unattended_refusal(
-                        self, person_asked or is_resume_mode_3mf(file_name) or _continues_held_print(self, file_name),
+                        self, person_asked or _continues_held_print(self, file_name)
+                        or verified_resume(file_name, kwargs, adapter=self),
                     )
                 )
         except Exception:  # noqa: BLE001 -- a record that cannot be read refuses nothing
