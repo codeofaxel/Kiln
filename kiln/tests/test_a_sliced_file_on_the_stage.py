@@ -213,3 +213,42 @@ class TestABinarySlicedFile:
         assert _panel_says_drawn(sc, 100) == {"success": True}
         refusal, _ = preview_evidence.judge(str(found), "stage", host_renders=True, panel_proven=True)
         assert refusal is None, refusal
+
+
+class TestAnAppWithNoPanel:
+    """Where no panel is drawn, a sliced file has the browser link and no
+    still picture.  The result never points at a door that cannot open, and
+    when the link is refused too the gate says so once, with what works."""
+
+    def _shown_with_no_panel(self, found: str) -> dict:
+        mcp = _served()
+        _stage_that_draws_sliced_files()
+        body = _door(mcp).fn(file_path=found)
+        return _through_the_hook(mcp, _Host(_Caps(extensions={})), body)
+
+    def test_the_result_names_no_still_picture_door(self, found):
+        sc = self._shown_with_no_panel(found)
+        assert "pose" not in sc, "a sliced file stands the way its slicer placed it"
+        reason = sc["shown"]["reason"]
+        assert "visualize_model" not in reason
+        assert "sliced file has no still picture" in reason
+
+    def test_the_gate_says_once_what_works(self, found):
+        self._shown_with_no_panel(found)
+        for door in ("stage", "url", "png"):
+            refusal, _ = preview_evidence.judge(found, door, host_renders=False)
+            assert refusal is not None
+            assert refusal["code"] == preview_evidence.CODE_NOT_STAGEABLE, (door, refusal)
+            assert "show_on_stage(" not in refusal["message"] and "visualize_model" not in refusal["message"]
+            assert "give Kiln the model it came from" in refusal["message"]
+
+    def test_a_host_with_a_panel_is_still_sent_to_the_stage(self, found):
+        _shown(found)
+        refusal, _ = preview_evidence.judge(found, "stage", host_renders=True, panel_proven=True)
+        assert refusal is not None and "show_on_stage(" in refusal["message"]
+
+    def test_a_models_result_still_names_the_still_picture(self, tmp_path):
+        mesh = _block(tmp_path / "block.stl")
+        mcp = _served()
+        sc = _through_the_hook(mcp, _Host(_Caps(extensions={})), _door(mcp).fn(file_path=mesh))
+        assert "visualize_model" in sc["shown"]["reason"]

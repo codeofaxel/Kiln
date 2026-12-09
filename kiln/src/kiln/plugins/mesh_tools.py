@@ -2006,14 +2006,19 @@ class _MeshToolsPlugin:
             # Which way up it stands, judged but never rewritten here: this
             # door writes no geometry, so a part that lies wrong is shown as
             # it is and the result says what turn stands it (kiln.arrival_pose).
+            from kiln.arrival import announce
+            from kiln.stage_link import _SLICED_SUFFIXES
+
+            # A file that arrived from a generator or a marketplace says
+            # where it came from (kiln.arrival).
+            announce(result, file_path)
+            if os.path.splitext(staged)[1].lower() in _SLICED_SUFFIXES:
+                # A sliced file drawn from its own lines stands the way its
+                # slicer placed it: there is no pose to judge.
+                return result
             from kiln.arrival_pose import stand_up
 
             pose = stand_up(mesh_input, may_turn=False)
-            # A file that arrived from a generator or a marketplace says
-            # where it came from (kiln.arrival).
-            from kiln.arrival import announce
-
-            announce(result, file_path)
             result["pose"] = {k: v for k, v in pose.items() if k not in ("schema", "judged_at")}
             return result
 

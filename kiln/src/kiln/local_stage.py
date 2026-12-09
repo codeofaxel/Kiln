@@ -698,6 +698,19 @@ def _result_as_dict(result: Any) -> dict | None:
     return None
 
 
+#: Said in place of the still-picture hint for a sliced file, which has none.
+_SLICED_NO_STILL = (
+    " A sliced file has no still picture: it is shown in an app that draws Kiln's 3D "
+    "stage or through the browser link, or give Kiln the model it came from."
+)
+
+
+def _sliced_suffixes() -> frozenset[str]:
+    from kiln.stage_link import _SLICED_SUFFIXES
+
+    return _SLICED_SUFFIXES
+
+
 def _stage_draws(path: Path) -> bool:
     """Whether the stage draws the file at *path*: a mesh, or a sliced file
     where this computer's stage can draw one from its printed lines."""
@@ -1401,6 +1414,7 @@ def _shown(
         )
     else:
         base = "this host draws no MCP Apps panel"
+    sliced = bool(mesh) and Path(mesh).suffix.lower() in _sliced_suffixes()
     if linked:
         reason = (
             PANEL_FETCH_FALLBACK_NOTE if opens and stalled else
@@ -1410,7 +1424,7 @@ def _shown(
     if link_pending:
         reason = (
             f"{base}, and the browser link is still uploading — it rides the "
-            "next result for this file, or call `visualize_model` for it"
+            "next result for this file" + ("" if sliced else ", or call `visualize_model` for it")
         )
         return {"door": "none", "file": file, "reason": reason}
     refusal = last_refusal(mesh) if mesh else None
@@ -1433,8 +1447,8 @@ def _shown(
         )
         reason = (
             f"{base}, and Kiln's 3D view — a model you can turn over in the "
-            f"browser — comes with a free Kiln sign-in; {state}. For a still "
-            "picture now, call `visualize_model`."
+            f"browser — comes with a free Kiln sign-in; {state}."
+            + (_SLICED_NO_STILL if sliced else " For a still picture now, call `visualize_model`.")
         )
         return {
             "door": "none", "file": file, "reason": reason,
@@ -1442,7 +1456,8 @@ def _shown(
         }
     reason = (
         f"{base}, and no browser link could be issued: "
-        f"{refusal_sentence(refusal)}. For a still picture, call `visualize_model`."
+        f"{refusal_sentence(refusal)}."
+        + (_SLICED_NO_STILL if sliced else " For a still picture, call `visualize_model`.")
     )
     return {"door": "none", "file": file, "reason": reason}
 

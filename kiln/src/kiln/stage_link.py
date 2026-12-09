@@ -465,7 +465,7 @@ def stage_link_for(
         return None
 
     try:
-        if path.suffix.lower() not in _MESH_SUFFIXES or not path.is_file():
+        if path.suffix.lower() not in _MESH_SUFFIXES | _SLICED_SUFFIXES or not path.is_file():
             return None
         size = path.stat().st_size
     except OSError:

@@ -558,6 +558,28 @@ def judge(
     if no_model and ev[DOOR_STAGE] is None and ev[DOOR_URL] is None and ev[DOOR_PNG] is None:
         return _refusal(f"{name} can't be approved for printing: {NO_MODEL_REMEDY}.", CODE_NOT_STAGEABLE), verdict
 
+    # A sliced file drawn from its own lines has two doors, the panel and
+    # the browser link, and no still picture.  Where this host draws no
+    # panel and the link was refused, no door is left: said once, with what
+    # works, in place of a sentence that names a door that cannot open.
+    if (
+        _staged == os.path.abspath(path)
+        and Path(path).suffix.lower() in _GCODE_SUFFIXES
+        and ev[DOOR_STAGE] is None
+        and ev["url_refusal"] is not None
+        and not _live_link(ev[DOOR_URL])
+        and stage_unavailable_reason(path, host_renders=host_renders, panel_proven=panel_proven) is not None
+    ):
+        from kiln.stage_link import refusal_sentence
+
+        return _refusal(
+            f"{name} can't be shown here: this app draws no 3D panel, and no browser link "
+            f"could be issued: {refusal_sentence(ev['url_refusal'].get('reason'))}. Open it in an "
+            "app that draws Kiln's 3D stage, give Kiln the model it came from, or slice it "
+            "through Kiln here.",
+            CODE_NOT_STAGEABLE,
+        ), verdict
+
     # The door is named: an existing file reaches the stage only through
     # show_on_stage, and a sentence that says "open the stage" without
     # saying how sends an agent to the link door.
@@ -655,6 +677,14 @@ def judge(
     }
     verdict["evidence"][DOOR_PNG] = ev[DOOR_PNG]
     return None, verdict
+
+
+def _live_link(link: dict[str, Any] | None) -> bool:
+    """Whether a viewer link on record can still be opened."""
+    if link is None:
+        return False
+    expires_at = link.get("expires_at")
+    return not isinstance(expires_at, (int, float)) or expires_at > time.time()
 
 
 def _stale_note(path: str, door: str) -> str:
