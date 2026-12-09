@@ -75,7 +75,7 @@ _ADAPTER_READ_NAMES = frozenset({
     "external_camera", "frame_source", "disconnect", "head_position",
     # These configure Kiln's own adapter object when it is built; nothing is
     # sent to the printer.
-    "set_safety_profile", "set_external_camera",
+    "set_safety_profile", "set_external_camera", "declare_printer_model",
     # Kiln's side only: opening or finding a connection, switching Kiln's own
     # push listener, reading a colour or a file Kiln already holds, and
     # packing a file on this computer.
@@ -718,6 +718,11 @@ def read_only_tools(registry: dict[str, Any]) -> tuple[dict[str, Any], dict[Any,
 #: its tools and kiln-pro's twin for its own.  Public Kiln's check fails a key
 #: no finding of its tools matches.
 DECIDED: dict[str, str] = {
+    "kiln.binary_gcode._unpacked_copy: store write write": (
+        "unpacks a binary G-code file into a text copy in Kiln's own temporary "
+        "folder, removed when the read ends, so the file can be read as text; "
+        "the person's file is never written."
+    ),
     "kiln.server._sync_printer_renames: SQL write INSERT": (
         "a printer renamed from another Kiln process on this computer (a "
         "terminal beside an app): this process follows the name the person "

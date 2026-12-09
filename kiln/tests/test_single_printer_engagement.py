@@ -707,6 +707,17 @@ class TestOwningPrintersIsStillFree:
         a, b, registry = self._two_registered(monkeypatch)
         assert registry.get_printers_by_status(PrinterStatus.PRINTING) == ["a1", "garage"]
 
+    def test_declaring_a_second_printers_model_is_never_refused(self, monkeypatch):
+        """Telling Kiln what model a printer is sends nothing to the printer,
+        and it is what binds that printer's safety limits, so it works for
+        every machine at every plan while Kiln works with another."""
+        from kiln.printers.base import apply_declared_model
+
+        a, b, _ = self._two_registered(monkeypatch)
+        apply_declared_model(b, {"printer_model": "ender3"})
+        assert b._safety_profile_id == "ender3"
+        assert b._printer_model == "ender3"
+
     def test_the_marker_does_not_leak_to_a_real_command(self, monkeypatch):
         """An internal read must not excuse the next user command.
 
