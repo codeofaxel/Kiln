@@ -331,6 +331,47 @@ class TestTheGateReadsTheSameAnswer:
         assert "show_on_stage" in _served()._tool_manager._tools  # type: ignore[attr-defined]
 
 
+class TestASlicedFileWithNoModelIsRefusedOnce:
+    """A print file that carries no model and was sliced somewhere else has
+    no picture Kiln can show.  Every door says so in one sentence with what
+    to hand Kiln instead, and none sends the agent to a door that refuses."""
+
+    @pytest.mark.parametrize("door", ["stage", "url", "png"])
+    @pytest.mark.parametrize("host_renders", [True, False])
+    @pytest.mark.parametrize("suffix", [".gcode", ".bgcode"])
+    def test_the_gate_says_it_plainly_at_every_door(self, tmp_path, door, host_renders, suffix):
+        found = tmp_path / f"found{suffix}"
+        found.write_text(_LAYERS)
+        refusal, _ = preview_evidence.judge(str(found), door, host_renders=host_renders)
+        assert refusal is not None
+        assert refusal["code"] == preview_evidence.CODE_NOT_STAGEABLE
+        assert preview_evidence.NO_MODEL_REMEDY in refusal["message"]
+        assert "show_on_stage(" not in refusal["message"]
+        assert "visualize_model" not in refusal["message"]
+
+    def test_a_placeholder_archive_nobody_sliced_here_is_said_the_same_way(self, tmp_path):
+        archive = _placeholder_archive(tmp_path)
+        refusal, _ = preview_evidence.judge(archive, "stage", host_renders=True)
+        assert refusal is not None
+        assert refusal["code"] == preview_evidence.CODE_NOT_STAGEABLE
+        assert preview_evidence.NO_MODEL_REMEDY in refusal["message"]
+
+    def test_the_stage_door_says_what_to_hand_over(self, tmp_path):
+        found = tmp_path / "found.gcode"
+        found.write_text(_LAYERS)
+        out = _door(_served()).fn(file_path=str(found))
+        assert out["error"]["code"] == "NOT_STAGEABLE"
+        assert preview_evidence.NO_MODEL_REMEDY in out["error"]["message"]
+
+    def test_a_file_kiln_sliced_here_is_not_refused_this_way(self, tmp_path):
+        mesh = _block(tmp_path / "block.stl")
+        _placeholder_archive(tmp_path, sliced_from=mesh)
+        refusal, _ = preview_evidence.judge(str(tmp_path / "block.gcode"), "stage", host_renders=True)
+        assert refusal is not None
+        assert refusal["code"] != preview_evidence.CODE_NOT_STAGEABLE
+        assert "show_on_stage(" in refusal["message"]
+
+
 class TestTheGuidanceNamesTheDoor:
     """Every surface that tells an agent how to show a print names the stage
     door.  Guidance whose only named door for showing a file is the still

@@ -70,6 +70,14 @@ STAGE_RENDERERS: tuple[str, ...] = ("stage", "stage_paint")
 CODE_UNKNOWN_DOOR = "PREVIEW_DOOR_UNKNOWN"
 CODE_NOT_USED = "PREVIEW_DOOR_NOT_USED"
 CODE_SKIPPED = "PREVIEW_DOOR_SKIPPED"
+CODE_NOT_STAGEABLE = "NOT_STAGEABLE"
+
+# What a person is told when a print file has no picture Kiln can show.
+# One sentence, said the same at the stage door and at the gate.
+NO_MODEL_REMEDY = (
+    "Kiln can't show a sliced file this computer didn't slice yet. Give Kiln the "
+    "model it came from, or slice it through Kiln here, and it can be shown and printed"
+)
 
 _MAX_ENTRIES = 256
 _mem: dict[str, dict[str, Any]] = {}
@@ -284,17 +292,24 @@ def stage_file_for(file_path: str | os.PathLike[str]) -> tuple[str | None, str]:
     Staging the STL that ``extract_model_from_3mf`` wrote is not evidence
     for the print file; staging the archive itself signs it off.
     """
+    staged, why, _no_model = _resolve_stage_file(file_path)
+    return staged, why
+
+
+def _resolve_stage_file(file_path: str | os.PathLike[str]) -> tuple[str | None, str, bool]:
+    """:func:`stage_file_for`'s answer, plus whether the refusal is the one
+    for a print file with no model and no record of the mesh behind it."""
     path = os.path.abspath(str(file_path))
     name = os.path.basename(path)
     if not os.path.isfile(path):
-        return None, f"{name} is not on this machine"
+        return None, f"{name} is not on this machine", False
     suffix = Path(path).suffix.lower()
     from kiln.printers.bambu_3mf import carries_placeholder_model
 
     if suffix in _MESH_SUFFIXES and not (suffix == ".3mf" and carries_placeholder_model(path)):
         if name.lower().endswith(".gcode.3mf"):
-            return path, f"the model inside {name}, the file going to the printer" + _extras_clause(path)
-        return path, f"{name} itself"
+            return path, f"the model inside {name}, the file going to the printer" + _extras_clause(path), False
+        return path, f"{name} itself", False
     if suffix == ".3mf":
         carried = (
             "no model of its own (Kiln writes a 1 mm placeholder cube there when it "
@@ -306,9 +321,9 @@ def stage_file_for(file_path: str | os.PathLike[str]) -> tuple[str | None, str]:
         return None, (
             f"{name} is OpenSCAD source, which the stage draws once it is compiled: "
             "compile_scad opens the stage on the result"
-        )
+        ), False
     else:
-        return None, f"the stage draws STL, OBJ and 3MF files, and print files Kiln sliced, not {name}"
+        return None, f"the stage draws STL, OBJ and 3MF files, and print files Kiln sliced, not {name}", False
     mesh, source = design_entry_for(path)
     if mesh and Path(mesh).suffix.lower() in _MESH_SUFFIXES:
         drawn = (
@@ -316,10 +331,11 @@ def stage_file_for(file_path: str | os.PathLike[str]) -> tuple[str | None, str]:
             if source
             else f"{os.path.basename(mesh)}, the mesh this machine sliced {name} from"
         )
-        return mesh, f"{drawn} ({name} carries {carried})" + _extras_clause(mesh)
+        return mesh, f"{drawn} ({name} carries {carried})" + _extras_clause(mesh), False
     return None, (
-        f"{name} carries {carried}, and this machine has no record of the mesh it was sliced from"
-    )
+        f"{name} carries {carried}, and this machine has no record of the mesh it was "
+        f"sliced from. {NO_MODEL_REMEDY}"
+    ), True
 
 
 def name_stage_file(response: dict[str, Any], *, print_file: str | None = None) -> dict[str, Any]:
@@ -475,6 +491,13 @@ def judge(
             "issue the token from the local file that was shown.",
             CODE_NOT_USED,
         ), verdict
+
+    # A print file with no model, sliced somewhere else, has no picture at
+    # any door: the stage refuses it and the still door does not read it.
+    # Said here, so no door's refusal points at one that refuses in turn.
+    _staged, _why, no_model = _resolve_stage_file(path)
+    if no_model and ev[DOOR_STAGE] is None and ev[DOOR_URL] is None and ev[DOOR_PNG] is None:
+        return _refusal(f"{name} can't be approved for printing: {NO_MODEL_REMEDY}.", CODE_NOT_STAGEABLE), verdict
 
     # The door is named: an existing file reaches the stage only through
     # show_on_stage, and a sentence that says "open the stage" without
