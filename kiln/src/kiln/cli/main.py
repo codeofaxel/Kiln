@@ -808,7 +808,7 @@ def _get_adapter_from_ctx(ctx: click.Context):
     from kiln.emergency_start import also_latched_as
 
     adapter = _door_adapter(cfg, configured_printer_name(printer_name))
-    also_latched_as(adapter, _resolve_emergency_printer_name(ctx))
+    also_latched_as(adapter, _resolve_emergency_printer_name(ctx, printer_name))
     return adapter
 
 
