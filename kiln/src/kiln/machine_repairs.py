@@ -468,7 +468,11 @@ def answer_identity(adapter_or_name: Any, question_id: str, *, same: bool, db: A
 
 def _next_sentence(name: str, status: str, out: dict[str, Any]) -> str:
     if status == "needed":
-        return f"{name} is out of routing until you mark it repaired; a print you start on it yourself still runs, with a warning."
+        return (
+            f"{name} is out of service until you mark it repaired: Kiln starts no queued job, standing-window "
+            "or always-allow print on it, and routing skips it. A print you start on it yourself still runs, "
+            "with a warning."
+        )
     if status == "done":
         reset = out.get("reset") or {}
         n = int(reset.get("prints_before") or 0)
@@ -577,7 +581,7 @@ def unattended_refusal(
     return {
         "reason": (
             f"{name} is marked needs repair since {day_word(since_ts)}, so Kiln did not start {shown} on it "
-            "without you. Once it is fixed, mark it repaired with set_machine_repair and it can print again."
+            "without you. Once it is fixed, mark it repaired with `set_machine_repair` and it can print again."
         ),
         "code": NEEDS_REPAIR_CODE,
     }
@@ -599,7 +603,7 @@ def queue_refusal(printer_name: str | None, *, db: Any = None) -> dict[str, str]
     return {
         "reason": (
             f"{name} is marked needs repair, so Kiln won't queue a print for it. Queue it for another "
-            f"printer or for any printer, or mark {name} repaired with set_machine_repair once it is fixed."
+            f"printer or for any printer, or mark {name} repaired with `set_machine_repair` once it is fixed."
         ),
         "code": NEEDS_REPAIR_CODE,
     }

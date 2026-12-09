@@ -4855,8 +4855,10 @@ def machine_repair_cmd(machine_name: str, status: str | None, kind: str | None, 
     """Mark a printer as needing repair, or as repaired.
 
     Runs the same tool the MCP server exposes (set_machine_repair). NEEDED
-    takes the printer out of routing until it is marked DONE; a print you
-    start on it yourself still runs, with a warning. DONE records the
+    takes the printer out of service until it is marked DONE: no queued
+    job, standing-window or always-allow print starts on it, a new job for
+    it is not queued, and routing skips it. A print you start on it
+    yourself still runs, with a warning. DONE records the
     repair (--kind says what was done) and from then on Kiln judges the
     printer by its next prints; earlier ones stop counting against it,
     and nothing is deleted. CLEAR takes back the latest mark.
@@ -7454,8 +7456,14 @@ def queue_submit_cmd(
     Free tier: up to 10 queued jobs.  Pro: unlimited.
     """
     try:
+        from kiln.machine_repairs import queue_refusal
         from kiln.plugins.queue_tools import submit_job as _submit_job
 
+        # A printer the person marked needs repair is out of the queue: said
+        # before the person at the terminal is asked to approve the print.
+        if refused := queue_refusal(printer):
+            click.echo(format_error(refused["reason"], code=refused["code"], json_mode=json_mode))
+            sys.exit(1)
         if not preview_token:
             # The file is on the printer, so there is nothing to draw; a
             # person at the terminal is told so and asked.  The yes is

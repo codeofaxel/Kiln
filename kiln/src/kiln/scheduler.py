@@ -310,7 +310,7 @@ def repair_wait_sentence(job: Any, printers: list[str]) -> str:
     if pinned:
         return (
             f"{_cap(name)} {_verb(name, 'is', 'are')} for {pinned}, which is marked needs repair, so "
-            f"{_verb(name, 'it waits', 'they wait')} until {pinned} is marked repaired with set_machine_repair."
+            f"{_verb(name, 'it waits', 'they wait')} until {pinned} is marked repaired with `set_machine_repair`."
         )
     marked = _listed(printers)
     return (
@@ -335,7 +335,7 @@ def plastic_wait_sentence(job: Any, printers: list[str], wanted: str | None, loa
         return (
             f"{_cap(name)} {_verb(name, 'is', 'are')} for {on}, and {was} {sliced}. "
             f"{_cap(_verb(name, 'it waits', 'they wait'))} until {need} is loaded there and Kiln is told with "
-            "set_material."
+            "`set_material`."
         )
     marked = _listed(printers)
     return (

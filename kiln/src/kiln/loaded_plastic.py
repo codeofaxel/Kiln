@@ -164,7 +164,7 @@ def unattended_refusal(
             "reason": (
                 f"{name} has {loaded_words(loaded)} loaded, as Kiln last heard, and {shown} was sliced for "
                 f"{wanted}, so Kiln did not start it without you. Load {wanted} and tell Kiln with "
-                "set_material, or start the print yourself."
+                "`set_material`, or start the print yourself."
             ),
             "code": PLASTIC_DIFFERS_CODE,
         }

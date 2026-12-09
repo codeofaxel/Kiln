@@ -342,6 +342,37 @@ class TestQueueing:
         out = submit_job(file_name="part.gcode")
         assert out["success"] is True and len(marked.list_jobs()) == 1
 
+    # --- every door says it before anyone is asked, and the mark says what it holds back ---
+
+    def test_marking_it_says_what_the_mark_now_holds_back(self, marked, db):
+        """Marking a printer needs repair tells the person everything the
+        mark holds back: queued jobs, standing windows and always allow, as
+        well as routing, and that their own start still runs."""
+        printer = server._get_registry().get("q1")
+        out = pr.mark(printer, "needed", db=db)
+        for words in ("queued job", "standing-window", "always-allow", "routing skips it", "still runs"):
+            assert words in out["next"], (words, out["next"])
+
+
+    def test_the_terminal_says_no_before_it_asks_for_a_yes(self, marked, monkeypatch):
+        """``kiln queue submit --printer q1`` refuses for the repair mark
+        before the person at the terminal is asked to approve anything:
+        nobody is asked for a yes to a print that cannot be queued."""
+        from click.testing import CliRunner
+
+        from kiln.cli import print_gate
+        from kiln.cli.main import cli
+
+        asked: list[str] = []
+        monkeypatch.setattr(
+            print_gate, "confirm_print_at_terminal", lambda **kw: asked.append(kw.get("tool", "")) or True,
+        )
+        result = CliRunner().invoke(cli, ["queue", "submit", "part.gcode", "--printer", "q1"], input="y\n")
+        assert result.exit_code == 1, result.output
+        assert asked == []
+        assert "q1 is marked needs repair, so Kiln won't queue a print for it." in result.output
+        assert marked.list_jobs() == []
+
 
 # ---------------------------------------------------------------------------
 # Job routing, probed or not

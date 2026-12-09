@@ -104,7 +104,7 @@ class TestTheRecord:
         needed = pr.mark(a, "needed", note="clicking on the X axis", db=db)
         assert needed["recorded"] is True and needed["status"] == "needed" and needed["kind"] is None
         assert needed["condition"]["state"] == "needs_repair" and needed["condition"]["since"] == needed["marked_at"]
-        assert "out of routing" in needed["next"] and "still runs" in needed["next"]
+        assert "out of service" in needed["next"] and "still runs" in needed["next"]
 
         done = pr.mark(a, "done", kind="belts", db=db)
         assert done["status"] == "done" and done["kind"] == "belts" and done["reset"] == {"prints_before": 0, "versions_affected": 0}
