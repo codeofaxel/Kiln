@@ -272,6 +272,39 @@ class TestGetFleetStatus:
         assert registry.get_fleet_status() == []
 
 
+class TestASlowPrinterIsOneOfflineRow:
+    """A printer that does not answer in time is listed offline; the other
+    printers are still read and the call still answers."""
+
+    def test_the_others_are_read_and_the_slow_one_is_offline(self, monkeypatch):
+        import kiln.registry as registry_mod
+
+        monkeypatch.setattr(registry_mod, "_FLEET_QUERY_TIMEOUT", 0.2)
+        monkeypatch.setattr(registry_mod, "_FLEET_QUERY_SLACK", 0.1)
+        release = threading.Event()
+        slow = _make_mock_adapter(name="slow")
+        slow.get_state.side_effect = lambda: release.wait(8) and None
+        registry = PrinterRegistry()
+        registry.register("quick", _make_mock_adapter(name="quick"))
+        registry.register("slow", slow)
+
+        started = __import__("time").monotonic()
+        try:
+            rows = registry.get_fleet_status()
+        finally:
+            release.set()
+        elapsed = __import__("time").monotonic() - started
+
+        by_name = {row["name"]: row for row in rows}
+        assert set(by_name) == {"quick", "slow"}
+        assert by_name["slow"]["state"] == PrinterStatus.OFFLINE.value
+        assert by_name["slow"]["connected"] is False
+        assert by_name["quick"]["connected"] is True
+        # The answer comes at the time limit, not when the slow printer
+        # finally gives up.
+        assert elapsed < 3.0
+
+
 class TestGetIdlePrinters:
     """Tests for get_idle_printers."""
 

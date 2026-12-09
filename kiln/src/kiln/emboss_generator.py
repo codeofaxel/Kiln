@@ -53,6 +53,10 @@ _upgrade_warned: bool = False
 
 #: Per-process OpenSCAD executable probe cache. Values are ``(ok, reason)``.
 _openscad_probe_cache: dict[str, tuple[bool, str | None]] = {}
+#: When each failed probe was made.  A failure is trusted only this long, so
+#: one slow check on a busy computer does not stop every later make.
+_openscad_probe_failed_at: dict[str, float] = {}
+_PROBE_FAILURE_TRUSTED_S = 60.0
 
 _OPENSCAD_MIN_VERSION_YEAR = 2024
 _OPENSCAD_UPGRADE_INSTRUCTIONS = (
@@ -91,23 +95,29 @@ def _probe_openscad_runs(path: str) -> tuple[bool, str | None]:
     """Return whether an OpenSCAD binary can execute on this host."""
     cached = _openscad_probe_cache.get(path)
     if cached is not None:
-        return cached
+        failed_at = _openscad_probe_failed_at.get(path)
+        if cached[0] or failed_at is None or time.monotonic() - failed_at < _PROBE_FAILURE_TRUSTED_S:
+            return cached
+        _openscad_probe_cache.pop(path, None)
 
     try:
-        # run_openscad retries a startup crash; this verdict is cached for
-        # the life of the process.
+        # run_openscad retries a startup crash.  A pass is kept until Kiln
+        # restarts; a failure only for a minute.
         result = run_openscad([path, "--version"], timeout=5)
     except subprocess.TimeoutExpired:
         probed = (False, "openscad --version timed out after 5s")
         _openscad_probe_cache[path] = probed
+        _openscad_probe_failed_at[path] = time.monotonic()
         return probed
     except OSError as exc:
         probed = (False, str(exc) or exc.__class__.__name__)
         _openscad_probe_cache[path] = probed
+        _openscad_probe_failed_at[path] = time.monotonic()
         return probed
     except subprocess.SubprocessError as exc:
         probed = (False, str(exc) or exc.__class__.__name__)
         _openscad_probe_cache[path] = probed
+        _openscad_probe_failed_at[path] = time.monotonic()
         return probed
 
     output = (result.stderr or "").strip() or (result.stdout or "").strip()
@@ -115,18 +125,22 @@ def _probe_openscad_runs(path: str) -> tuple[bool, str | None]:
         reason = output or f"openscad --version exited with status {result.returncode}"
         probed = (False, reason)
         _openscad_probe_cache[path] = probed
+        _openscad_probe_failed_at[path] = time.monotonic()
         return probed
     if not output:
         probed = (False, "openscad --version produced no output")
         _openscad_probe_cache[path] = probed
+        _openscad_probe_failed_at[path] = time.monotonic()
         return probed
     if not re.search(r"\bOpenSCAD\b", output, re.IGNORECASE):
         probed = (False, f"unexpected openscad --version output: {output[:200]}")
         _openscad_probe_cache[path] = probed
+        _openscad_probe_failed_at[path] = time.monotonic()
         return probed
 
     probed = (True, None)
     _openscad_probe_cache[path] = probed
+    _openscad_probe_failed_at.pop(path, None)
     return probed
 
 

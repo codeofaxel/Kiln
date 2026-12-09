@@ -1320,3 +1320,31 @@ class TestMeshyRetry:
             p.generate("a vase")
         assert exc_info.value.code == "TIMEOUT"
         assert len(responses.calls) == 1
+
+
+class TestOpenSCADMissingOnKilnsServers:
+    """On Kiln's servers, a person is never told to install OpenSCAD on their
+    computer: the copy that failed is Kiln's."""
+
+    def test_the_sentence_is_about_kilns_servers(self):
+        from kiln.generation.openscad import _not_found_error
+        from kiln.openscad_setup import OpenSCADNotFound
+        from kiln.runtime_env import hosted_multitenant
+
+        exc = OpenSCADNotFound("none ran", tried=[("/usr/bin/openscad", "timed out")])
+        with hosted_multitenant(True):
+            err = _not_found_error(exc)
+        text = str(err).lower()
+        assert "kiln's servers" in text
+        assert "install" not in text and "this computer" not in text
+        assert err.code == "OPENSCAD_NOT_RUNNABLE"
+
+    def test_a_persons_own_computer_still_gets_the_install_step(self):
+        from kiln.generation.openscad import _not_found_error
+        from kiln.openscad_setup import OpenSCADNotFound
+        from kiln.runtime_env import hosted_multitenant
+
+        exc = OpenSCADNotFound("none ran", tried=[("/usr/bin/openscad", "timed out")])
+        with hosted_multitenant(False):
+            err = _not_found_error(exc)
+        assert "this computer" in str(err)

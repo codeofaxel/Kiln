@@ -194,7 +194,16 @@ def _find_openscad(explicit_path: str | None = None) -> str:
 def _not_found_error(exc: Any) -> GenerationError:
     """The sentence and code for an :class:`~kiln.openscad_setup.OpenSCADNotFound`."""
     from kiln.openscad_setup import install_hint
+    from kiln.runtime_env import is_hosted_multitenant
 
+    if is_hosted_multitenant():
+        # On Kiln's servers the copy is Kiln's own: nothing on the person's
+        # computer is involved, so nothing there is theirs to install or fix.
+        return GenerationError(
+            "Kiln's servers couldn't run OpenSCAD for this just now. Nothing on your side needs "
+            "changing; try again in a minute.",
+            code="OPENSCAD_NOT_RUNNABLE" if exc.tried else "OPENSCAD_NOT_FOUND",
+        )
     hint = install_hint()
     if exc.named:
         if exc.why == "missing":
