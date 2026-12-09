@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-09T18:36:38.696304+00:00",
+  "generated": "2026-12-09T19:45:08.973474+00:00",
   "tool_count": 417,
   "categories": {
     "product_generators": {
@@ -21212,9 +21212,9 @@
     },
     {
       "name": "check_nozzle_capacity_for_print",
-      "description": "Pre-print check \u2014 will the nozzle survive this print's wear cost?",
+      "description": "Pre-print check \u2014 will the nozzle survive this print's wear cost?\n\nFree door, tiered answer \u2014 Free: Warnings \u2014 always free \u00b7 Pro: How long it lasts on that filament, and when to swap \u00b7 Business: + Every machine\u2019s nozzle checked against its record \u00b7 Enterprise: \u2713.",
       "tier": "free",
-      "access": "free",
+      "access": "free_banded",
       "category": "print_intelligence",
       "parameters": {
         "properties": {
@@ -21253,6 +21253,13 @@
         "readOnlyHint": true,
         "destructiveHint": false,
         "openWorldHint": false
+      },
+      "band": {
+        "domain": "nozzle_intelligence",
+        "free": "Warnings \u2014 always free",
+        "pro": "How long it lasts on that filament, and when to swap",
+        "business": "+ Every machine\u2019s nozzle checked against its record",
+        "enterprise": "\u2713"
       },
       "offline": {
         "schema_version": 1,
