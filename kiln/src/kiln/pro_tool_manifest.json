@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generated": "2026-12-08T00:18:37.152946+00:00",
-  "tool_count": 416,
+  "generated": "2026-12-09T18:36:38.696304+00:00",
+  "tool_count": 417,
   "categories": {
     "product_generators": {
       "label": "Product Generators",
@@ -13772,6 +13772,35 @@
       }
     },
     {
+      "name": "tuned_printer",
+      "description": "See or choose the printer your Kiln plan tunes.\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
+      "category": "engineering",
+      "parameters": {
+        "properties": {
+          "printer_id": {
+            "default": "",
+            "title": "Printer Id",
+            "type": "string",
+            "description": "The printer's own name, as it is registered. Empty to see what is tuned now."
+          }
+        },
+        "title": "tuned_printerArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Choose tuned printer",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "record"
+      }
+    },
+    {
       "name": "verify_provenance_integrity",
       "description": "Re-walk the provenance log's hash chain; report any breaks.\n\nNeeds Kiln Pro.",
       "tier": "pro",
@@ -16548,7 +16577,7 @@
     },
     {
       "name": "recommend_static_dissipative_material",
-      "description": "Which static-dissipative material for this job -- or whether the one you named fits.\n\nFree door, tiered answer \u2014 Free: Safety basics \u2014 always free \u00b7 Pro: Safety basics \u00b7 Business: Grade selection & sourcing for your printer \u00b7 Enterprise: + Audit-ready ESD program support.",
+      "description": "Which static-dissipative material for this job -- or whether the one you named fits.\n\nFree door, tiered answer \u2014 Free: Safety basics \u2014 always free \u00b7 Pro: Safety basics \u00b7 Business: Grade selection & sourcing for your printer model \u00b7 Enterprise: + Audit-ready ESD program support.",
       "tier": "free",
       "access": "free_banded",
       "category": "engineering_intelligence",
@@ -16605,7 +16634,7 @@
         "domain": "esd",
         "free": "Safety basics \u2014 always free",
         "pro": "Safety basics",
-        "business": "Grade selection & sourcing for your printer",
+        "business": "Grade selection & sourcing for your printer model",
         "enterprise": "+ Audit-ready ESD program support"
       },
       "offline": {
@@ -22951,7 +22980,7 @@
     },
     {
       "name": "plan_hardware_insertion",
-      "description": "Plan nuts, magnets, bearings and inserts into a printed part: where, when, how.\n\nFree door, tiered answer \u2014 Free: Safety checks \u2014 always free \u00b7 Pro: The layer, the pause written for your printer, and a phone alert when it\u2019s time \u00b7 Business: + A board of every printer waiting for hands, and a record of who put what into which part \u00b7 Enterprise: + Each insertion cited in the part\u2019s First Article Inspection draft.",
+      "description": "Plan nuts, magnets, bearings and inserts into a printed part: where, when, how.\n\nFree door, tiered answer \u2014 Free: Safety checks \u2014 always free \u00b7 Pro: The layer, the pause written for your printer model, and a phone alert when it\u2019s time \u00b7 Business: + A board of every printer waiting for hands, and a record of who put what into which part \u00b7 Enterprise: + Each insertion cited in the part\u2019s First Article Inspection draft.",
       "tier": "free",
       "access": "free_banded",
       "category": "print_intelligence",
@@ -23024,7 +23053,7 @@
       "band": {
         "domain": "hardware_insertion",
         "free": "Safety checks \u2014 always free",
-        "pro": "The layer, the pause written for your printer, and a phone alert when it\u2019s time",
+        "pro": "The layer, the pause written for your printer model, and a phone alert when it\u2019s time",
         "business": "+ A board of every printer waiting for hands, and a record of who put what into which part",
         "enterprise": "+ Each insertion cited in the part\u2019s First Article Inspection draft"
       },
