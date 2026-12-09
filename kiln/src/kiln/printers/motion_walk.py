@@ -1,14 +1,9 @@
 """Walk a home or a park on a printer one confirmed step at a time.
 
-Each step is sent only to the model it is set up as, idle, cold and with
-an empty plate, carrying only the allowed words, and says what the person
-should see.  The printer's own stop, pause and power switch always work.
-
-What Kiln's servers are told about a step: which axes the printer said were
-homed just before it and just after it (``"unknown"`` when the printer cannot
-say), sent with the next ask, and the person's answer to its question, the
-last step's included (:func:`walk_went_right`, :func:`walk_went_wrong`).
-"""
+Each step goes only to the model it is set up as, idle, cold, plate empty,
+allowed words only, and says what the person should see; the printer's own
+stop, pause and power switch always work.  Kiln's servers are told the axes homed
+around each step and the person's answer (:func:`walk_went_right`, :func:`walk_went_wrong`)."""
 
 from __future__ import annotations
 
@@ -598,14 +593,10 @@ def _who_and_firmware(adapter: Any) -> tuple[str | None, dict[str, Any] | None, 
 def walk_went_right(adapter: Any, verb: str, step: int) -> dict[str, Any]:
     """The person says step *step*, the walk's last, did what it described.
 
-    Tells Kiln's servers, with what the printer said about its homed axes
-    just before and just after that step (``"unknown"`` for a reading this
-    process no longer holds).  Sends nothing to the printer.  Returns
-    ``{"told": bool, "ended": bool, "withdrawn": bool, "message"}`` and never
-    raises: ``ended`` when Kiln's servers answered that the walk ends here,
-    with *message* saying why in their words, and ``withdrawn`` when they
-    also took the move off offer.
-    """
+    Tells Kiln's servers, with the homed axes just before and after it (``"unknown"``
+    for a reading no longer held); sends nothing to the printer, never raises.
+    Returns ``{"told", "ended", "withdrawn", "message"}``: ``ended`` when the servers
+    end the walk, saying why in *message*; ``withdrawn`` when they also took the move off offer."""
     from kiln.printers import motion_plan as _exec
 
     key = (_machine(adapter), verb)

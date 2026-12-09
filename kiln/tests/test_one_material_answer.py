@@ -700,12 +700,35 @@ def _setting_strings() -> dict[tuple[str, str], str]:
             for word in _SETTING_WORDS:
                 if word in low and re.search(r"[;=:\\\[^$]", text) and (rel, text) not in _NOT_READERS:
                     found[(rel, word)] = text
-            # A material comment PATTERN: regex syntax beside "material:",
-            # never a sentence that happens to say "material:".
-            regex_syntax = re.search(r"\\[sdw]|^\^|^\s*;|\[:=\]|\(\.[+*]\??\)", text)
-            if re.search(r"material(?:\\s[*+?]?|[^\w])*[:=]", low) and regex_syntax:
+            if _reads_a_material_comment(text):
                 found[(rel, "material")] = text
     return found
+
+
+def _reads_a_material_comment(text: str) -> bool:
+    """A material comment PATTERN: regex syntax beside "material:", never a
+    sentence that happens to say "material:", and never a regex alternation
+    or group that only names materials among other words."""
+    regex_syntax = re.search(r"\\[sdw]|^\^|^\s*;|\[:=\]|\(\.[+*]\??\)", text)
+    return bool(regex_syntax and re.search(r"material(?:\\s[*+?]?|[^\w|(])*[:=]", text.lower()))
+
+
+class TestTheMaterialCommentDetector:
+    @pytest.mark.parametrize("pattern", [
+        r";\s*material\s*[:=]",
+        r"^;\s*material\s*[:=]",
+        r"; material: (\w+)",
+        r'"material"\s*:',
+        r"(material)\s*:",
+        r"\[material\]\s*=",
+    ])
+    def test_a_reader_of_a_files_material_is_caught(self, pattern):
+        assert _reads_a_material_comment(pattern)
+
+    def test_words_asking_for_several_colours_are_not_a_reader(self):
+        from kiln.colour_route import _COLOUR_WORDS
+
+        assert not _reads_a_material_comment(_COLOUR_WORDS.pattern)
 
 
 class TestTheSettingsBlockHasOneReader:
