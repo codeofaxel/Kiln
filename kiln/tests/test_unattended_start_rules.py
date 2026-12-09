@@ -441,3 +441,186 @@ def test_the_folder_watchers_handle_holds_a_printer_marked_needs_repair(tmp_path
     result = handle.start_print(FILE)
     assert not result.success and printer.sent == []
     assert result.code == machine_repairs.NEEDS_REPAIR_CODE
+
+
+# ---------------------------------------------------------------------------
+# A record filed under any of a printer's names holds it
+# ---------------------------------------------------------------------------
+
+
+def _in_the_registry(monkeypatch, *names: str, serial: str = "SERIAL-A") -> dict[str, _Printer]:
+    """One machine registered under each of *names* in the registry every
+    door reads, as the server registers ``"default"`` beside a saved name."""
+    from kiln import registry as registry_mod
+
+    registry = registry_mod.PrinterRegistry()
+    monkeypatch.setattr(registry_mod, "_registry_singleton", registry)
+    printers = {}
+    for name in names:
+        printers[name] = _Printer(serial)
+        registry.register(name, printers[name])
+    return printers
+
+
+def test_a_stop_filed_under_a_nickname_holds(monkeypatch):
+    printer = _in_the_registry(monkeypatch, "a1")["a1"]
+    emergency.get_emergency_coordinator().emergency_stop("my a1", source="test")
+    _unattended()
+    result = printer.start_print(FILE)
+    assert not result.success and printer.sent == []
+    assert result.code == emergency_start.LATCHED_CODE
+
+
+@pytest.mark.parametrize(("stopped", "started"), [("default", "a1"), ("a1", "default")])
+def test_a_stop_under_default_holds_the_saved_name_and_the_reverse(monkeypatch, stopped, started):
+    printers = _in_the_registry(monkeypatch, "default", "a1")
+    emergency.get_emergency_coordinator().emergency_stop(stopped, source="test")
+    _unattended(started)
+    assert not printers[started].start_print(FILE).success and printers[started].sent == []
+    assert emergency.get_emergency_coordinator().get_latch_status(started)["latched"]
+
+
+def test_clearing_one_name_clears_the_machine(monkeypatch):
+    printers = _in_the_registry(monkeypatch, "default", "a1")
+    coordinator = emergency.get_emergency_coordinator()
+    coordinator.emergency_stop("default", source="test")
+    coordinator.emergency_stop("a1", source="test")
+    assert coordinator.clear_stop("a1")
+    _unattended("default")
+    assert printers["default"].start_print(FILE).success and printers["default"].sent == [FILE]
+
+
+@pytest.mark.parametrize("named", [None, "my a1"])
+def test_the_terminals_stop_holds_the_folder_watchers_handle(tmp_path, monkeypatch, named):
+    from click.testing import CliRunner
+
+    from kiln.cli import main as cli_main
+
+    printer = _Printer("SERIAL-A")
+    _saved_printer(tmp_path, monkeypatch, printer)
+    args = ["emergency-stop"] + (["--printer", named] if named else [])
+    CliRunner().invoke(cli_main.cli, args, catch_exceptions=False)
+    handle = cli_main._load_fleet_adapters("a1")[0]["a1"]
+    print_signoff.grant("kiln ingest-watch", FILE, "a1", source=print_signoff.SOURCE_STANDING_OPT_IN)
+    result = handle.start_print(FILE)
+    assert not result.success and printer.sent == []
+    assert result.code == emergency_start.LATCHED_CODE
+
+
+def test_a_stop_filed_by_another_process_holds_a_running_watcher(monkeypatch):
+    monkeypatch.setenv("KILN_EMERGENCY_PERSIST", "1")
+    printer = _in_the_registry(monkeypatch, "a1")["a1"]
+    running = emergency.get_emergency_coordinator()
+    other = emergency.EmergencyCoordinator()
+    other.emergency_stop("a1", source="terminal")
+    _unattended()
+    assert not printer.start_print(FILE).success and printer.sent == []
+    assert running.is_stopped("a1")
+    other.clear_stop("a1")
+    _unattended()
+    assert printer.start_print(FILE).success and printer.sent == [FILE]
+
+
+def test_a_process_that_read_earlier_does_not_erase_a_newer_stop(monkeypatch):
+    monkeypatch.setenv("KILN_EMERGENCY_PERSIST", "1")
+    _in_the_registry(monkeypatch, "a1")
+    earlier = emergency.EmergencyCoordinator()
+    emergency.EmergencyCoordinator().emergency_stop("a1", source="terminal")
+    earlier.register_interlock(emergency.SafetyInterlock(
+        name="door", printer_id="b2", is_engaged=True, is_critical=False, last_checked=time.time(),
+    ))
+    assert emergency.EmergencyCoordinator().is_stopped("a1")
+
+
+def test_a_schedule_set_with_no_name_reaches_the_saved_name(monkeypatch, db):
+    printers = _in_the_registry(monkeypatch, "default", "a1")
+    monkeypatch.setattr(server, "_bed_level_mgr", bed_leveling.BedLevelManager(db=db))
+    assert server.set_leveling_policy(enabled=True, max_prints=1)["success"]
+    _unattended()
+    result = printers["a1"].start_print(FILE)
+    assert not result.success and printers["a1"].sent == []
+    assert result.code == bed_leveling.LEVELING_DUE_CODE
+    assert server.bed_level_status("my a1")["status"]["needs_leveling"]
+
+
+def test_a_leveling_under_one_name_counts_for_the_other(monkeypatch, db):
+    printers = _in_the_registry(monkeypatch, "default", "a1")
+    bed_leveling.BedLevelManager(db=db).set_policy(
+        "a1", bed_leveling.LevelingPolicy(enabled=True, max_prints_between_levels=5),
+    )
+    db.save_leveling({
+        "printer_name": "default", "triggered_by": "manual", "started_at": time.time(), "completed_at": time.time(),
+        "success": True, "mesh_data": None, "trigger_reason": "manual",
+    })
+    _unattended()
+    assert printers["a1"].start_print(FILE).success and printers["a1"].sent == [FILE]
+
+
+def test_the_leveling_tools_resolve_a_nickname(monkeypatch, db):
+    _in_the_registry(monkeypatch, "a1")
+    manager = bed_leveling.BedLevelManager(db=db)
+    monkeypatch.setattr(server, "_bed_level_mgr", manager)
+    assert server.set_leveling_policy(enabled=True, max_prints=3, printer_name="my a1")["success"]
+    assert bed_leveling.BedLevelManager(db=db).get_policy("a1").max_prints_between_levels == 3
+    assert db.get_setting("leveling_policy:my a1") is None
+
+
+# ---------------------------------------------------------------------------
+# Every print Kiln started counts toward "every N prints"
+# ---------------------------------------------------------------------------
+
+
+def _leveled(db, name: str = "a1", ago: float = 60.0, every: int = 2) -> None:
+    now = time.time()
+    db.save_leveling({
+        "printer_name": name, "triggered_by": "manual", "started_at": now - ago, "completed_at": now - ago,
+        "success": True, "mesh_data": None, "trigger_reason": "manual",
+    })
+    bed_leveling.BedLevelManager(db=db).set_policy(
+        name, bed_leveling.LevelingPolicy(enabled=True, max_prints_between_levels=every),
+    )
+
+
+def test_a_print_started_directly_counts_toward_leveling(db):
+    printer = _registered()
+    _leveled(db)
+    for _ in range(2):
+        _in_person()
+        assert printer.start_print(FILE).success
+    assert bed_leveling.BedLevelManager(db=db).check_needed("a1").prints_since_level == 2
+    _unattended()
+    result = printer.start_print(FILE)
+    assert not result.success and result.code == bed_leveling.LEVELING_DUE_CODE
+
+
+def test_the_folder_watchers_start_counts_toward_leveling(tmp_path, monkeypatch, db):
+    from kiln.cli import main as cli_main
+
+    printer = _Printer("SERIAL-A")
+    _saved_printer(tmp_path, monkeypatch, printer)
+    _leveled(db, every=5)
+    handle = cli_main._load_fleet_adapters("a1")[0]["a1"]
+    print_signoff.grant("kiln ingest-watch", FILE, "a1", source=print_signoff.SOURCE_STANDING_OPT_IN)
+    assert handle.start_print(FILE).success
+    assert bed_leveling.BedLevelManager(db=db).check_needed("a1").prints_since_level == 1
+
+
+def test_the_count_starts_over_after_a_leveling(db):
+    printer = _registered()
+    _leveled(db)
+    for _ in range(2):
+        _in_person()
+        printer.start_print(FILE)
+    _leveled(db, ago=0.0)
+    assert bed_leveling.BedLevelManager(db=db).check_needed("a1").prints_since_level == 0
+    _unattended()
+    assert printer.start_print(FILE).success
+
+
+def test_a_refused_start_is_not_counted(db):
+    printer = _registered()
+    _leveled(db)
+    emergency.get_emergency_coordinator().emergency_stop("a1", source="test")
+    _in_person()
+    assert not printer.start_print(FILE).success
+    assert bed_leveling.BedLevelManager(db=db).check_needed("a1").prints_since_level == 0

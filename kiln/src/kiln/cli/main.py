@@ -556,13 +556,18 @@ def _notify_preview_if_available(preview_path: str) -> bool:
 
 
 def _resolve_emergency_printer_name(ctx: click.Context, printer_name: str | None = None) -> str:
-    """Resolve printer identifier used for emergency latch checks."""
+    """Resolve printer identifier used for emergency latch checks: the name
+    the printer meant is saved under, the one a stop is filed under."""
+    from kiln.registry import printer_names
+
+    name = "default"
     if printer_name and printer_name.strip():
-        return printer_name.strip()
-    selected = (ctx.obj or {}).get("printer")
-    if isinstance(selected, str) and selected.strip():
-        return selected.strip()
-    return "default"
+        name = printer_name.strip()
+    else:
+        selected = (ctx.obj or {}).get("printer")
+        if isinstance(selected, str) and selected.strip():
+            name = selected.strip()
+    return (printer_names(name) or [name])[0]
 
 
 def _emergency_latch_status(printer_name: str) -> dict[str, Any] | None:

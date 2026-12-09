@@ -33,15 +33,19 @@ def start_refusal(adapter: Any) -> dict[str, str] | None:
     """The refusal for any start on a printer whose emergency stop has not
     been cleared, asked for in person or not; ``None`` when it may start.
 
+    Read under every name the machine is known by (the name it is
+    registered under, ``"default"`` beside the saved printer's own name,
+    the names a door gives it), from what every Kiln process has saved.
     A latch that cannot be read refuses nothing.
     """
     try:
         from kiln.printers.base import outcome_printer_name
+        from kiln.registry import printer_names
 
         name = outcome_printer_name(adapter)
         coordinator = get_emergency_coordinator()
         status: dict[str, Any] = {}
-        for latched_as in dict.fromkeys([name, *getattr(adapter, _LATCH_NAMES_ATTR, ())]):
+        for latched_as in dict.fromkeys([name, *printer_names(adapter)]):
             status = coordinator.get_latch_status(latched_as)
             if bool(status.get("latched")):
                 break

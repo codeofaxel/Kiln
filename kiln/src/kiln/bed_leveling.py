@@ -12,6 +12,7 @@ import logging
 import re
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -184,6 +185,10 @@ class BedLevelManager:
 
     def get_policy(self, printer_name: str) -> LevelingPolicy:
         """Get the leveling policy for a printer (or default)."""
+        return self._saved_policy(printer_name) or LevelingPolicy()
+
+    def _saved_policy(self, printer_name: str) -> LevelingPolicy | None:
+        """The policy set for *printer_name*, or ``None`` when none was set."""
         with self._lock:
             cached = self._policies.get(printer_name)
             if cached is not None:
@@ -203,28 +208,46 @@ class BedLevelManager:
                 except (json.JSONDecodeError, TypeError):
                     pass
 
-        return LevelingPolicy()
+        return None
 
     # -- status checks --------------------------------------------------
 
-    def check_needed(self, printer_name: str) -> LevelingStatus:
-        """Evaluate whether bed leveling is needed for a printer."""
-        policy = self.get_policy(printer_name)
+    def check_needed(self, printer_name: str, *, also: Sequence[str] = ()) -> LevelingStatus:
+        """Evaluate whether bed leveling is needed for a printer.
+
+        *also* names the other names the same machine is known by
+        (:func:`kiln.registry.printer_names`): the policy is the first one
+        set under any of its names, the last leveling the newest under any,
+        and the prints since it are counted under every one.
+        """
+        names = list(dict.fromkeys(n for n in (printer_name, *also) if n))
+        policy = next((p for p in map(self._saved_policy, names) if p is not None), LevelingPolicy())
         last_record = None
         if self._db is not None:
-            last_record = self._db.last_leveling(printer_name, leveled_only=True)
+            for name in names:
+                record = self._db.last_leveling(name, leveled_only=True)
+                if record and (last_record is None or record["started_at"] > last_record["started_at"]):
+                    last_record = record
 
         last_leveled_at = last_record["started_at"] if last_record else None
 
-        with self._lock:
-            prints_since = self._prints_since.get(printer_name, 0)
-        # The prints on record count too, so the count survives a restart
-        # and is the same in every process that reads it.
-        if self._db is not None:
-            try:
-                prints_since = max(prints_since, _prints_on_record_since(self._db, printer_name, last_leveled_at))
-            except Exception:  # noqa: BLE001 -- a count that cannot be read adds nothing
-                logger.debug("prints since leveling not read", exc_info=True)
+        # Per name, the most any record says: the prints this process saw
+        # finish, the prints on record, and the prints Kiln started, so the
+        # count survives a restart and is the same in every process.
+        prints_since = 0
+        for name in names:
+            with self._lock:
+                counted = self._prints_since.get(name, 0)
+            if self._db is not None:
+                try:
+                    counted = max(
+                        counted,
+                        _prints_on_record_since(self._db, name, last_leveled_at),
+                        _prints_started_since(self._db, name, last_leveled_at),
+                    )
+                except Exception:  # noqa: BLE001 -- a count that cannot be read adds nothing
+                    logger.debug("prints since leveling not read", exc_info=True)
+            prints_since += counted
 
         needs = False
         reason = None
@@ -476,6 +499,59 @@ def _prints_on_record_since(db: Any, printer_name: str, since: float | None) -> 
     return int(row[0]) if row else 0
 
 
+#: The setting each printer's print starts are kept under, by registered name.
+PRINTS_STARTED_PREFIX = "leveling_prints:"
+#: How many start times are kept per printer, newest last.
+_STARTS_KEPT = 500
+
+
+def note_print_started(adapter: Any, *, db: Any = None, now: float | None = None) -> None:
+    """Count a print Kiln started on *adapter* toward its leveling schedule.
+
+    Called by the start step once a print has started, so a print counts
+    whichever door started it.  Kept under the name the printer is
+    registered under.  Never raises.
+    """
+    try:
+        import json
+
+        from kiln.printers.base import outcome_printer_name
+
+        name = outcome_printer_name(adapter)
+        if db is None:
+            from kiln import persistence
+
+            db = persistence.get_db()
+        starts = _starts_on_record(db, name)
+        starts.append(time.time() if now is None else now)
+        db.set_setting(PRINTS_STARTED_PREFIX + name, json.dumps(starts[-_STARTS_KEPT:]))
+    except Exception:  # noqa: BLE001 -- a count not kept never stops a print
+        logger.debug("print start not counted for leveling", exc_info=True)
+
+
+def _starts_on_record(db: Any, printer_name: str) -> list[float]:
+    """The start times kept for *printer_name*, oldest first."""
+    import json
+
+    raw = db.get_setting(PRINTS_STARTED_PREFIX + printer_name)
+    if not raw:
+        return []
+    try:
+        values = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(values, list):
+        return []
+    return [float(v) for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)]
+
+
+def _prints_started_since(db: Any, printer_name: str, since: float | None) -> int:
+    """The prints Kiln started on *printer_name* since *since* (every one
+    kept with *since* ``None``)."""
+    starts = _starts_on_record(db, printer_name)
+    return len(starts) if since is None else sum(1 for t in starts if t >= since)
+
+
 #: The code a start nobody asked for carries when the person's leveling
 #: schedule says the bed is due to be leveled.
 LEVELING_DUE_CODE = "LEVELING_DUE"
@@ -498,8 +574,9 @@ def _why_due(status: LevelingStatus) -> str:
 def unattended_refusal(adapter: Any, a_person_asked: bool, *, db: Any = None) -> dict[str, str] | None:
     """The refusal for a start no person asked for in the call making it, on
     a printer whose leveling schedule (:meth:`BedLevelManager.set_policy`)
-    says the bed is due to be leveled; ``None`` otherwise.  A schedule that
-    cannot be read refuses nothing."""
+    says the bed is due to be leveled; ``None`` otherwise.  The schedule and
+    the records are read under every name the machine is known by.  A
+    schedule that cannot be read refuses nothing."""
     if a_person_asked:
         return None
     try:
@@ -510,7 +587,9 @@ def unattended_refusal(adapter: Any, a_person_asked: bool, *, db: Any = None) ->
             from kiln import persistence
 
             db = persistence.get_db()
-        status = BedLevelManager(db=db).check_needed(name)
+        from kiln.registry import printer_names
+
+        status = BedLevelManager(db=db).check_needed(name, also=printer_names(adapter))
         if not status.needs_leveling:
             return None
         return {
