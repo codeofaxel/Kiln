@@ -20,7 +20,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
@@ -37,6 +37,8 @@ _T = TypeVar("_T")
 
 # Per-printer timeout for fleet queries (seconds).
 _FLEET_QUERY_TIMEOUT: float = 10.0
+# Extra time a fleet query allows printers queued behind the first twenty.
+_FLEET_QUERY_SLACK: float = 5.0
 
 
 @dataclass
@@ -538,17 +540,28 @@ class PrinterRegistry:
             with internal_read():
                 return query_fn(name, adapter)
 
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        pool = ThreadPoolExecutor(max_workers=max_workers)
+        try:
             future_to_name = {
                 pool.submit(_query_as_kiln, name, adapter): (name, adapter)
                 for name, adapter in printers.items()
             }
-            for future in as_completed(future_to_name, timeout=_FLEET_QUERY_TIMEOUT + 5):
-                name, adapter = future_to_name[future]
+            done, _late = wait(future_to_name, timeout=_FLEET_QUERY_TIMEOUT + _FLEET_QUERY_SLACK)
+            for future, (name, adapter) in future_to_name.items():
+                if future not in done:
+                    # A printer that has not answered is one row of its own,
+                    # never the whole answer.
+                    late = TimeoutError(f"no answer within {_FLEET_QUERY_TIMEOUT + _FLEET_QUERY_SLACK:g} s")
+                    results.append(error_fn(name, adapter, late))
+                    continue
                 try:
-                    results.append(future.result(timeout=_FLEET_QUERY_TIMEOUT))
+                    results.append(future.result())
                 except Exception as exc:
                     results.append(error_fn(name, adapter, exc))
+        finally:
+            # The read answers at its time limit; a printer still talking
+            # finishes on its own thread.
+            pool.shutdown(wait=False, cancel_futures=True)
 
         return results
 

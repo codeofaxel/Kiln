@@ -48,9 +48,12 @@ from kiln.print_consent import (
     SCOPE_FLEET,
     SOURCE_ALWAYS,
     SOURCE_CI_BYPASS,
+    SOURCE_CODE,
     SOURCE_ELICITED,
+    SOURCE_HOSTED_APPROVAL,
     SOURCE_PREVIEW_TOKEN,
     SOURCE_STANDING_OPT_IN,
+    SOURCE_TERMINAL,
 )
 
 logger = logging.getLogger(__name__)
@@ -85,6 +88,8 @@ __all__ = [
     "token_rejected_message",
     "token_verdict",
     "adapter_verdict",
+    "PERSON_NOW_SOURCES",
+    "a_person_asked_now",
 ]
 
 #: A job cleared when it entered the queue; the scheduler dispatches on that.
@@ -95,6 +100,20 @@ SOURCE_PRIOR_APPROVAL = "prior_approval"
 #: A resume file Kiln made continues a print that already had its yes
 #: (granted only after :func:`verified_resume`).
 SOURCE_RESUME = "resume"
+
+#: The yeses a person gives for one print in the call that starts it.  Every
+#: other source (a queued job, a standing window, always allow, a resume, a
+#: plate derived from another yes, a delegation, the CI bypass) starts a
+#: print nobody is asked about at that moment, and so does any yes a door
+#: stored and granted again later (:func:`grant_from_record`).  A source not
+#: named here counts as nobody asking.
+PERSON_NOW_SOURCES = frozenset({
+    SOURCE_ELICITED,
+    SOURCE_TERMINAL,
+    SOURCE_CODE,
+    SOURCE_HOSTED_APPROVAL,
+    SOURCE_PREVIEW_TOKEN,
+})
 
 CODE_NOT_CONFIRMED = "PREVIEW_NOT_CONFIRMED"
 CODE_TOKEN_INVALID = "PREVIEW_TOKEN_INVALID"
@@ -251,6 +270,9 @@ class Clearance:
     #: held to both by :mod:`kiln.approved_bytes`.
     yes_sha256: str = ""
     preview_sha256: str = ""
+    #: True for a yes a door stored and granted again for a later start
+    #: (:func:`grant_from_record`): given before this start, not for it.
+    from_record: bool = False
 
     def covers_printer(self, printer_name: str | None) -> bool:
         return _scope_covers(self.scope, self.printer_name, printer_name)
@@ -424,6 +446,9 @@ def changed_from(path: str) -> tuple[str, str] | None:
 
 
 _current: ContextVar[Clearance | None] = ContextVar("kiln_print_clearance", default=None)
+#: Why the last stored yes was not granted again (:func:`grant_from_record`):
+#: the file it was for and the sentence, so the start step's refusal says why.
+_not_regranted: ContextVar[tuple[str, str] | None] = ContextVar("kiln_not_regranted", default=None)
 
 
 def grant(
@@ -438,12 +463,14 @@ def grant(
     identity: str = "",
     yes_sha256: str = "",
     preview_sha256: str = "",
+    from_record: bool = False,
 ) -> Clearance:
     """Record that this call may start *file_name* on *printer_name*."""
     clearance = Clearance(
         tool=tool, file_name=str(file_name or ""), printer_name=printer_name, source=source, door=door,
         scope=scope, window_id=window_id or "", identity=identity or "",
         yes_sha256=str(yes_sha256 or ""), preview_sha256=str(preview_sha256 or ""),
+        from_record=bool(from_record),
     )
     _current.set(clearance)
     return clearance
@@ -451,6 +478,17 @@ def grant(
 
 def current() -> Clearance | None:
     return _current.get()
+
+
+def a_person_asked_now(clearance: Clearance | None) -> bool:
+    """Whether *clearance* is a person's yes for this print, given in the
+    call that starts it: a source in :data:`PERSON_NOW_SOURCES`, not granted
+    again from a stored record."""
+    return (
+        clearance is not None
+        and clearance.source in PERSON_NOW_SOURCES
+        and not clearance.from_record
+    )
 
 
 def clear() -> None:
@@ -621,17 +659,20 @@ def grant_from_record(
     aimed at the file actually being started."""
     if not isinstance(record, dict):
         return None
-    if str(record.get("source") or "") == SOURCE_ALWAYS:
-        # A yes nobody gave in person is asked again at every re-grant,
-        # whichever door stored it (a queue, a pipeline paused and resumed
-        # later): always allow still on for this machine, and the plate
-        # seen clear.  Refused, nothing is granted, and the adapter's own
-        # backstop turns the start away.
-        refusal = record_refusal(record, printer_name)
-        if refusal:
-            logger.warning("stored always-allow clearance not re-granted: %s", refusal)
-            clear()
-            return None
+    # A stored yes is asked again at every re-grant, whichever door stored
+    # it (a queue, a pipeline paused and resumed later): the standing window
+    # it rested on still open, and always allow still on for the machine it
+    # is sent to with the plate seen clear.  Refused, nothing is granted,
+    # and the adapter's own backstop turns the start away, saying why.
+    # Judged for the printer it is about to be sent to; a start that names
+    # none is judged for the printer the yes was given for.
+    refusal = record_refusal(record, printer_name or record.get("printer_name") or None)
+    if refusal:
+        logger.warning("stored clearance not re-granted: %s", refusal)
+        clear()
+        _not_regranted.set((_norm(file_name), refusal))
+        return None
+    _not_regranted.set(None)
     return grant(
         tool, file_name, printer_name,
         source=str(record.get("source") or SOURCE_QUEUED),
@@ -641,6 +682,7 @@ def grant_from_record(
         identity=str(record.get("identity") or ""),
         yes_sha256=str(record.get("yes_sha256") or ""),
         preview_sha256=str(record.get("preview_sha256") or ""),
+        from_record=True,
     )
 
 
@@ -816,6 +858,10 @@ def adapter_verdict(
             logger.debug("approved-bytes check could not decide; allowing", exc_info=True)
             return None
     name = os.path.basename(str(file_name or "")) or "this file"
+    stored = _not_regranted.get()
+    if stored is not None and stored[0] == _norm(file_name):
+        _not_regranted.set(None)
+        return {"reason": f"{name} was {stored[1]}", "code": CODE_NOT_CONFIRMED}
     return {
         "reason": (
             f"{name} was not started: no preview sign-off reached the printer. Every door that "
@@ -829,4 +875,5 @@ def adapter_verdict(
 
 def _reset_for_tests() -> None:
     _current.set(None)
+    _not_regranted.set(None)
     _copies.set(())

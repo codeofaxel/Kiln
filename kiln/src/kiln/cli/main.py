@@ -804,11 +804,26 @@ def _get_adapter_from_ctx(ctx: click.Context):
             hint = "\n  Quick fix: kiln setup"
         raise click.ClickException(f"Invalid printer config for {pname!r}: {err}{hint}")
 
-    adapter = _make_adapter(cfg)
-    # Handed out by a door: its starts must carry a sign-off, exactly as a
-    # registry-issued adapter's must.  See kiln.print_signoff.
-    from kiln.print_signoff import require_signoff
+    from kiln.cli.config import configured_printer_name
+    from kiln.emergency_start import also_latched_as
 
+    adapter = _door_adapter(cfg, configured_printer_name(printer_name))
+    also_latched_as(adapter, _resolve_emergency_printer_name(ctx, printer_name))
+    return adapter
+
+
+def _door_adapter(cfg: dict[str, Any], name: str | None):
+    """An adapter a command hands out to start prints on: named as the tools
+    name the same printer, so every record about it (needs repair, the plastic
+    and nozzle on record, the leveling schedule, an emergency stop) is read
+    for it, and marked so its starts must carry a sign-off, exactly as a
+    registry-issued adapter's must (:mod:`kiln.print_signoff`)."""
+    from kiln.print_signoff import require_signoff
+    from kiln.printers.base import name_printer_for_outcomes
+
+    adapter = _make_adapter(cfg)
+    if name:
+        name_printer_for_outcomes(adapter, name)
     require_signoff(adapter)
     return adapter
 
@@ -860,9 +875,12 @@ def cli_gate(
     second, and a shell with nobody at it gets the refusal, unless a
     standing window a person opened covers this printer.
     """
+    from kiln.cli.config import configured_printer_name
     from kiln.print_signoff import CODE_NOT_CONFIRMED
     from kiln.server import _preview_gate_error
 
+    # Named as the printer handle is (_door_adapter), so the yes covers it.
+    printer_name = configured_printer_name(printer_name) or printer_name
     block = _preview_gate_error(tool, file_path, preview_token, printer_name=printer_name)
     if block is None:
         return _standing_window_after_gate(json_mode)
@@ -987,6 +1005,8 @@ def _refuse_a_watcher_over_every_printer(names: list[str], json_mode: bool) -> N
 
 def _load_fleet_adapters(printer_filter: str | None = None) -> tuple[dict[str, Any], list[str]]:
     """Load adapters for configured printers, optionally narrowed to one printer."""
+    from kiln.cli.config import configured_printer_name
+
     errors: list[str] = []
     adapters: dict[str, Any] = {}
 
@@ -1005,7 +1025,8 @@ def _load_fleet_adapters(printer_filter: str | None = None) -> tuple[dict[str, A
             if not ok:
                 errors.append(f"{name}: invalid config ({err})")
                 continue
-            adapters[name] = _make_adapter(cfg)
+            resolved = configured_printer_name(name) or name
+            adapters[resolved] = _door_adapter(cfg, resolved)
         except Exception as exc:
             errors.append(f"{name}: {_plain_words.said(exc)}")
     return adapters, errors
@@ -4855,8 +4876,10 @@ def machine_repair_cmd(machine_name: str, status: str | None, kind: str | None, 
     """Mark a printer as needing repair, or as repaired.
 
     Runs the same tool the MCP server exposes (set_machine_repair). NEEDED
-    takes the printer out of routing until it is marked DONE; a print you
-    start on it yourself still runs, with a warning. DONE records the
+    takes the printer out of service until it is marked DONE: no queued
+    job, standing-window or always-allow print starts on it, a new job for
+    it is not queued, and routing skips it. A print you start on it
+    yourself still runs, with a warning. DONE records the
     repair (--kind says what was done) and from then on Kiln judges the
     printer by its next prints; earlier ones stop counting against it,
     and nothing is deleted. CLEAR takes back the latest mark.
@@ -7454,8 +7477,14 @@ def queue_submit_cmd(
     Free tier: up to 10 queued jobs.  Pro: unlimited.
     """
     try:
+        from kiln.machine_repairs import queue_refusal
         from kiln.plugins.queue_tools import submit_job as _submit_job
 
+        # A printer the person marked needs repair is out of the queue: said
+        # before the person at the terminal is asked to approve the print.
+        if refused := queue_refusal(printer):
+            click.echo(format_error(refused["reason"], code=refused["code"], json_mode=json_mode))
+            sys.exit(1)
         if not preview_token:
             # The file is on the printer, so there is nothing to draw; a
             # person at the terminal is told so and asked.  The yes is

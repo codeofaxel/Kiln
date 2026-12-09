@@ -512,7 +512,7 @@ def _load_viewer_frame_mesh(file_path: str):
     except Exception as exc:  # noqa: BLE001 — any unreadable source → decline
         logger.debug("stage paint: cannot read %s: %s", file_path, exc)
         return None
-    if not payload or payload.get("downgraded") or payload.get("decimated_from"):
+    if not payload or "positions" not in payload or payload.get("downgraded") or payload.get("decimated_from"):
         logger.debug("stage paint: %s is past the %d-face cap", file_path, _MAX_FACES)
         return None
     v = _np.frombuffer(base64.b64decode(payload["positions"]), dtype="<f4")
