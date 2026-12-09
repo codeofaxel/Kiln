@@ -2540,6 +2540,19 @@ class PrinterAdapter(ABC):
             if code:
                 return CodedPrintResult(success=False, message=message, refused_before_send=True, code=code)
             return PrintResult(success=False, message=message, refused_before_send=True)
+        # Read before the consent backstop consumes it: whether a person
+        # asked for this print in this call, for the repair rule below.
+        try:
+            from kiln.print_signoff import a_person_asked_now, current
+
+            asking = current()
+            if asking is not None and not asking.covers(
+                file_name=file_name, printer_name=getattr(self, "_kiln_registered_name", None) or None,
+            ):
+                asking = None
+            person_asked = a_person_asked_now(asking)
+        except Exception:  # noqa: BLE001 -- unreadable reads as nobody asking
+            person_asked = False
         # The consent backstop
         try:
             from kiln.print_signoff import adapter_verdict
@@ -2559,6 +2572,23 @@ class PrinterAdapter(ABC):
                     success=False, message=unsigned["reason"], refused_before_send=True, code=unsigned["code"],
                 )
             return PrintResult(success=False, message=unsigned["reason"], refused_before_send=True)
+        # A printer the person marked needs repair takes no print nobody
+        # asked for in this call.
+        try:
+            from kiln.machine_repairs import unattended_refusal
+            from kiln.print_signoff import signoff_required
+
+            out_of_service = (
+                unattended_refusal(self, file_name, person_asked) if signoff_required(self) else None
+            )
+        except Exception:  # noqa: BLE001 -- a record that cannot be read refuses nothing
+            out_of_service = None
+        if out_of_service is not None:
+            _discard_copies(kept)
+            return CodedPrintResult(
+                success=False, message=out_of_service["reason"], refused_before_send=True,
+                code=out_of_service["code"],
+            )
         # How this print is kept: decided once, before anything is sent.  A
         # print that carries on the one held for this printer keeps its way.
         continuing = is_resume_mode_3mf(file_name) or _continues_held_print(self, file_name)

@@ -12,6 +12,7 @@ from typing import Any
 from kiln import plain_words as _plain_words
 from kiln.cli_command import kiln_command
 from kiln.events import EventBus, EventType
+from kiln.machine_repairs import NEEDS_REPAIR_CODE
 from kiln.print_signoff import grant_from_record, record_refusal
 from kiln.print_start_verdict import resolve_print_start
 from kiln.printers.base import PrinterEngagementError, PrinterError, PrinterStatus, status_is_unreachable
@@ -123,6 +124,8 @@ LOOK_FIRST_CODE = "MOVED_COPIES_LOOK_FIRST"
 FAILED_PLATE_RETRIES = 2
 WAIT_SWITCH = "switch"
 WAIT_RECOVERING = "recovering"
+#: A job held off a printer the person marked needs repair.
+WAIT_REPAIR = "repair"
 
 _START_RECORD_SLACK_S = 120.0
 
@@ -294,6 +297,23 @@ def _miss_words(answer: Any) -> str:
     if not text and answer.get("required_tier"):
         text = f"Moving a failed plate's copies to another printer is part of Kiln {str(answer['required_tier']).title()}."
     return str(text or answer.get("message") or "Kiln's servers gave no answer about where these copies should go.").strip()
+
+
+def repair_wait_sentence(job: Any, printers: list[str]) -> str:
+    """What a job held off printers marked needs repair says: which ones, and
+    what lets it go."""
+    name = _job_label(job)
+    pinned = getattr(job, "printer_name", None)
+    if pinned:
+        return (
+            f"{_cap(name)} {_verb(name, 'is', 'are')} for {pinned}, which is marked needs repair, so "
+            f"{_verb(name, 'it waits', 'they wait')} until {pinned} is marked repaired with set_machine_repair."
+        )
+    marked = _listed(printers)
+    return (
+        f"{_cap(name)} did not start on {marked}, marked needs repair, and "
+        f"{_verb(name, 'waits', 'wait')} for another printer, or for {marked} to be marked repaired."
+    )
 
 
 def turn_wait_sentence(file_name: str, printer_name: str | None, busy: list[str], *, label: str | None = None) -> str:
@@ -1308,6 +1328,15 @@ class JobScheduler:
         candidates = self._queue.queued_for(printer_name)
         if not candidates:
             return None
+        if self._marked_needs_repair(printer_name):
+            # A printer the person took out of service takes nothing from the
+            # queue: each job here waits for another printer, or for this one
+            # to be marked repaired.
+            for job in candidates:
+                wait = waits.setdefault(job.id, {"kind": WAIT_REPAIR, "code": NEEDS_REPAIR_CODE, "printers": []})
+                if wait.get("kind") == WAIT_REPAIR and printer_name not in wait["printers"]:
+                    wait["printers"].append(printer_name)
+            return None
         from kiln import plate_state
 
         try:
@@ -1329,7 +1358,11 @@ class JobScheduler:
                 startable = job
                 break
             held.append(job.id)
-            wait = waits.setdefault(job.id, {"kind": WAIT_PLATE, "code": code, "printers": []})
+            wait = waits.get(job.id)
+            if wait is None or wait.get("kind") == WAIT_REPAIR:
+                # A plate that can be cleared says more than a printer marked
+                # needs repair that the job could also have used.
+                wait = waits[job.id] = {"kind": WAIT_PLATE, "code": code, "printers": []}
             if wait.get("kind") == WAIT_PLATE and printer_name not in wait["printers"]:
                 wait["printers"].append(printer_name)
                 wait.setdefault("_state", state)
@@ -1339,6 +1372,16 @@ class JobScheduler:
                 "camera": bool(plate_state.knows_a_camera(adapter)),
             }
         return startable
+
+    def _marked_needs_repair(self, printer_name: str) -> bool:
+        """Whether the person marked *printer_name* needs repair.  A record
+        that cannot be read is not a mark."""
+        try:
+            from kiln.machine_repairs import condition
+
+            return condition(self._registry.get(printer_name)).get("state") == "needs_repair"
+        except Exception:  # noqa: BLE001
+            return False
 
     def _plate_answer(self, job: Any, printer_name: str, adapter: Any, version: tuple[str, str]) -> str | None:
         """``start_hold``'s code for *job* on this plate, or ``None`` when it may start."""
@@ -1524,6 +1567,8 @@ class JobScheduler:
             return None
         printers = list(wait.get("printers") or [])
         note = {k: v for k, v in wait.items() if not k.startswith("_")}
+        if note.get("kind") == WAIT_REPAIR:
+            note["sentence"] = repair_wait_sentence(job, printers)
         if note.get("kind") == WAIT_PLATE:
             camera = any(plate_blocks.get(p, {}).get("camera") for p in printers)
             note["sentence"] = plate_wait_sentence(
@@ -1811,6 +1856,12 @@ class JobScheduler:
                 if isinstance((next_job.metadata or {}).get("keep_record"), bool):
                     _ids["keep_record"] = next_job.metadata["keep_record"]
                 result = adapter.start_print(next_job.file_name, **_ids)
+                if getattr(result, "code", "") == NEEDS_REPAIR_CODE:
+                    # Marked between the pick and the start: the job goes back
+                    # in line, untouched, and says why.
+                    self._queue.requeue(next_job.id)
+                    waits[next_job.id] = {"kind": WAIT_REPAIR, "code": NEEDS_REPAIR_CODE, "printers": [printer_name]}
+                    continue
                 if getattr(result, "code", "") in _TURN_CODES:
                     # Another printer's turn
                     self._wait_turn(next_job, printer_name, idle_printers, str(result.code), waits)

@@ -48,9 +48,12 @@ from kiln.print_consent import (
     SCOPE_FLEET,
     SOURCE_ALWAYS,
     SOURCE_CI_BYPASS,
+    SOURCE_CODE,
     SOURCE_ELICITED,
+    SOURCE_HOSTED_APPROVAL,
     SOURCE_PREVIEW_TOKEN,
     SOURCE_STANDING_OPT_IN,
+    SOURCE_TERMINAL,
 )
 
 logger = logging.getLogger(__name__)
@@ -85,6 +88,8 @@ __all__ = [
     "token_rejected_message",
     "token_verdict",
     "adapter_verdict",
+    "PERSON_NOW_SOURCES",
+    "a_person_asked_now",
 ]
 
 #: A job cleared when it entered the queue; the scheduler dispatches on that.
@@ -95,6 +100,20 @@ SOURCE_PRIOR_APPROVAL = "prior_approval"
 #: A resume file Kiln made continues a print that already had its yes
 #: (granted only after :func:`verified_resume`).
 SOURCE_RESUME = "resume"
+
+#: The yeses a person gives for one print in the call that starts it.  Every
+#: other source (a queued job, a standing window, always allow, a resume, a
+#: plate derived from another yes, a delegation, the CI bypass) starts a
+#: print nobody is asked about at that moment, and so does any yes a door
+#: stored and granted again later (:func:`grant_from_record`).  A source not
+#: named here counts as nobody asking.
+PERSON_NOW_SOURCES = frozenset({
+    SOURCE_ELICITED,
+    SOURCE_TERMINAL,
+    SOURCE_CODE,
+    SOURCE_HOSTED_APPROVAL,
+    SOURCE_PREVIEW_TOKEN,
+})
 
 CODE_NOT_CONFIRMED = "PREVIEW_NOT_CONFIRMED"
 CODE_TOKEN_INVALID = "PREVIEW_TOKEN_INVALID"
@@ -251,6 +270,9 @@ class Clearance:
     #: held to both by :mod:`kiln.approved_bytes`.
     yes_sha256: str = ""
     preview_sha256: str = ""
+    #: True for a yes a door stored and granted again for a later start
+    #: (:func:`grant_from_record`): given before this start, not for it.
+    from_record: bool = False
 
     def covers_printer(self, printer_name: str | None) -> bool:
         return _scope_covers(self.scope, self.printer_name, printer_name)
@@ -438,12 +460,14 @@ def grant(
     identity: str = "",
     yes_sha256: str = "",
     preview_sha256: str = "",
+    from_record: bool = False,
 ) -> Clearance:
     """Record that this call may start *file_name* on *printer_name*."""
     clearance = Clearance(
         tool=tool, file_name=str(file_name or ""), printer_name=printer_name, source=source, door=door,
         scope=scope, window_id=window_id or "", identity=identity or "",
         yes_sha256=str(yes_sha256 or ""), preview_sha256=str(preview_sha256 or ""),
+        from_record=bool(from_record),
     )
     _current.set(clearance)
     return clearance
@@ -451,6 +475,17 @@ def grant(
 
 def current() -> Clearance | None:
     return _current.get()
+
+
+def a_person_asked_now(clearance: Clearance | None) -> bool:
+    """Whether *clearance* is a person's yes for this print, given in the
+    call that starts it: a source in :data:`PERSON_NOW_SOURCES`, not granted
+    again from a stored record."""
+    return (
+        clearance is not None
+        and clearance.source in PERSON_NOW_SOURCES
+        and not clearance.from_record
+    )
 
 
 def clear() -> None:
@@ -641,6 +676,7 @@ def grant_from_record(
         identity=str(record.get("identity") or ""),
         yes_sha256=str(record.get("yes_sha256") or ""),
         preview_sha256=str(record.get("preview_sha256") or ""),
+        from_record=True,
     )
 
 
