@@ -698,6 +698,18 @@ def _result_as_dict(result: Any) -> dict | None:
     return None
 
 
+def _stage_draws(path: Path) -> bool:
+    """Whether the stage draws the file at *path*: a mesh, or a sliced file
+    where this computer's stage can draw one from its printed lines."""
+    suffix = path.suffix.lower()
+    if suffix in _MESH_SUFFIXES:
+        return True
+    from kiln.preview_evidence import stage_draws_sliced_files
+    from kiln.stage_link import _SLICED_SUFFIXES
+
+    return suffix in _SLICED_SUFFIXES and stage_draws_sliced_files()
+
+
 def token_for_call_result(result: Any) -> str | None:
     """Mint a stage token for a finished ``CallToolResult``, or ``None``.
 
@@ -733,7 +745,7 @@ def token_for_call_result(result: Any) -> str | None:
             if not mesh:
                 continue
             path = Path(mesh)
-            if path.suffix.lower() not in _MESH_SUFFIXES or not path.is_file():
+            if not path.is_file() or not _stage_draws(path):
                 continue
             if hosted_token:
                 return _adopt(hosted_token, mesh)
@@ -805,6 +817,11 @@ def _payload_for_mesh(
     downloaded or generated file came from (:func:`kiln.arrival.stage_block`),
     so every door's stage says it, not just the result that opened it.
     """
+    from kiln.stage_link import _SLICED_SUFFIXES
+
+    if Path(mesh).suffix.lower() in _SLICED_SUFFIXES:
+        return _payload_for_sliced_file(mesh, plate_printer)
+
     from kiln import assembly_stage, joint_stage, mechanism_stage
     from kiln.arrival import stage_block
     from kiln.stage_plate import attach_stage_plate
@@ -841,6 +858,42 @@ def _payload_for_mesh(
     if arrival:
         payload["arrival"] = arrival
     return payload
+
+
+def _payload_for_sliced_file(path: str, plate_printer: str | None) -> dict:
+    """The stage payload for a sliced file drawn from its own printed lines:
+    the file's G-code, gzipped, and the plate it prints on.
+
+    A file too large to hand over, or a binary one that cannot be read in
+    full, carries a ``toolpath_note`` in place of the lines.
+    """
+    from kiln import binary_gcode
+    from kiln.local_monitor import _twin_toolpath
+    from kiln.preview_evidence import TOOLPATH_PAYLOAD_KIND
+    from kiln.stage_plate import resolve_stage_plate
+
+    with binary_gcode.text_file(path) as text_path:
+        packed = (
+            _twin_toolpath(text_path)
+            if text_path
+            else {"toolpath_note": "this sliced file could not be read in full"}
+        )
+    return {
+        "kind": TOOLPATH_PAYLOAD_KIND,
+        "file_name": os.path.basename(path),
+        "plate": resolve_stage_plate(plate_printer),
+        **packed,
+    }
+
+
+def _draws_something(payload: Any) -> bool:
+    """Whether *payload* puts the file itself on the stage.  A sliced file
+    whose lines were left out shows a note, which is not a look at it."""
+    if not isinstance(payload, dict):
+        return False
+    from kiln.preview_evidence import TOOLPATH_PAYLOAD_KIND
+
+    return payload.get("kind") != TOOLPATH_PAYLOAD_KIND or bool(payload.get("gcode_gz_base64"))
 
 
 def _inline_payload(token: str) -> dict | None:
@@ -1020,7 +1073,8 @@ def _register_payload_verb(mcp: Any) -> bool:
             # stage showed it.  Recorded by this door, for the print gate.
             from kiln.preview_evidence import record as _record_evidence
 
-            _record_evidence("stage", mesh, via="panel_fetch")
+            if _draws_something(payload):
+                _record_evidence("stage", mesh, via="panel_fetch")
             # ...and proof that fetches reach this process at all, which
             # is what the link fallback waits on.  Beside the result, never
             # inside it: the lean payload contract is the panel's.
@@ -1526,7 +1580,8 @@ def _install_result_hook(mcp: Any) -> bool:
                     # panel — the inline route's equivalent of a fetch.
                     from kiln.preview_evidence import record as _record_evidence
 
-                    _record_evidence("stage", mesh, via="inline")
+                    if _draws_something(payload):
+                        _record_evidence("stage", mesh, via="inline")
                     _drawn(token)
                     # A STEP import's analytic truth rides the payload so
                     # the stage labels the model as CAD over its display

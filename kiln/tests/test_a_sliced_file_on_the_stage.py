@@ -1,0 +1,136 @@
+"""A sliced file that carries no model can be shown, and so approved.
+
+A print file sliced on another computer has no model inside it and no mesh
+on record here.  The stage draws such a file from its own printed lines,
+layer by layer, and the panel's fetch of those lines is the evidence the
+print gate reads, the same as for a model.
+
+Pinned here:
+
+* the stage door opens on the file and the panel is handed its lines;
+* the fetch signs off that file, and only when lines were really handed
+  over;
+* a computer whose stage cannot draw a sliced file is never told the file
+  was shown: the door refuses in words, as it does today.
+"""
+
+from __future__ import annotations
+
+import base64
+import gzip
+
+import pytest
+
+from kiln import local_stage, preview_evidence, stage_cache
+from tests.test_an_existing_file_on_the_stage import (  # noqa: F401 — the fixture isolates every test here
+    _LAYERS,
+    _UI,
+    _block,
+    _Caps,
+    _door,
+    _Host,
+    _isolated,
+    _panel_fetches,
+    _placeholder_archive,
+    _served,
+    _through_the_hook,
+)
+
+
+def _stage_that_draws_sliced_files() -> None:
+    """The cached stage document says it can draw a sliced file's lines."""
+    path = stage_cache.cache_dir() / "mesh_viewer.html"
+    path.write_text(path.read_text(encoding="utf-8") + f"\n<!-- {preview_evidence.TOOLPATH_PAYLOAD_KIND} -->", encoding="utf-8")
+    stage_cache._reset_for_tests()
+
+
+def _shown(file_path: str) -> tuple[dict, dict]:
+    """The door's own answer, and what a host with a panel receives."""
+    mcp = _served()
+    _stage_that_draws_sliced_files()
+    body = _door(mcp).fn(file_path=file_path)
+    return body, _through_the_hook(mcp, _Host(_Caps(extensions={_UI: {}})), body)
+
+
+@pytest.fixture()
+def found(tmp_path):
+    path = tmp_path / "found.gcode"
+    path.write_text(_LAYERS)
+    return str(path)
+
+
+class TestTheStageDrawsTheFileItself:
+    def test_the_door_opens_on_the_sliced_file(self, found):
+        body, sc = _shown(found)
+        assert body.get("success") is True, body
+        assert body["stage_mesh_path"] == found
+        assert "sliced file" in body["shows"]
+        assert sc["artifact"]["artifact_token"]
+
+    def test_the_panel_is_handed_the_files_own_lines(self, found):
+        _, sc = _shown(found)
+        payload = _panel_fetches(sc)
+        assert payload["kind"] == preview_evidence.TOOLPATH_PAYLOAD_KIND
+        assert payload["file_name"] == "found.gcode"
+        assert gzip.decompress(base64.b64decode(payload["gcode_gz_base64"])).decode() == _LAYERS
+        assert payload["plate"]["x_mm"] > 0 and payload["plate"]["y_mm"] > 0
+
+    def test_the_fetch_signs_off_that_file(self, found):
+        _, sc = _shown(found)
+        refusal, _ = preview_evidence.judge(found, "stage", host_renders=True)
+        assert refusal is not None, "nothing fetched yet, nothing shown"
+        _panel_fetches(sc)
+        refusal, verdict = preview_evidence.judge(found, "stage", host_renders=True, panel_proven=True)
+        assert refusal is None, refusal
+        assert verdict["evidence"]["stage"]
+
+    def test_a_file_too_large_to_hand_over_is_not_called_shown(self, found, monkeypatch):
+        from kiln import local_monitor
+
+        monkeypatch.setattr(local_monitor, "MAX_TWIN_TOOLPATH_GZ_BYTES", 4)
+        _, sc = _shown(found)
+        payload = _panel_fetches(sc)
+        assert "gcode_gz_base64" not in payload and payload["toolpath_note"]
+        refusal, _ = preview_evidence.judge(found, "stage", host_renders=True, panel_proven=True)
+        assert refusal is not None
+
+    def test_a_file_with_a_mesh_on_record_is_still_drawn_as_that_mesh(self, tmp_path):
+        mesh = _block(tmp_path / "block.stl")
+        _placeholder_archive(tmp_path, sliced_from=mesh)
+        body, _ = _shown(str(tmp_path / "block.gcode"))
+        assert body["stage_mesh_path"].endswith("block.stl")
+
+
+class TestAStageThatCannotDrawItNeverCountsAsALook:
+    def test_the_door_still_refuses_in_words(self, found):
+        out = _door(_served()).fn(file_path=found)
+        assert out["error"]["code"] == "NOT_STAGEABLE"
+        assert preview_evidence.NO_MODEL_REMEDY in out["error"]["message"]
+
+    def test_the_gate_still_refuses(self, found):
+        _served()
+        refusal, _ = preview_evidence.judge(found, "stage", host_renders=True)
+        assert refusal is not None and refusal["code"] == preview_evidence.CODE_NOT_STAGEABLE
+
+    def test_a_switched_off_stage_draws_nothing(self, found, monkeypatch):
+        _served()
+        _stage_that_draws_sliced_files()
+        monkeypatch.setenv(local_stage._OPT_OUT_ENV, "1")
+        assert preview_evidence.stage_file_for(found)[0] is None
+
+
+class TestABinarySlicedFile:
+    def test_its_lines_are_handed_over_as_text(self, tmp_path):
+        import shutil
+        from pathlib import Path
+
+        source = Path(__file__).parent / "data" / "binary_gcode" / "cube_20mm.bgcode"
+        found = tmp_path / "cube.bgcode"
+        shutil.copy(source, found)
+        _, sc = _shown(str(found))
+        payload = _panel_fetches(sc)
+        text = gzip.decompress(base64.b64decode(payload["gcode_gz_base64"])).decode()
+        moves = [line for line in text.splitlines() if line.startswith("G1 ")]
+        assert len(moves) > 100, "the file's own moves, as text the stage reads"
+        refusal, _ = preview_evidence.judge(str(found), "stage", host_renders=True, panel_proven=True)
+        assert refusal is None, refusal

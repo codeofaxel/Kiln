@@ -72,6 +72,9 @@ CODE_NOT_USED = "PREVIEW_DOOR_NOT_USED"
 CODE_SKIPPED = "PREVIEW_DOOR_SKIPPED"
 CODE_NOT_STAGEABLE = "NOT_STAGEABLE"
 
+# The stage payload for a sliced file drawn from its own printed lines.
+TOOLPATH_PAYLOAD_KIND = "kiln.toolpath.v1"
+
 # What a person is told when a print file has no picture Kiln can show.
 # One sentence, said the same at the stage door and at the gate.
 NO_MODEL_REMEDY = (
@@ -276,6 +279,24 @@ def _extras_clause(staged: str) -> str:
     return "; its skirt, brim and prime tower aren't drawn, because this machine has no record of that slice"
 
 
+def stage_draws_sliced_files() -> bool:
+    """Whether the stage on this computer can draw a sliced file from its
+    own printed lines.
+
+    Read from the stage document this computer holds: a file is only ever
+    called shown by a stage that can draw it.  Never raises.
+    """
+    try:
+        from kiln import local_stage, stage_cache
+
+        if not local_stage.enabled():
+            return False
+        document = stage_cache.document()
+        return bool(document) and TOOLPATH_PAYLOAD_KIND in document
+    except Exception:  # noqa: BLE001 -- no stage is the ordinary case
+        return False
+
+
 def stage_file_for(file_path: str | os.PathLike[str]) -> tuple[str | None, str]:
     """Which file Kiln's stage draws for *file_path*, and what that is, in a
     clause — or ``None`` and why the stage cannot draw it.
@@ -288,6 +309,9 @@ def stage_file_for(file_path: str | os.PathLike[str]) -> tuple[str | None, str]:
       file, are drawn as the mesh this machine sliced them from, while the
       slice ledger still knows it (:func:`design_mesh_for`), never as the
       placeholder.
+    * A raw G-code file with no mesh on record is drawn as itself, from its
+      printed lines, where this computer's stage can draw those
+      (:func:`stage_draws_sliced_files`).
 
     Staging the STL that ``extract_model_from_3mf`` wrote is not evidence
     for the print file; staging the archive itself signs it off.
@@ -332,6 +356,8 @@ def _resolve_stage_file(file_path: str | os.PathLike[str]) -> tuple[str | None, 
             else f"{os.path.basename(mesh)}, the mesh this machine sliced {name} from"
         )
         return mesh, f"{drawn} ({name} carries {carried})" + _extras_clause(mesh), False
+    if suffix in _GCODE_SUFFIXES and stage_draws_sliced_files():
+        return path, f"the printed lines of {name}, layer by layer, drawn from the sliced file itself", False
     return None, (
         f"{name} carries {carried}, and this machine has no record of the mesh it was "
         f"sliced from. {NO_MODEL_REMEDY}"
