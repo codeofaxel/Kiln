@@ -18,6 +18,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **`kiln order countries` and `kiln order validate-address` are gone, along with their two AI tools.** When you order a print, Kiln checks where it ships and that your address is complete as it prices and confirms the order.
 
 ### Fixed
+- **Queued prints now wait for the right plastic, and skip printers you've marked for repair.**
 - **A slow printer no longer runs a command twice.** Kiln checks first instead of re-sending.
 - **A sliced file too tall or too wide for your printer is refused before it prints.**
 - **Prusa .bgcode files are size-checked too.**
