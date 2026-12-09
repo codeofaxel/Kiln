@@ -14,10 +14,9 @@ session).  It is checked against the sign-in it sits beside:
 * a proof issued to a machine sign-in is used by that machine sign-in;
 * the time is inside its window (the window is the offline allowance).
 
-A sign-in saved with no proof at all is honoured until
-:data:`UNPROVEN_PLAN_HONOURED_UNTIL` and asked about as soon as the account
-can be reached; after that moment it reads as Free until the account answers
-with a proof.  A proof that is present and does not verify never counts.
+A paid plan saved with no proof at all reads as Free, and is asked about as
+soon as the account can be reached; the account's answer carries the proof.
+A proof that is present and does not verify never counts.
 
 Nothing here deletes or rewrites the sign-in file, and nothing here is asked
 by a safety command.
@@ -26,7 +25,6 @@ by a safety command.
 from __future__ import annotations
 
 import base64
-import calendar
 import logging
 
 logger = logging.getLogger(__name__)
@@ -51,10 +49,10 @@ PUBLIC_KEYS: tuple[str, ...] = (
     "C0gJD2uoVWAdRFT2c16AGLC0bwBlUn2apqzwmvGzAdQ=",
 )
 
-#: Until this moment (unix seconds, UTC) a paid plan saved with no proof is
-#: honoured under the rules that held before proofs.  A fixed moment, never an
-#: age read from the file: the file's own stamps are the person's to edit.
-UNPROVEN_PLAN_HONOURED_UNTIL = float(calendar.timegm((2026, 12, 15, 0, 0, 0)))
+#: The moment (unix seconds, UTC) before which a paid plan saved with no proof
+#: counts.  Zero: no such plan counts.  A fixed moment, never an age read from
+#: the file: the file's own stamps are the person's to edit.
+UNPROVEN_PLAN_HONOURED_UNTIL = 0.0
 
 #: A proof may be dated this far ahead of this computer's clock.
 _CLOCK_SLACK_S = 24 * 3600.0

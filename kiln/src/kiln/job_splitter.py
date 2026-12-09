@@ -359,7 +359,15 @@ def submit_split_plan(
 
     queue = _srv._get_queue()
 
+    from kiln.machine_repairs import queue_refusal
+
     for part in plan.parts:
+        # A part planned for a printer since marked needs repair is not
+        # queued for it.
+        if queue_refusal(part.printer_name) is not None:
+            logger.warning("Part %s not queued: its printer is marked needs repair", part.part_id)
+            part.status = "failed"
+            continue
         try:
             job_id = queue.submit(
                 file_name=part.file_path,

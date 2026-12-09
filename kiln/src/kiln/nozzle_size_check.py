@@ -173,4 +173,86 @@ def check_nozzle_size(adapter: Any, job_path: str, plate_number: int | None = No
     return NozzleSizeCheck("differs", file_mm=differing, printer_mm=printer_mm, held_by=setting.held_by)
 
 
-__all__ = ["MISMATCH_CODE", "NozzleSizeCheck", "check_nozzle_size", "file_nozzle_mm"]
+#: The code a start nobody asked for carries when its file was sliced for
+#: another nozzle size than the one on record for the printer.
+RECORDED_DIFFERS_CODE = "NOZZLE_ON_RECORD_DIFFERS"
+
+
+def nozzle_of_job(file_name: str | None, local_copy: str | None = None) -> float | None:
+    """The one nozzle size a print was sliced for: a copy of it on this
+    computer, else the file itself when it is here, else the copy Kiln sliced
+    under that name.  ``None`` when none of them states one size."""
+    import os
+
+    paths = [local_copy]
+    if file_name and os.path.isfile(str(file_name)):
+        paths.append(str(file_name))
+    try:
+        from kiln.monitor_twin import sliced_entry_for
+
+        entry = sliced_entry_for(str(file_name or "")) or {}
+    except Exception:  # noqa: BLE001
+        entry = {}
+    paths.extend(entry.get(key) for key in ("wrapped", "output"))
+    for path in paths:
+        if isinstance(path, str) and path and os.path.isfile(path):
+            try:
+                found = file_nozzle_mm(path)
+            except Exception:  # noqa: BLE001 -- a file that cannot be read states nothing
+                found = None
+            if found is not None:
+                return found
+    return None
+
+
+def recorded_size_refusal(
+    adapter: Any, file_name: str, local_copy: str | None, a_person_asked: bool,
+) -> dict[str, str] | None:
+    """The refusal for a start no person asked for in the call making it, of
+    a file sliced for another nozzle size than the one recorded for the
+    printer; ``None`` otherwise.  A record that cannot be read, and a file
+    that states no one size, refuse nothing."""
+    if a_person_asked:
+        return None
+    try:
+        name = getattr(adapter, "_kiln_registered_name", None) or None
+        if not name:
+            return None
+        file_mm = nozzle_of_job(file_name, local_copy)
+        if file_mm is None:
+            return None
+        from kiln._pro_nozzle_bridge import consult_recorded_nozzle
+
+        record = consult_recorded_nozzle(name)
+        recorded = record.get("diameter_mm") if isinstance(record, dict) else None
+        if not isinstance(recorded, (int, float)) or recorded <= 0:
+            return None
+        if abs(float(recorded) - file_mm) < _SAME_SIZE_MM:
+            return None
+        from kiln.quoted_text import fence
+
+        base = str(file_name or "").replace("\\", "/").rsplit("/", 1)[-1]
+        shown = fence(base) if base else "this print"
+        return {
+            "reason": (
+                f"{name} has a {float(recorded):g} mm nozzle on record, and {shown} was sliced for a "
+                f"{file_mm:g} mm nozzle, so Kiln did not start it without you. Slice it again for the "
+                f"{float(recorded):g} mm nozzle; if the nozzle was changed, record the new one with "
+                "`set_nozzle_state`; or start the print yourself."
+            ),
+            "code": RECORDED_DIFFERS_CODE,
+        }
+    except Exception:  # noqa: BLE001 -- a check that cannot run refuses nothing
+        logger.debug("recorded nozzle check not run", exc_info=True)
+        return None
+
+
+__all__ = [
+    "MISMATCH_CODE",
+    "RECORDED_DIFFERS_CODE",
+    "NozzleSizeCheck",
+    "check_nozzle_size",
+    "file_nozzle_mm",
+    "nozzle_of_job",
+    "recorded_size_refusal",
+]

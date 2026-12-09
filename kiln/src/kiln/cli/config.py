@@ -321,6 +321,65 @@ def _write_config_file(path: Path, data: dict[str, Any]) -> None:
             path.chmod(0o600)
 
 
+def _resolve_printer_name(printer_name: str | None, raw: dict[str, Any], printers: dict[str, Any]) -> str:
+    """The saved printer *printer_name* names (or the active one), as
+    :func:`load_printer_config` resolves it.  Raises :class:`ValueError`
+    when none can be resolved."""
+    # A mention of one saved printer ("my bambu", "the a1") names it, the
+    # way the registry resolves a mention for every tool door, so the CLI's
+    # ``--printer`` resolves the same printer the tools do.  Exact names win;
+    # a mention of nothing, or of several, is looked up as typed and refused.
+    if printer_name and printer_name not in printers:
+        from kiln.registry import resolve_saved_printer_mention
+
+        printer_name = resolve_saved_printer_mention(printer_name, printers) or printer_name
+
+    # Determine which printer to use
+    name = printer_name or raw.get("active_printer")
+    if not name:
+        if len(printers) == 1:
+            name = next(iter(printers))
+        elif len(printers) == 0:
+            raise ValueError(
+                "No printers configured. Run 'kiln setup' for guided network discovery and setup, "
+                "or add one manually with:\n"
+                "  kiln auth --name my-printer --host <IP_OR_HOSTNAME> --type <TYPE> --api-key <KEY> "
+                "--printer-model <MODEL>\n"
+                f"Supported types: {format_printer_types(quote='')}"
+            )
+        else:
+            raise ValueError(
+                "Multiple printers configured but no active printer set.  "
+                "Run 'kiln use <name>' to select one, or pass --printer."
+            )
+
+    if name not in printers:
+        raise ValueError(
+            f"Printer {name!r} not found in config. "
+            f"Available: {', '.join(printers.keys())}. "
+            f"Run 'kiln printers' to list all, or 'kiln use <name>' to switch."
+        )
+
+    return name
+
+
+def configured_printer_name(printer_name: str | None = None, *, config_path: Path | None = None) -> str | None:
+    """The name the printer :func:`load_printer_config` resolves for
+    *printer_name* is saved under, the same name the tools register it
+    under: ``"default"`` for a printer set by environment variables,
+    ``None`` when no saved printer can be resolved."""
+    if os.environ.get("KILN_PRINTER_HOST", ""):
+        return "default"
+    raw = _read_config_file(config_path or get_config_path())
+    printers = raw.get("printers", {})
+    if not isinstance(printers, dict):
+        return None
+    try:
+        return _resolve_printer_name(printer_name, raw, printers)
+    except ValueError:
+        return None
+
+
 def load_printer_config(
     printer_name: str | None = None,
     *,
@@ -364,40 +423,7 @@ def load_printer_config(
     if not isinstance(settings, dict):
         settings = {}
 
-    # A mention of one saved printer ("my bambu", "the a1") names it, the
-    # way the registry resolves a mention for every tool door, so the CLI's
-    # ``--printer`` resolves the same printer the tools do.  Exact names win;
-    # a mention of nothing, or of several, is looked up as typed and refused.
-    if printer_name and printer_name not in printers:
-        from kiln.registry import resolve_saved_printer_mention
-
-        printer_name = resolve_saved_printer_mention(printer_name, printers) or printer_name
-
-    # Determine which printer to use
-    name = printer_name or raw.get("active_printer")
-    if not name:
-        if len(printers) == 1:
-            name = next(iter(printers))
-        elif len(printers) == 0:
-            raise ValueError(
-                "No printers configured. Run 'kiln setup' for guided network discovery and setup, "
-                "or add one manually with:\n"
-                "  kiln auth --name my-printer --host <IP_OR_HOSTNAME> --type <TYPE> --api-key <KEY> "
-                "--printer-model <MODEL>\n"
-                f"Supported types: {format_printer_types(quote='')}"
-            )
-        else:
-            raise ValueError(
-                "Multiple printers configured but no active printer set.  "
-                "Run 'kiln use <name>' to select one, or pass --printer."
-            )
-
-    if name not in printers:
-        raise ValueError(
-            f"Printer {name!r} not found in config. "
-            f"Available: {', '.join(printers.keys())}. "
-            f"Run 'kiln printers' to list all, or 'kiln use <name>' to switch."
-        )
+    name = _resolve_printer_name(printer_name, raw, printers)
 
     cfg = dict(printers[name])
     cfg.setdefault("timeout", settings.get("timeout", 30))
