@@ -116,6 +116,32 @@ def test_an_arc_that_cannot_be_measured_exactly_starts_saying_its_size_was_not_c
     assert MOVES_UNREAD in result.message
 
 
+@pytest.mark.parametrize("text", [
+    # An arc Kiln cannot place, then a straight move past the 220 mm bed.
+    "G28\nG90\nM83\nG2 X100 Y100 I10 J0 E1.0\nG1 X300 Y50 E1.0\n",
+    # A move past the bed in millimeters, then moves in inches.
+    HEADER + "G1 X300 Y50 E1.0\nG20\nG1 X1 Y1 E0.5\n",
+])
+def test_a_move_kiln_cannot_measure_never_hides_one_past_the_bed(tmp_path, text):
+    """A file with a move the size check cannot measure is still refused for
+    a move it can measure past the bed's edge: "not checked" is said only
+    when everything that was measured is on the bed."""
+    printer, result = _start(tmp_path, text)
+    assert result.success is False and printer.started == []
+
+
+def test_the_size_reader_marks_a_file_it_could_not_read_whole(tmp_path):
+    """Readers that need every move (where objects sit on the plate) get no
+    size for such a file; the size check gets what was measured, marked."""
+    from kiln.printers.bed_fit import compute_gcode_bbox
+
+    path = tmp_path / "part.gcode"
+    path.write_text("G28\nG90\nM83\nG2 X100 Y100 I10 J0 E1.0\nG1 X150 Y50 E1.0\n", encoding="utf-8")
+    assert compute_gcode_bbox(str(path)) is None
+    measured = compute_gcode_bbox(str(path), partial=True)
+    assert measured is not None and measured["unread"] is True and measured["x_max"] == 150.0
+
+
 def test_moves_in_inches_start_saying_the_size_was_not_checked(tmp_path):
     """Eleven inches is 279 mm, past the 220 mm bed; read as millimeters it
     would have been 11 mm and "fit"."""

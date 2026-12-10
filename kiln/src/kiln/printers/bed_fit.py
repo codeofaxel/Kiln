@@ -772,13 +772,18 @@ _BBOX_READS_KEPT = 8
 
 
 def compute_gcode_bbox(
-    gcode_path: str, *, skip_initial_lines: int = 0, max_lines: int | None = None
+    gcode_path: str, *, skip_initial_lines: int = 0, max_lines: int | None = None, partial: bool = False,
 ) -> dict[str, Any] | None:
     """A gcode file's PRINT region: the X/Y range of its extruding moves
     (``truncated`` when *max_lines* or the file's length stopped the read) and
     the highest point it lays plastic (``z_max``, never lower than the slicer
     states; ``height_read`` False when neither says one, ``height_truncated``
-    when the file outran the read)."""
+    when the file outran the read).
+
+    A file with a move laying plastic that cannot be measured exactly is
+    ``None``, unless *partial*: then the range of the moves that were
+    measured, with ``unread`` set.  A size check reads it that way, so a move
+    it can measure past the bed's edge is still refused."""
     path = Path(gcode_path)
     try:
         stat = path.stat()
@@ -796,6 +801,8 @@ def compute_gcode_bbox(
         while len(_BBOX_READS) >= _BBOX_READS_KEPT:
             _BBOX_READS.pop(next(iter(_BBOX_READS)))
         _BBOX_READS[key] = read
+    if read.get("unread") and not partial:
+        return None
     return dict(read)
 
 
@@ -925,7 +932,7 @@ def _read_gcode_bbox(path: Path, *, skip_initial_lines: int, max_lines: int | No
     except Exception as exc:  # noqa: BLE001
         logger.warning("compute_gcode_bbox failed for %s: %s", gcode_path, exc)
         return None
-    if unread or not found:
+    if not found:
         return None
     heights = [h for h in (laid.top, _stated_height(gcode_path)) if h is not None]
     return {
@@ -935,6 +942,7 @@ def _read_gcode_bbox(path: Path, *, skip_initial_lines: int, max_lines: int | No
         "height_read": bool(heights),
         "height_truncated": height_truncated,
         "truncated": truncated,
+        **({"unread": True} if unread else {}),
     }
 
 
@@ -1100,6 +1108,10 @@ def check_bed_fit(
         and bbox["z_max"] <= bed_z + _FIT_EPSILON_MM
     )
     if on_bed:
+        if bbox.get("unread"):
+            # What was measured is on the bed; the rest of the file was not read.
+            result["error_code"] = "BBOX_UNKNOWN"
+            result["error_message"] = MOVES_UNREAD
         return result  # ok=True
 
     # Off-bed.  Compute the suggested translation.
@@ -1187,13 +1199,13 @@ def print_past_the_bed(gcode_path: str | None, build_volume: Any) -> dict[str, A
     """Whether a sliced file prints past the edge of the bed, and whose moves do."""
     if not build_volume or not isinstance(gcode_path, (str, os.PathLike)):
         return None
-    printed = compute_gcode_bbox(gcode_path)
+    printed = compute_gcode_bbox(gcode_path, partial=True)
     if not printed:
         return None
     bed_x, bed_y = float(build_volume[0]), float(build_volume[1])
     footprint = {**printed, "z_min": 0.0, "z_max": 0.0}  # the edge of the bed is the question here
     if check_bed_fit(footprint, tuple(build_volume), source="gcode")["ok"]:
-        return {"on_bed": True}
+        return None if printed.get("unread") else {"on_bed": True}
     past = max(
         -float(printed["x_min"]), float(printed["x_max"]) - bed_x,
         -float(printed["y_min"]), float(printed["y_max"]) - bed_y,
@@ -1359,7 +1371,7 @@ BINARY_GCODE_UNREAD = (
 
 def _validate_gcode_text(gcode_path: str, printer_id: str | None, bed: PrinterBed | None) -> dict[str, Any]:
     """:func:`validate_gcode_for_printer` for a G-code text file."""
-    bbox = compute_gcode_bbox(gcode_path)
+    bbox = compute_gcode_bbox(gcode_path, partial=True)
     bed = bed or sliced_file_bed(gcode_path, printer_id)
     fit = _fit_on(bbox, bed, printer_id, source="gcode")
     _say_what_prints_past_the_bed(fit, gcode_path, bed.volume if bed is not None else None)
@@ -1376,7 +1388,7 @@ def _check_3mf_plate(
     """:func:`check_bed_fit` on a .gcode.3mf's plate (plate *plate_number*'s when named) against *bed*, else :func:`printer_bed`, its refusal worded by its cause (:func:`_say_what_prints_past_the_bed`)."""
     with _plate_gcode_file(threemf_path, plate_number) as gcode_path:
         bed = bed or sliced_file_bed(gcode_path, printer_id)
-        bbox = compute_gcode_bbox(gcode_path) if gcode_path else _model_size(threemf_path)
+        bbox = compute_gcode_bbox(gcode_path, partial=True) if gcode_path else _model_size(threemf_path)
         fit = _fit_on(bbox, bed, printer_id, source="3mf" if gcode_path else "mesh")
         _say_what_prints_past_the_bed(fit, gcode_path, bed.volume if bed is not None else None)
     return fit
