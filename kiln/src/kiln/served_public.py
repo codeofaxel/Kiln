@@ -171,13 +171,16 @@ def ask(
     name: str, arguments: dict[str, Any], entry: dict[str, Any], *, timeout_s: float | None = None,
 ) -> tuple[dict[str, Any] | None, Any]:
     """Run *name* on Kiln's servers.  ``(answer, None)`` with every file it
-    wrote saved here, or ``(None, miss)`` when it should run here instead:
+    wrote saved here (or, for a picture whose hidden details could not be
+    removed, the refusal that says so: nothing was sent and nothing runs
+    here), or ``(None, miss)`` when it should run here instead:
     *miss* is the :class:`kiln.served_answer.Miss` to say, or ``None`` when
     there is nothing to say (the tool, run here, names a missing file
     itself).  *timeout_s* bounds the wait for the answer (default: the wait
     a make gets).  Blocking; never raises."""
     import kiln.server as srv
     from kiln import served_makes
+    from kiln.photo_privacy import NOT_CLEANED_CODE
     from kiln.served_answer import SESSION_EXPIRED_CODE, Miss, classify_answer
 
     try:
@@ -195,6 +198,10 @@ def ask(
         if refusal is not None:
             if refusal.get("code") == "FILE_NOT_FOUND":
                 return None, None
+            if refusal.get("code") == NOT_CLEANED_CODE:
+                # A picture whose hidden details could not be removed was not
+                # sent: that refusal is the answer, never a reason to run here.
+                return refusal, None
             return None, classify_answer(refusal) or Miss("unanswered")
         if facts:
             kwargs["step_results"] = facts

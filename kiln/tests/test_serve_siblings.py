@@ -415,7 +415,9 @@ class TestPrintingNow:
 
     def test_no_printers_configured_is_safe(self) -> None:
         with _registry({}):
-            assert serve_siblings.printing_now() == {"active": [], "unknown": []}
+            assert serve_siblings.printing_now() == {
+                "active": [], "unknown": [], "active_names": [], "unknown_names": [],
+            }
 
     def test_registry_failure_never_raises(self) -> None:
         with patch("kiln.server._get_registry", side_effect=RuntimeError("boom")):

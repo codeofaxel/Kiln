@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import gzip
 import json
+import struct
+import zlib
 from pathlib import Path
 
 import pytest
@@ -23,8 +25,18 @@ from tests._signed_in import sign_in
 
 from kiln import served_makes
 
+
+def _png_chunk(kind: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
 GCODE = b"; sliced\n;LAYER_CHANGE\nG28\nG1 X10 Y10 E1.5 F1800\n"
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+#: A real one-pixel PNG with nothing hidden in it: a picture goes up exactly
+#: as it is when there is nothing to take out (kiln.photo_privacy).
+PNG = (
+    b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+    + _png_chunk(b"IDAT", zlib.compress(b"\x00\x00")) + _png_chunk(b"IEND", b"")
+)
 STL = b"solid part\nendsolid part\n"
 
 

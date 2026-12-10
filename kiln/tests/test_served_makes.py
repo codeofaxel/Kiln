@@ -527,8 +527,10 @@ class TestSend:
         answers[("POST", "/api/images/upload")] = _Response(
             body={"image_token": "IMAGE-token-0123456789abc"}
         )
+        from PIL import Image
+
         logo = tmp_path / "logo.png"
-        logo.write_bytes(b"\x89PNG\r\n")
+        Image.new("RGB", (2, 2), (10, 120, 200)).save(logo)
         kwargs, refusal = served_makes.send_inputs(
             "apply_image_texture", {"input_path": TOKEN, "image_path": str(logo)}, self.INPUTS
         )

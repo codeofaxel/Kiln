@@ -5,8 +5,9 @@ file's bytes.  The yes and the preview each record the sha256 of what they
 were about (:class:`kiln.print_signoff.Clearance`).  Right before a print
 starts, the bytes that will print are named (:func:`what_prints`), and each
 recorded fact must cover them (:func:`covers`): the same bytes, or a file
-Kiln made from those bytes (a slice, its wrap, or a copy that only moved the
-part on the plate), joined by bytes through the slice ledger, never by name.
+Kiln made from those bytes (a slice, its wrap, a copy that only moved the
+part on the plate, or a copy finished for the printer's screen), joined by
+bytes through Kiln's own records of what it made, never by name.
 
 What will print, in order: the printer's own copy when the gate has just
 read it back; the bytes Kiln itself sent under that name, while the printer
@@ -146,6 +147,12 @@ def covers(fact_sha: str, printed_sha: str, file_name: str, kwargs: dict[str, An
     from kiln.print_signoff import approved_part, parts_of
 
     if any(same(fact_sha, part) for part in parts_of(printed_sha)):
+        return True
+    from kiln.monitor_twin import finished_from
+
+    # A copy Kiln finished from the approved bytes (comment lines added, in
+    # this call or the upload before it), read from Kiln's own record.
+    if any(same(fact_sha, source) for source in finished_from(str(printed_sha))):
         return True
 
     for source in _made_from(file_name, printed_sha, kwargs):

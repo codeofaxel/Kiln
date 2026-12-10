@@ -413,8 +413,31 @@ def _encode_image_file(path: str) -> dict[str, Any]:
             code="UNSUPPORTED_IMAGE_FORMAT",
         )
 
+    from kiln.photo_privacy import (
+        NOT_CLEANED_CODE,
+        PictureNotCleaned,
+        not_cleaned_sentence,
+        picture_kind,
+        without_hidden_details,
+    )
+
     with open(path, "rb") as fh:
-        data = base64.standard_b64encode(fh.read()).decode("ascii")
+        raw = fh.read()
+    # A picture leaves this computer without the details hidden in its file
+    # (where it was taken, the camera); one whose details cannot be removed
+    # is not sent at all.
+    try:
+        clean = without_hidden_details(raw, name=os.path.basename(path))
+    except PictureNotCleaned as refused:
+        raise GenerationError(
+            not_cleaned_sentence(refused.name, so="Kiln did not send it to Gemini",
+                                 then="Save it as a JPEG or PNG and try again with that file."),
+            code=NOT_CLEANED_CODE,
+        ) from None
+    mime_type = {
+        "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp", "svg": "image/svg+xml",
+    }.get(picture_kind(clean) or "", mime_type)
+    data = base64.standard_b64encode(clean).decode("ascii")
 
     return {"inlineData": {"mimeType": mime_type, "data": data}}
 

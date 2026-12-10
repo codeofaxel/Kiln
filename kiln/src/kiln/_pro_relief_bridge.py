@@ -97,6 +97,20 @@ def _served(image_path: str, work_dir: str, spec: dict[str, Any]) -> dict[str, A
         kwargs.update({k: v for k, v in spec.items() if k in _SERVED_ARGS and v is not None})
         kwargs, refusal = served_makes.send_inputs(WIRE_TOOL, kwargs, {"image": "image_path"})
         if refusal is not None:
+            from kiln.photo_privacy import NOT_CLEANED_CODE, not_cleaned_sentence
+
+            if refusal.get("code") == NOT_CLEANED_CODE:
+                # Nothing was sent, so no served cause: the photo's own reason.
+                _last_miss.set({
+                    "code": "RELIEF_NOT_SCULPTED",
+                    "note": not_cleaned_sentence(
+                        Path(image_path).name, so="Kiln did not send it to its servers and carved "
+                        "its basic relief on this computer instead",
+                        then="For Kiln's best relief, save it as a JPEG or PNG and carve it again.",
+                    ),
+                    "retryable": False,
+                })
+                return None
             _note(served_answer.classify_answer(refusal) or served_answer.Miss("unanswered"))
             return None
         answer = _srv._pro_api_call(WIRE_TOOL, _timeout=CONSULT_TIMEOUT_S, _asked_by_user=True, **kwargs)

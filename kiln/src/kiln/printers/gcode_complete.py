@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import io
+import itertools
 import logging
 import os
 import re
 import struct
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -989,21 +991,68 @@ def _named_brand(text: str) -> str:
     return " ".join(m.group("v").strip().strip('"') for m in _VENDOR_LINE_RE.finditer(text))[:96]
 
 
+#: Finished copies are kept in a folder named by each copy's own SHA-256;
+#: which file a copy was made from is Kiln's record (kiln.monitor_twin).
+_FINISHED_FOLDER = "kiln-finished-files"
+
+
+def _moves(text: str) -> Iterator[str]:
+    """Every line of *text* that is not a comment, as the printer runs it."""
+    for line in io.StringIO(text):
+        line = line.strip()
+        if line and not line.startswith(";"):
+            yield line
+
+
+def _only_comments_added(source: str, made: Path) -> bool:
+    """Whether *made* runs exactly as *source*: only comment lines differ."""
+    gap = object()
+    finished = made.read_text(encoding="utf-8", errors="replace")
+    return all(a == b for a, b in itertools.zip_longest(_moves(source), _moves(finished), fillvalue=gap))
+
+
+def _keep_finished(scratch: Path, name: str) -> tuple[Path, str]:
+    """Move a copy finished in *scratch* (with any note beside it) to the
+    folder named by its own bytes: ``(its path there, its SHA-256)``."""
+    import hashlib
+    import shutil
+
+    from kiln.output_paths import kiln_output_dir
+
+    digest = hashlib.sha256((scratch / name).read_bytes()).hexdigest()
+    made = Path(kiln_output_dir(_FINISHED_FOLDER)) / digest
+    try:
+        os.rename(scratch, made)
+    except OSError:
+        if not made.is_dir() or made.is_symlink():
+            raise
+        # The same copy was made before: what this one adds lands beside it.
+        for part in scratch.iterdir():
+            os.replace(part, made / part.name)
+        shutil.rmtree(scratch, ignore_errors=True)
+    return made / name, digest
+
+
 def finish_copy(adapter: object, path: str, file_name: str | None = None) -> tuple[str | None, str]:
     """``(the finished copy, the one line)`` of a G-code file for *adapter*'s
-    printer: a copy in Kiln's own folder, named *file_name* (else its own
-    name), with the preview drawn from its own moves and, when the material is
-    known, the filament weight from Kiln's servers; every move unchanged.  The
-    line says what could not be added.  ``(None, line)`` when no copy could be
-    made.  Never raises."""
+    printer, named *file_name* (else its own name), made from the bytes read
+    once: its preview drawn from its own moves, the filament weight from
+    Kiln's servers when the material is known.  A copy whose moves differ is
+    never used; ``(None, line)`` then, and when none was made.  Kiln records
+    the copy so a yes for *path* covers it.  Never raises."""
     import hashlib
+    import shutil
+    import tempfile
+
+    from kiln.output_paths import kiln_output_dir
 
     family = family_for_adapter(adapter)
     model = declared_model_for_adapter(adapter)
+    scratch: Path | None = None
+    snapshot: Path | None = None
     try:
-        from kiln.output_paths import kiln_output_dir
-
-        text = Path(path).read_text(encoding="utf-8", errors="replace")
+        source = Path(path).read_bytes()
+        text = source.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
         grams: tuple[float, ...] | None = None
         weight_said = ""
         figure: str | None = None
@@ -1017,17 +1066,35 @@ def finish_copy(adapter: object, path: str, file_name: str | None = None) -> tup
                     brand=_named_brand(text),
                 )
                 grams, weight_said, figure = weight.grams, weight.said, weight.figure
-        digest = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
-        folder = Path(kiln_output_dir("kiln-finished-files")) / digest
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        target = folder / (Path(str(file_name)).name if file_name else Path(path).name)
+        name = Path(str(file_name)).name if file_name else Path(path).name
+        folder = kiln_output_dir(_FINISHED_FOLDER)
+        # The copy is made from the bytes just read, never from the file again.
+        snapshot = Path(tempfile.mkdtemp(dir=folder, prefix=".source-"))
+        (snapshot / name).write_bytes(source)
+        shown = _asked_colour(Path(path))
+        if shown is not None:
+            from kiln.declared_color import record
+
+            record(str(snapshot / name), shown)
+        scratch = Path(tempfile.mkdtemp(dir=folder, prefix=".finishing-"))
         complete_gcode_for_printer(
-            path, family, printer_model=printer_model_for_adapter(adapter), output_path=target, grams=grams,
-            grams_figure=figure,
+            snapshot / name, family, printer_model=printer_model_for_adapter(adapter),
+            output_path=scratch / name, grams=grams, grams_figure=figure,
         )
+        if not _only_comments_added(text, scratch / name):
+            raise ValueError("the finished copy does not move as the file does")
+        target, made = _keep_finished(scratch, name)
+        scratch = None
     except Exception:  # noqa: BLE001 -- a file Kiln could not finish still goes to the printer
         logger.warning("Could not finish %s for the printer", path, exc_info=True)
         return None, "Kiln could not add a preview or a filament weight to this file; it was sent as it is."
+    finally:
+        for left in (snapshot, scratch):
+            if left is not None:
+                shutil.rmtree(left, ignore_errors=True)
+    from kiln import monitor_twin
+
+    monitor_twin.note_finished(hashlib.sha256(source).hexdigest(), made)
     left = gcode_problems(str(target), family, name=str(file_name or ""), printer_model=model)
     said: list[str] = []
     if any(p.startswith(("no preview", "no screen preview")) for p in left):
