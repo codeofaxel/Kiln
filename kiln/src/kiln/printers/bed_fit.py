@@ -774,16 +774,12 @@ _BBOX_READS_KEPT = 8
 def compute_gcode_bbox(
     gcode_path: str, *, skip_initial_lines: int = 0, max_lines: int | None = None, partial: bool = False,
 ) -> dict[str, Any] | None:
-    """A gcode file's PRINT region: the X/Y range of its extruding moves
-    (``truncated`` when *max_lines* or the file's length stopped the read) and
-    the highest point it lays plastic (``z_max``, never lower than the slicer
-    states; ``height_read`` False when neither says one, ``height_truncated``
-    when the file outran the read).
-
-    A file with a move laying plastic that cannot be measured exactly is
-    ``None``, unless *partial*: then the range of the moves that were
-    measured, with ``unread`` set.  A size check reads it that way, so a move
-    it can measure past the bed's edge is still refused."""
+    """A gcode file's print region: the X/Y range of its extruding moves
+    (``truncated`` when the read stopped early) and the highest point it lays
+    plastic (``z_max``; ``height_read``, ``height_truncated``).  A file with a
+    move that cannot be measured exactly is ``None``, unless *partial*: then
+    the moves that were measured, marked ``unread``, so a size check still
+    refuses a measured move past the bed's edge."""
     path = Path(gcode_path)
     try:
         stat = path.stat()
