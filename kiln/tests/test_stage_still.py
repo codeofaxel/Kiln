@@ -513,15 +513,18 @@ def test_visualize_model_falls_back_when_stage_declines(
     cube_stl: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The photograph declining no longer means OpenSCAD -- the software
-    painter is next in the chain, and it needs nothing this machine
-    lacks.  OpenSCAD is reached only when the whole family is out."""
+    painter is next in the chain.  The painter reads the stage's look from
+    the stage document Kiln keeps; with none kept on this machine it
+    declines too, and OpenSCAD is reached only when the whole family is out."""
     monkeypatch.setattr(stage_still, "try_render_stage_views", lambda *a, **k: None)
 
+    from kiln import stage_paint
     from kiln.model_visualizer import visualize_model
 
+    painter_can = stage_paint._deps() is not None and stage_paint._look() is not None
     result = visualize_model(cube_stl, angles=["isometric"], output_dir=str(tmp_path))
     if result.get("success"):
-        assert result["renderer"] == "stage_paint"
+        assert result["renderer"] == ("stage_paint" if painter_can else "openscad")
 
     monkeypatch.setenv("KILN_NO_STAGE_STILLS", "1")
     result = visualize_model(cube_stl, angles=["isometric"], output_dir=str(tmp_path / "o"))
