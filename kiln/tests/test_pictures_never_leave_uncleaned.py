@@ -25,6 +25,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import textwrap
 import zlib
 from pathlib import Path
 from unittest import mock
@@ -249,7 +250,7 @@ _HIDING_PLACES = {
         + base64.b64encode(_jpeg_with_location()).decode().replace("A", "!", 1) + '"/>'
     ),
     "drawing_holds_data_outside_any_address": _drawing(
-        "<i:pgf>" + base64.b64encode(_jpeg_with_location()).decode() + "</i:pgf>"
+        "<x:kept>" + base64.b64encode(_jpeg_with_location()).decode() + "</x:kept>"
     ),
     "drawing_names_a_character_only_its_document_type_knows": _drawing(
         '<image href="data:application/octet-stream;base64,'
@@ -297,6 +298,67 @@ def test_a_drawing_written_the_ways_a_browser_reads_it_is_still_cleaned(href):
     out = photo_privacy.without_hidden_details(drawing, name="logo.svg")
     held = _addresses_as_a_browser_reads_them(out)
     assert held and not any(MARKER in h for h in held) and b"<image" in out
+
+
+def _wrapped(data: bytes, width: int) -> str:
+    text = base64.b64encode(data).decode()
+    return "\n".join(text[i:i + width] for i in range(0, len(text), width))
+
+
+#: Encoded data a reader of base64 reads straight through: wrapped in short
+#: lines, broken by spaces, or written with character references.
+_SPLIT_DATA = {
+    "wrapped_in_60_character_lines": _drawing("<x:blob>" + _wrapped(_jpeg_with_location(), 60) + "</x:blob>"),
+    "broken_by_a_space_every_eight": _drawing(
+        "<desc>" + " ".join(textwrap.wrap(base64.b64encode(_jpeg_with_location()).decode(), 8)) + "</desc>"
+    ),
+    "broken_by_character_references": _drawing(
+        "<desc>" + "".join(
+            f"&#x{ord(c):X};" if i % 40 == 39 else c
+            for i, c in enumerate(base64.b64encode(_jpeg_with_location()).decode())
+        ) + "</desc>"
+    ),
+    "in_an_attribute_wrapped_in_lines": _drawing('<g data-kept="' + _wrapped(zlib.compress(_jpeg_with_location()), 50) + '"/>'),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_SPLIT_DATA))
+def test_encoded_data_split_up_is_still_found(case):
+    with pytest.raises(photo_privacy.PictureNotCleaned):
+        photo_privacy.without_hidden_details(_SPLIT_DATA[case], name="logo.svg")
+
+
+def test_a_drawing_programs_own_copy_of_the_work_is_left_out():
+    """Illustrator keeps its own copy of the work (and any photo placed in it)
+    in a private element; it is left out, and the drawing goes on."""
+    pgf = _wrapped(zlib.compress(_jpeg_with_location()), 76)
+    drawing = _drawing(
+        '<rect width="5" height="5"/><switch><foreignObject requiredExtensions="http://ns.adobe.com/AdobeIllustrator/10.0/">'
+        f'<i:pgf id="adobe_illustrator_pgf">{pgf}</i:pgf></foreignObject></switch>'
+    )
+    out = photo_privacy.without_hidden_details(drawing, name="logo.svg")
+    assert b"pgf" not in out and b"<rect" in out
+
+
+def test_where_a_drawing_program_kept_its_files_is_left_out():
+    """Inkscape writes the person's folders and file names into a drawing
+    (the photo a tracing came from, where it was last exported)."""
+    drawing = _drawing(
+        '<sodipodi:namedview inkscape:current-layer="layer1"/>'
+        '<image sodipodi:absref="/Users/someone/Pictures/IMG_0042.jpg" xlink:href="IMG_0042.jpg"'
+        ' inkscape:export-filename="/Users/someone/Desktop/logo.png" width="5" height="5"/>'
+    )
+    out = photo_privacy.without_hidden_details(drawing, name="logo.svg")
+    assert b"/Users/someone" not in out and b"namedview" not in out and b"<image" in out
+
+
+def test_geometry_and_words_are_never_taken_for_data():
+    """A traced logo's long path (whole numbers and spaces) and a long line of
+    words go through untouched."""
+    path = "M " + " ".join(f"{1000 + (i * 37) % 900} {2000 + (i * 53) % 800} L" for i in range(60)) + " Z"
+    words = "Kiln Logo Version 2 Designed By Someone For The Kiln 3D Printing Platform In 2026 And Beyond"
+    drawing = _drawing(f'<path d="{path}"/><text>{words}</text><desc>{words}</desc>')
+    assert photo_privacy.without_hidden_details(drawing, name="logo.svg") is drawing
 
 
 def test_bytes_after_a_webps_last_section_are_left_out():

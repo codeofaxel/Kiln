@@ -345,15 +345,20 @@ def _webp(data: bytes) -> bytes | None:
 
 # --- SVG -------------------------------------------------------------------------
 
-#: Where a drawing keeps its details: its metadata section, and the RDF and
-#: XMP blocks a drawing program writes there or beside it.  An element with
-#: none of these names inside it, so the innermost goes first.
+#: Where a drawing keeps its details: its metadata section, the RDF and XMP
+#: blocks a drawing program writes there or beside it, Illustrator's own copy
+#: of the work (with any photo placed in it), and Inkscape's view settings.
+#: An element with none of these names inside it, so the innermost goes first.
+_DETAIL_NAMES = r"(?:metadata|xmpmeta|RDF|pgf|aipgfRef|namedview)"
 _SVG_DETAILS = re.compile(
-    r"<(?P<tag>(?:[\w.-]+:)?(?:metadata|xmpmeta|RDF))\b[^>]*?"
-    r"(?:/>|>(?:(?!<(?:[\w.-]+:)?(?:metadata|xmpmeta|RDF)\b).)*?</(?P=tag)\s*>)",
+    rf"<(?P<tag>(?:[\w.-]+:)?{_DETAIL_NAMES})\b[^>]*?"
+    rf"(?:/>|>(?:(?!<(?:[\w.-]+:)?{_DETAIL_NAMES}\b).)*?</(?P=tag)\s*>)",
     re.IGNORECASE | re.DOTALL,
 )
-_SVG_DETAIL_LEFT = re.compile(r"<(?:[\w.-]+:)?(?:metadata|xmpmeta|RDF)\b", re.IGNORECASE)
+_SVG_DETAIL_LEFT = re.compile(rf"<(?:[\w.-]+:)?{_DETAIL_NAMES}\b", re.IGNORECASE)
+#: What Inkscape writes about the person's own files and folders on the
+#: elements themselves (where a traced photo was, where it last exported).
+_EDITOR_NOTES = re.compile(r"\s(?:sodipodi|inkscape):[\w.-]+\s*=\s*(?:\"[^\"]*\"|'[^']*')")
 #: A ``data:`` address: what it says it holds, up to its comma, and what it
 #: holds, up to the quote, bracket or parenthesis that ends it.
 _DATA_URI = re.compile(r"data:(?P<head>[^,\"'()<>]{0,256}),(?P<body>[^\"'()<>]*)", re.IGNORECASE)
@@ -362,8 +367,22 @@ _BASE64_FLAG = re.compile(r";\s*base64\s*\Z", re.IGNORECASE)
 #: own five names.
 _XML_REF = re.compile(r"&(?:#([0-9]{1,8})|#[xX]([0-9a-fA-F]{1,8})|([A-Za-z][\w.-]{0,63}));")
 _XML_NAMED = {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'"}
-#: Base64 long enough to carry a picture's details, outside any address.
-_BASE64_RUN = re.compile(r"[A-Za-z0-9+/]{64,}")
+#: Text a base64 reader reads as one run: base64 letters, with spaces, line
+#: breaks and character references by number anywhere among them.
+_ENCODED_RUN = re.compile(r"(?:[A-Za-z0-9+/=]|\s|&#(?:[xX][0-9a-fA-F]{1,8}|[0-9]{1,8});)+")
+_NUMBER_REF = re.compile(r"&#(?:[xX]([0-9a-fA-F]{1,8})|([0-9]{1,8}));")
+_NOT_BASE64 = re.compile(r"[^A-Za-z0-9+/=\s]")
+#: The shortest run of base64 that is judged: shorter cannot hold a
+#: picture's details.
+_RUN_JUDGED = 64
+#: Letters path data and numbers are written with: a run of these and digits
+#: is a shape, never data.
+_SHAPE_LETTERS = frozenset("MmLlHhVvCcSsQqTtAaZzEe")
+#: How data that can hold a picture's details begins, besides a picture.
+_CARRIER_STARTS = (
+    b"Exif\x00\x00", b"<?xpacket", b"<x:xmpmeta", b"\x1f\x8b", b"PK\x03\x04", b"%PDF", b"BZh",
+    b"\xfd7zXZ\x00", b"7z\xbc\xaf\x27\x1c",
+)
 _HELD = re.compile(r"\x00(\d+)\x00")
 #: How many drawings deep a picture inside a drawing is followed.
 _SVG_DEPTH = 2
@@ -412,13 +431,51 @@ def _base64(raw: bytes) -> bytes:
     return base64.b64decode(text + b"=" * (-len(text) % 4), validate=True)
 
 
+def _carries_details(encoded: str) -> bool:
+    """Whether base64 *encoded* decodes to a picture or to data that can
+    hold one (a picture's details block, a compressed stream, an archive)."""
+    text = encoded.split("=", 1)[0]
+    text = text[: len(text) - len(text) % 4]
+    try:
+        head = base64.b64decode(text[:4096], validate=True)
+    except ValueError:
+        return False
+    if picture_kind(head) is not None or head.startswith(_CARRIER_STARTS):
+        return True
+    # A zlib stream: its two-byte header names the method and checks itself.
+    return len(head) >= 2 and head[0] & 0x0F == 8 and (head[0] * 256 + head[1]) % 31 == 0
+
+
+def _hides_data(run: str) -> bool:
+    """Whether a run of base64 letters, read the way a base64 reader reads
+    it (spaces, line breaks and character references never break it), is
+    data rather than a shape or words: written in long lines, or decoding to
+    something that can hold a picture's details."""
+    if len(run) < _RUN_JUDGED:
+        return False
+
+    def char(match: re.Match[str]) -> str:
+        hexadecimal, number = match.groups()
+        code = int(hexadecimal, 16) if hexadecimal is not None else int(number)
+        return chr(code) if code <= 0x10FFFF else "\x00"
+
+    for piece in _NOT_BASE64.split(_NUMBER_REF.sub(char, run)):
+        words = piece.split()
+        squeezed = "".join(words)
+        if len(squeezed) < _RUN_JUDGED or {c for c in squeezed if c.isalpha()} <= _SHAPE_LETTERS:
+            continue
+        if len(squeezed) / len(words) >= 16 or _carries_details(squeezed):
+            return True
+    return False
+
+
 def _svg(data: bytes, depth: int) -> bytes:
     """A drawing without its metadata, each picture embedded in it cleaned.
 
     Raises :class:`PictureNotCleaned` for anything in it that is not read:
     a picture of a kind this cannot clean, an address whose content cannot be
-    decoded, a picture written in an address as anything but base64, or a run
-    of base64 outside any address (data a drawing program keeps for itself)."""
+    decoded, a picture written in an address as anything but base64, or
+    encoded data outside any address (:func:`_hides_data`)."""
     from urllib.parse import unquote_to_bytes
 
     bom = b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b""
@@ -435,6 +492,7 @@ def _svg(data: bytes, depth: int) -> bytes:
             break
     if _SVG_DETAIL_LEFT.search(cleaned):
         raise PictureNotCleaned()
+    cleaned = _EDITOR_NOTES.sub("", cleaned)
 
     held: list[str] = []
 
@@ -462,7 +520,7 @@ def _svg(data: bytes, depth: int) -> bytes:
         return f"\x00{len(held) - 1}\x00"
 
     marked = _DATA_URI.sub(embedded, cleaned)
-    if _BASE64_RUN.search(marked):
+    if any(_hides_data(run.group(0)) for run in _ENCODED_RUN.finditer(marked)):
         raise PictureNotCleaned()
     cleaned = _HELD.sub(lambda m: held[int(m.group(1))], marked)
     if cleaned == text:
