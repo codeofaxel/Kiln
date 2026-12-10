@@ -28467,9 +28467,10 @@ def decorate_surface(
                 "many of the relief's levels print at it."
             ) if _note_path else None
 
-        # The picture goes with the part it was put on.
-        if _picture:
-            carved_picture.keep_beside(output_stl, content)
+        # The picture goes with the part it was put on, or the reply says
+        # why it did not.
+        if _picture and carved_picture.keep_beside(output_stl, content) is None:
+            warnings.append(carved_picture.why_not_kept(content))
 
         result_dict = {
             "success": True,
