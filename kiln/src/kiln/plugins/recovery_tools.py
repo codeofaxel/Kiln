@@ -181,7 +181,7 @@ def _printer_times(
     for name, model in model_of.items():
         if model not in per_model:
             continue
-        per_copy, per_plate = per_model[model]
+        per_copy, per_plate = per_model[model][:2]
         try:
             job = adapters[name].get_job()
             left = job.print_time_left_seconds
@@ -194,6 +194,11 @@ def _printer_times(
         times[name] = {
             "per_copy_seconds": round(per_copy, 1), "per_plate_seconds": round(per_plate, 1), "busy_seconds": busy,
         }
+        grams = per_model[model][2:4]
+        if len(grams) == 2 and grams[0]:
+            # The same slices' filament, as the slicer wrote it.
+            times[name]["per_copy_grams"] = round(grams[0], 2)
+            times[name]["per_plate_grams"] = round(grams[1] or 0.0, 2)
         pace = pace_for(name)
         if pace is not None:
             times[name]["pace"] = {"factor": round(pace.factor, 4), "prints": pace.prints}
@@ -326,10 +331,12 @@ _model_time_cache: dict[tuple[str, str, str, str], tuple[float, tuple[float, flo
 _model_time_lock = threading.Lock()
 
 
-def _model_times(file_path: str, model_printer: dict[str, str], material: str | None) -> dict[str, tuple[float, float]]:
-    """``{model: (seconds each copy adds, seconds each plate costs once)}``
-    from the slicer, using the model's own profile for one printer of that
-    model.  A model that could not be sliced is left out."""
+def _model_times(file_path: str, model_printer: dict[str, str], material: str | None) -> dict[str, tuple]:
+    """``{model: (seconds each copy adds, seconds each plate costs once,
+    grams each copy adds, grams each plate costs once)}`` from the slicer,
+    using the model's own profile for one printer of that model.  The grams
+    are ``None`` when the slicer wrote no filament weight.  A model that
+    could not be sliced is left out."""
     import time
     from concurrent.futures import ThreadPoolExecutor
 
@@ -354,10 +361,14 @@ def _model_times(file_path: str, model_printer: dict[str, str], material: str | 
         return {model: t for model, t in pool.map(one, model_printer.items()) if t is not None}
 
 
-def _sliced_model_time(file_path: str, model: str, printer: str, material: str | None) -> tuple[float, float] | None:
-    """``(seconds each copy adds, seconds each plate costs once)`` for one
-    model, or ``None`` when the slicer could not do the part for it."""
-    single = _sliced_seconds(file_path, model, printer, material)
+def _sliced_model_time(
+    file_path: str, model: str, printer: str, material: str | None,
+) -> tuple[float, float, float | None, float | None] | None:
+    """``(seconds each copy adds, seconds each plate costs once, grams each
+    copy adds, grams each plate costs once)`` for one model, or ``None`` when
+    the slicer could not do the part for it.  The grams are ``None`` unless
+    both slices state their filament weight."""
+    single = _sliced_reading(file_path, model, printer, material)
     if single is None:
         return None
     pair = None
@@ -368,22 +379,40 @@ def _sliced_model_time(file_path: str, model: str, printer: str, material: str |
         bed = printer_bed_volume(model)
         if bed:
             pair_path = duplicate_stl_on_plate(file_path, 2, bed_width_mm=float(bed[0]), bed_depth_mm=float(bed[1]))
-            pair = _sliced_seconds(pair_path, model, printer, material)
+            pair = _sliced_reading(pair_path, model, printer, material)
     except Exception:  # noqa: BLE001 -- two copies that will not lay out leave the one-copy time
         pair = None
-    if pair is not None and pair > single:
-        per_copy = pair - single
-        return per_copy, max(0.0, single - per_copy)
-    return single, 0.0
+    seconds = _per_copy_and_plate(single[0], pair[0] if pair else None)
+    grams = _per_copy_and_plate(single[1], pair[1] if pair else None) if single[1] and (not pair or pair[1]) else None
+    return (*seconds, *(grams or (None, None)))
+
+
+def _per_copy_and_plate(one: float, two: float | None) -> tuple[float, float]:
+    """The share of one more copy and the plate's fixed share, split from a
+    one-copy slice and a two-copy slice; the one-copy figure stands alone
+    when the second is missing or no larger."""
+    if two is not None and two > one:
+        per_copy = two - one
+        return per_copy, max(0.0, one - per_copy)
+    return one, 0.0
 
 
 def _sliced_seconds(file_path: str, model: str, printer: str, material: str | None) -> float | None:
     """The slicer's own time for *file_path* on *model*, or ``None``."""
+    reading = _sliced_reading(file_path, model, printer, material)
+    return reading[0] if reading else None
+
+
+def _sliced_reading(file_path: str, model: str, printer: str, material: str | None) -> tuple[float, float | None] | None:
+    """The slicer's own time for *file_path* on *model* and the grams of
+    filament it says the plate uses (``None`` when it wrote none), or
+    ``None`` when it could not slice the part."""
     import shutil
     import tempfile
 
     import kiln.server as _srv
-    from kiln.gcode_metadata import extract_metadata
+    from kiln.gcode import slicer_filament_totals
+    from kiln.gcode_metadata import extract_metadata, read_head_and_tail
     from kiln.plugins.estimate_tools import _estimate_slice
 
     # Its own folder: the slicer names its file after the part, so models
@@ -398,7 +427,10 @@ def _sliced_seconds(file_path: str, model: str, printer: str, material: str | No
         if err is not None or result is None or not getattr(result, "output_path", None):
             return None
         seconds = extract_metadata(result.output_path).estimated_time_seconds
-        return float(seconds) if seconds else None
+        if not seconds:
+            return None
+        grams = slicer_filament_totals("\n".join(read_head_and_tail(result.output_path))).weight_g
+        return float(seconds), (float(grams) if grams else None)
     except Exception:  # noqa: BLE001 -- a model the slicer cannot do gets no time, never a guess
         _logger.debug("could not slice %s for %s", file_path, model, exc_info=True)
         return None
