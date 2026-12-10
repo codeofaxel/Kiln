@@ -238,8 +238,8 @@ class _UtilityToolsPlugin:
                     "current": current,
                     "message": (
                         "Want me to update Kiln for you now? It takes a few "
-                        "seconds, then Kiln restarts itself (after any print "
-                        "it's watching finishes) and I'll pick up right where "
+                        "seconds, then Kiln restarts itself (once no printer "
+                        "is printing) and I'll pick up right where "
                         "we left off. Confirm and I'll run it (`upgrade_kiln` "
                         "with `confirm=true`)."
                     ),

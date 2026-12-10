@@ -648,6 +648,8 @@ def printing_now() -> dict:
         {
             "active": [ "name (printing)", ... ],   # jobs in flight
             "unknown": [ "name: <error>", ... ],    # could not ask
+            "active_names": [ "name", ... ],
+            "unknown_names": [ "name", ... ],       # empty when the list itself could not be read
         }
 
     Never raises; each adapter is asked once and failures are recorded as
@@ -655,13 +657,18 @@ def printing_now() -> dict:
     """
     active: list[str] = []
     unknown: list[str] = []
+    active_names: list[str] = []
+    unknown_names: list[str] = []
     try:
         import kiln.server as _srv
 
         adapters = _srv._get_registry().list_all()
     except Exception as exc:
         logger.debug("serve-siblings: registry unavailable: %s", exc)
-        return {"active": [], "unknown": [f"registry unavailable: {_plain_words.said(exc)}"]}
+        return {
+            "active": [], "unknown": [f"registry unavailable: {_plain_words.said(exc)}"],
+            "active_names": [], "unknown_names": [],
+        }
 
     seen: set[int] = set()
     for name, adapter in adapters.items():
@@ -687,9 +694,11 @@ def printing_now() -> dict:
                 occupied = value in _ACTIVE_PRINT_STATES
             if occupied:
                 active.append(f"{name} ({value})")
+                active_names.append(name)
         except Exception as exc:
             unknown.append(f"{name}: {_plain_words.said(exc)}")
-    return {"active": active, "unknown": unknown}
+            unknown_names.append(name)
+    return {"active": active, "unknown": unknown, "active_names": active_names, "unknown_names": unknown_names}
 
 
 def plan_trim(open_sessions: int | None = None) -> dict:

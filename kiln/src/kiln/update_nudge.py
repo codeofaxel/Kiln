@@ -99,8 +99,8 @@ def _required_block(required: dict, restart: str = "") -> dict:
             block["note"] = _RESTARTING_NOTE
         elif restart == "after_print":
             block["say"] = (
-                f"Kiln {target} is installed. Kiln will restart onto it after the print it's "
-                "watching finishes, the next time Kiln is used."
+                f"Kiln {target} is installed. Kiln will restart onto it once no printer is "
+                "printing and every printer can be checked, the next time Kiln is used."
             )
             block["note"] = _RESTARTING_NOTE
         return block
