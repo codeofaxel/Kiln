@@ -246,3 +246,132 @@ class TestKlipperSaysWhatBecameOfTheCommand:
         with pytest.raises(PrinterError) as said:
             self._send(adapter, request)
         assert len(posts) == 1 and said.value.code == "SENT_ONCE_NO_ANSWER"
+
+
+# --- a stop is sent until it is answered --------------------------------------
+#
+# A stop is safe to repeat and the one command that must reach the printer, so
+# the send-once rule above never applies to it: an emergency stop or a cancel
+# whose answer was slow or lost is sent again.  Every printer connection that
+# judges a resend through ``may_send_again`` is driven through a lost answer to
+# its own stop here, found from the code, so a new connection cannot join the
+# rule without joining this test.
+
+import pathlib  # noqa: E402
+
+from kiln.printers import base as _base  # noqa: E402
+
+
+def _route(stop_path: str, *, status: dict[str, Any] | None = None):
+    """A printer whose first answer to *stop_path* is lost; everything else answers."""
+    stops: list[str] = []
+
+    def request(method, url, **kwargs):
+        if url.endswith(stop_path) or (stop_path == "/rr_gcode#M112" and url.endswith("/rr_gcode")
+                                       and "M112" in str(kwargs.get("params"))):
+            stops.append(method)
+            if len(stops) == 1:
+                raise ReadTimeout("slow")
+            return _ok()
+        resp = _ok()
+        resp.json.return_value = status or {}
+        return resp
+
+    return stops, request
+
+
+#: For each printer connection: how it is built, its module, the method that
+#: stops, the request that carries the stop, and the status a read answers.
+STOP_DOORS = [
+    pytest.param(_moonraker, moonraker, "emergency_stop", "/printer/emergency_stop", None, id="moonraker-estop"),
+    pytest.param(_moonraker, moonraker, "cancel_print", "/printer/print/cancel", None, id="moonraker-cancel"),
+    pytest.param(_octoprint, octoprint, "emergency_stop", "/api/printer/command", None, id="octoprint-estop"),
+    pytest.param(_octoprint, octoprint, "cancel_print", "/api/job", None, id="octoprint-cancel"),
+    pytest.param(_prusalink, prusalink, "emergency_stop", "/api/v1/job/7", {"job": {"id": 7}}, id="prusalink-estop"),
+    pytest.param(_prusalink, prusalink, "cancel_print", "/api/v1/job/7", {"job": {"id": 7}}, id="prusalink-cancel"),
+    pytest.param(_duet, duet, "emergency_stop", "/rr_gcode#M112", None, id="duet-estop"),
+]
+
+
+@pytest.mark.parametrize(("make", "module", "action", "stop_path", "status"), STOP_DOORS)
+def test_a_stop_whose_answer_was_lost_is_sent_again(make, module, action, stop_path, status):
+    adapter = make()
+    stops, request = _route(stop_path, status=status)
+    with mock.patch.object(adapter._session, "request", side_effect=request), \
+            mock.patch.object(module.time, "sleep"), mock.patch.object(_base.time, "sleep"):
+        result = getattr(adapter, action)()
+    assert len(stops) == 2, f"{action} was sent {len(stops)} time(s); a stop with no answer must be sent again"
+    assert result.success
+
+
+def test_every_connection_that_judges_a_resend_has_its_stop_driven_here():
+    printers = pathlib.Path(_base.__file__).parent
+    judging = {f.stem for f in printers.glob("*.py") if "may_send_again(" in f.read_text(encoding="utf-8")}
+    judging.discard("base")
+    covered = {p.values[1].__name__.rsplit(".", 1)[-1] for p in STOP_DOORS}
+    assert judging <= covered, f"connections whose stop is never driven through a lost answer: {judging - covered}"
+
+
+def test_outside_a_stop_a_command_that_may_have_arrived_is_still_sent_once():
+    assert not _base.may_send_again("POST", ReadTimeout("slow"))
+    with _base.sending_a_stop():
+        assert _base.may_send_again("POST", ReadTimeout("slow"))
+    assert not _base.may_send_again("POST", ReadTimeout("slow"))
+
+
+def test_every_printer_connection_sends_its_stops_until_answered():
+    import importlib
+    import pkgutil
+
+    import kiln.printers as pkg
+
+    for info in pkgutil.iter_modules(pkg.__path__):
+        with contextlib.suppress(Exception):
+            importlib.import_module(f"kiln.printers.{info.name}")
+
+    def concrete(cls):
+        for sub in cls.__subclasses__():
+            yield sub
+            yield from concrete(sub)
+
+    seen = 0
+    for cls in set(concrete(_base.PrinterAdapter)):
+        if getattr(cls, "__abstractmethods__", None) or not cls.__module__.startswith("kiln."):
+            continue  # a stand-in a test defines is not a printer connection Kiln ships
+        seen += 1
+        for action in ("emergency_stop", "cancel_print"):
+            assert getattr(getattr(cls, action), "_kiln_stop_resent", False), f"{cls.__name__}.{action}"
+    assert seen >= 5
+
+
+def test_a_prusalink_stop_it_cannot_confirm_says_what_to_do_and_blames_nothing_it_did_not_see():
+    adapter = _prusalink()
+
+    def request(method, url, **kwargs):
+        if method == "DELETE":
+            raise ReadTimeout("slow")
+        resp = _ok()
+        resp.json.return_value = {"job": {"id": 7}}  # the print is still running
+        return resp
+
+    with mock.patch.object(adapter._session, "request", side_effect=request), \
+            mock.patch.object(prusalink.time, "sleep"), mock.patch.object(_base.time, "sleep"), \
+            pytest.raises(PrinterError) as said:
+        adapter.emergency_stop()
+    words = str(said.value)
+    assert said.value.code == "STOP_NOT_CONFIRMED"
+    assert "power switch" in words and "raw G-code" not in words
+
+
+def test_a_prusalink_stop_with_nothing_printing_says_so():
+    adapter = _prusalink()
+
+    def request(method, url, **kwargs):
+        resp = _ok()
+        resp.json.return_value = {"printer": {"state": "IDLE"}}
+        return resp
+
+    with mock.patch.object(adapter._session, "request", side_effect=request), \
+            mock.patch.object(prusalink.time, "sleep"), pytest.raises(PrinterError) as said:
+        adapter.emergency_stop()
+    assert said.value.code == "NOTHING_TO_STOP" and "power switch" in str(said.value)

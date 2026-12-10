@@ -857,20 +857,47 @@ class PrusaLinkAdapter(PrinterAdapter):
         """Cancel the currently running print job."""
         job_id = self._get_active_job_id()
         if job_id is None:
-            raise PrinterError("No active job to cancel.")
+            raise PrinterError("No active job to cancel.", code="NO_ACTIVE_JOB")
 
         self._request("DELETE", f"/api/v1/job/{job_id}")
         return PrintResult(success=True, message="Print cancelled.")
 
     def emergency_stop(self) -> PrintResult:
-        """Perform emergency stop by cancelling the active job."""
+        """Stop the active print by cancelling its job: Prusa Link has no
+        command that halts the machine itself.  When the cancel cannot be
+        confirmed, the printer is read: no job running is a stop; anything
+        else is said, with what to do at the printer."""
         try:
             return self.cancel_print()
-        except PrinterError:
+        except PrinterError as exc:
+            if exc.code == "NO_ACTIVE_JOB":
+                raise PrinterError(
+                    "No print is running on this printer, so there was no print to stop. Prusa Link has no "
+                    "command that turns the heaters or motors off: if the printer is heating or moving, turn "
+                    "it off at its power switch.",
+                    code="NOTHING_TO_STOP",
+                ) from None
+            if self._get_active_job_id() is None and self._printer_answers():
+                return PrintResult(
+                    success=True,
+                    message=(
+                        "Print stopped. Prusa Link was slow to answer, so Kiln read the printer: "
+                        "no print is running now."
+                    ),
+                )
             raise PrinterError(
-                "Emergency stop failed — Prusa Link does not support "
-                "raw G-code commands.  Power off the printer manually."
+                f"Kiln could not confirm the stop: {_plain_words.said(exc)} Look at the printer now. If it is "
+                "still printing, moving or heating, turn it off at its power switch.",
+                cause=exc, detail=getattr(exc, "detail", ""), code="STOP_NOT_CONFIRMED",
             ) from None
+
+    def _printer_answers(self) -> bool:
+        """Whether Prusa Link answers a status read right now."""
+        try:
+            self._get_json("/api/v1/status")
+            return True
+        except PrinterError:
+            return False
 
     def pause_print(self) -> PrintResult:
         """Pause the currently running print job."""
