@@ -214,6 +214,7 @@ def ask(
         if isinstance(answer, dict) and answer.get("code") == _FILE_GONE_CODE:
             return None, Miss("unanswered", _FILE_GONE_CODE, read_refusal(answer).said)
         answer, whole = _bring_home(answer, trip)
+        show_the_file_sent(answer, arguments, entry)
         if trip.get("packed_from") and isinstance(answer, dict) and answer.get("success") is True:
             # A file that travelled packed is told about as the one given.
             answer = served_makes._told_about_the_file_given(answer, trip["packed_from"][0])
@@ -225,6 +226,37 @@ def ask(
     except Exception as exc:  # noqa: BLE001 -- the tool still runs here
         logger.debug("served public: %s not run on Kiln's servers", name, exc_info=True)
         return None, Miss("unanswered", "SERVER_UNREACHABLE", str(exc)[:400])
+
+
+#: The key an answer names the file to show on the 3D stage by.
+_STAGE_KEY = "stage_mesh_path"
+
+
+def show_the_file_sent(answer: Any, arguments: dict[str, Any], entry: dict[str, Any]) -> None:
+    """Point a served answer's stage at the file on this computer, in place.
+
+    Kiln's servers name a file the call sent by its name alone.  When the
+    answer asks the stage to show that file, the stage needs the one here:
+    the file this call sent under that name.  A name no sent file carries
+    is not shown.  A file already on this computer is left alone."""
+    if not isinstance(answer, dict):
+        return
+    shown = answer.get(_STAGE_KEY)
+    if not isinstance(shown, str) or not shown:
+        return
+    if Path(shown).is_absolute() and Path(shown).is_file():
+        return
+    inputs = entry.get("inputs") or {}
+    params = [inputs.get("mesh"), *(inputs.get("files") or {})]
+    sent = {
+        str(Path(value).expanduser().absolute())
+        for value in (arguments.get(p) for p in params if isinstance(p, str))
+        if isinstance(value, str) and Path(value).is_file() and Path(value).name == Path(shown).name
+    }
+    if len(sent) == 1:
+        answer[_STAGE_KEY] = sent.pop()
+    else:
+        answer.pop(_STAGE_KEY, None)
 
 
 def _read_first(

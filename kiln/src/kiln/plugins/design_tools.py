@@ -383,6 +383,9 @@ class _DesignToolsPlugin:
                         r if r.endswith((".", "!", "?")) else f"{r}." for r in rest
                     )
                 result["message"] = f"{said}  {outcome}".strip()
+                # The part that was checked goes on the 3D stage beside the
+                # answer; the stage reads the file this key names.
+                result["stage_mesh_path"] = file_path
                 return with_design_notes_note(result)
             except ValueError as exc:
                 return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}

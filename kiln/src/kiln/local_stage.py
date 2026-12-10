@@ -125,6 +125,9 @@ STAGE_DESCRIPTION_CLAUSE = (
 #: included, so the print gate can be answered for an existing file.
 #: ``visualize_model`` stays off: it is the still door.
 #:
+#: ``audit_original_design`` makes nothing either: a finished check opens
+#: the stage on the file it checked.
+#:
 #: The download doors are in: ``download_model`` names the first file the
 #: stage can draw, and says where the files came from (``kiln.arrival``).
 #: ``download_and_upload`` stays out with ``upload_file``: the print gate
@@ -143,6 +146,7 @@ VIEWER_TOOLS: frozenset[str] = frozenset(
         "apply_mid_print_decoration_plan",
         "apply_procedural_texture",
         "attach_part_feature",
+        "audit_original_design",
         "auto_add_rubber_feet",
         "auto_color_by_height",
         "auto_color_by_region",
