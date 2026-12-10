@@ -362,7 +362,8 @@ class TestIngestWatch:
         assert payload["data"]["queued"][0]["printer"] == "lab-printer"
         assert payload["data"]["dispatched"][0]["printer"] == "lab-printer"
         adapter.upload_file.assert_called_once_with(str(file_path))
-        adapter.start_print.assert_called_once_with("widget.gcode")
+        # The start names the dropped file, so the rules that read it can.
+        adapter.start_print.assert_called_once_with("widget.gcode", local_file_path=str(file_path))
 
     def test_a_queued_file_says_why_its_printer_and_never_a_score(self, runner, tmp_path):
         """The routing document carries a sentence for its pick (``why``).

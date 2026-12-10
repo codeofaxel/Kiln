@@ -999,6 +999,37 @@ def _list_configured_printer_names() -> list[str]:
     return names
 
 
+def _watch_hold_released(adapter: Any, printer_name: str, hold: tuple[Path, str, str, float]) -> bool:
+    """Whether a dropped file the start step held may be offered to its
+    printer again: the rule that held it, asked the way the start step asks
+    it, no longer refuses; for a hold with no such rule, once the queue's
+    hold time has passed.  Nothing is sent to the printer to find out."""
+    from kiln import bed_leveling, loaded_plastic, nozzle_size_check
+    from kiln.emergency_start import LATCHED_CODE
+    from kiln.machine_repairs import NEEDS_REPAIR_CODE, unattended_refusal
+    from kiln.scheduler import _RULE_HOLD_S
+
+    local_path, remote_name, code, since = hold
+    asks: dict[str, Any] = {
+        NEEDS_REPAIR_CODE: lambda: unattended_refusal(adapter, remote_name, False),
+        loaded_plastic.PLASTIC_DIFFERS_CODE: lambda: loaded_plastic.unattended_refusal(
+            adapter, remote_name, str(local_path), False,
+        ),
+        nozzle_size_check.RECORDED_DIFFERS_CODE: lambda: nozzle_size_check.recorded_size_refusal(
+            adapter, remote_name, str(local_path), False,
+        ),
+        bed_leveling.LEVELING_DUE_CODE: lambda: bed_leveling.unattended_refusal(adapter, False),
+        LATCHED_CODE: lambda: (_emergency_latch_status(printer_name) or {}).get("latched") or None,
+    }
+    ask = asks.get(code)
+    if ask is not None:
+        try:
+            return not ask()
+        except Exception:  # noqa: BLE001 -- a rule that cannot be asked waits out the hold time
+            pass
+    return time.monotonic() - since >= _RULE_HOLD_S
+
+
 def _refuse_a_watcher_over_every_printer(names: list[str], json_mode: bool) -> None:
     """Below the fleet tier, a folder watcher sends to ONE printer.
 
@@ -7906,10 +7937,25 @@ def ingest_watch_cmd(
         )
 
     from kiln import plate_state
-    from kiln.scheduler import plate_wait_sentence
+    from kiln.scheduler import START_WAIT_CODES, plate_wait_sentence
 
     waiting: list[dict[str, Any]] = []
     plate_said: dict[str, tuple[str, str, str]] = {}
+    #: The file the start step held on each printer: (the file, its name on
+    #: the printer, the start step's code, when).  It keeps its place.
+    held_by_rule: dict[str, tuple[Path, str, str, float]] = {}
+
+    def _tell(line: str) -> None:
+        """What went wrong, kept for ``--json`` and said once as it happens."""
+        if line in errors:
+            return
+        errors.append(line)
+        if not json_mode:
+            click.echo(line)
+
+    if adapter_errors and not json_mode:
+        for line in adapter_errors:
+            click.echo(line)
 
     def _dispatch_pending() -> None:
         if not auto_queue:
@@ -7919,14 +7965,14 @@ def ingest_watch_cmd(
                 continue
             estop_status = _emergency_latch_status(printer_name)
             if estop_status and bool(estop_status.get("latched")):
-                errors.append(_emergency_block_message(printer_name, estop_status))
+                _tell(_emergency_block_message(printer_name, estop_status))
                 continue
             adapter = adapters[printer_name]
             try:
                 state = adapter.get_state()
                 status = str(getattr(getattr(state, "state", None), "value", "unknown")).lower()
             except Exception as exc:
-                errors.append(f"{printer_name}: state check failed ({_plain_words.said(exc)})")
+                _tell(f"{printer_name}: state check failed ({_plain_words.said(exc)})")
                 continue
 
             if status != "idle":
@@ -7935,7 +7981,11 @@ def ingest_watch_cmd(
             local_path = queue_items[0]
             if not local_path.exists():
                 queue_items.popleft()
-                errors.append(f"{printer_name}: file disappeared before dispatch ({local_path})")
+                held_by_rule.pop(printer_name, None)
+                _tell(f"{printer_name}: file disappeared before dispatch ({local_path})")
+                continue
+            hold = held_by_rule.get(printer_name)
+            if hold is not None and hold[0] == local_path and not _watch_hold_released(adapter, printer_name, hold):
                 continue
 
             # The plate, before anything is sent.  A dropped file starts with
@@ -7962,7 +8012,8 @@ def ingest_watch_cmd(
                 upload_result = adapter.upload_file(str(local_path))
                 if not upload_result.success:
                     queue_items.popleft()
-                    errors.append(
+                    held_by_rule.pop(printer_name, None)
+                    _tell(
                         f"{printer_name}: upload failed for {local_path.name} ({upload_result.message or 'unknown'})"
                     )
                     continue
@@ -7976,15 +8027,30 @@ def ingest_watch_cmd(
                 grant("kiln ingest-watch", remote_name, printer_name, source=SOURCE_STANDING_OPT_IN)
                 # An unconfirmed start is not a failed one: dropping the job
                 # here would leave a running print with nothing tracking it.
+                # The dropped file is named, so the rules that read the file
+                # read it on a printer that cannot hand it back.
                 sent_at = time.monotonic()
-                start_result = adapter.start_print(remote_name)
+                start_result = adapter.start_print(remote_name, local_file_path=str(local_path))
+                code = str(getattr(start_result, "code", "") or "")
+                if not getattr(start_result, "success", False) and code in START_WAIT_CODES:
+                    # Held for what the person said about the printer, as the
+                    # queue holds it: the file keeps its place, the start
+                    # step's own sentence is said once, and it is offered again.
+                    if hold is None or hold[0] != local_path or hold[2] != code:
+                        sentence = str(getattr(start_result, "message", "") or "")
+                        waiting.append({"printer": printer_name, "file": str(local_path), "code": code, "sentence": sentence})
+                        if not json_mode:
+                            click.echo(f"Waiting: {sentence}")
+                    held_by_rule[printer_name] = (local_path, remote_name, code, time.monotonic())
+                    continue
+                held_by_rule.pop(printer_name, None)
                 start_verdict = resolve_print_start(
                     adapter, start_result, sent_at=sent_at,
                     file_name=remote_name,
                 )
                 if not start_verdict.ok:
                     queue_items.popleft()
-                    errors.append(
+                    _tell(
                         f"{printer_name}: start failed for {remote_name} ({start_verdict.message or 'unknown'})"
                     )
                     continue
@@ -8006,7 +8072,8 @@ def ingest_watch_cmd(
                     click.echo(f"Dispatched: {local_path.name} -> {printer_name}")
             except Exception as exc:
                 queue_items.popleft()
-                errors.append(f"{printer_name}: dispatch failed for {local_path.name} ({_plain_words.said(exc)})")
+                held_by_rule.pop(printer_name, None)
+                _tell(f"{printer_name}: dispatch failed for {local_path.name} ({_plain_words.said(exc)})")
 
     def _enqueue_detected(paths: list[Path]) -> None:
         for path in paths:
@@ -8037,7 +8104,7 @@ def ingest_watch_cmd(
                 adapters=adapters,
             )
             if route_error or not chosen:
-                errors.append(f"{path.name}: {route_error or 'no routing candidate'}")
+                _tell(f"{path.name}: {route_error or 'no routing candidate'}")
                 continue
 
             pending[chosen].append(path)
@@ -8062,7 +8129,7 @@ def ingest_watch_cmd(
                 min_stable_seconds=max(0.0, float(min_stable_seconds)),
             )
         except Exception as exc:
-            errors.append(f"scan: {_plain_words.said(exc)}")
+            _tell(f"scan: {_plain_words.said(exc)}")
             return []
         _enqueue_detected(detected)
         _dispatch_pending()
@@ -8070,7 +8137,7 @@ def ingest_watch_cmd(
             try:
                 _save_ingest_seen_state(state_path, watch_path, seen)
             except Exception as exc:
-                errors.append(f"state: {_plain_words.said(exc)}")
+                _tell(f"state: {_plain_words.said(exc)}")
         return detected
 
     if not json_mode:

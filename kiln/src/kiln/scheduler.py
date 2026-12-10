@@ -122,6 +122,10 @@ _TURN_CODES = frozenset({"TIER_CONCURRENT_PRINT_LIMIT", "TIER_SINGLE_PRINTER_LIM
 #: Refusals the start step gives for what the person said about the printer,
 #: after which a queued job waits in line rather than failing.
 _START_RULE_CODES = frozenset({RECORDED_DIFFERS_CODE, LEVELING_DUE_CODE, LATCHED_CODE})
+#: Every refusal from the start step after which a print nobody is watching
+#: waits for its printer instead of failing: the queue's, and the folder
+#: watcher's.
+START_WAIT_CODES = frozenset({NEEDS_REPAIR_CODE, PLASTIC_DIFFERS_CODE}) | _START_RULE_CODES | _TURN_CODES
 #: How long a job the start step held waits before it is offered to that printer again.
 _RULE_HOLD_S = 120.0
 
