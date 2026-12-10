@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-10T06:13:09.067706+00:00",
+  "generated": "2026-12-10T20:13:50.443866+00:00",
   "tool_count": 417,
   "categories": {
     "product_generators": {
@@ -13784,6 +13784,12 @@
             "title": "Printer Id",
             "type": "string",
             "description": "The printer's own name, as it is registered. Empty to see what is tuned now."
+          },
+          "undo": {
+            "default": false,
+            "title": "Undo",
+            "type": "boolean",
+            "description": "Take back the last change of tuned printer."
           }
         },
         "title": "tuned_printerArguments",

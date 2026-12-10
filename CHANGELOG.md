@@ -5,10 +5,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-10
+
 ### Added
 - **Adding a printer offers a short lesson that teaches Kiln your machine.** Say yes, later or never.
 - **Adding a Duet printer ends with a quick check that Kiln reads it right.**
 - **On a Mac, Kiln now sets up OpenSCAD for you.** If your Mac has no OpenSCAD, an old one, or one built only for Intel Macs, Kiln downloads the current official build into its own folder the first time it needs it (about 73 MB, once, no admin rights) and carries on with your design. `kiln install-openscad` does the same on request, no Homebrew needed.
+- **When Kiln needs updating, it asks once and does it for you.** On yes, it updates itself and restarts, along with its bridge. It never restarts while one of your printers is printing.
+- **The design checker shows you the part it checked.** Kiln's 3D view opens on it beside the answer, and signed in you get a link too.
 
 ### Changed
 - **Repair asks instead of guessing when your file's pieces could print as one part or several.** Answer once, and Kiln lays them out to print apart or joins them into one.
@@ -20,12 +24,21 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 - **Queued prints now wait for the right plastic, and skip printers you've marked for repair.**
 - **Prints nobody is watching now also wait for a cleared emergency stop, the right nozzle, and your leveling schedule.**
-- **A slow printer no longer runs a command twice.** Kiln checks first instead of re-sending.
+- **A slow printer no longer runs a command twice.** Kiln checks first instead of re-sending. A stop is the exception: Kiln sends it again until the printer answers.
 - **A sliced file too tall or too wide for your printer is refused before it prints.**
 - **Prusa .bgcode files are size-checked too.**
 - **Fewer false alarms on hinged and print-in-place parts.**
 - **Pictures of your part, including one Kiln just made, now show up in every chat app.**
-- **Bambu Studio and OrcaSlicer slices now use the maker's bed temperature for the plate.** When a plastic doesn't suit the plate, Kiln says so plainly instead of slicing it anyway.
+- **Bambu Studio and OrcaSlicer slices now follow the maker on which plate a plastic belongs on.** When a plastic doesn't suit the plate, Kiln says so plainly instead of slicing it anyway.
+- **Prusa MK4 prints start cleanly,** with no warning on the printer.
+- **The bed-size check is more thorough,** and says plainly when it couldn't check a file.
+- **Pictures you give Kiln are always cleaned of where they were taken.** One Kiln can't clean is never kept or sent.
+- **Bambu P2S uploads no longer time out.** Sending a print to a P2S over your network works again.
+- **The Bambu X2D, P2S, H2 series and H3C can print with or without a USB stick.** Kiln stores the job wherever the printer keeps it and starts it from there.
+- **Bed leveling on Marlin printers runs to completion,** and Kiln calls a bed leveled only after the printer reports fresh measurements.
+- Creality printers stay readable mid-print on the free plan. Bug fixed.
+- **A sliced file Kiln can't show yet says so in one line**, with what to hand over instead.
+- **A picture Kiln couldn't draw now says so plainly,** and that your file is fine.
 
 ## [1.6.0] - 2026-11-24
 
