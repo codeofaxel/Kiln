@@ -1261,9 +1261,9 @@ class _MeshToolsPlugin:
             if err := _check_auth("generate"):
                 return err
             try:
+                from kiln.assumed_bed import plate_for_door
                 from kiln.cad_follow import watch
                 from kiln.generation.validation import center_on_bed
-                from kiln.assumed_bed import plate_for_door
 
                 watched = watch(file_path)
                 bed, bed_x_mm, bed_y_mm, _plate_printer = plate_for_door(

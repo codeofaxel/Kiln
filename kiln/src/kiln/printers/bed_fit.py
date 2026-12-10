@@ -660,10 +660,9 @@ class _LaidHeight:
                 elif self.z is not None:
                     self.z += z
         e_relative = self.relative if self.e_relative is None else self.e_relative
-        if e_relative:
-            # Each move says its own push, so only one that could raise the top is read.
-            if not counts or self.z is None or (self.top is not None and self.z <= self.top):
-                return
+        # Each move says its own push, so only one that could raise the top is read.
+        if e_relative and (not counts or self.z is None or (self.top is not None and self.z <= self.top)):
+            return
         found = _E_WORD.search(line)
         if found is None:
             return

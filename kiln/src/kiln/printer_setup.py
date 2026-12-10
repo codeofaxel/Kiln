@@ -399,9 +399,8 @@ def _record_bed(key: str, bed: tuple[float, float, float], bed_source: str, *, p
     """Save *bed* as the bed of *key*, a printer outside the catalogue (or
     the size of one built in several sizes), and say so.  A web page is the maker's published spec; anything else (a
     manual, the person's own measurement) is recorded as the owner's word."""
-    from kiln.safety_profiles import BED_FROM_MAKER_SPEC, BED_FROM_OWNER, set_local_printer_bed
-
     from kiln.printers.bed_fit import kit_beds
+    from kiln.safety_profiles import BED_FROM_MAKER_SPEC, BED_FROM_OWNER, set_local_printer_bed
 
     where = str(bed_source).strip()
     kind = BED_FROM_MAKER_SPEC if re.match(r"https?://", where, re.IGNORECASE) else BED_FROM_OWNER
