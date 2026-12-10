@@ -70,6 +70,19 @@ def _push(adapter: BambuAdapter, **fields: Any) -> None:
     adapter._on_message(adapter._mqtt_client, None, msg)
 
 
+@pytest.fixture(autouse=True)
+def _no_notice_outlives_its_test():
+    """Each test starts and ends with no fault notice still publishing.
+
+    A notice publishes from its own thread to whichever event bus is in
+    place when it runs, so one left over from an earlier test would land on
+    the next test's bus and be counted there.
+    """
+    _join_fault_notices()
+    yield
+    _join_fault_notices()
+
+
 def _join_fault_notices(timeout: float = 5.0) -> None:
     """Wait for the off-thread fault notices to finish publishing.
 
