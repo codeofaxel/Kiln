@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-09T19:45:08.973474+00:00",
+  "generated": "2026-12-10T06:13:09.067706+00:00",
   "tool_count": 417,
   "categories": {
     "product_generators": {
@@ -27467,7 +27467,7 @@
     },
     {
       "name": "enable_auto_proven_recipes",
-      "description": "Toggle automatic proven recipe recording on print completion (Pro).",
+      "description": "Turn automatic proven recipes on or off for your Kiln account.\n\nNeeds Kiln Pro.",
       "tier": "pro",
       "access": "pro",
       "category": "provenance_learning",
@@ -27477,7 +27477,7 @@
             "default": true,
             "title": "Enabled",
             "type": "boolean",
-            "description": "True to enable, False to disable."
+            "description": "True to turn it on, False to turn it off."
           }
         },
         "title": "enable_auto_proven_recipesArguments",
@@ -27492,8 +27492,7 @@
       "offline": {
         "schema_version": 1,
         "kind": "record"
-      },
-      "served": false
+      }
     },
     {
       "name": "get_proven_recipe",
@@ -31278,6 +31277,15 @@
   "edit_lineage": {
     "schema_version": 1,
     "doors": {
+      "add_feature_during_print": {
+        "says": "Added a part while printing",
+        "inputs": [
+          "print_model_path"
+        ],
+        "outputs": [
+          "new_design_mesh_path"
+        ]
+      },
       "add_mesh_chamfer": {
         "says": "Bevelled the edges",
         "inputs": [
