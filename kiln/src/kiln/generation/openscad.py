@@ -414,6 +414,7 @@ class OpenSCADProvider(GenerationProvider):
                     created_at=time.time(),
                     format=format,
                     error=error,
+                    error_code="OPENSCAD_REFUSED_INPUT" if refused else None,
                 )
                 records.put(JobRecord.from_job(job))
                 return job
