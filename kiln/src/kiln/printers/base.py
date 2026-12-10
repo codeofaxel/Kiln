@@ -14,6 +14,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar
@@ -114,13 +115,31 @@ class PrinterError(Exception):
 _READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
+#: True while a stop is being sent (:func:`sending_a_stop`).
+_SENDING_A_STOP: ContextVar[bool] = ContextVar("kiln_sending_a_stop", default=False)
+
+
+@contextlib.contextmanager
+def sending_a_stop():
+    """Mark the requests made inside as a stop (an emergency stop or a cancel):
+    safe to repeat and must reach the printer, so :func:`may_send_again` lets
+    it go again however its last try ended.  Every adapter's own stops run
+    inside it (:func:`_wrap_stops_sent_until_answered`)."""
+    token = _SENDING_A_STOP.set(True)
+    try:
+        yield
+    finally:
+        _SENDING_A_STOP.reset(token)
+
+
 def may_send_again(method: str, cause: BaseException | None, *, acts: bool | None = None) -> bool:
     """Whether a request that failed with *cause* may be sent again.
 
-    A read may.  A request that makes the printer act (*acts*, else any
-    method but a read) may only when *cause* shows the connection was never
-    made: once it may have arrived, the printer may still be carrying it out.
-    """
+    A read may, and so may a stop (:func:`sending_a_stop`).  Any other request
+    that makes the printer act (*acts*, else any non-read) may only when *cause*
+    shows the connection was never made: it may still be carrying one out."""
+    if _SENDING_A_STOP.get():
+        return True
     if not (method.upper() not in _READ_METHODS if acts is None else acts):
         return True
     from requests.exceptions import ConnectionError as ReqConnectionError
@@ -1796,6 +1815,34 @@ def _wrap_head_moves(cls: type) -> None:
         setattr(cls, action, _make(action.split("_")[0], original))
 
 
+def _wrap_stops_sent_until_answered(cls: type) -> None:
+    """Wrap *cls*'s own ``emergency_stop`` and ``cancel_print`` in
+    :func:`sending_a_stop`, so a stop whose answer is slow or lost is sent
+    again rather than left to chance."""
+    import functools
+
+    for action in ("emergency_stop", "cancel_print"):
+        original = cls.__dict__.get(action)
+        if (
+            original is None
+            or not callable(original)
+            or getattr(original, "_kiln_stop_resent", False)
+            or getattr(original, "__isabstractmethod__", False)
+        ):
+            continue
+
+        def _make(original):
+            @functools.wraps(original)
+            def _stop(self, *args, **kwargs):
+                with sending_a_stop():
+                    return original(self, *args, **kwargs)
+
+            _stop._kiln_stop_resent = True  # type: ignore[attr-defined]
+            return _stop
+
+        setattr(cls, action, _make(original))
+
+
 def _wrap_emergency_reads_nothing(cls: type) -> None:
     """Wrap *cls*'s own ``emergency_stop`` so no spool bookkeeping sits in front of it."""
     original = cls.__dict__.get("emergency_stop")
@@ -2317,6 +2364,7 @@ class PrinterAdapter(ABC):
         # ------------------------------------------------------------------
         # ------------------------------------------------------------------
         _install_engagement_gate(cls, own_methods_only=True)
+        _wrap_stops_sent_until_answered(cls)
 
         # ------------------------------------------------------------------
         # A camera the user supplied, used first
