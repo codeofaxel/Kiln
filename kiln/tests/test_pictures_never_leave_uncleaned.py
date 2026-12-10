@@ -19,9 +19,13 @@ import ast
 import base64
 import io
 import json
+import os
+import re
 import shutil
 import struct
 import subprocess
+import sys
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -183,6 +187,169 @@ def test_bytes_that_are_no_picture_pass_as_they_are():
     """A model or a G-code is never a picture: nothing to clean, nothing refused."""
     for name, data in (("part.stl", b"solid part\nendsolid part\n"), ("part.gcode", b"G28\nG1 X1\n")):
         assert photo_privacy.without_hidden_details(data, name=name) is data
+
+
+# ---------------------------------------------------------------------------
+# Nothing a picture could hide in is passed on without being read
+# ---------------------------------------------------------------------------
+
+
+def _drawing(inner: str) -> bytes:
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">' + inner + "</svg>").encode()
+
+
+def _png_chunk(kind: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
+def _webp_chunk(kind: bytes, data: bytes) -> bytes:
+    return kind + struct.pack("<I", len(data)) + data + (b"\x00" if len(data) % 2 else b"")
+
+
+def _riff(*chunks: bytes) -> bytes:
+    body = b"WEBP" + b"".join(chunks)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def _addresses_as_a_browser_reads_them(drawing: bytes) -> list[bytes]:
+    """What every ``data:`` address in *drawing* holds, read the way a
+    browser reads one: references written out, percent signs decoded, and
+    base64 decoded whatever spaces or padding it carries."""
+    import html
+    from urllib.parse import unquote_to_bytes
+
+    held = []
+    for head, body in re.findall(r"(?i)data:([^,\"'()<>]*),([^\"'()<>]*)", drawing.decode("utf-8", "replace")):
+        raw = unquote_to_bytes(html.unescape(body))
+        if re.search(r"(?i);\s*base64\s*$", head):
+            raw = re.sub(rb"\s", b"", raw).rstrip(b"=")
+            try:
+                raw = base64.b64decode(raw + b"=" * (-len(raw) % 4))
+            except ValueError:
+                continue
+        held.append(raw)
+    return held
+
+
+_LOCATION = MARKER + b" 37.7749 -122.4194"
+_UNKNOWN_PICTURE = b"\x00\x13NOT-A-KNOWN-KIND" + _LOCATION
+_PERCENT_JPEG = "".join(f"%{b:02X}" for b in _jpeg_with_location())
+
+#: Each place a picture's details could ride, in a file whose kind Kiln
+#: cleans.  Kiln cannot read what is there, so each is refused.
+_HIDING_PLACES = {
+    "drawing_holds_an_unknown_kind_as_an_image": _drawing(
+        '<image href="data:image/x-raw;base64,' + base64.b64encode(_UNKNOWN_PICTURE).decode() + '"/>'
+    ),
+    "drawing_holds_a_percent_written_photo_as_other_data": _drawing(
+        '<image href="data:application/octet-stream,' + _PERCENT_JPEG + '"/>'
+    ),
+    "drawing_holds_base64_it_cannot_read": _drawing(
+        '<image href="data:application/octet-stream;base64,'
+        + base64.b64encode(_jpeg_with_location()).decode().replace("A", "!", 1) + '"/>'
+    ),
+    "drawing_holds_data_outside_any_address": _drawing(
+        "<i:pgf>" + base64.b64encode(_jpeg_with_location()).decode() + "</i:pgf>"
+    ),
+    "drawing_names_a_character_only_its_document_type_knows": _drawing(
+        '<image href="data:application/octet-stream;base64,'
+        + base64.b64encode(_jpeg_with_location()).decode().replace("/", "&slash;", 1) + '"/>'
+    ),
+    "jpeg_with_a_section_kiln_does_not_know": (
+        _jpeg_with_location()[:2] + b"\xff\xf0" + struct.pack(">H", 2 + len(_LOCATION)) + _LOCATION
+        + _jpeg_with_location()[2:]
+    ),
+    "png_with_a_required_section_kiln_does_not_know": (
+        b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+        + _png_chunk(b"Kiln", _LOCATION) + _png_chunk(b"IDAT", zlib.compress(b"\x00\x00"))
+        + _png_chunk(b"IEND", b"")
+    ),
+    "animated_webp_frame_with_a_section_kiln_does_not_know": _riff(
+        _webp_chunk(b"VP8X", bytes([0x02]) + b"\x00" * 9),
+        _webp_chunk(b"ANIM", b"\x00" * 6),
+        _webp_chunk(b"ANMF", b"\x00" * 16 + _webp_chunk(b"VP8L", b"\x2f" + b"\x00" * 4) + _webp_chunk(b"XTRA", _LOCATION)),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_HIDING_PLACES))
+def test_nothing_a_picture_could_hide_in_is_passed_on_unread(case):
+    data = _HIDING_PLACES[case]
+    name = "logo.svg" if data.startswith(b"<svg") else "photo.jpg"
+    with pytest.raises(photo_privacy.PictureNotCleaned):
+        photo_privacy.without_hidden_details(data, name=name)
+
+
+@pytest.mark.parametrize("href", [
+    "data:image/jpeg ; base64,{photo}",
+    "data:application/octet-stream;base64,{photo_with_references}",
+    "DATA:image/jpeg;base64,{photo_on_two_lines}",
+])
+def test_a_drawing_written_the_ways_a_browser_reads_it_is_still_cleaned(href):
+    """Spaces in an address's kind, a character written as a reference, a
+    picture filed under another kind: each is read, and the picture cleaned."""
+    photo = base64.b64encode(_jpeg_with_location()).decode()
+    drawing = _drawing('<image href="' + href.format(
+        photo=photo, photo_with_references=photo.replace("/", "&#47;"),
+        photo_on_two_lines=photo[:60] + "\n" + photo[60:],
+    ) + '"/>')
+    assert any(MARKER in held for held in _addresses_as_a_browser_reads_them(drawing))
+    out = photo_privacy.without_hidden_details(drawing, name="logo.svg")
+    held = _addresses_as_a_browser_reads_them(out)
+    assert held and not any(MARKER in h for h in held) and b"<image" in out
+
+
+def test_bytes_after_a_webps_last_section_are_left_out():
+    """A few bytes inside a WebP after its last section are never read, so
+    they never leave with it."""
+    out = io.BytesIO()
+    Image.new("RGB", (8, 8), (10, 120, 200)).save(out, format="WEBP")
+    body = out.getvalue()[12:] + b"KILN!!"
+    webp = b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WEBP" + body
+    clean = photo_privacy.without_hidden_details(webp, name="photo.webp")
+    assert b"KILN!!" not in clean
+    with Image.open(io.BytesIO(clean)) as image:
+        assert image.size == (8, 8)
+
+
+def test_a_drawing_with_a_font_and_nothing_hidden_is_kept_exactly():
+    """A drawing's own data (an embedded font) is not a picture: it stays,
+    byte for byte, and nothing is refused."""
+    font = base64.b64encode(b"wOF2" + bytes(range(256)) * 4).decode()
+    drawing = _drawing(
+        f'<style>@font-face{{src:url(data:font/woff2;base64,{font})}}</style><rect width="5" height="5"/>'
+    )
+    assert photo_privacy.without_hidden_details(drawing, name="logo.svg") is drawing
+
+
+#: Files built so that a reader that looks back over what it read spends
+#: minutes on them; one pass reads each in a moment.
+_HOSTILE = {
+    "comments_that_close_before_no_drawing": ('<?xml version="1.0"?>' + "<!-- -->" * 40),
+    "comments_that_never_close": ('<?xml version="1.0"?>' + "<!--" * 20_000),
+    "packets_that_never_close": _drawing("<?xpacket " * 20_000).decode(),
+    "addresses_with_no_comma": _drawing("data:" * 40_000).decode(),
+    "metadata_that_never_closes": _drawing("<metadata>" * 20_000).decode(),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_HOSTILE))
+def test_a_hostile_drawing_is_read_in_one_pass(case, tmp_path):
+    """Run apart, with a time limit: a reader that looks back can take
+    minutes, and the servers read these files too."""
+    hostile = tmp_path / "logo.svg"
+    hostile.write_text(_HOSTILE[case], encoding="utf-8")
+    code = (
+        "import sys\nfrom kiln import photo_privacy as p\n"
+        "try:\n    p.without_hidden_details(open(sys.argv[1], 'rb').read(), name='logo.svg')\n"
+        "except p.PictureNotCleaned:\n    pass\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(SRC.parent), "KILN_SANDBOX": "1"}
+    try:
+        done = subprocess.run([sys.executable, "-c", code, str(hostile)], env=env, capture_output=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"{case}: still reading after 20 s")
+    assert done.returncode == 0, done.stderr.decode()[-500:]
 
 
 # ---------------------------------------------------------------------------
