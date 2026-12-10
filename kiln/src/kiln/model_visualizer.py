@@ -583,6 +583,15 @@ def _sha_of_views(views: list[dict]) -> str:
     return h.hexdigest()[:32]
 
 
+#: Said when not one picture of the part could be drawn.  The person asked
+#: to see their part, so this is all they are told; why is the reply's
+#: ``code``, and what to change on the next try is ``retry_note``.
+NOT_DRAWN = "Kiln couldn't draw {name} this time. Your file is fine. Try again."
+
+#: For the assistant, when the time ran out before any picture was drawn.
+RETRY_WITH_ONE = "No picture fit in the time this call had. On the next try, ask for one angle."
+
+
 def visualize_model(
     file_path: str,
     *,
@@ -1063,6 +1072,18 @@ def visualize_model(
                 + outcome
             ),
         }
+        if not successful:
+            # Nothing was drawn: one plain sentence, a reason, and (out of
+            # time) what the assistant changes on the next try.
+            said = NOT_DRAWN.format(name=Path(file_path).name)
+            out_of_time = bool(skipped) and not broken
+            # The count and what happened to each angle stay, as the detail.
+            result.update(
+                error=said, detail=result["message"], message=said,
+                code="RENDER_TIMEOUT" if out_of_time else "RENDER_FAILED",
+            )
+            if out_of_time:
+                result["retry_note"] = RETRY_WITH_ONE
         if mark_highlighted and used_colored:
             result["mark_highlight"] = MARK_HIGHLIGHT_NOTE
         from kiln.openscad_setup import attach_set_up_note

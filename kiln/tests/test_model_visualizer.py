@@ -837,7 +837,9 @@ class TestCallBudget:
             deadline=_time.monotonic() - 1.0, share_link=False,
         )
         assert result["skipped"] == 7
-        assert "0s" not in result["message"]
-        assert "no time left" in result["message"].lower()
+        # Nothing was drawn, so the person's sentence is the plain one and
+        # the count with its reason is the detail.
+        assert "0s" not in result["detail"]
+        assert "no time left" in result["detail"].lower()
         assert "0s" not in result["views"][0]["error"]
         assert "no time left" in result["views"][0]["error"].lower()
