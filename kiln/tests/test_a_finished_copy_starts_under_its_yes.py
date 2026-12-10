@@ -164,10 +164,15 @@ def _isolated(monkeypatch, tmp_path):
     from kiln import _pro_file_weight_bridge as weight_bridge
     from kiln.printers import print_gate
 
+    from kiln import output_paths
+
     monkeypatch.setenv("KILN_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("KILN_SKIP_PREVIEW_GATE", raising=False)
     monkeypatch.setattr(monitor_twin, "_TWIN_DIR", tmp_path / "twin")
     monkeypatch.setattr(monitor_twin, "_SLICES_FILE", tmp_path / "twin" / "slices.json")
+    monkeypatch.setattr(monitor_twin, "_FINISHED_FILE", tmp_path / "twin" / "finished.json", raising=False)
+    (tmp_path / "outputs").mkdir()
+    monkeypatch.setattr(output_paths, "kiln_temp_dir", lambda: str(tmp_path / "outputs"))
     monkeypatch.setattr(gcode_complete, "_render_preview", lambda *_a, **_k: _png())
     monkeypatch.setattr(weight_bridge, "_service_down_until", 0.0)
     monkeypatch.setattr("kiln.slicer_filament.loaded_filament_type", lambda _adapter: None)
@@ -259,6 +264,76 @@ def test_one_file_sent_to_two_kinds_of_printer_starts_on_each(tmp_path):
     for printer in (klipper, duet):
         result = _own_call(_approve_and_start, printer, original, "bracket.gcode")
         assert result.success, f"{printer.name}: {result.message}"
+
+
+def _moves(data: bytes) -> list[str]:
+    return [ln.strip() for ln in data.decode("utf-8").splitlines() if ln.strip() and not ln.lstrip().startswith(";")]
+
+
+def test_a_file_dropped_among_the_copies_by_hand_is_not_approved(tmp_path):
+    """Approval is read from Kiln's own record of the copies it made, never
+    from files found in a folder."""
+    from kiln.output_paths import kiln_output_dir
+
+    original = tmp_path / "bracket.gcode"
+    original.write_text(CURA, encoding="utf-8")
+    other = CURA.replace("X49", "X99").encode("utf-8")
+    copies = Path(kiln_output_dir("kiln-finished-files"))
+    source, made = _sha(original.read_bytes()), _sha(other)
+    for place in (copies / source[:16] / made[:16], copies / source, copies / made, copies / source / made):
+        place.mkdir(parents=True, exist_ok=True)
+        (place / "bracket.gcode").write_bytes(other)
+    printer = _Klipper()
+    printer.held["bracket.gcode"] = other
+    result = _own_call(_approve_and_start, printer, original, "bracket.gcode")
+    assert result.success is False and printer.started == []
+    assert getattr(result, "code", "") == approved_bytes.CODE_NOT_APPROVED
+
+
+def test_kilns_record_of_a_finished_copy_holds_whole_fingerprints(tmp_path):
+    original = tmp_path / "bracket.gcode"
+    original.write_text(CURA, encoding="utf-8")
+    printer = _Klipper()
+    _own_call(printer.upload_file, str(original))
+    on_printer = _sha(printer.held["bracket.gcode"])
+    assert monitor_twin.finished_from(on_printer) == [_sha(original.read_bytes())]
+    assert monitor_twin.finished_from(on_printer[:16]) == [], "a shortened fingerprint joins nothing"
+
+
+def test_the_copy_is_made_from_the_bytes_that_were_approved(tmp_path, monkeypatch):
+    """The file is changed on disk while Kiln finishes it: what reaches the
+    printer still moves exactly as the approved file does."""
+    original = tmp_path / "bracket.gcode"
+    original.write_text(CURA, encoding="utf-8")
+    approved = original.read_bytes()
+    real = gcode_complete.complete_gcode_for_printer
+
+    def swapped_meanwhile(path, *args, **kwargs):
+        original.write_text(CURA.replace("X49", "X99"), encoding="utf-8")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(gcode_complete, "complete_gcode_for_printer", swapped_meanwhile)
+    printer = _Klipper()
+    _own_call(printer.upload_file, str(original))
+    assert _moves(printer.held["bracket.gcode"]) == _moves(approved)
+
+
+def test_a_finished_copy_that_moved_differently_is_never_sent(tmp_path, monkeypatch):
+    """Only comment lines may change; a copy whose moves differ is not used,
+    and the person's own file goes as it is."""
+    original = tmp_path / "bracket.gcode"
+    original.write_text(CURA, encoding="utf-8")
+    real = gcode_complete.complete_gcode_for_printer
+
+    def moves_a_line(path, *args, **kwargs):
+        made = real(path, *args, **kwargs)
+        Path(made).write_text(Path(made).read_text(encoding="utf-8").replace("X49", "X99"), encoding="utf-8")
+        return made
+
+    monkeypatch.setattr(gcode_complete, "complete_gcode_for_printer", moves_a_line)
+    printer = _Klipper()
+    _own_call(printer.upload_file, str(original))
+    assert printer.held["bracket.gcode"] == original.read_bytes()
 
 
 def test_other_bytes_under_the_finished_copys_name_still_do_not_start(tmp_path):
