@@ -117,7 +117,7 @@ def test_an_arc_that_cannot_be_measured_exactly_starts_saying_its_size_was_not_c
 
 
 def test_moves_in_inches_start_saying_the_size_was_not_checked(tmp_path):
-    """Eleven inches is 279 mm, past the 220 mm bed; read as millimetres it
+    """Eleven inches is 279 mm, past the 220 mm bed; read as millimeters it
     would have been 11 mm and "fit"."""
     from kiln.printers.bed_fit import MOVES_UNREAD
 
