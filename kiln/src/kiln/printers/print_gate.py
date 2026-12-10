@@ -759,6 +759,18 @@ def _bed_was_unknown(verdict: dict[str, Any]) -> bool:
     return isinstance(fit, dict) and fit.get("error_code") == "VOLUME_UNKNOWN"
 
 
+def _size_was_unread(verdict: dict[str, Any]) -> bool:
+    """Whether the fit half could not read the file's size at all."""
+    fit = verdict.get("fit")
+    return isinstance(fit, dict) and fit.get("error_code") == "BBOX_UNKNOWN"
+
+
+def _size_unread_words() -> str:
+    from kiln.printers.bed_fit import MOVES_UNREAD
+
+    return MOVES_UNREAD
+
+
 def _bed_the_printer_states(adapter: Any, printer_id: str | None) -> tuple[str, str, Any] | None:
     """A bed the printer itself gives Kiln when the model it was set up as has none, as ``(the printer id."""
     try:
@@ -1723,6 +1735,8 @@ def _same_bed_or_original(
 #: What a start of a printer's own file lacked for the printer's screen, said
 #: on the start's result (:func:`unfinished_note`).  Lives as long as the call.
 _UNFINISHED: ContextVar[str] = ContextVar("kiln_print_gate_unfinished", default="")
+#: Set for a start whose file's size could not be read, in the size check's words.
+_SIZE_UNCHECKED: ContextVar[str] = ContextVar("kiln_print_gate_size_unchecked", default="")
 #: Set for a call whose person chose to print the file as it is.
 _AS_IT_IS: ContextVar[bool] = ContextVar("kiln_print_gate_as_it_is", default=False)
 
@@ -1732,9 +1746,10 @@ _PRINTER_REFUSES = "no screen preview"
 
 
 def unfinished_note() -> str:
-    """The sentence for a start whose file lacked only what the printer's
-    screen shows (a preview picture, the filament it uses), or ``""``."""
-    return _UNFINISHED.get()
+    """The sentences a start carries about its file, or ``""``: that its size
+    was not checked against the printer, when it could not be read; what it
+    lacked for the printer's screen (a preview picture, the filament it uses)."""
+    return " ".join(note for note in (_SIZE_UNCHECKED.get(), _UNFINISHED.get()) if note)
 
 
 def print_as_it_is() -> None:
@@ -1798,6 +1813,7 @@ def run_adapter_gate(
 ) -> dict[str, Any] | None:
     """Universal print-time backstop, called from ``PrinterAdapter.start_print``."""
     _UNFINISHED.set("")
+    _SIZE_UNCHECKED.set("")
     try:
         plate_number = printed_plate_number(kwargs)
     except ValueError as exc:
@@ -1887,6 +1903,8 @@ def run_adapter_gate(
                         + "; ".join(problems) + "."
                     ),
                 }
+        if inspected and not verdict.get("blocked") and _size_was_unread(verdict):
+            _SIZE_UNCHECKED.set(str(verdict["fit"].get("error_message") or "") or _size_unread_words())
         if inspected and not verdict.get("blocked") and _bed_was_unknown(verdict):
             judged = _unknown_bed_verdict(adapter, inspected, file_name, printer_id, override, plate_number)
             if judged is not None and (judged.get("blocked") or not verdict.get("overridden")):

@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 import re
 import zipfile
@@ -623,6 +624,59 @@ _Z_WORD = axis_word_pattern("Z")
 _E_WORD = axis_word_pattern("E")
 _XY_WORD = axis_word_pattern("XY")
 _XYE_WORD = axis_word_pattern("XYE")
+_ARC_WORDS = axis_word_pattern("XYEIJRP")
+#: The plane an arc turns in (``G17`` XY, ``G18`` XZ, ``G19`` YZ).
+_PLANE_WORD = re.compile(r"^(?:N\d+\s*)?G1([789])(?![\d.])", re.IGNORECASE)
+#: Inches (``G20``) or millimeters (``G21``).
+_UNITS_WORD = re.compile(r"^(?:N\d+\s*)?G2([01])(?![\d.])", re.IGNORECASE)
+#: Arc centers as places (``G90.1``) or as offsets from the arc's start (``G91.1``).
+_CENTERS_WORD = re.compile(r"^(?:N\d+\s*)?G9([01])\.1(?![\d.])", re.IGNORECASE)
+
+
+def _where(said: float | str | None, axis: str) -> float | None:
+    """A position kept as a number, or as the line that last said it."""
+    return axis_value(said, axis) if isinstance(said, str) else said
+
+
+def _arc_extent(
+    start: tuple[float, float], end: tuple[float, float], words: dict[str, str], clockwise: bool,
+) -> list[tuple[float, float]] | None:
+    """The points that bound an arc in the XY plane: its ends and every
+    point where it turns past an axis, from its center (``I``/``J``, offsets
+    from *start*) or its radius (``R``); a ``P`` of extra turns makes it a
+    whole circle.  ``None`` when the words do not describe one arc."""
+    sx, sy = start
+    ex, ey = end
+    try:
+        if "I" in words or "J" in words:
+            cx, cy = sx + float(words.get("I", 0.0)), sy + float(words.get("J", 0.0))
+        elif "R" in words:
+            r = float(words["R"])
+            dx, dy = ex - sx, ey - sy
+            chord = math.hypot(dx, dy)
+            if chord == 0.0 or abs(r) * 2.0 < chord - 1e-9:
+                return None
+            h = math.sqrt(max(r * r - (chord / 2.0) ** 2, 0.0))
+            side = (-1.0 if clockwise else 1.0) * (1.0 if r > 0 else -1.0)
+            cx, cy = (sx + ex) / 2.0 - side * h * dy / chord, (sy + ey) / 2.0 + side * h * dx / chord
+        else:
+            return None
+        radius = math.hypot(sx - cx, sy - cy)
+        if not math.isfinite(radius) or radius == 0.0:
+            return None
+        a0, a1 = math.atan2(sy - cy, sx - cx), math.atan2(ey - cy, ex - cx)
+        sweep = (a0 - a1) if clockwise else (a1 - a0)
+        sweep %= 2.0 * math.pi
+        whole = (sweep < 1e-12 and (sx, sy) == (ex, ey)) or float(words.get("P", 0.0) or 0.0) >= 1.0
+    except (TypeError, ValueError):
+        return None
+    points = [start, end]
+    for quarter in range(4):
+        turn = quarter * math.pi / 2.0
+        past = ((a0 - turn) if clockwise else (turn - a0)) % (2.0 * math.pi)
+        if whole or past <= sweep:
+            points.append((cx + radius * math.cos(turn), cy + radius * math.sin(turn)))
+    return points
 
 #: How many lines the height is followed through, past the footprint's own
 #: window: the top of a print is at the end of its file.
@@ -758,6 +812,16 @@ def _read_gcode_bbox(path: Path, *, skip_initial_lines: int, max_lines: int | No
     in_print_region = False
     has_layer_marker = False
     laid = _LaidHeight()
+    # Where the head is: a number, the line that last said it, or None.  A
+    # move laying plastic that cannot be measured exactly makes the size unread.
+    at_x: float | str | None = None
+    at_y: float | str | None = None
+    xy_plane, inches, centers_placed, unread = True, False, False, False
+
+    def lay(x: float, y: float) -> None:
+        nonlocal x_min, x_max, y_min, y_max, found
+        found = True
+        x_min, x_max, y_min, y_max = min(x_min, x), max(x_max, x), min(y_min, y), max(y_max, y)
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             head = f.read(65536)
@@ -780,39 +844,88 @@ def _read_gcode_bbox(path: Path, *, skip_initial_lines: int, max_lines: int | No
                 code = line.split(";", 1)[0]
                 counts = in_print_region and i >= skip_initial_lines
                 laid.read(code, counts=counts)
-                if not counts:
+                if line.startswith(_PLAIN_MOVES):
+                    kind, body = "1", code
+                else:
+                    body = code.strip()
+                    if not body or body[0] not in "GgNn":
+                        continue
+                    move = _MOVE_WORD.match(body)
+                    if move is None:
+                        if (plane := _PLANE_WORD.match(body)) is not None:
+                            xy_plane = plane.group(1) == "7"
+                        elif (units := _UNITS_WORD.match(body)) is not None:
+                            inches = units.group(1) == "0"
+                        elif (centers := _CENTERS_WORD.match(body)) is not None:
+                            centers_placed = centers.group(1) == "0"
+                        elif (mode := _MODE_WORD.match(body)) is not None:
+                            word = mode.group(1).upper()
+                            if word == "G92":
+                                at_x = _where(at_x, "X") if axis_value(body, "X") is None else axis_value(body, "X")
+                                at_y = _where(at_y, "Y") if axis_value(body, "Y") is None else axis_value(body, "Y")
+                            elif word == "G28":
+                                axes = body[mode.end():].upper()
+                                every = not any(a in axes for a in "XY")
+                                at_x = None if every or "X" in axes else at_x
+                                at_y = None if every or "Y" in axes else at_y
+                        continue
+                    kind = move.group(1)
+                if kind in "01" and not laid.relative:
+                    # The common move: where X and Y were said is kept as the
+                    # line, read only if an arc or a relative move needs it.
+                    if "X" in body or "x" in body:
+                        at_x = body
+                    if "Y" in body or "y" in body:
+                        at_y = body
+                    if not counts or ("E" not in body and "e" not in body):
+                        continue
+                    words = {letter.upper(): number for letter, number in _XYE_WORD.findall(body)}
+                    if "E" not in words:
+                        continue
+                    if max_lines is not None and i > max_lines:
+                        truncated = True
+                        continue
+                    if inches:
+                        unread = True
+                        continue
+                    if "X" in words:
+                        found = True
+                        x_min, x_max = min(x_min, float(words["X"])), max(x_max, float(words["X"]))
+                    if "Y" in words:
+                        found = True
+                        y_min, y_max = min(y_min, float(words["Y"])), max(y_max, float(words["Y"]))
+                    continue
+                # An arc, or a move in relative positioning: where it starts counts.
+                start = (_where(at_x, "X"), _where(at_y, "Y"))
+                words = {letter.upper(): number for letter, number in _ARC_WORDS.findall(body)}
+                if laid.relative:
+                    at_x = None if start[0] is None else start[0] + float(words.get("X", 0.0))
+                    at_y = None if start[1] is None else start[1] + float(words.get("Y", 0.0))
+                else:
+                    at_x = float(words["X"]) if "X" in words else start[0]
+                    at_y = float(words["Y"]) if "Y" in words else start[1]
+                if not counts or "E" not in words:
                     continue
                 if max_lines is not None and i > max_lines:
                     truncated = True
                     continue
-                if not (line.startswith("G0") or line.startswith("G1")):
+                points = None
+                if kind in "23":
+                    if xy_plane and not centers_placed and None not in start and None not in (at_x, at_y):
+                        points = _arc_extent(start, (at_x, at_y), words, clockwise=kind == "2")
+                elif "X" not in words and "Y" not in words:
                     continue
-                # Only count moves with extrusion (E) — those are ACTUAL print moves
-                if "E" not in code and "e" not in code:
+                elif None not in (at_x, at_y):
+                    points = [(at_x, at_y)]
+                if points is None or inches:
+                    unread = True
                     continue
-                words = {letter.upper(): number for letter, number in _XYE_WORD.findall(code)}
-                if "E" not in words:
-                    continue
-                xv = float(words["X"]) if "X" in words else None
-                yv = float(words["Y"]) if "Y" in words else None
-                if xv is not None:
-                    found = True
-                    v = xv
-                    if v < x_min:
-                        x_min = v
-                    if v > x_max:
-                        x_max = v
-                if yv is not None:
-                    found = True
-                    v = yv
-                    if v < y_min:
-                        y_min = v
-                    if v > y_max:
-                        y_max = v
+                for px, py in points:
+                    lay(px, py)
     except Exception as exc:  # noqa: BLE001
         logger.warning("compute_gcode_bbox failed for %s: %s", gcode_path, exc)
         return None
-    if not found:
+    if unread or not found:
         return None
     heights = [h for h in (laid.top, _stated_height(gcode_path)) if h is not None]
     return {
@@ -922,6 +1035,15 @@ def _height_words(height: float, bed_z: float, source: str) -> str:
     return f"It is {tall} mm tall, and this printer builds up to {bed_z:g} mm. "
 
 
+#: What a person is told when Kiln could not read where a print file's moves
+#: go, or a model's size: the size was not checked, never that it fits.
+MOVES_UNREAD = (
+    "Kiln could not read where all of this file's moves go, so its size was not checked against the "
+    "printer. Check the size in your slicer before you leave it to print."
+)
+MODEL_SIZE_UNREAD = "Kiln could not read this model's size, so it was not checked against the printer."
+
+
 def check_bed_fit(
     bbox: dict[str, float] | None,
     build_volume: tuple[float, float, float] | None,
@@ -940,7 +1062,7 @@ def check_bed_fit(
     if bbox is None:
         result["ok"] = True  # don't block on parse failure
         result["error_code"] = "BBOX_UNKNOWN"
-        result["error_message"] = f"Could not extract bbox from {source}."
+        result["error_message"] = MOVES_UNREAD if source in ("gcode", "3mf", "plate") else MODEL_SIZE_UNREAD
         return result
     if build_volume is None:
         result["ok"] = True  # unknown printer — allow
