@@ -718,6 +718,11 @@ def read_only_tools(registry: dict[str, Any]) -> tuple[dict[str, Any], dict[Any,
 #: its tools and kiln-pro's twin for its own.  Public Kiln's check fails a key
 #: no finding of its tools matches.
 DECIDED: dict[str, str] = {
+    "kiln.after_print_question.listed: SQL write UPDATE": (
+        "notes on the print's own row that the question the print owes the "
+        "person was given, so it is given once; the print record itself does "
+        "not change."
+    ),
     "kiln.binary_gcode._unpacked_copy: store write write": (
         "unpacks a binary G-code file into a text copy in Kiln's own temporary "
         "folder, removed when the read ends, so the file can be read as text; "
