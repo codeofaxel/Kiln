@@ -366,6 +366,42 @@ def slicer_for_several_nozzles(
     return SeveralNozzleSlicer(info=info, sliced_with=sliced_with, routines=routines)
 
 
+def _one_nozzle_routines(
+    nozzles: Any, current: Any, profile: str | None, which: str,
+) -> SeveralNozzleSlicer | Miss | None:
+    """The routines the record *nozzles* lists under *which* for a slice for
+    one nozzle, read from its maker's slicer when *current* is that slicer:
+    what :func:`slicer_for_layer_routines` returns.  Never raises."""
+    try:
+        raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
+        asked = raw.get("routines") if isinstance(raw, Mapping) else None
+        if not isinstance(asked, Mapping) or asked.get(which) is None or raw.get("name") not in _KNOWN:
+            return None
+        slicer_id = raw["name"]
+        if not is_slicer(slicer_id, current):
+            installed = _find(slicer_id)
+            if installed is None:
+                return Miss(slicer=slicer_id, need=INSTALL)
+            return Miss(slicer=slicer_id, need=USE, path=getattr(installed, "path", None))
+        floor = raw.get("min_version") if isinstance(raw.get("min_version"), str) else None
+        shown, old = _version_miss(slicer_id, current, floor)
+        if old is not None:
+            return old
+        try:
+            routines, bundle, bundle_version = _maker_routines(
+                current.path, asked, slicer_id, _nozzle_size(profile), which,
+            )
+        except _Unready as unready:
+            return Miss(slicer=slicer_id, need=unready.need, why=unready.why)
+        sliced_with = {
+            "slicer": slicer_id, "name": _KNOWN[slicer_id].said, "version": shown,
+            "profile": bundle, "profile_version": bundle_version,
+        }
+        return SeveralNozzleSlicer(info=current, sliced_with=sliced_with, routines=routines)
+    except Exception:  # noqa: BLE001 -- a routine that cannot be judged is never worth a slice
+        logger.debug("printer's own routines not judged", exc_info=True)
+        return None
+
 def slicer_for_layer_routines(
     nozzles: Any, current: Any, *, profile: str | None = None,
 ) -> SeveralNozzleSlicer | Miss | None:
@@ -386,35 +422,61 @@ def slicer_for_layer_routines(
     record accepts, else ``None`` with ``why``); ``None`` when the record
     names no such routines.  Never raises.
     """
+    return _one_nozzle_routines(nozzles, current, profile, "layer_keys")
+
+
+#: The record's list of the routines a print for one nozzle and one filament
+#: carries when its maker's slicer writes the whole file.
+FILE_KEYS = "file_keys"
+
+
+def slicer_for_file_routines(
+    nozzles: Any, current: Any, *, profile: str | None = None,
+) -> SeveralNozzleSlicer | Miss | None:
+    """The routines a slice for one nozzle and one filament carries when the
+    slicer making it writes the whole file, read from the maker's slicer.
+
+    The record's :data:`FILE_KEYS` name them: the routine the print opens
+    with, the routine it ends with, or both.  They are read only when
+    *current*, the slicer making the slice, is the maker's: Kiln never
+    changes slicer for them, and a slice any other slicer makes keeps the
+    start Kiln writes (:func:`kiln.slicer_profiles.start_floor`) and that
+    slicer's own ending.  Returns what :func:`slicer_for_layer_routines`
+    does; ``None`` when the record names no such routines.  Never raises.
+    """
+    return _one_nozzle_routines(nozzles, current, profile, FILE_KEYS)
+
+
+def with_file_routines(profile: str | None, routines: Mapping[str, str]) -> str | None:
+    """The settings file *profile* carrying *routines* (the printer's own,
+    from :func:`slicer_for_file_routines`) in place of Kiln's.
+
+    *profile* is returned as it was when a routine among them is one the
+    caller stated, or one the settings already carry: a routine somebody
+    chose is theirs.  The one routine that gives way is the start Kiln
+    writes.  Each routine reads the print's temperatures, filament and
+    height from the settings the slicer is handed.
+    """
+    from kiln.slicer import ini_to_settings
+    from kiln.slicer_profiles import profile_origin, profile_with_overrides, split_file_checks, start_floor
+
+    if not profile or not routines or not os.path.isfile(profile):
+        return profile
     try:
-        raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
-        asked = raw.get("routines") if isinstance(raw, Mapping) else None
-        if not isinstance(asked, Mapping) or asked.get("layer_keys") is None or raw.get("name") not in _KNOWN:
-            return None
-        slicer_id = raw["name"]
-        if not is_slicer(slicer_id, current):
-            installed = _find(slicer_id)
-            if installed is None:
-                return Miss(slicer=slicer_id, need=INSTALL)
-            return Miss(slicer=slicer_id, need=USE, path=getattr(installed, "path", None))
-        floor = raw.get("min_version") if isinstance(raw.get("min_version"), str) else None
-        shown, old = _version_miss(slicer_id, current, floor)
-        if old is not None:
-            return old
-        try:
-            routines, bundle, bundle_version = _maker_routines(
-                current.path, asked, slicer_id, _nozzle_size(profile), "layer_keys",
-            )
-        except _Unready as unready:
-            return Miss(slicer=slicer_id, need=unready.need, why=unready.why)
-        sliced_with = {
-            "slicer": slicer_id, "name": _KNOWN[slicer_id].said, "version": shown,
-            "profile": bundle, "profile_version": bundle_version,
-        }
-        return SeveralNozzleSlicer(info=current, sliced_with=sliced_with, routines=routines)
-    except Exception:  # noqa: BLE001 -- a routine that cannot be judged is never worth a slice
-        logger.debug("printer's per-layer routines not judged", exc_info=True)
-        return None
+        settings = ini_to_settings(profile)
+    except OSError:
+        return profile
+    if set(routines) & set(profile_origin(profile).stated):
+        return profile
+    for key in routines:
+        carried = settings.get(key)
+        if carried is None:
+            continue
+        if key == "start_gcode" and split_file_checks(carried)[1] == start_floor(settings):
+            continue
+        return profile
+    return profile_with_overrides(profile, dict(routines), prefix=f"{Path(profile).stem}_", stated=False)
+
 
 
 # ---------------------------------------------------------------------------

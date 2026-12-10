@@ -621,6 +621,41 @@ _START_FLOOR_HOME = "G28"
 _START_FLOOR_HOTEND = "M109 S{hotend}"
 
 
+#: The printer setting that states the lines its firmware checks a file by,
+#: written at the top of the print (a line break written ``\\n``).  Kiln's own
+#: key: it is taken out before a slicer reads the settings.
+FILE_CHECKS_KEY = "firmware_file_checks"
+#: The one shape such a line may have: a check command and what it checks
+#: for, a short name in quotes or a number.  Nothing else is ever written.
+_FILE_CHECK_LINE = re.compile(r'M862\.[1-6] P ?(?:"[A-Za-z0-9 .]{1,24}"|[0-9]{1,4}(?:\.[0-9]{1,3})?)')
+_MOST_FILE_CHECKS = 4
+
+
+def file_checks(stated: Any) -> list[str]:
+    """The firmware's file-check lines in *stated* (the
+    :data:`FILE_CHECKS_KEY` setting), each of the one shape allowed; ``[]``
+    when any line is anything else, or there are too many."""
+    lines = [line.strip() for line in str(stated or "").replace("\\n", "\n").split("\n") if line.strip()]
+    if not lines or len(lines) > _MOST_FILE_CHECKS or not all(_FILE_CHECK_LINE.fullmatch(line) for line in lines):
+        return []
+    return lines
+
+
+def split_file_checks(start_gcode: Any) -> tuple[list[str], str]:
+    """``(checks, rest)``: the file-check lines a start routine opens with
+    and the routine after them, as :func:`with_file_checks` joined them."""
+    lines = str(start_gcode or "").split("\\n")
+    checks: list[str] = []
+    while lines and len(checks) < _MOST_FILE_CHECKS and _FILE_CHECK_LINE.fullmatch(lines[0].strip()):
+        checks.append(lines.pop(0).strip())
+    return checks, "\\n".join(lines)
+
+
+def with_file_checks(checks: list[str], start_gcode: str) -> str:
+    """*start_gcode* opened by the firmware's file-check *checks*."""
+    return "\\n".join([*checks, start_gcode]) if checks else start_gcode
+
+
 def _ensure_start_temperatures(settings: dict[str, str]) -> None:
     """Give a profile with no start routine the warm-up floor, in place.
 
@@ -638,11 +673,14 @@ def _ensure_start_temperatures(settings: dict[str, str]) -> None:
     guarantees a homed printer and a nozzle at temperature before the first
     extrusion.
     """
+    # The lines this printer's firmware checks a file by open the floor; a
+    # start routine the profile states itself is the author's, whole.
+    checks = file_checks(settings.pop(FILE_CHECKS_KEY, ""))
     if "start_gcode" in settings:
         return
     floor = start_floor(settings)
     if floor is not None:
-        settings["start_gcode"] = floor
+        settings["start_gcode"] = with_file_checks(checks, floor)
 
 
 def start_floor(settings: Mapping[str, str]) -> str | None:
@@ -1261,10 +1299,13 @@ def fitted_record(nozzles: Any, positions: Any) -> dict[str, Any] | None:
 
 def _names_layer_routines(record: Mapping[str, Any]) -> bool:
     """Whether the nozzle record *record* names routines of its maker's
-    slicer for a print for one nozzle (``maker_slicer.routines.layer_keys``)."""
+    slicer for a print for one nozzle (``maker_slicer.routines.layer_keys``,
+    or the list :data:`kiln.maker_slicer.FILE_KEYS` names)."""
+    from kiln.maker_slicer import FILE_KEYS
+
     maker = record.get("maker_slicer")
     routines = maker.get("routines") if isinstance(maker, Mapping) else None
-    return isinstance(routines, Mapping) and isinstance(routines.get("layer_keys"), list)
+    return isinstance(routines, Mapping) and any(isinstance(routines.get(k), list) for k in ("layer_keys", FILE_KEYS))
 
 
 def fitted_size_mm(nozzles: Any) -> float | None:
