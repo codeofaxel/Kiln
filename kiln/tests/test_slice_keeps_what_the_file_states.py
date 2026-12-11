@@ -10,6 +10,10 @@ and the colors the wrapped printer file gives each filament.  A slicer that
 keeps one filament for a two-filament file (PrusaSlicer, with no
 multi-filament printer profile) passes only when the reply says so.
 
+The same reading is made at every door a slice leaves by: the tool, the
+command line's ``kiln slice``, and the slice step the print pipelines share
+(quick print, design to G-code, reslice and print).
+
 Public CI has no slicer, so here it skips and says why; the pre-push
 slicer-pace gate runs it with the slicers on the machine.  The files and the
 readers are ``tests/_stated_files.py``; the same files read without a slicer
@@ -130,16 +134,71 @@ def test_each_filament_keeps_what_the_file_states(tmp_path: Path, slicer: str, m
         assert colors == stated, f"the printer file's {member} is not the file's colors"
 
 
-@pytest.mark.skipif(PRUSASLICER is None, reason="PrusaSlicer not installed")
-def test_a_slicer_that_keeps_one_filament_says_so(tmp_path: Path) -> None:
+def _pipeline_step(path: Path, out: Path, slicer: str) -> tuple[str, str]:
+    """The slice step every print pipeline shares: its message, and the
+    G-code it made."""
+    import time
+
+    from kiln.pipelines import _slice_step
+    from kiln.slicer_profiles import resolve_slicer_profile
+
+    step, gcode = _slice_step(
+        model_path=str(path), effective_pid=PRINTER, printer_name=None, adapter=None, placement=None,
+        profile=resolve_slicer_profile(PRINTER), step_start=time.time(), slicer_path=slicer, output_dir=str(out),
+    )
+    assert step.success and gcode, step.to_dict()
+    return step.message, gcode
+
+
+def _command_line(path: Path, out: Path, slicer: str) -> tuple[str, str]:
+    """``kiln slice``: what it prints, and the G-code it made."""
+    from click.testing import CliRunner
+
+    from kiln.cli.main import cli
+
+    run = CliRunner().invoke(cli, ["slice", str(path), "--printer-id", PRINTER, "--slicer", slicer, "-o", str(out)])
+    assert run.exit_code == 0, run.output
+    gcode = sorted(out.rglob("*.gcode"))
+    assert gcode, run.output
+    return run.output, str(gcode[0])
+
+
+def _tool(path: Path, out: Path, slicer: str) -> tuple[str, str]:
+    """``slice_model``: its message and warnings, and the G-code it made."""
+    reply = _slice(path, out, slicer)
+    assert reply.get("success") is True, reply
+    words = " ".join([str(reply.get("message") or ""), *(str(w) for w in reply.get("warnings") or [])])
+    return words, str(sorted(out.rglob("*.gcode"))[0])
+
+
+DOORS = {"slice_model": _tool, "kiln slice": _command_line, "pipeline slice step": _pipeline_step}
+
+
+@pytest.mark.skipif(not KEEPING, reason="no OrcaSlicer or BambuStudio installed")
+@pytest.mark.parametrize("door", ["kiln slice", "pipeline slice step"])
+def test_every_door_keeps_the_files_colors(tmp_path: Path, door: str) -> None:
+    """slice_model is read above with every slicer; here the other doors,
+    with the first slicer that keeps each filament."""
     source = _as_python_writes_it(tmp_path)
     out = tmp_path / "out"
     out.mkdir()
-    reply = _slice(source, out, PRUSASLICER)
-    assert reply.get("success") is True, reply
-    gcode, _ = _made(out)
-    if files.gcode_tools_that_print(gcode) == {0, 1}:
-        assert files.gcode_colors(gcode) == files.STATED
+    _words, gcode = DOORS[door](source, out, KEEPING[sorted(KEEPING)[0]])
+    text = Path(gcode).read_text(encoding="utf-8", errors="replace")
+    assert files.gcode_colors(text) == files.STATED
+    assert files.gcode_tools_that_print(text) == {0, 1}
+
+
+@pytest.mark.skipif(PRUSASLICER is None, reason="PrusaSlicer not installed")
+@pytest.mark.parametrize("door", sorted(DOORS))
+def test_every_door_says_a_slice_that_keeps_one_filament(tmp_path: Path, door: str) -> None:
+    """A slice in fewer filaments than the file asks for is said at every
+    door, once: what the file stated is lost, and the person is told."""
+    source = _as_python_writes_it(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    words, gcode = DOORS[door](source, out, PRUSASLICER)
+    text = Path(gcode).read_text(encoding="utf-8", errors="replace")
+    if files.gcode_tools_that_print(text) == {0, 1}:
+        assert files.gcode_colors(text) == files.STATED
         return
-    said = " ".join(str(w) for w in reply.get("warnings") or [])
-    assert "flattened" in said.lower(), f"one filament printed and the reply did not say so: {said[:300]}"
+    assert words.count("Multicolor flattened") == 1, f"{door} printed one filament and said: {words[:400]}"

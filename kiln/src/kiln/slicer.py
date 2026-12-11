@@ -453,6 +453,11 @@ class SliceResult:
     #: sentence that says so (:func:`kiln.slicer_creality.plate_placed`).
     #: ``None`` for every other slice.
     plate_placed: dict[str, Any] | None = None
+    #: Set when the file asks for more filaments than the slice prints in:
+    #: how many it asks for, what the G-code selects, and the sentence that
+    #: says so, also in :attr:`message` (:func:`multicolor_flatten_note`).
+    #: ``None`` for every other slice.
+    multicolor_flattened: dict[str, Any] | None = None
 
     def to_dict(self) -> dict:
         d = {
@@ -493,6 +498,8 @@ class SliceResult:
             d["brim"] = self.brim
         if self.plate_placed is not None:
             d["plate_placed"] = self.plate_placed
+        if self.multicolor_flattened is not None:
+            d["multicolor_flattened"] = self.multicolor_flattened
         if self.stderr:
             d["stderr"] = self.stderr[:500]
         return d
@@ -1532,6 +1539,113 @@ def colors_expressed(profile: str | None, counted: tuple[int, int] | None) -> in
     A plate asking for more filaments than this prints them folded
     together, in one color when this is 1."""
     return max(profile_filament_slots(profile), counted[1] if counted is not None else 0)
+
+
+def multicolor_flatten_note(
+    input_path: str,
+    profile: str | None,
+    gcode_path: str | None,
+    evidence: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """``(block, sentence)`` for a 3MF that asks for more filaments than its
+    slice prints in, ``(None, None)`` otherwise.
+
+    *evidence* is :func:`kiln.multicolor_3mf.detect_3mf_multicolor` of
+    *input_path*, read here when not handed in.  The file asks for its
+    highest filament slot (parts on slots 1 and 3 need three); the slice
+    prints in as many as *profile* has slots or the G-code at *gcode_path*
+    selects tools (:func:`colors_expressed`), and the colors are said lost
+    whenever that is fewer.  Never raises: the slice already succeeded.
+    """
+    try:
+        if not str(input_path).lower().endswith(".3mf"):
+            return None, None
+        if evidence is None:
+            from kiln.multicolor_3mf import detect_3mf_multicolor
+
+            evidence = detect_3mf_multicolor(input_path)
+        if evidence is None:
+            return None, None
+        colors_needed = int(
+            evidence.get("filament_slots_needed")
+            or max(
+                len(evidence.get("extruders") or ()),
+                int(evidence.get("paint_filaments") or 0),
+                int(evidence.get("palette_colors") or 0),
+            )
+        )
+        slots = profile_filament_slots(profile)
+        counted = _counted_tools(gcode_path)
+        expressed = colors_expressed(profile, counted)
+        if expressed >= colors_needed:
+            return None, None
+
+        block: dict[str, Any] = {
+            "multicolor_input": True,
+            "colors_flattened": True,
+            "colors_in_file": colors_needed,
+            "profile_filament_slots": slots,
+            **evidence,
+        }
+        if counted is not None:
+            block["tool_changes"] = counted[0]
+            block["distinct_tools"] = counted[1]
+        if "extruders" in evidence:
+            carries = f"parts assigned to {len(evidence['extruders'])} different filaments"
+        elif "paint_attribute" in evidence:
+            carries = f"painted-on colors in {colors_needed} filaments"
+        else:
+            carries = f"a {evidence['palette_colors']}-color palette"
+        measured = f" (measured: {counted[0]} tool changes in the G-code)" if counted is not None else ""
+        if expressed <= 1:
+            lost = f"the whole object will print in ONE filament{measured}"
+        else:
+            lost = (
+                f"only {expressed} filaments were available, so its "
+                f"{colors_needed} colors were folded together{measured}"
+            )
+        sentence = (
+            f"Multicolor flattened: this 3MF carries {carries}, but {lost}. "
+            "Kiln keeps the colors automatically when it slices through an "
+            "OrcaSlicer or BambuStudio binary — the color-to-filament "
+            "assignments are already in the file.  Install one of those "
+            "slicers (or point slicer_path / KILN_SLICER_PATH at its "
+            "binary) and slice again; no slicer GUI involved.  "
+            "Alternatively, rebuild the plate with the "
+            "multi_material_print tool to assign a material per part."
+        )
+        return block, sentence
+    except Exception:  # noqa: BLE001 -- a note never costs a slice
+        logger.debug("multicolor flatten note not made for %s", input_path, exc_info=True)
+        return None, None
+
+
+def _counted_tools(gcode_path: str | None) -> tuple[int, int] | None:
+    """``(tool_changes, distinct_tools)`` of the G-code at *gcode_path*
+    (:func:`kiln.gcode.tool_changes`), ``None`` when it cannot be read."""
+    if not gcode_path:
+        return None
+    from kiln.gcode import tool_changes
+
+    try:
+        with open(gcode_path, errors="replace", encoding="utf-8") as fh:
+            return tool_changes(fh)
+    except OSError:
+        return None
+
+
+def _say_colors_flattened(
+    result: SliceResult, input_path: str, evidence: dict[str, Any] | None, profile: str | None,
+) -> None:
+    """*result* saying, in its message and ``multicolor_flattened``, that
+    the file asks for more filaments than the slice prints in."""
+    if not result.success or not result.output_path or evidence is None:
+        return
+    block, sentence = multicolor_flatten_note(input_path, profile, result.output_path, evidence)
+    if block is None or sentence is None:
+        return
+    result.multicolor_flattened = {**block, "said": sentence}
+    result.message = f"{result.message} {sentence}".strip()
 
 
 #: The bed PrusaSlicer, OrcaSlicer and Bambu Studio slice on when the profile
@@ -3222,6 +3336,10 @@ def _slice_file(
             maker_slicer_notes.after_file_routines(
                 result, printer=_printer_id_of(profile), miss=without_file_routines, made_with=slicer,
             )
+        if instead is None:
+            # A slice made for one nozzle of several says its own colors
+            # (maker_slicer_notes.after_slice); every other slice says here.
+            _say_colors_flattened(result, input_abs, multicolor, slicer_profile)
         return maker_slicer_notes.after_slice(
             result, printer=printer, miss=instead.miss if instead else None, nozzles=would_use,
             colors=slots_needed, profile=profile,

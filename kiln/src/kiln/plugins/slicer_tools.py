@@ -2992,21 +2992,12 @@ def _profile_filament_slots(profile_path: str | None) -> int:
 
 
 def _count_gcode_tools(gcode_path: str | None) -> tuple[int, int] | None:
-    """``(tool_changes, distinct_tools)`` from one pass over the G-code, by
-    the one rule every reply that counts them uses
-    (:func:`kiln.gcode.tool_changes`).  Returns ``None`` when the file
-    can't be read, so the caller treats "couldn't measure" as no evidence
-    either way.
-    """
-    if not gcode_path:
-        return None
-    from kiln.gcode import tool_changes
+    """``(tool_changes, distinct_tools)`` of a sliced file, ``None`` when it
+    cannot be read: the engine's count (:func:`kiln.slicer._counted_tools`),
+    the one the flatten note reads."""
+    from kiln.slicer import _counted_tools
 
-    try:
-        with open(gcode_path, errors="replace", encoding="utf-8") as fh:
-            return tool_changes(fh)
-    except OSError:
-        return None
+    return _counted_tools(gcode_path)
 
 
 def _multicolor_flatten_advisory(
@@ -3014,93 +3005,19 @@ def _multicolor_flatten_advisory(
     profile_path: str | None,
     gcode_path: str | None,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Advisory for a multicolor 3MF that just sliced down to one filament.
+    """Advisory for a multicolor 3MF that just sliced down to fewer filaments
+    than it asks for: ``(info_block, warning_text)``, or ``(None, None)``.
 
-    Returns ``(info_block, warning_text)`` when the input 3MF carries a
-    multicolor story the effective configuration cannot express (single
-    filament slot, and the produced G-code — when readable — confirms no
-    second tool was used).  Returns ``(None, None)`` when the input isn't
-    a multicolor 3MF, the config expresses two-plus filaments, or the
-    G-code measurably uses two-plus tools.  Never raises and never
-    blocks — the slice already succeeded; this only makes the result
-    honest.
+    One implementation, in the engine
+    (:func:`kiln.slicer.multicolor_flatten_note`), which
+    :func:`kiln.slicer.slice_file` runs on every slice and records on the
+    result (``multicolor_flattened``, and in its message), so every door that
+    carries a slice result says it.  This name keeps the advisory's tests
+    pointed at one place.  Never raises.
     """
-    try:
-        if not input_path.lower().endswith(".3mf"):
-            return None, None
-        evidence = _detect_3mf_multicolor(input_path)
-        if evidence is None:
-            return None, None
+    from kiln.slicer import multicolor_flatten_note
 
-        # How many filaments the FILE asks for vs how many the slice could
-        # express; warn whenever colors are LOST, not only when everything
-        # collapses to one.
-        # The SAME number the engine expands filament presets to, so the
-        # advisory can never disagree with the slice about what the file
-        # asked for.  It is a highest-slot-index, not a distinct count:
-        # parts on extruders 1 and 3 need three slots, and a two-slot
-        # config cannot print them.
-        colors_needed = int(
-            evidence.get("filament_slots_needed")
-            or max(
-                len(evidence.get("extruders") or ()),
-                int(evidence.get("paint_filaments") or 0),
-                int(evidence.get("palette_colors") or 0),
-            )
-        )
-        from kiln.slicer import colors_expressed
-
-        slots = _profile_filament_slots(profile_path)
-        counted = _count_gcode_tools(gcode_path)
-        expressed = colors_expressed(profile_path, counted)
-        if expressed >= colors_needed:
-            return None, None
-
-        block: dict[str, Any] = {
-            "multicolor_input": True,
-            "colors_flattened": True,
-            "colors_in_file": colors_needed,
-            "profile_filament_slots": slots,
-            **evidence,
-        }
-        if counted is not None:
-            block["tool_changes"] = counted[0]
-            block["distinct_tools"] = counted[1]
-
-        if "extruders" in evidence:
-            carries = (
-                f"parts assigned to {len(evidence['extruders'])} different "
-                "filaments"
-            )
-        elif "paint_attribute" in evidence:
-            carries = f"painted-on colors in {colors_needed} filaments"
-        else:
-            carries = f"a {evidence['palette_colors']}-color palette"
-        measured = (
-            f" (measured: {counted[0]} tool changes in the G-code)"
-            if counted is not None
-            else ""
-        )
-        if expressed <= 1:
-            lost = f"the whole object will print in ONE filament{measured}"
-        else:
-            lost = (
-                f"only {expressed} filaments were available, so its "
-                f"{colors_needed} colors were folded together{measured}"
-            )
-        warning = (
-            f"Multicolor flattened: this 3MF carries {carries}, but {lost}. "
-            "Kiln keeps the colors automatically when it slices through an "
-            "OrcaSlicer or BambuStudio binary — the color-to-filament "
-            "assignments are already in the file.  Install one of those "
-            "slicers (or point slicer_path / KILN_SLICER_PATH at its "
-            "binary) and slice again; no slicer GUI involved.  "
-            "Alternatively, rebuild the plate with the "
-            "multi_material_print tool to assign a material per part."
-        )
-        return block, warning
-    except Exception:  # noqa: BLE001 — advisory only, never break slicing
-        return None, None
+    return multicolor_flatten_note(input_path, profile_path, gcode_path)
 
 
 class _SlicerToolsPlugin:
@@ -3457,15 +3374,9 @@ class _SlicerToolsPlugin:
                                     validation["warnings"]
                                 )
 
-                # Honest-messaging advisory: a multicolor 3MF sliced with
-                # a single-filament config prints entirely in one filament.
-                # Say so instead of returning a bare green success.
-                mc_block, mc_warning = _multicolor_flatten_advisory(
-                    input_path, effective_profile, _gcode_path,
-                )
-                if mc_warning:
-                    response["multicolor_flattened"] = mc_block
-                    response.setdefault("warnings", []).append(mc_warning)
+                # A multicolor 3MF sliced into fewer filaments than it asks
+                # for: the slice itself says so (multicolor_flattened, and
+                # its message), carried here with the rest of the result.
 
                 # (Slice telemetry is recorded inside slicer.slice_file —
                 # the chokepoint every slicing path shares — so no
@@ -3837,13 +3748,8 @@ class _SlicerToolsPlugin:
                             validation_result["warnings"]
                         )
 
-                # Multicolor-flatten advisory — same wire as slice_model.
-                mc_block, mc_warning = _multicolor_flatten_advisory(
-                    input_abs, effective_profile, _gcode_path,
-                )
-                if mc_warning:
-                    response["multicolor_flattened"] = mc_block
-                    response.setdefault("warnings", []).append(mc_warning)
+                # A multicolor 3MF sliced into fewer filaments: said by the
+                # slice itself, carried here with the rest of the result.
 
                 # The stage draws the file the printer gets, the same file
                 # the gate, the upload and show_on_stage mean.
@@ -4695,15 +4601,13 @@ class _SlicerToolsPlugin:
                 if hardware_block:
                     resp["hardware"] = hardware_block
 
-                # Multicolor-flatten advisory — same wire as slice_model.
-                # The print already started (warn, never block); the user
-                # can still cancel before wasting a spool.
-                mc_block, mc_warning = _multicolor_flatten_advisory(
-                    _multicolor_source, effective_profile, result.output_path,
-                )
-                if mc_warning:
-                    resp["multicolor_flattened"] = mc_block
-                    resp.setdefault("warnings", []).append(mc_warning)
+                # A multicolor 3MF sliced into fewer filaments, as the slice
+                # said it, at the top of the reply: the print already started
+                # (warn, never block), and the person can still cancel before
+                # wasting a spool.
+                if result.multicolor_flattened:
+                    resp["multicolor_flattened"] = result.multicolor_flattened
+                    resp.setdefault("warnings", []).append(result.multicolor_flattened["said"])
 
                 # kiln-pro hook: when installed, generate an assembly
                 # manual alongside the print and add it to the

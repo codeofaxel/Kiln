@@ -2142,14 +2142,11 @@ _MOST_PREFIXES = 8
 
 
 def namespace_prefixes(raw: bytes, uri: bytes) -> list[bytes]:
-    """Every prefix *raw* binds to the namespace *uri*, ``b""`` for the
-    default namespace, in the order the bindings appear.
-
-    A prefix is only a name a writer chose: ``m:``, ``ns1:`` and an
-    unprefixed element in a default namespace are one namespace when they
-    are bound to one address.  A reader that matches element or attribute
-    names as bytes asks this for the spellings to match.
-    """
+    """Every prefix *raw* binds to the namespace *uri* (``b""`` for the
+    default namespace), in order.  A prefix is only a name its writer chose:
+    ``m:``, ``ns1:`` and a default namespace bound to one address are one
+    namespace, so a reader matching names as bytes asks this how to spell
+    them."""
     prefixes: list[bytes] = []
     binding = re.compile(
         rb"\bxmlns(?::(" + _NS_PREFIX + rb"))?\s*=\s*[\"']" + re.escape(uri) + rb"[\"']"
@@ -2213,13 +2210,10 @@ def _hex_list(value: str | None) -> list[str | None]:
 
 def stated_slot_colors(input_path: str) -> list[str | None]:
     """The color a 3MF's own saved settings give each filament slot, in
-    slot order, ``None`` for a slot they give none.  Empty for a file with
-    no saved settings.  Never raises.
-
-    PrusaSlicer saves ``extruder_colour``, which wins where it is set, and
-    ``filament_colour``; Bambu Studio and OrcaSlicer save
-    ``filament_colour``.
-    """
+    slot order, ``None`` for a slot they give none; empty for a file with no
+    saved settings.  PrusaSlicer's ``extruder_colour`` wins where it is set,
+    then ``filament_colour`` (PrusaSlicer, Bambu Studio, OrcaSlicer).  Never
+    raises."""
     try:
         from kiln.file_metadata import slicer_settings
 
