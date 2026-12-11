@@ -584,6 +584,11 @@ def _answer(record: dict[str, Any], matched_by: str) -> dict[str, Any]:
         **({"sliced_with": record["sliced_with"]} if isinstance(record.get("sliced_with"), dict) else {}),
         **({"one_nozzle": record["one_nozzle"]} if isinstance(record.get("one_nozzle"), dict) else {}),
         **({"material_swap": record["material_swap"]} if isinstance(record.get("material_swap"), dict) else {}),
+        # Where each filament's color came from, and a multi-color file
+        # sliced into fewer colors with whether the person agreed
+        # (kiln.slicer.carry_color_notes, kiln.printers.print_gate).
+        **({"slot_colors": record["slot_colors"]} if isinstance(record.get("slot_colors"), dict) else {}),
+        **({"colors_flattened": record["colors_flattened"]} if isinstance(record.get("colors_flattened"), dict) else {}),
     }
 
 

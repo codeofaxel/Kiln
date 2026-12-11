@@ -155,6 +155,11 @@ def carry_into_gcode(model_path: str | None, gcode_path: str | None) -> bool:
     if note is None or not gcode_path or gcode_path.lower().endswith((".3mf", ".stl", ".obj")):
         return False
     try:
+        from kiln.binary_gcode import holds_binary_gcode, is_binary_gcode
+
+        if is_binary_gcode(gcode_path) or holds_binary_gcode(gcode_path):
+            # Text above a binary file's header would break it.
+            return False
         if read_note(gcode_path) is not None:
             return True
         with open(gcode_path, encoding="utf-8", errors="surrogateescape") as fh:

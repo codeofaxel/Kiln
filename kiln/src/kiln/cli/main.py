@@ -424,6 +424,25 @@ def _said_at_the_terminal(exc: Exception) -> str:
     )
 
 
+def _tray_colors_for(adapter: Any, trays: list[int]) -> list[str]:
+    """The color each printer tray id in *trays* holds, as the printer
+    reports it, else plain gray (:data:`kiln.slicer.UNSTATED_COLOR`).
+    Never raises."""
+    from kiln.slicer import UNSTATED_COLOR
+
+    held: dict[int, str] = {}
+    try:
+        from kiln.bambu_trays import tray_id
+        from kiln.multi_material import multi_material_status
+
+        for tray in multi_material_status(adapter).slots:
+            if tray.hex6:
+                held[tray_id(tray.unit, tray.slot)] = "#" + str(tray.hex6).lstrip("#")[:6].upper()
+    except Exception:  # noqa: BLE001 -- an unread unit leaves every tray gray
+        pass
+    return [held.get(int(tid), UNSTATED_COLOR) for tid in trays]
+
+
 def _cli_placed_slice(
     ctx: click.Context,
     input_file: str,
@@ -3934,6 +3953,9 @@ def print_cmd(
                     print_kwargs["use_ams"] = True
                 elif use_ams is not None:
                     print_kwargs["use_ams"] = use_ams
+                from kiln.printers.print_gate import answer_one_color
+
+                answer_one_color(use_ams)
                 if no_nozzle_check:
                     print_kwargs["nozzle_clog_detect"] = False
                 # Pass local file path so the adapter can inspect 3MF
@@ -5727,14 +5749,10 @@ def slice(
                 wrap_kwargs: dict[str, Any] = {}
                 if multicolor_mode and parsed_ams_mapping:
                     wrap_kwargs["num_filaments"] = copies
-                    # We don't know actual AMS colors, so use distinct defaults
-                    default_colors = [
-                        "#FF0000", "#00FF00", "#0000FF", "#FFFF00",
-                        "#FF00FF", "#00FFFF", "#FF8800", "#8800FF",
-                        "#FFFFFF", "#808080", "#000000", "#FF4444",
-                        "#44FF44", "#4444FF", "#FFAA00", "#AA00FF",
-                    ]
-                    wrap_kwargs["filament_colors"] = default_colors[:copies]
+                    # Each copy's filament is the color its tray holds, read
+                    # from the printer; a tray it does not report is plain
+                    # gray, never a color nobody chose.
+                    wrap_kwargs["filament_colors"] = _tray_colors_for(adapter, parsed_ams_mapping[:copies])
                 quiet_plan = placement_info.get("quiet_start") if isinstance(placement_info, dict) else None
                 lift_floor = placement_info.get("lift_floor_mm") if isinstance(placement_info, dict) else None
                 if quiet_plan is not None:
@@ -5820,6 +5838,9 @@ def slice(
                 print_kwargs["use_ams"] = True
             elif use_ams is not None:
                 print_kwargs["use_ams"] = use_ams
+            from kiln.printers.print_gate import answer_one_color
+
+            answer_one_color(use_ams)
 
         from kiln.printer_added import terminal_asks
 

@@ -10107,12 +10107,12 @@ def _resolve_use_ams(
         use_ams, ams_mapping, adapter, material,
         file_path=file_path, wanted=wanted, goal=goal, sliced=sliced, noun=noun, reslice=reslice,
     )
-    if isinstance(use_ams, bool) or str(use_ams).lower().strip() not in ("auto", ""):
-        # The person chose the feed: a file of several colors sliced into
-        # fewer prints as it was sliced (kiln.printers.print_gate).
-        from kiln.printers.print_gate import print_in_one_color
+    # An explicit false is the person's word to print in one feed: a file of
+    # several colors sliced into fewer prints as it was sliced.
+    from kiln.printers.print_gate import answer_one_color
 
-        print_in_one_color()
+    answer_one_color(use_ams)
+    if isinstance(use_ams, bool) or str(use_ams).lower().strip() not in ("auto", ""):
         return _color_only_said(decision, use_ams, file_path)
     return _color_only_hold(decision, file_path, wanted, ams_mapping, adapter)
 
@@ -25421,7 +25421,8 @@ def multi_material_print(
             # Resolve color — prefer user-specified, then material default
             color = obj.get("color")
             if not color:
-                # Use a distinct default color per filament index
+                # A key that keeps each uncolored object on a filament of its
+                # own; never written into the file (part_specs below).
                 default_colors = [
                     "#FFFFFFFF",
                     "#FF0000FF",
@@ -25512,7 +25513,10 @@ def multi_material_print(
                     "stl_path": built["file_path"],
                     "extruder": built["filament_index"] + 1,
                     "name": built["name"],
-                    "color": built["color"],
+                    # Only a color the person gave goes into the file: a slot
+                    # the file states no color for is said as such by the
+                    # slice, never handed a color nobody chose.
+                    "color": obj.get("color") or None,
                     "material": built["material_name"],
                     "group": obj.get("group", i),
                 }
@@ -25704,7 +25708,8 @@ def multi_material_print(
             if spools.get("use_ams") and spools.get("ams_mapping") and len(matches) == len(sorted_filaments):
                 ams_mapping_list = list(spools["ams_mapping"])
                 ams_info = [
-                    {"material": mat, "color": color, "slot": m["slot"], "name": m["name"], "tray": m["tray"]}
+                    {"material": mat, "color": color if (mat, color) in given else None,
+                     "slot": m["slot"], "name": m["name"], "tray": m["tray"]}
                     for ((mat, color), _idx), m in zip(sorted_filaments, matches, strict=True)
                 ]
             elif spools.get("use_ams") and spools.get("ams_mapping") and spools.get("selection"):
@@ -25712,8 +25717,8 @@ def multi_material_print(
                 (mat, color), _idx = sorted_filaments[0]
                 picked = spools["selection"]
                 ams_info = [
-                    {"material": mat, "color": color, "slot": picked["slot"], "name": picked["name"],
-                     "tray_type": picked["type"]}
+                    {"material": mat, "color": color if (mat, color) in given else None,
+                     "slot": picked["slot"], "name": picked["name"], "tray_type": picked["type"]}
                 ]
 
         if not plate_cleared:
@@ -25972,7 +25977,8 @@ def multi_color_copies(
         # ``ams_mapping`` takes; ``resolved_names`` what Studio calls them.
         resolved_slots: list[int] = []
         resolved_names: dict[int, str] = {}
-        resolved_colors: list[str] = []
+        resolved_colors: list[str | None] = []
+        chosen_tray_colors: dict[int, str] = {}
         ams_warning: str | None = None
 
         if ams_slots is not None:
@@ -26000,6 +26006,11 @@ def multi_color_copies(
                     tid: name
                     for tid, name, tray in _ams_tray_rows(ams_check)
                     if (tray.get("tray_type") or "").strip()
+                }
+                chosen_tray_colors = {
+                    tid: "#" + str(tray.get("tray_color"))[:6].upper()
+                    for tid, _name, tray in _ams_tray_rows(ams_check)
+                    if (tray.get("tray_type") or "").strip() and tray.get("tray_color")
                 }
                 missing = sorted(s for s in resolved_slots if s not in loaded)
                 if missing:
@@ -26076,31 +26087,16 @@ def multi_color_copies(
                 code="VALIDATION_ERROR",
             )
 
-        # Fill in colors if not provided
+        # Fill in colors if not provided: what the chosen trays hold, when
+        # the AMS was read; never a color nobody chose.
         if colors is not None:
             resolved_colors = list(colors[:n_copies])
+        elif ams_slots is not None and not resolved_colors:
+            resolved_colors = [chosen_tray_colors.get(slot) for slot in resolved_slots[:n_copies]]
         # Pad colors if too few
-        default_colors = [
-            "#FF0000",
-            "#00FF00",
-            "#0000FF",
-            "#FFFF00",
-            "#FF00FF",
-            "#00FFFF",
-            "#FFFFFF",
-            "#000000",
-            "#FF8000",
-            "#8000FF",
-            "#0080FF",
-            "#FF0080",
-            "#80FF00",
-            "#00FF80",
-            "#808080",
-            "#C0C0C0",
-        ]
         asked_colors = list(colors[:n_copies]) if colors is not None and ams_slots is None else []
         while len(resolved_colors) < n_copies:
-            resolved_colors.append(default_colors[len(resolved_colors) % len(default_colors)])
+            resolved_colors.append(None)
         if asked_colors:
             # Colors the person named: the print gate picks the loaded spool
             # of each, or refuses.

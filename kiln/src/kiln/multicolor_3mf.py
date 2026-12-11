@@ -2545,10 +2545,18 @@ def slot_colors(evidence: dict[str, Any], slots: int) -> list[tuple[str | None, 
     """``(color, where it came from)`` per filament slot: the file's color
     (:data:`FROM_FILE`); else what the printer has loaded in that slot, when
     the slice was told (``evidence["loaded_colors"]``, :data:`FROM_LOADED`);
-    else ``None`` and :data:`NOT_STATED`.  Never a color nobody stated."""
-    loaded = list(evidence.get("loaded_colors") or [])
+    else ``None`` and :data:`NOT_STATED`.  Never a color nobody stated.
+    ``evidence["loaded_colors"]`` may be a reading to make only when a slot
+    needs it (a callable)."""
+    stated = multicolor_filament_colors(evidence, slots)
+    loaded: list[str | None] = []
+    if not all(stated):
+        found = evidence.get("loaded_colors")
+        if callable(found):
+            found = found()
+        loaded = list(found or [])
     out: list[tuple[str | None, str]] = []
-    for i, color in enumerate(multicolor_filament_colors(evidence, slots)):
+    for i, color in enumerate(stated):
         if color:
             out.append((color, FROM_FILE))
         elif i < len(loaded) and loaded[i]:

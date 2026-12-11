@@ -87,6 +87,17 @@ def is_binary_gcode(path: str | os.PathLike[str]) -> bool:
     return str(path).lower().endswith(BINARY_GCODE_SUFFIX)
 
 
+def holds_binary_gcode(path: str | os.PathLike[str]) -> bool:
+    """Whether the file at *path* is binary G-code by its own header, whatever
+    it is named (a slicer asked for binary output writes it to the name it
+    was given).  ``False`` for a file that cannot be read."""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(len(_MAGIC)) == _MAGIC
+    except OSError:
+        return False
+
+
 class _TextCopy:
     """One binary file's text, unpacked to a file of its own."""
 

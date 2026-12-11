@@ -1597,7 +1597,7 @@ def multicolor_flatten_note(
             "colors_flattened": True,
             "colors_in_file": colors_needed,
             "profile_filament_slots": slots,
-            **evidence,
+            **{key: value for key, value in evidence.items() if key != "loaded_colors"},
         }
         if counted is not None:
             block["tool_changes"] = counted[0]
@@ -1608,22 +1608,28 @@ def multicolor_flatten_note(
             carries = f"colors painted on in {colors_needed} filaments"
         else:
             carries = f"a palette of {evidence['palette_colors']} colors"
-        measured = f" ({counted[0]} tool changes in the G-code)" if counted is not None else ""
+        never = " (the sliced file never changes filament)" if counted is not None and counted[0] == 0 else ""
         if expressed <= 1:
             lost = (
                 f"Sliced in ONE color: this file has {colors_needed} colors ({carries}), and this slice "
-                f"prints them all in one filament{measured}."
+                f"prints them all in one filament{never}."
             )
         else:
             lost = (
                 f"Sliced in {expressed} colors: this file has {colors_needed} ({carries}), so some of its "
-                f"colors print together{measured}."
+                "colors print together."
             )
-        sentence = (
-            f"{lost} Kiln keeps the colors when it slices with OrcaSlicer or Bambu Studio: install one "
-            "(or point slicer_path at it) and slice again, or rebuild the plate with multi_material_print. "
-            "Starting this print asks first."
-        )
+        keeper = _find_bambu_dialect_slicer()
+        if keeper is not None:
+            from kiln.maker_slicer import said_name
+
+            fix = f"{said_name(keeper)} is installed here and keeps every color: slice again without choosing another slicer."
+        else:
+            fix = (
+                "Kiln keeps the colors when it slices with OrcaSlicer or Bambu Studio: install one "
+                "(or point `slicer_path` at it) and slice again."
+            )
+        sentence = f"{lost} {fix} Starting this print asks first."
         return block, sentence
     except Exception:  # noqa: BLE001 -- a note never costs a slice
         logger.debug("multicolor flatten note not made for %s", input_path, exc_info=True)
@@ -1710,7 +1716,13 @@ def carry_color_notes(result: SliceResult) -> None:
 
 def _write_head_lines(path: str, lines: Sequence[str]) -> None:
     """Put *lines* at the top of the G-code at *path*, each one whose key
-    the file's top does not already carry."""
+    the file's top does not already carry.  A binary G-code file (a
+    person's own profile can ask the slicer for one) is left as made: text
+    above its header would break it."""
+    from kiln.binary_gcode import holds_binary_gcode, is_binary_gcode
+
+    if is_binary_gcode(path) or holds_binary_gcode(path):
+        return
     with open(path, encoding="utf-8", errors="surrogateescape") as fh:
         body = fh.read()
     head = body[:8192]
@@ -2879,7 +2891,7 @@ def _slice_file(
     mixed_nozzle_experiment: bool = False,
     speed_by_height: Any = None,
     bed_type: str | None = None,
-    loaded_colors: Sequence[str | None] | None = None,
+    loaded_colors: Sequence[str | None] | Callable[[], Sequence[str | None] | None] | None = None,
 ) -> SliceResult:
     """Slice a 3D model file to G-code.
 
@@ -2940,8 +2952,9 @@ def _slice_file(
             Answers when nothing was declared.
         loaded_colors: The color loaded in each of the target printer's
             filament slots, in slot order, when the door read them
-            (:func:`kiln.slicer_filament.loaded_slot_colors`).  A slot the
-            file states no color for takes its loaded color.
+            (:func:`kiln.slicer_filament.loaded_slot_colors`), or a reading
+            of them made only when a slot needs one.  A slot the file states
+            no color for takes its loaded color.
         loaded_determined_by: Who decided *loaded_material* -- ``observed``
             when the door read the machine's own unit (the default),
             ``user_reported`` when it read Kiln's record of what a person
@@ -3035,7 +3048,10 @@ def _slice_file(
 
         multicolor = detect_3mf_multicolor(input_abs)
     if multicolor is not None and loaded_colors:
-        multicolor = {**multicolor, "loaded_colors": list(loaded_colors)}
+        multicolor = {
+            **multicolor,
+            "loaded_colors": loaded_colors if callable(loaded_colors) else list(loaded_colors),
+        }
     slots_needed = int((multicolor or {}).get("filament_slots_needed", 0))
 
     # A multicolor 3MF through the Slic3r dialect flattens to one filament:

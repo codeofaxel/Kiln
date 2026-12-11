@@ -164,26 +164,44 @@ def test_a_file_whose_note_says_its_colors_were_folded_is_held_until_the_person_
     assert print_gate._colors_flattened_verdict(str(plain), "plain.gcode", None) is None
 
 
-def test_every_start_meets_the_hold_and_the_choice_of_feed_answers_it() -> None:
-    """The hold sits in the start step every start passes through, and the
-    one spool decision every print door makes answers it."""
+def test_every_start_meets_the_hold_and_every_feed_choice_answers_it() -> None:
+    """The hold sits in the start step every start passes through; and every
+    function that takes a feed (``use_ams``) and starts a print passes it to
+    the one reader of the answer, so the words the hold asks for work at its
+    door (`kiln print --no-ams` included)."""
     import ast
+    import importlib
     import inspect
 
-    from kiln import server
     from kiln.printers import print_gate
 
-    def calls(func, name: str) -> bool:
-        tree = ast.parse(inspect.getsource(func).lstrip())
+    def calls(tree: ast.AST, *names: str) -> bool:
         return any(
-            isinstance(n, ast.Call) and (getattr(n.func, "id", None) == name or getattr(n.func, "attr", None) == name)
+            isinstance(n, ast.Call) and (getattr(n.func, "id", None) in names or getattr(n.func, "attr", None) in names)
             for n in ast.walk(tree)
         )
 
-    gate = [f for f in vars(print_gate).values() if callable(f) and getattr(f, "__module__", "") == print_gate.__name__
-            and calls(f, "_filament_path_verdict")]
-    assert gate and all(calls(f, "_colors_flattened_verdict") for f in gate)
-    assert calls(server._resolve_use_ams, "print_in_one_color")
+    gate_src = ast.parse(inspect.getsource(print_gate))
+    gates = [f for f in ast.walk(gate_src) if isinstance(f, ast.FunctionDef) and calls(f, "_filament_path_verdict")]
+    assert gates and all(calls(f, "_colors_flattened_verdict") for f in gates)
+
+    deaf: list[str] = []
+    for name in ("kiln.server", "kiln.cli.main", "kiln.pipelines", "kiln.plugins.slicer_tools",
+                 "kiln.plugins.smart_print_tools", "kiln.plugins.generation_ai_tools", "kiln.print_doors"):
+        tree = ast.parse(inspect.getsource(importlib.import_module(name)))
+        for f in ast.walk(tree):
+            if not isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            takes_feed = any(a.arg == "use_ams" for a in [*f.args.args, *f.args.kwonlyargs])
+            # A printer started directly (adapter.start_print); a call to the
+            # start_print tool reads the answer there.
+            starts = any(
+                isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "start_print"
+                for n in ast.walk(f)
+            )
+            if takes_feed and starts and not calls(f, "answer_one_color", "_resolve_use_ams"):
+                deaf.append(f"{name}.{f.name}")
+    assert not deaf, deaf
 
 
 def test_a_note_in_a_file_wrapped_for_the_printer_is_read(tmp_path: Path) -> None:
@@ -207,3 +225,163 @@ def test_a_note_in_a_file_wrapped_for_the_printer_is_read(tmp_path: Path) -> Non
     assert color_only.read_note(str(wrapped)) is not None
     held = print_gate._colors_flattened_verdict(str(wrapped), wrapped.name, None)
     assert held is not None and held["code"] == print_gate.COLORS_FLATTENED_CODE
+
+
+def test_a_binary_gcode_slice_is_never_written_into(tmp_path: Path) -> None:
+    """A slice made as binary G-code (a person's own profile can ask the
+    slicer for one) is never written into: text above its header would
+    make a file no printer reads.  Neither the color notes nor the
+    color-only note touch it."""
+    from kiln import color_only
+    from kiln.slicer import SliceResult, carry_color_notes
+    from tests._binary_gcode import write_binary_gcode
+
+    made = write_binary_gcode(tmp_path / "plate.gcode", "G28\nT0\nG1 X1 E1\n")
+    before = Path(made).read_bytes()
+    result = SliceResult(
+        success=True, output_path=made, message="Sliced.",
+        slot_colors=[{"slot": 1, "color": "#808080", "from": "not_stated"}],
+        multicolor_flattened={"colors_in_file": 2, "distinct_tools": 1, "said": "x"},
+    )
+    carry_color_notes(result)
+    source = files.compose(tmp_path)
+    color_only.write_into_3mf(str(source), color_only.make_note([{"filament": 2, "name": "Logo"}]))
+    color_only.carry_into_gcode(str(source), made)
+    assert Path(made).read_bytes() == before
+
+
+@pytest.mark.parametrize(("use_ams", "agreed"), [(False, True), ("false", True), (True, False), ("true", False), ("auto", False)])
+def test_only_a_person_saying_one_feed_answers_the_hold(use_ams: object, agreed: bool) -> None:
+    """Only an explicit one-feed answer (``use_ams`` false) is the person
+    agreeing to print a multi-color file in one color; a true or "auto" is
+    a choice of feed and answers nothing."""
+    import contextvars
+    from unittest.mock import MagicMock
+
+    from kiln import server
+    from kiln.printers import print_gate
+
+    def decide() -> bool:
+        server._resolve_use_ams(use_ams, None, MagicMock())
+        return print_gate._ONE_COLOR.get()
+
+    assert contextvars.Context().run(decide) is agreed
+
+
+def test_an_answer_is_one_start_and_a_later_feed_takes_it_back(tmp_path: Path) -> None:
+    """An answer lasts one start: a later feed choice takes it back, and the
+    start it answers uses it up."""
+    import contextvars
+
+    from kiln.printers import print_gate
+    from kiln.slicer import COLORS_FLATTENED_LINE
+
+    gcode = tmp_path / "plate.gcode"
+    gcode.write_text(COLORS_FLATTENED_LINE + '{"v":1,"in_file":2,"printed":1}\nG28\n')
+
+    def run() -> list[bool]:
+        held = []
+        print_gate.answer_one_color(False)
+        print_gate.answer_one_color("auto")
+        held.append(print_gate._colors_flattened_verdict(str(gcode), "plate.gcode", None) is not None)
+        print_gate.answer_one_color("false")
+        held.append(print_gate._colors_flattened_verdict(str(gcode), "plate.gcode", None) is not None)
+        held.append(print_gate._colors_flattened_verdict(str(gcode), "plate.gcode", None) is not None)
+        return held
+
+    assert contextvars.Context().run(run) == [True, False, True]
+
+
+_FOUR_TRAYS = {
+    "success": True,
+    "units": [{"trays": [
+        {"slot": 0, "tray_type": "PLA", "tray_color": "FF0000FF"},
+        {"slot": 1, "tray_type": "PLA", "tray_color": "00FF00FF"},
+        {"slot": 2, "tray_type": "PLA", "tray_color": "0000FFFF"},
+        {"slot": 3, "tray_type": "PLA", "tray_color": "FFFF00FF"},
+    ]}],
+}
+
+
+def _box_stl(tmp_path: Path, name: str) -> str:
+    import trimesh
+
+    path = tmp_path / f"{name}.stl"
+    trimesh.creation.box(extents=(10, 10, 4)).export(path)
+    return str(path)
+
+
+def test_copies_on_chosen_trays_carry_those_trays_colors(tmp_path: Path, monkeypatch) -> None:
+    """Copies on trays the person chose, with no colors given, carry the
+    colors those trays hold, never a palette nobody chose."""
+    from unittest import mock
+
+    from kiln import server
+
+    monkeypatch.setenv("KILN_SKIP_PREVIEW_GATE", "1")
+    with mock.patch.object(server, "_check_auth", return_value=None), \
+            mock.patch.object(server, "run_reslice_and_print", return_value={"success": True, "gcode_path": "/x.gcode"}), \
+            mock.patch.object(server, "ams_status", return_value=_FOUR_TRAYS):
+        reply = server.multi_color_copies(model_path=_box_stl(tmp_path, "part"), ams_slots=[2, 0], spacing_mm=10.0)
+    assert reply.get("multi_color_copies") is True, reply
+    assert _slot_colors(Path(reply["multi_color_3mf"])) == ["#0000FF", "#FF0000"]
+
+
+def test_objects_given_no_color_get_none_made_up_in_the_file(tmp_path: Path, monkeypatch) -> None:
+    """An object given no color is written with none: the slice then says
+    so, rather than reading a made-up color as the file's."""
+    import json
+    from unittest import mock
+
+    from kiln import server
+
+    monkeypatch.setenv("KILN_SKIP_PREVIEW_GATE", "1")
+    objects = [{"file_path": _box_stl(tmp_path, "a"), "material_id": "pla"},
+               {"file_path": _box_stl(tmp_path, "b"), "material_id": "petg"}]
+    with mock.patch.object(server, "_check_auth", return_value=None), \
+            mock.patch.object(server, "run_reslice_and_print", return_value={"success": True, "gcode_path": "/x.gcode"}):
+        reply = server.multi_material_print(objects_json=json.dumps(objects), auto_ams=False)
+    assert reply.get("multi_material") is True, reply
+    assert _slot_colors(Path(reply["multi_material_3mf"])) == [None, None]
+
+
+def test_command_line_copies_carry_their_trays_colors() -> None:
+    """`kiln slice --copies` on a Bambu printer labels each copy with the
+    color its tray holds, as the printer reports it; a tray it does not
+    report is plain gray."""
+    from types import SimpleNamespace
+    from unittest import mock
+
+    from kiln.ams_routing import Tray
+    from kiln.cli import main
+    from kiln.slicer import UNSTATED_COLOR
+
+    status = SimpleNamespace(slots=(
+        Tray(slot=0, material="PLA", hex6="FF0000", unit=0), Tray(slot=2, material="PLA", hex6="0000FF", unit=0),
+    ))
+    with mock.patch("kiln.multi_material.multi_material_status", return_value=status):
+        assert main._tray_colors_for(object(), [2, 0, 1]) == ["#0000FF", "#FF0000", UNSTATED_COLOR]
+
+
+def test_every_note_kept_on_a_slices_record_is_read_back() -> None:
+    """Every note a writer keeps on a slice's record by name is one the
+    record's answer reads back (a note with a reader of its own names it
+    here): a note written and never read is said by nobody."""
+    import ast
+    import inspect
+    from pathlib import Path as _Path
+
+    import kiln
+    from kiln import print_lineage
+
+    own_readers = {print_lineage.SPEED_BY_HEIGHT_KEY: print_lineage.speed_by_height_of}
+    read_back = inspect.getsource(print_lineage._answer)
+    kept: set[str] = set()
+    for source in _Path(kiln.__file__).parent.rglob("*.py"):
+        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", None)) == "_note_on_record"
+                    and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)):
+                kept.add(node.args[1].value)
+    assert {"slot_colors", "colors_flattened"} <= kept
+    unread = sorted(key for key in kept if f'"{key}"' not in read_back and key not in own_readers)
+    assert not unread, f"kept on the record and never read back: {unread}"

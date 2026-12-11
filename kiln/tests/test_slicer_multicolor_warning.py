@@ -302,8 +302,8 @@ class TestMulticolorFlattenAdvisory:
         assert block["tool_changes"] == 0
         assert warning is not None
         assert warning.startswith("Sliced in ONE color")
-        assert "0 tool changes" in warning
-        assert "multi_material_print" in warning
+        assert "the sliced file never changes filament" in warning
+        assert "Starting this print asks first." in warning
 
     def test_warns_on_painted_single_slot(self, tmp_path):
         """Painted files carry native paint attributes, so the painted-on evidence

@@ -451,8 +451,9 @@ def _owner_asks(
 def _slice_step_data(result: Any) -> dict[str, Any]:
     """What a slice step records: the file, the slicer, the filament it was
     weighed with, the nozzle it was sliced for, whether it carries supports,
-    and the colors a multicolor file asked for that the slice prints in
-    fewer filaments (its sentence is in the step's message too)."""
+    the colors a multicolor file asked for that the slice prints in fewer
+    filaments (its sentence is in the step's message too), and where each
+    filament's color came from."""
     data: dict[str, Any] = {"output_path": result.output_path, "slicer": result.slicer}
     staged = getattr(result, "stage_mesh_path", None)
     if staged:
@@ -475,6 +476,9 @@ def _slice_step_data(result: Any) -> dict[str, Any]:
     flattened = getattr(result, "multicolor_flattened", None)
     if isinstance(flattened, dict):
         data["multicolor_flattened"] = flattened
+    sources = getattr(result, "slot_colors", None)
+    if isinstance(sources, list):
+        data["slot_colors"] = sources
     return data
 
 

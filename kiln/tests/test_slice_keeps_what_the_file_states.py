@@ -182,7 +182,12 @@ def _pipeline_step(path: Path, out: Path, slicer: str) -> tuple[str, str]:
         profile=resolve_slicer_profile(PRINTER), step_start=time.time(), slicer_path=slicer, output_dir=str(out),
     )
     assert step.success and gcode, step.to_dict()
+    _STEP_DATA[str(out)] = step.data
     return step.message, gcode
+
+
+#: The pipeline step's data, by output folder, for a test to read.
+_STEP_DATA: dict[str, dict] = {}
 
 
 def _command_line(path: Path, out: Path, slicer: str) -> tuple[str, str]:
@@ -221,6 +226,9 @@ def test_every_door_keeps_the_files_colors(tmp_path: Path, door: str) -> None:
     text = Path(gcode).read_text(encoding="utf-8", errors="replace")
     assert files.gcode_colors(text) == files.STATED
     assert files.gcode_tools_that_print(text) == {0, 1}
+    if door == "pipeline slice step":
+        sources = _STEP_DATA[str(out)].get("slot_colors")
+        assert [s["from"] for s in sources or []] == ["file", "file"], "the step names where each color came from"
 
 
 @pytest.mark.skipif(PRUSASLICER is None, reason="PrusaSlicer not installed")
@@ -291,3 +299,50 @@ def test_a_file_sliced_into_fewer_colors_is_held_at_the_start_until_the_person_s
         return print_gate._colors_flattened_verdict(gcode, Path(gcode).name, None)
 
     assert contextvars.copy_context().run(chosen) is None
+    # The print's record says so: N colors in the file, printed in one, and
+    # that the person agreed.
+    from kiln.print_lineage import resolve
+
+    kept = resolve(Path(gcode).name, local_paths=[gcode]).get("colors_flattened")
+    assert kept == {"in_file": 2, "printed": 1, "agreed": True}, kept
+
+
+@pytest.mark.skipif(not KEEPING, reason="no OrcaSlicer or BambuStudio installed")
+def test_a_filament_the_file_leaves_takes_the_color_loaded_at_the_tool_door(tmp_path: Path, monkeypatch) -> None:
+    """Through the tool door, which names a printer rather than handing one
+    over: a filament the file gives no color takes the color loaded in the
+    printer's slot, and the printer is asked once."""
+    import kiln.slicer_filament as slicer_filament
+
+    asked: list[object] = []
+
+    def loaded(adapter: object) -> list[str | None]:
+        asked.append(adapter)
+        return ["#123456", "#654321"]
+
+    import kiln.server as server
+
+    printer = object()
+    monkeypatch.setattr(server, "_resolve_adapter", lambda _name=None, *a, **k: printer)
+    monkeypatch.setattr(slicer_filament, "loaded_slot_colors", loaded)
+    source = files.without_any_color(files.compose(tmp_path), tmp_path / "bare.3mf")
+    out = tmp_path / "out"
+    out.mkdir()
+    reply = _slice(source, out, KEEPING[sorted(KEEPING)[0]])
+    assert reply.get("success") is True, reply
+    gcode, _ = _made(out)
+    assert files.gcode_colors(gcode) == ["#123456", "#654321"]
+    assert [s["from"] for s in reply["slot_colors"]] == ["loaded", "loaded"]
+    assert asked == [printer], "the printer is asked once, and only when a slot needs it"
+
+
+@pytest.mark.skipif(not KEEPING, reason="no OrcaSlicer or BambuStudio installed")
+def test_a_file_that_states_its_colors_never_asks_the_printer(tmp_path: Path, monkeypatch) -> None:
+    import kiln.slicer_filament as slicer_filament
+
+    monkeypatch.setattr(slicer_filament, "loaded_slot_colors", lambda _adapter: pytest.fail("the printer was asked"))
+    out = tmp_path / "out"
+    out.mkdir()
+    reply = _slice(files.compose(tmp_path), out, KEEPING[sorted(KEEPING)[0]])
+    assert reply.get("success") is True, reply
+    assert [s["from"] for s in reply["slot_colors"]] == ["file", "file"]

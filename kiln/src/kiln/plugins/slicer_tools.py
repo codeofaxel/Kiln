@@ -2070,14 +2070,11 @@ def _placed_slice(
     # whether Kiln measured it in the file or the slicer refused the file
     # for it.
     run_again = slicer or slice_file
-    if slicer is None and adapter is not None and str(effective_input).lower().endswith(".3mf"):
+    if slicer is None and str(effective_input).lower().endswith(".3mf"):
         # A filament the file gives no color takes the color loaded in the
-        # printer's slot of the same number, when the printer reports it.
-        from kiln.slicer_filament import loaded_slot_colors
-
-        loaded = loaded_slot_colors(adapter)
-        if loaded:
-            slice_kwargs.setdefault("loaded_colors", loaded)
+        # printer's slot of the same number, when the printer reports it;
+        # the printer is asked only when a slot needs it.
+        slice_kwargs.setdefault("loaded_colors", _loaded_colors_reader(adapter, printer_name))
 
     def _reslice(profile: str | None) -> Any:
         return run_again(effective_input, profile=profile, **slice_kwargs)
@@ -2814,6 +2811,28 @@ def _maybe_auto_assembly_manual(metadata: dict) -> dict | None:
         "upsell_text": result.upsell_text,
         "first_time_notice": result.first_time_notice,
     }
+
+
+def _loaded_colors_reader(adapter: Any, printer_name: str | None) -> Callable[[], list[str | None] | None]:
+    """A reading, made at most once and only when called, of the color
+    loaded in each filament slot of *adapter*, else of the printer
+    *printer_name* names (the same printer :func:`_loaded_material_for`
+    asks).  Never raises."""
+    read: list[list[str | None] | None] = []
+
+    def loaded() -> list[str | None] | None:
+        if not read:
+            try:
+                import kiln.server as _srv
+                from kiln.slicer_filament import loaded_slot_colors
+
+                read.append(loaded_slot_colors(adapter if adapter is not None else _srv._resolve_adapter(printer_name)))
+            except Exception:  # noqa: BLE001 -- a slice never fails on a status query
+                _logger.debug("Loaded colors for %r not read", printer_name, exc_info=True)
+                read.append(None)
+        return read[0]
+
+    return loaded
 
 
 def _loaded_material_for(printer_name: str | None, material: str | None) -> str | None:
