@@ -70,8 +70,10 @@ dependencies = [
     # panel silently never appeared: the still image carried the result and no
     # error said why, so the missing half was invisible to the person missing
     # it.  4.1 MB on disk, and its one requirement is the numpy above, so the
-    # marginal cost of the correct behaviour is small.
-    "trimesh>=4.0",
+    # marginal cost of the correct behaviour is small.  Held below 5.2.3: from
+    # that release a fast compile's open surface is no longer found, so it is
+    # never rebuilt (tests/test_openscad_runner.py fails on 5.2.3 and 5.2.4).
+    "trimesh>=4.0,<5.2.3",
     # manifold3d is what thickens a mesh (kiln.mesh_offset, behind
     # thicken_mesh_walls and apply_design_reinforcements).  It sat in the
     # developer extra until 2026-11-04, so every plain install refused to
