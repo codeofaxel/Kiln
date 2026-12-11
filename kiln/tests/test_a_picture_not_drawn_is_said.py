@@ -79,3 +79,40 @@ def test_a_picture_that_was_drawn_answers_as_before(
     assert result["success"] is True and result["rendered"] == 2
     assert "error" not in result and "code" not in result and "retry_note" not in result
     assert result["message"].startswith("Rendered 2/7 angles for test.stl.")
+
+
+def test_an_empty_picture_is_not_counted_as_drawn(tmp_path: Path) -> None:
+    """A file with nothing to draw gives a picture of the background alone.
+    That is not a picture of the part, so the answer is the not-drawn one."""
+    from PIL import Image
+
+    nothing = tmp_path / "nothing.scad"
+    nothing.write_text("// draws nothing\n")
+
+    def blank(cmd: list[str], **_: object) -> MagicMock:
+        out = next((cmd[i + 1] for i, a in enumerate(cmd) if a == "-o"), None)
+        if out and out.endswith(".png"):
+            Image.new("RGB", (64, 48), (51, 51, 77)).save(out)
+        return MagicMock(returncode=0, stderr="", stdout="")
+
+    with patch("kiln.model_visualizer._find_openscad", return_value="openscad"), \
+         patch("subprocess.run", side_effect=blank):
+        result = visualize_model(str(nothing), output_dir=str(tmp_path / "out"), angles=["isometric"])
+
+    assert result["success"] is False and result["rendered"] == 0
+    assert result["error"] == NOT_DRAWN_FAILED.format(name="nothing.scad")
+    assert result["code"] == "RENDER_FAILED"
+    assert all(v["path"] is None for v in result["views"])
+
+
+def test_a_picture_with_a_part_on_it_still_counts(tmp_path: Path) -> None:
+    from PIL import Image
+
+    from kiln.model_visualizer import _shows_nothing
+
+    shown = tmp_path / "part.png"
+    picture = Image.new("RGB", (64, 48), (51, 51, 77))
+    picture.putpixel((10, 10), (170, 170, 170))
+    picture.save(shown)
+    assert not _shows_nothing(str(shown))
+    assert not _shows_nothing(str(tmp_path / "missing.png")), "an unreadable picture is not judged"

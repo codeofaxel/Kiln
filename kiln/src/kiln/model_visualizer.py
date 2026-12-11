@@ -570,6 +570,29 @@ def _bbox_from_triangles(triangles: list) -> _BoundingBoxInfo:
             os.unlink(tmp)
 
 
+def _shows_nothing(png_path: str) -> bool:
+    """True when a drawn picture is one flat color: the background with no
+    part on it.  A picture that cannot be read is not judged."""
+    try:
+        from PIL import Image
+
+        with Image.open(png_path) as picture:
+            low, high = zip(*picture.convert("RGB").getextrema())
+    except Exception:
+        return False
+    return low == high
+
+
+def _empty_pictures_unseated(views: list[dict]) -> None:
+    """A view whose picture shows nothing is not a picture of the part: it
+    loses its path and says why, so it is never counted as drawn."""
+    for view in views:
+        path = view.get("path")
+        if path and _shows_nothing(path):
+            view["path"] = None
+            view["error"] = "The picture came out empty: nothing in the file was drawn."
+
+
 def _sha_of_views(views: list[dict]) -> str:
     """One hash over every PNG a result shows, in view order."""
     import hashlib
@@ -712,6 +735,7 @@ def visualize_model(
                     height=height,
                     angles=angles,
                 )
+                _empty_pictures_unseated(colored_views)
                 successful = [v for v in colored_views if v.get("path")]
                 failed = [v for v in colored_views if not v.get("path")]
                 return {
@@ -1028,6 +1052,7 @@ def visualize_model(
                 "path": png_path,
             })
 
+        _empty_pictures_unseated(views)
         successful = [v for v in views if v.get("path")]
         failed = [v for v in views if not v.get("path")]
         # Skipped angles count as failed and are also reported apart.

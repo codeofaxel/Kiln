@@ -552,7 +552,9 @@ class TestPreviewSupersample:
                     w, h = (int(x) for x in arg.split("=", 1)[1].split(","))
             for i, arg in enumerate(cmd):
                 if arg == "-o" and i + 1 < len(cmd):
-                    Image.new("RGB", (w, h), (170, 170, 170)).save(cmd[i + 1])
+                    stand_in = Image.new("RGB", (w, h), (170, 170, 170))
+                    stand_in.putpixel((0, 0), (51, 51, 77))  # a picture with something on it
+                    stand_in.save(cmd[i + 1])
             mock = MagicMock()
             mock.returncode = 0
             return mock
@@ -582,7 +584,9 @@ class TestPreviewSupersample:
             captured.append(cmd)
             for i, arg in enumerate(cmd):
                 if arg == "-o" and i + 1 < len(cmd):
-                    Image.new("RGB", (800, 600), (170, 170, 170)).save(cmd[i + 1])
+                    stand_in = Image.new("RGB", (800, 600), (170, 170, 170))
+                    stand_in.putpixel((0, 0), (51, 51, 77))  # a picture with something on it
+                    stand_in.save(cmd[i + 1])
             mock = MagicMock()
             mock.returncode = 0
             return mock
@@ -654,7 +658,9 @@ class TestDefaultOutputDirIsUnshared:
                     w, h = (int(x) for x in arg.split("=", 1)[1].split(","))
             for i, arg in enumerate(cmd):
                 if arg == "-o" and i + 1 < len(cmd) and cmd[i + 1].endswith(".png"):
-                    Image.new("RGB", (w, h), (170, 170, 170)).save(cmd[i + 1])
+                    stand_in = Image.new("RGB", (w, h), (170, 170, 170))
+                    stand_in.putpixel((0, 0), (51, 51, 77))  # a picture with something on it
+                    stand_in.save(cmd[i + 1])
             mock = MagicMock()
             mock.returncode = 0
             return mock
