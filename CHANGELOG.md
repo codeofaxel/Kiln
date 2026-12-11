@@ -13,10 +13,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **On a Mac, Kiln now sets up OpenSCAD for you.** If your Mac has no OpenSCAD, an old one, or one built only for Intel Macs, Kiln downloads the current official build into its own folder the first time it needs it (about 73 MB, once, no admin rights) and carries on with your design. `kiln install-openscad` does the same on request, no Homebrew needed.
 - **When Kiln needs updating, it asks once and does it for you.** On yes, it updates itself and restarts, along with its bridge. It never restarts while one of your printers is printing.
 - **The design checker shows you the part it checked.** Kiln's 3D view opens on it beside the answer, and signed in you get a link too.
+- **The Prusa i3 MK3 is now a supported printer.**
+- **Kiln can slice with Creality Print,** if you have it installed. The parts on a plate stay where you placed them.
 
 ### Changed
 - **Repair asks instead of guessing when your file's pieces could print as one part or several.** Answer once, and Kiln lays them out to print apart or joins them into one.
 - **A sealed hollow that would trap support is pointed out before you print.**
+- **Words on a part get a style and size picked for them.** If you don't choose, Kiln picks a style that suits the part, makes the words as big as the surface allows, and says what it picked.
 
 ### Removed
 - **`kiln order countries` and `kiln order validate-address` are gone, along with their two AI tools.** When you order a print, Kiln checks where it ships and that your address is complete as it prices and confirms the order.
@@ -39,6 +42,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - Creality printers stay readable mid-print on the free plan. Bug fixed.
 - **A sliced file Kiln can't show yet says so in one line**, with what to hand over instead.
 - **A picture Kiln couldn't draw now says why,** such as an empty file or a mistake on a named line.
+- **A file already on your printer can start without its screen preview or filament amount.** Kiln asks first whether to add them.
+- **Signing in on Windows no longer breaks when two copies of Kiln are running.**
 
 ## [1.6.0] - 2026-11-24
 
