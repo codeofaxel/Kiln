@@ -27103,6 +27103,7 @@ def decorate_surface(
         colors in one print: ``"yes"``, ``"no"``, or ``"auto"`` (Kiln
         reads what is loaded on the person's printer).  Say ``"yes"`` or
         ``"no"`` only when the person told you.
+    :param two_colour: The earlier name of ``two_color``, still accepted.
     :param mark_color: The color the person asked for the mark in
         ("orange", "#FF8000"), when they named one.  Kiln keeps it, or says
         once why it cannot and the nearest way to get it.
