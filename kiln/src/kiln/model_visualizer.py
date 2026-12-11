@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -611,9 +612,63 @@ def _sha_of_views(views: list[dict]) -> str:
 #: reply's ``code``, and what to change on the next try is ``retry_note``.
 NOT_DRAWN = "Kiln couldn't draw {name} this time. Your file is fine. Try again."
 
-#: Said when every drawing failed.  Nothing here shows the file is sound, so
-#: the sentence does not say it is.
-NOT_DRAWN_FAILED = "Kiln couldn't draw {name}. Something in the file may be stopping it. Check the file, then try again."
+#: Said when no picture was drawn and it was not for lack of time.  Each says
+#: what is wrong with the file, as far as Kiln can tell by reading it; the
+#: last two are for a file Kiln read without trouble and one it has no
+#: reading of.
+NOT_DRAWN_EMPTY_FILE = "{name} is an empty file, so there is nothing to draw. Save or export the part again."
+NOT_DRAWN_NOT_A_MODEL = (
+    "{name} isn't a 3D model Kiln can read. It may be damaged, or another kind of file "
+    "saved under this name. Export it again from the program it was made in."
+)
+NOT_DRAWN_MISTAKE = "{name} has a mistake on line {line}, so it can't be built yet."
+NOT_DRAWN_MISTAKE_NO_LINE = "{name} has a mistake in it, so it can't be built yet."
+NOT_DRAWN_NO_SHAPE = "{name} builds, but nothing in it makes a shape, so there is nothing to draw."
+NOT_DRAWN_FILE_READS = "Kiln couldn't draw {name}, though the file itself reads as a sound 3D model. Try again."
+NOT_DRAWN_UNKNOWN = "Kiln couldn't draw {name} and could not tell why. Try again."
+
+#: For the assistant, beside a design file that does not build or draws nothing.
+FIX_THE_DESIGN = "Fix this in the design's code, then draw it again: {reason}"
+NO_SHAPE_REASON = "the code runs but produces no geometry (nothing is called, or every shape is cut away)"
+
+_MISTAKE_LINE = re.compile(r"(?:Parser error|ERROR)[^\n]*?line (\d+)")
+
+
+def _why_not_drawn(file_path: str, views: list[dict]) -> tuple[str, str, str | None]:
+    """Why no picture was drawn, read from the file itself: the reason code,
+    the sentence for the person, and a note for the assistant when the file is
+    one it can mend."""
+    name = Path(file_path).name
+    try:
+        if os.path.getsize(file_path) == 0:
+            return "FILE_EMPTY", NOT_DRAWN_EMPTY_FILE.format(name=name), None
+    except OSError:
+        return "RENDER_FAILED", NOT_DRAWN_UNKNOWN.format(name=name), None
+    said_by_openscad = " ".join(str(v.get("error") or "") for v in views)
+    if file_path.lower().endswith(".scad"):
+        if "Parser error" in said_by_openscad or "Can't parse" in said_by_openscad:
+            found = _MISTAKE_LINE.search(said_by_openscad)
+            sentence = (
+                NOT_DRAWN_MISTAKE.format(name=name, line=found.group(1))
+                if found else NOT_DRAWN_MISTAKE_NO_LINE.format(name=name)
+            )
+            reason = f"a syntax error on line {found.group(1)}" if found else "a syntax error OpenSCAD could not place"
+            return "DESIGN_HAS_A_MISTAKE", sentence, FIX_THE_DESIGN.format(reason=reason)
+        if any("came out empty" in str(v.get("error") or "") for v in views):
+            return (
+                "NOTHING_TO_DRAW", NOT_DRAWN_NO_SHAPE.format(name=name),
+                FIX_THE_DESIGN.format(reason=NO_SHAPE_REASON),
+            )
+        return "RENDER_FAILED", NOT_DRAWN_UNKNOWN.format(name=name), None
+    try:
+        from kiln.mesh_frame import load_mesh
+
+        faces = len(load_mesh(file_path, force="mesh", process=False).faces)
+    except Exception:
+        faces = 0
+    if not faces:
+        return "FILE_NOT_A_MODEL", NOT_DRAWN_NOT_A_MODEL.format(name=name), None
+    return "RENDER_FAILED", NOT_DRAWN_FILE_READS.format(name=name), None
 
 #: For the assistant, when the time ran out before any picture was drawn.
 RETRY_WITH_ONE = "No picture fit in the time this call had. On the next try, ask for one angle."
@@ -1105,14 +1160,14 @@ def visualize_model(
             # Nothing was drawn: one plain sentence, a reason, and (out of
             # time) what the assistant changes on the next try.
             out_of_time = bool(skipped) and not broken
-            said = (NOT_DRAWN if out_of_time else NOT_DRAWN_FAILED).format(name=Path(file_path).name)
-            # The count and what happened to each angle stay, as the detail.
-            result.update(
-                error=said, detail=result["message"], message=said,
-                code="RENDER_TIMEOUT" if out_of_time else "RENDER_FAILED",
-            )
             if out_of_time:
-                result["retry_note"] = RETRY_WITH_ONE
+                why, said, note = "RENDER_TIMEOUT", NOT_DRAWN.format(name=Path(file_path).name), RETRY_WITH_ONE
+            else:
+                why, said, note = _why_not_drawn(file_path, views)
+            # The count and what happened to each angle stay, as the detail.
+            result.update(error=said, detail=result["message"], message=said, code=why)
+            if note:
+                result["retry_note"] = note
         if mark_highlighted and used_colored:
             result["mark_highlight"] = MARK_HIGHLIGHT_NOTE
         from kiln.openscad_setup import attach_set_up_note
