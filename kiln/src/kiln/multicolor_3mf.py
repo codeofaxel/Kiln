@@ -2363,9 +2363,29 @@ def _object_slots(settings_raw: bytes) -> dict[int, int]:
     return slots
 
 
+_SETTINGS_COLOR_RE = re.compile(rb"""key=["']color["']\s+value=["']\#?([0-9A-Fa-f]{6})(?:[0-9A-Fa-f]{2})?["']""")
+
+
+def _settings_colors(settings_raw: bytes) -> dict[int, str]:
+    """The color the file's object settings give each object or part id
+    (``<metadata key="color">``, written by Kiln and by Bambu Studio)."""
+    colors: dict[int, str] = {}
+    for oid, body in _elements(settings_raw, _SETTINGS_OBJECT_OPEN_RE):
+        first_part = body.find(b"<part")
+        own = _SETTINGS_COLOR_RE.search(body[: first_part if first_part >= 0 else len(body)])
+        if oid is not None and own is not None:
+            colors.setdefault(oid, "#" + own.group(1).decode("ascii").upper())
+        for pid, part in _elements(body, _SETTINGS_PART_OPEN_RE):
+            stated = _SETTINGS_COLOR_RE.search(part) or own
+            if pid is not None and stated is not None:
+                colors.setdefault(pid, "#" + stated.group(1).decode("ascii").upper())
+    return colors
+
+
 def _model_slot_colors(
     slots: dict[int, int],
     members: list[tuple[dict[int, dict[str, int]], dict[int, list[int]]]],
+    settings_colors: dict[int, str] | None = None,
 ) -> dict[int, str]:
     """Per filament slot, the color the file's own geometry gives it: the
     color most triangles of the objects on that slot carry.  *slots* maps
@@ -2386,6 +2406,15 @@ def _model_slot_colors(
             tally = per_slot.setdefault(slot, {})
             for color, count in counts.items():
                 tally[color] = tally.get(color, 0) + count
+    by_settings: dict[int, dict[str, int]] = {}
+    for oid, color in (settings_colors or {}).items():
+        slot = slots.get(oid)
+        if slot is not None:
+            tally = by_settings.setdefault(slot, {})
+            tally[color] = tally.get(color, 0) + 1
+    for slot, tally in by_settings.items():
+        if not per_slot.get(slot):
+            per_slot[slot] = tally
     return {slot: max(tally, key=lambda c: tally[c]) for slot, tally in per_slot.items() if tally}
 
 
@@ -2409,6 +2438,7 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
         palette: list[str] = []
         palette_colors = 0
         object_slots: dict[int, int] = {}
+        settings_colors: dict[int, str] = {}
         item_slots: dict[int, int] = {}
         member_colors: list[tuple[dict[int, dict[str, int]], dict[int, list[int]]]] = []
         with UntrustedZipFile(input_path) as zf:
@@ -2421,6 +2451,7 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
                     )
                     if low == "metadata/model_settings.config":
                         object_slots = _object_slots(raw)
+                        settings_colors = _settings_colors(raw)
                 elif low.endswith(".model"):
                     raw = zf.read(member)
                     extruders.update(_item_extruders(raw))
@@ -2464,7 +2495,7 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
 
         if palette:
             evidence["palette"] = palette
-        by_geometry = _model_slot_colors({**item_slots, **object_slots}, member_colors)
+        by_geometry = _model_slot_colors({**item_slots, **object_slots}, member_colors, settings_colors)
         if by_geometry:
             evidence["slot_colors_by_part"] = {str(k): v for k, v in sorted(by_geometry.items())}
         stated = stated_slot_colors(input_path)
@@ -2482,21 +2513,20 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
         return None
 
 
-def multicolor_filament_colors(
-    evidence: dict[str, Any], slots: int,
-) -> list[str]:
-    """One display hex per filament slot, from what the file states, in
-    this order: the color the file's own saved settings give the slot; the
-    color of the parts the file puts on the slot; an entry of the file's
-    palette no part claims, in palette order.  A stand-in only for a slot
-    the file gives no color at all."""
-    from kiln.threemf_parser import _PAINT_STATE_PALETTE
+#: Where a slot's color came from (:func:`slot_colors`).
+FROM_FILE, FROM_LOADED, NOT_STATED = "file", "loaded", "not_stated"
 
+
+def multicolor_filament_colors(evidence: dict[str, Any], slots: int) -> list[str | None]:
+    """The color the file states for each filament slot, ``None`` for a slot
+    it states none for.  In this order: the file's own saved settings for
+    the slot; the color of the parts the file puts on the slot; an entry of
+    the file's palette no part claims, in palette order."""
     stated = list(evidence.get("slot_colors") or [])
     by_part = {int(k): v for k, v in dict(evidence.get("slot_colors_by_part") or {}).items() if v}
     palette = [c for c in (evidence.get("palette") or []) if c]
     unclaimed = [c for c in palette if c not in by_part.values()] if by_part else palette
-    colors: list[str] = []
+    colors: list[str | None] = []
     for i in range(max(slots, 0)):
         if i < len(stated) and stated[i]:
             colors.append(stated[i])
@@ -2507,6 +2537,22 @@ def multicolor_filament_colors(
         elif by_part and unclaimed:
             colors.append(unclaimed.pop(0))
         else:
-            r, g, b = _PAINT_STATE_PALETTE[i % len(_PAINT_STATE_PALETTE)]
-            colors.append(f"#{r:02X}{g:02X}{b:02X}")
+            colors.append(None)
     return colors
+
+
+def slot_colors(evidence: dict[str, Any], slots: int) -> list[tuple[str | None, str]]:
+    """``(color, where it came from)`` per filament slot: the file's color
+    (:data:`FROM_FILE`); else what the printer has loaded in that slot, when
+    the slice was told (``evidence["loaded_colors"]``, :data:`FROM_LOADED`);
+    else ``None`` and :data:`NOT_STATED`.  Never a color nobody stated."""
+    loaded = list(evidence.get("loaded_colors") or [])
+    out: list[tuple[str | None, str]] = []
+    for i, color in enumerate(multicolor_filament_colors(evidence, slots)):
+        if color:
+            out.append((color, FROM_FILE))
+        elif i < len(loaded) and loaded[i]:
+            out.append((loaded[i], FROM_LOADED))
+        else:
+            out.append((None, NOT_STATED))
+    return out

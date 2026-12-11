@@ -31,9 +31,9 @@ from kiln.multicolor_3mf import (
 from kiln.plugins.slicer_tools import (
     _count_gcode_tools,
     _detect_3mf_multicolor,
-    _multicolor_flatten_advisory,
     _profile_filament_slots,
 )
+from kiln.slicer import multicolor_flatten_note as _multicolor_flatten_advisory
 
 # ---------------------------------------------------------------------------
 # Fixture builders
@@ -301,7 +301,7 @@ class TestMulticolorFlattenAdvisory:
         assert block["extruders"] == [1, 2]
         assert block["tool_changes"] == 0
         assert warning is not None
-        assert "ONE filament" in warning
+        assert warning.startswith("Sliced in ONE color")
         assert "0 tool changes" in warning
         assert "multi_material_print" in warning
 
@@ -317,7 +317,7 @@ class TestMulticolorFlattenAdvisory:
         )
         assert block is not None
         assert warning is not None
-        assert "painted-on colors" in warning
+        assert "colors painted on" in warning
         assert block["paint_filaments"] == 2
 
     def test_warns_without_gcode_measurement(self, tmp_path):
@@ -435,8 +435,8 @@ class TestSliceModelToolWiring:
         assert response["success"] is True
         assert response["multicolor_flattened"]["colors_flattened"] is True
         assert response["multicolor_flattened"]["tool_changes"] == 0
-        assert "ONE filament" in response["message"]
-        assert response["message"].count("Multicolor flattened") == 1
+        assert response["message"].startswith("Sliced in ONE color: this file has 2 colors")
+        assert response["message"].count("Sliced in ONE color") == 1
 
     def test_corrupt_3mf_slices_clean_without_warning(
         self, slicer_tools, tmp_path,
@@ -469,7 +469,8 @@ class TestOnePlaceSaysIt:
         _say_colors_flattened(made, source, detect_3mf_multicolor(source), _single_slot_ini(tmp_path))
         assert made.multicolor_flattened["colors_in_file"] == 2
         assert made.multicolor_flattened["tool_changes"] == 0
-        assert made.message.startswith("Sliced. Multicolor flattened")
+        assert made.message.startswith("Sliced in ONE color: this file has 2 colors")
+        assert made.message.endswith("Sliced.")
         assert made.to_dict()["multicolor_flattened"]["said"] in made.message
 
     def test_a_slice_that_keeps_its_colors_says_nothing(self, tmp_path):
@@ -499,7 +500,8 @@ class TestOnePlaceSaysIt:
 
         assert "_slice_file" in callers(slicer, "_say_colors_flattened")  # slice_file's body
         doors = {"slice_model", "reslice_with_overrides", "slice_and_print"}
-        assert not doors & (callers(tools, "_multicolor_flatten_advisory") | callers(tools, "multicolor_flatten_note"))
+        assert not doors & callers(tools, "multicolor_flatten_note")
+        assert not hasattr(tools, "_multicolor_flatten_advisory")
 
 
 class TestPartialFlattening:
@@ -523,8 +525,8 @@ class TestPartialFlattening:
         block, warning = _multicolor_flatten_advisory(path, str(ini), str(g))
         assert block is not None
         assert block["colors_in_file"] == 6
-        assert "6 colors were folded together" in warning
-        assert "only 2 filaments" in warning
+        assert warning.startswith("Sliced in 2 colors: this file has 6")
+        assert "some of its colors print together" in warning
 
     def test_enough_slots_stays_quiet(self, tmp_path):
         path = self._six_state_3mf(tmp_path)

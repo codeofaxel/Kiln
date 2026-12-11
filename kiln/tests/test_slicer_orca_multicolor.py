@@ -341,12 +341,25 @@ class TestDetectionForSlicing:
         assert evidence is not None
         assert evidence["filament_slots_needed"] == 3
 
-    def test_colors_fall_back_past_the_palette(self, tmp_path):
+    def test_a_slot_past_the_palette_is_not_given_a_color(self, tmp_path):
+        """A slot the file states no color for gets none here: never a
+        stand-in passed off as the file's (the slice draws it in a plain
+        placeholder and says so)."""
+        from kiln.multicolor_3mf import NOT_STATED, slot_colors
+
         evidence = detect_3mf_multicolor(_painted_3mf(tmp_path))
         colors = multicolor_filament_colors(evidence, 5)
         assert colors[:3] == _COLORS
-        assert len(colors) == 5
-        assert all(re.fullmatch(r"#[0-9A-F]{6}", c) for c in colors[3:])
+        assert colors[3:] == [None, None]
+        assert [where for _, where in slot_colors(evidence, 5)][3:] == [NOT_STATED, NOT_STATED]
+
+    def test_a_slot_the_file_leaves_takes_the_color_loaded(self, tmp_path):
+        from kiln.multicolor_3mf import FROM_FILE, FROM_LOADED, slot_colors
+
+        evidence = {**detect_3mf_multicolor(_painted_3mf(tmp_path)), "loaded_colors": [None, None, None, "#123456"]}
+        pairs = slot_colors(evidence, 4)
+        assert pairs[:3] == [(c, FROM_FILE) for c in _COLORS]
+        assert pairs[3] == ("#123456", FROM_LOADED)
 
 
 # ---------------------------------------------------------------------------

@@ -125,6 +125,20 @@ def without_palette(raw: bytes) -> bytes:
     return re.sub(rb' pid="\d+" p1="\d+"', b"", raw)
 
 
+def without_any_color(src: Path, dst: Path) -> Path:
+    """*src* with every color statement taken out: no palette, no colors in
+    its object settings, no saved project colors."""
+    rewrite(src, dst, without_palette)
+    out = dst.with_name(dst.stem + "_bare.3mf")
+    with zipfile.ZipFile(dst) as zin, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+        for name in zin.namelist():
+            data = zin.read(name)
+            if name.lower().endswith(".config"):
+                data = re.sub(rb'\s*<metadata\s+key="color"\s+value="[^"]*"\s*/>', b"", data)
+            zout.writestr(name, data)
+    return out
+
+
 def palette_as_basematerials(raw: bytes) -> bytes:
     group = re.search(rb'<m:colorgroup id="(\d+)">', raw)
     assert group is not None
@@ -159,6 +173,39 @@ def prusa_project_settings(colors: list[str] = STATED) -> dict[str, str]:
             "; filament_colour = #FFFFFF;#FFFFFF\n"  # spelling-ok: slicer key
         )
     }
+
+
+BAMBU_STUDIO = "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio"
+
+
+def bambu_studio_project(tmp_path: Path, binary: str) -> Path:
+    """The composed file saved as a project by Bambu Studio's own command
+    line, its two filaments set to the stated colors: the shape a project
+    downloaded from a model site has (no palette; the colors in the
+    project's own settings; each object in a model file of its own)."""
+    import subprocess
+
+    from kiln.slicer_orca import ini_to_settings, write_orca_presets
+    from kiln.slicer_profiles import resolve_slicer_profile
+
+    work = (tmp_path / "bambu_studio").resolve()
+    work.mkdir()
+    presets = write_orca_presets(
+        ini_to_settings(resolve_slicer_profile("bambu_a1")), str(work), name="kiln_bambu_a1", filament_colors=STATED,
+    )
+    out = work / "project.3mf"
+    subprocess.run(
+        [binary, "--slice", "0", "--arrange", "0", "--orient", "0",
+         "--load-settings", f"{presets.machine_path};{presets.process_path}",
+         "--load-filaments", ";".join(presets.filament_paths),
+         "--export-3mf", out.name, "--outputdir", str(work), str(compose(tmp_path).resolve())],
+        capture_output=True, timeout=300, check=False,
+    )
+    assert out.is_file(), "Bambu Studio wrote no project"
+    with zipfile.ZipFile(out) as zf:
+        raw = b"".join(zf.read(n) for n in zf.namelist() if n.endswith(".model"))
+        assert b"colorgroup" not in raw and "Metadata/project_settings.config" in zf.namelist()
+    return out
 
 
 # ---------------------------------------------------------------------------

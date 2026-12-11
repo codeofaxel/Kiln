@@ -458,6 +458,11 @@ class SliceResult:
     #: says so, also in :attr:`message` (:func:`multicolor_flatten_note`).
     #: ``None`` for every other slice.
     multicolor_flattened: dict[str, Any] | None = None
+    #: For a slice of several filaments: per slot, the color the slicer was
+    #: handed and where it came from (``file``, ``loaded`` or
+    #: ``not_stated``, :func:`kiln.multicolor_3mf.slot_colors`).  ``None``
+    #: for a slice of one filament.
+    slot_colors: list[dict[str, Any]] | None = None
 
     def to_dict(self) -> dict:
         d = {
@@ -500,6 +505,8 @@ class SliceResult:
             d["plate_placed"] = self.plate_placed
         if self.multicolor_flattened is not None:
             d["multicolor_flattened"] = self.multicolor_flattened
+        if self.slot_colors is not None:
+            d["slot_colors"] = self.slot_colors
         if self.stderr:
             d["stderr"] = self.stderr[:500]
         return d
@@ -1541,6 +1548,11 @@ def colors_expressed(profile: str | None, counted: tuple[int, int] | None) -> in
     return max(profile_filament_slots(profile), counted[1] if counted is not None else 0)
 
 
+#: The color a filament slot is shown in when neither the file nor the
+#: printer says one: plain gray, said as not stated, never the file's.
+UNSTATED_COLOR = "#808080"
+
+
 def multicolor_flatten_note(
     input_path: str,
     profile: str | None,
@@ -1591,28 +1603,26 @@ def multicolor_flatten_note(
             block["tool_changes"] = counted[0]
             block["distinct_tools"] = counted[1]
         if "extruders" in evidence:
-            carries = f"parts assigned to {len(evidence['extruders'])} different filaments"
+            carries = f"its parts on {len(evidence['extruders'])} filaments"
         elif "paint_attribute" in evidence:
-            carries = f"painted-on colors in {colors_needed} filaments"
+            carries = f"colors painted on in {colors_needed} filaments"
         else:
-            carries = f"a {evidence['palette_colors']}-color palette"
-        measured = f" (measured: {counted[0]} tool changes in the G-code)" if counted is not None else ""
+            carries = f"a palette of {evidence['palette_colors']} colors"
+        measured = f" ({counted[0]} tool changes in the G-code)" if counted is not None else ""
         if expressed <= 1:
-            lost = f"the whole object will print in ONE filament{measured}"
+            lost = (
+                f"Sliced in ONE color: this file has {colors_needed} colors ({carries}), and this slice "
+                f"prints them all in one filament{measured}."
+            )
         else:
             lost = (
-                f"only {expressed} filaments were available, so its "
-                f"{colors_needed} colors were folded together{measured}"
+                f"Sliced in {expressed} colors: this file has {colors_needed} ({carries}), so some of its "
+                f"colors print together{measured}."
             )
         sentence = (
-            f"Multicolor flattened: this 3MF carries {carries}, but {lost}. "
-            "Kiln keeps the colors automatically when it slices through an "
-            "OrcaSlicer or BambuStudio binary — the color-to-filament "
-            "assignments are already in the file.  Install one of those "
-            "slicers (or point slicer_path / KILN_SLICER_PATH at its "
-            "binary) and slice again; no slicer GUI involved.  "
-            "Alternatively, rebuild the plate with the "
-            "multi_material_print tool to assign a material per part."
+            f"{lost} Kiln keeps the colors when it slices with OrcaSlicer or Bambu Studio: install one "
+            "(or point slicer_path at it) and slice again, or rebuild the plate with multi_material_print. "
+            "Starting this print asks first."
         )
         return block, sentence
     except Exception:  # noqa: BLE001 -- a note never costs a slice
@@ -1645,7 +1655,113 @@ def _say_colors_flattened(
     if block is None or sentence is None:
         return
     result.multicolor_flattened = {**block, "said": sentence}
-    result.message = f"{result.message} {sentence}".strip()
+    result.message = f"{sentence} {result.message}".strip()
+
+
+#: The G-code line saying where each filament's color came from, when any
+#: came from somewhere other than the file: ``file``, ``loaded`` or
+#: ``not_stated`` per slot, comma-separated (:func:`slot_color_sources`).
+SLOT_COLORS_LINE = "; kiln_slot_colors = "
+#: The G-code line saying a file of several colors was sliced into fewer:
+#: ``{"v": 1, "in_file": N, "printed": M}`` (:func:`colors_flattened_note`).
+COLORS_FLATTENED_LINE = "; kiln_colors_flattened = "
+#: Lines read from the top of a file for these notes: a printer's own
+#: header and start lines are put above them when the file is wrapped for
+#: the printer (a Bambu file's run past six hundred).
+NOTE_HEAD_LINES = 5000
+
+
+def carry_color_notes(result: SliceResult) -> None:
+    """Write into *result*'s G-code, at its top, where each filament's color
+    came from (when not all from the file) and that its colors were folded
+    together, so a reader of the file alone (the routing to a printer's
+    slots, the start of a print) knows it; and keep both on the slice's
+    record.  Never raises."""
+    try:
+        path = result.output_path
+        if not path or str(path).lower().endswith((".3mf", ".stl", ".obj")):
+            return
+        lines: list[str] = []
+        sources = [str(s.get("from") or "") for s in result.slot_colors or ()]
+        if sources and any(src != "file" for src in sources):
+            lines.append(SLOT_COLORS_LINE + ",".join(sources))
+        flat = result.multicolor_flattened
+        if flat:
+            printed = int(flat.get("distinct_tools") or 1)
+            note = {"v": 1, "in_file": int(flat.get("colors_in_file") or 0), "printed": max(printed, 1)}
+            lines.append(COLORS_FLATTENED_LINE + json.dumps(note, separators=(",", ":")))
+        if not lines:
+            return
+        from kiln.printers.bambu_3mf import print_package_path_for
+
+        if os.path.exists(print_package_path_for(path)):
+            # A print package holds this file byte for byte: it stays as made.
+            return
+        _write_head_lines(path, lines)
+        from kiln.print_lineage import _note_on_record
+
+        if result.slot_colors:
+            _note_on_record(path, "slot_colors", {"slots": list(result.slot_colors)})
+        if flat:
+            _note_on_record(path, "colors_flattened", {**note, "agreed": False})
+    except Exception:  # noqa: BLE001 -- the slice stands without the notes
+        logger.debug("color notes not carried into %s", result.output_path, exc_info=True)
+
+
+def _write_head_lines(path: str, lines: Sequence[str]) -> None:
+    """Put *lines* at the top of the G-code at *path*, each one whose key
+    the file's top does not already carry."""
+    with open(path, encoding="utf-8", errors="surrogateescape") as fh:
+        body = fh.read()
+    head = body[:8192]
+    new = [line for line in lines if line.split("=", 1)[0] not in head]
+    if not new:
+        return
+    with open(path, "w", encoding="utf-8", errors="surrogateescape") as fh:
+        fh.write("\n".join(new) + "\n" + body)
+
+
+def _note_lines(head: Sequence[str], prefix: str) -> str | None:
+    for line in head[:NOTE_HEAD_LINES]:
+        if line.startswith(prefix):
+            return line[len(prefix):].strip()
+    return None
+
+
+def slot_color_sources(head: Sequence[str]) -> list[str] | None:
+    """Where each filament's color came from, per the top lines *head* of a
+    sliced file (:data:`SLOT_COLORS_LINE`), or ``None`` when it says none."""
+    value = _note_lines(head, SLOT_COLORS_LINE)
+    return [w.strip() for w in value.split(",")] if value else None
+
+
+def colors_flattened_note(head: Sequence[str]) -> dict[str, Any] | None:
+    """The note *head* (a sliced file's top lines) carries that its colors
+    were folded together (:data:`COLORS_FLATTENED_LINE`), or ``None``."""
+    value = _note_lines(head, COLORS_FLATTENED_LINE)
+    if not value:
+        return None
+    try:
+        note = json.loads(value)
+    except ValueError:
+        return None
+    if not isinstance(note, dict) or int(note.get("in_file") or 0) < 2:
+        return None
+    return {"in_file": int(note["in_file"]), "printed": max(int(note.get("printed") or 1), 1)}
+
+
+def _say_unstated_colors(result: SliceResult) -> None:
+    """*result* saying, in its message, which filaments the file gave no
+    color for and neither did the printer (:data:`UNSTATED_COLOR`)."""
+    missing = [str(s["slot"]) for s in result.slot_colors or () if s.get("from") == "not_stated"]
+    if not missing:
+        return
+    which = missing[0] if len(missing) == 1 else ", ".join(missing[:-1]) + f" and {missing[-1]}"
+    noun = "filament" if len(missing) == 1 else "filaments"
+    result.message = (
+        f"{result.message} This file gives no color for {noun} {which}, so {'it is' if len(missing) == 1 else 'they are'} "
+        "shown in plain gray."
+    ).strip()
 
 
 #: The bed PrusaSlicer, OrcaSlicer and Bambu Studio slice on when the profile
@@ -2164,12 +2280,18 @@ def _slice_with_orca(
         # re-read the whole model XML.  Absent or below two slots, the
         # slice proceeds single-filament, exactly as before.
         filament_colors: list[str] | None = None
+        sources: list[dict[str, Any]] | None = None
         wipe_xy: tuple[float, float] | None = None
         tower: tuple[float, float, float] | None = None
         if slots >= 2:
-            from kiln.multicolor_3mf import multicolor_filament_colors
+            from kiln.multicolor_3mf import slot_colors
 
-            filament_colors = multicolor_filament_colors(multicolor, slots)
+            pairs = slot_colors(multicolor, slots)
+            filament_colors = [color or UNSTATED_COLOR for color, _ in pairs]
+            sources = [
+                {"slot": i + 1, "color": color or UNSTATED_COLOR, "from": where}
+                for i, (color, where) in enumerate(pairs)
+            ]
             from kiln.slicer_profiles import rect_polygon, shared_reach
 
             # Every nozzle prints the tower, so it stands where all reach.
@@ -2374,6 +2496,10 @@ def _slice_with_orca(
             settle_creality_accelerations(str(produced[0]))
         state_first_filament(str(produced[0]))
         shutil.move(str(produced[0]), out_file)
+        if sources and any(slot["from"] != "file" for slot in sources):
+            # Written before a print package is made from the file, so the
+            # package holds it too.
+            _write_head_lines(out_file, [SLOT_COLORS_LINE + ",".join(slot["from"] for slot in sources)])
         made_package: str | None = None
         written = Path(work_dir, _SLICER_PACKAGE_NAME)
         if nozzles and written.is_file():
@@ -2415,6 +2541,7 @@ def _slice_with_orca(
         stderr=(result.stderr or "").strip(),
         filament_map=used_map,
         plate_placed=placed,
+        slot_colors=sources,
     )
 
 
@@ -2480,6 +2607,7 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
             from kiln.filament_change import apply_to_gcode, not_written
 
             carry_into_gcode(input_path, result.output_path)
+            carry_color_notes(result)
             written = apply_to_gcode(input_path, result.output_path)
             if written:
                 result.message = (
@@ -2751,6 +2879,7 @@ def _slice_file(
     mixed_nozzle_experiment: bool = False,
     speed_by_height: Any = None,
     bed_type: str | None = None,
+    loaded_colors: Sequence[str | None] | None = None,
 ) -> SliceResult:
     """Slice a 3D model file to G-code.
 
@@ -2809,6 +2938,10 @@ def _slice_file(
         loaded_material: The spool loaded on the target printer, when the
             door knows it (:func:`kiln.slicer_filament.loaded_filament_type`).
             Answers when nothing was declared.
+        loaded_colors: The color loaded in each of the target printer's
+            filament slots, in slot order, when the door read them
+            (:func:`kiln.slicer_filament.loaded_slot_colors`).  A slot the
+            file states no color for takes its loaded color.
         loaded_determined_by: Who decided *loaded_material* -- ``observed``
             when the door read the machine's own unit (the default),
             ``user_reported`` when it read Kiln's record of what a person
@@ -2901,6 +3034,8 @@ def _slice_file(
         from kiln.multicolor_3mf import detect_3mf_multicolor
 
         multicolor = detect_3mf_multicolor(input_abs)
+    if multicolor is not None and loaded_colors:
+        multicolor = {**multicolor, "loaded_colors": list(loaded_colors)}
     slots_needed = int((multicolor or {}).get("filament_slots_needed", 0))
 
     # A multicolor 3MF through the Slic3r dialect flattens to one filament:
@@ -3314,6 +3449,7 @@ def _slice_file(
                 if brim_kept and made.success and made.output_path:
                     brim_again = brim_joins_pieces(made.output_path, drawn, brim_kept, apart=True)
         result = _say_left_out(say_project_plate(made, taken), left_out)
+        _say_unstated_colors(result)
         _say_brim_joined(result, asked_brim, brim_join, brim_kept, brim_again)
         if brim_kept != 0.0:
             _say_brim_left_out(result, brim_kept or asked_brim, slicer, slicer_profile)
@@ -3336,9 +3472,11 @@ def _slice_file(
             maker_slicer_notes.after_file_routines(
                 result, printer=_printer_id_of(profile), miss=without_file_routines, made_with=slicer,
             )
-        if instead is None:
+        if instead is None and several is None:
             # A slice made for one nozzle of several says its own colors
-            # (maker_slicer_notes.after_slice); every other slice says here.
+            # (maker_slicer_notes.after_slice), and one made for several
+            # nozzles is the maker's slicer's, which keeps every filament;
+            # every other slice says here.
             _say_colors_flattened(result, input_abs, multicolor, slicer_profile)
         return maker_slicer_notes.after_slice(
             result, printer=printer, miss=instead.miss if instead else None, nozzles=would_use,

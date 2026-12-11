@@ -86,11 +86,37 @@ def _bambu_project(tmp_path: Path) -> Path:
     )
 
 
+def _bambu_studio_project(tmp_path: Path) -> Path:
+    if not os.access(files.BAMBU_STUDIO, os.X_OK):
+        pytest.skip("BambuStudio not installed: no project of its own to read")
+    return files.bambu_studio_project(tmp_path, files.BAMBU_STUDIO)
+
+
+def _prusaslicer_project(tmp_path: Path) -> Path:
+    """A project in the form PrusaSlicer saves one: its colors in its own
+    settings member.  Written here, since PrusaSlicer's command line saves
+    no settings into a project."""
+    return files.rewrite(
+        files.compose(tmp_path), tmp_path / "prusa.3mf", files.without_palette, files.prusa_project_settings(),
+    )
+
+
+def _base_materials(tmp_path: Path) -> Path:
+    """The core 3MF way to state colors, base materials with display colors,
+    written here to the 3MF core specification (no exporter that writes it
+    is installed here)."""
+    return files.rewrite(files.compose(tmp_path), tmp_path / "base.3mf", files.palette_as_basematerials)
+
+
 FILES = {
     "written_back_by_python": _as_python_writes_it,
     "listed_out_of_order": _listed_out_of_order,
     "slicer_project": _bambu_project,
     "two_slots_one_color": files.compose_three_slots_two_colors,
+    "bambu_studio_project": _bambu_studio_project,
+    "prusaslicer_project": _prusaslicer_project,
+    "base_materials": _base_materials,
+    "kiln_composed": files.compose,
 }
 
 #: What each file states, slot by slot.
@@ -115,9 +141,18 @@ def _made(out: Path) -> tuple[str, list[Path]]:
     return gcode[0].read_text(encoding="utf-8", errors="replace"), sorted(out.rglob("*.gcode.3mf"))
 
 
+#: A slicer that cannot open a file at all, recorded so it is said on every
+#: run and fails the day it opens (a strict expected failure).
+CANNOT_OPEN = {
+    ("bambu_studio_project", "orcaslicer"): "OrcaSlicer's command line refuses a project a newer Bambu Studio saved",
+}
+
+
 @pytest.mark.parametrize("slicer", sorted(KEEPING))
 @pytest.mark.parametrize("made", sorted(FILES))
-def test_each_filament_keeps_what_the_file_states(tmp_path: Path, slicer: str, made: str) -> None:
+def test_each_filament_keeps_what_the_file_states(tmp_path: Path, slicer: str, made: str, request) -> None:
+    if (made, slicer) in CANNOT_OPEN:
+        request.applymarker(pytest.mark.xfail(strict=True, reason=CANNOT_OPEN[(made, slicer)]))
     source = FILES[made](tmp_path)
     out = tmp_path / "out"
     out.mkdir()
@@ -201,4 +236,58 @@ def test_every_door_says_a_slice_that_keeps_one_filament(tmp_path: Path, door: s
     if files.gcode_tools_that_print(text) == {0, 1}:
         assert files.gcode_colors(text) == files.STATED
         return
-    assert words.count("Multicolor flattened") == 1, f"{door} printed one filament and said: {words[:400]}"
+    assert words.startswith("Sliced in ONE color"), f"{door} printed one filament and said: {words[:400]}"
+    assert words.count("Sliced in ONE color") == 1, f"{door} said it more than once: {words[:400]}"
+
+
+@pytest.mark.skipif(not KEEPING, reason="no OrcaSlicer or BambuStudio installed")
+def test_a_filament_the_file_gives_no_color_is_never_given_one_as_the_files(tmp_path: Path) -> None:
+    """No color stated for either slot: the slicer gets a plain placeholder,
+    the reply says which filaments had none, the file says it too, and a
+    reader of the file asks the printer for no color for them."""
+    from kiln.ams_routing import read_file_filaments
+    from kiln.slicer import NOTE_HEAD_LINES, UNSTATED_COLOR, slot_color_sources
+
+    source = files.without_any_color(files.compose(tmp_path), tmp_path / "bare.3mf")
+    out = tmp_path / "out"
+    out.mkdir()
+    reply = _slice(source, out, KEEPING[sorted(KEEPING)[0]])
+    assert reply.get("success") is True, reply
+    gcode, _ = _made(out)
+    assert files.gcode_colors(gcode) == [UNSTATED_COLOR, UNSTATED_COLOR]
+    assert [s["from"] for s in reply["slot_colors"]] == ["not_stated", "not_stated"]
+    assert "gives no color for filaments 1 and 2" in reply["message"]
+    assert slot_color_sources(gcode.splitlines()[:NOTE_HEAD_LINES]) == ["not_stated", "not_stated"]
+    gcode_path = sorted(out.rglob("*.gcode"))[0]
+    assert [f.hex6 for f in read_file_filaments(str(gcode_path)).filaments] == [None, None]
+
+
+@pytest.mark.skipif(PRUSASLICER is None, reason="PrusaSlicer not installed")
+def test_a_file_sliced_into_fewer_colors_is_held_at_the_start_until_the_person_says(tmp_path: Path) -> None:
+    """The flattened slice carries its note; the start holds it, and lets it
+    print only once the person chose to print it in one color."""
+    from kiln.printers import print_gate
+
+    source = _as_python_writes_it(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    words, gcode = DOORS["slice_model"](source, out, PRUSASLICER)
+    text = Path(gcode).read_text(encoding="utf-8", errors="replace")
+    if files.gcode_tools_that_print(text) == {0, 1}:
+        pytest.skip("this PrusaSlicer kept both filaments: nothing is held")
+    held = print_gate._colors_flattened_verdict(gcode, Path(gcode).name, None)
+    assert held is not None and held["code"] == print_gate.COLORS_FLATTENED_CODE
+    assert held["colors_in_file"] == 2 and held["printed_in"] == 1
+    # The file wrapped for the printer, its header and start lines above the
+    # note, is held the same.
+    wrapped = sorted(out.rglob("*.gcode.3mf"))
+    assert wrapped, "no file wrapped for the printer"
+    held_wrapped = print_gate._colors_flattened_verdict(str(wrapped[0]), wrapped[0].name, None)
+    assert held_wrapped is not None and held_wrapped["code"] == print_gate.COLORS_FLATTENED_CODE
+    import contextvars
+
+    def chosen() -> object:
+        print_gate.print_in_one_color()
+        return print_gate._colors_flattened_verdict(gcode, Path(gcode).name, None)
+
+    assert contextvars.copy_context().run(chosen) is None

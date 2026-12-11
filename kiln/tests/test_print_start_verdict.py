@@ -328,9 +328,6 @@ def _run_slice_and_print(
                 _st, "_apply_bed_fit_gate",
                 return_value=(str(stl), None, bed_fit or {}),
             ), \
-            patch.object(
-                _st, "_multicolor_flatten_advisory", return_value=(None, None),
-            ), \
             patch("kiln.slicer.slice_file", side_effect=fake_slice_file):
         return slicer_tools["slice_and_print"](
             input_path=str(stl), material="PLA", skip_validation=True,

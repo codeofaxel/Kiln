@@ -142,10 +142,16 @@ def _filaments_from_gcode_text(text: str) -> list[Filament]:
     types = slicer_filament_types(text)
     if not colors:
         return []
+    # A filament the file gave no color is drawn in a placeholder: it asks
+    # for no color (kiln.slicer.SLOT_COLORS_LINE).
+    from kiln.slicer import NOTE_HEAD_LINES, slot_color_sources
+
+    sources = slot_color_sources(text.splitlines()[:NOTE_HEAD_LINES]) or []
     out: list[Filament] = []
     for i, c in enumerate(colors):
         mat = types[i] if types and i < len(types) and types[i] else None
-        out.append(Filament(hex6=normalize_hex(c), material=mat.upper() if mat else None))
+        unstated = i < len(sources) and sources[i] == "not_stated"
+        out.append(Filament(hex6=None if unstated else normalize_hex(c), material=mat.upper() if mat else None))
     return out
 
 

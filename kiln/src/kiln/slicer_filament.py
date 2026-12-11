@@ -366,6 +366,27 @@ def resolve_slice_filament(
 # ---------------------------------------------------------------------------
 
 
+def loaded_slot_colors(adapter: Any) -> list[str | None] | None:
+    """The color loaded in each of *adapter*'s filament slots, in slot
+    order (unit by unit), ``None`` for a slot whose color the unit does not
+    report; for a printer with no unit, the one loaded spool's color when it
+    reports one.  ``None`` when nothing could be read.  Never raises."""
+    try:
+        from kiln.multi_material import multi_material_status
+
+        status = multi_material_status(adapter)
+        if status.detected and status.slots:
+            ordered = sorted(status.slots, key=lambda tray: (tray.unit, tray.slot))
+            colors = [tray.hex6 if tray.hex6 else None for tray in ordered]
+            return [("#" + c.lstrip("#").upper()[:6]) if c else None for c in colors] if any(colors) else None
+        single = getattr(adapter, "active_filament_color", None)
+        color = single() if callable(single) else None
+        return ["#" + str(color).lstrip("#").upper()[:6]] if color else None
+    except Exception:  # noqa: BLE001 -- a slice never fails on a status query
+        logger.debug("loaded colors not read", exc_info=True)
+        return None
+
+
 def loaded_filament_type(adapter: Any) -> str | None:
     """The material of the spool *adapter*'s multi-material unit is feeding, or ``None``.
 

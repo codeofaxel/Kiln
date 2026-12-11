@@ -10108,6 +10108,11 @@ def _resolve_use_ams(
         file_path=file_path, wanted=wanted, goal=goal, sliced=sliced, noun=noun, reslice=reslice,
     )
     if isinstance(use_ams, bool) or str(use_ams).lower().strip() not in ("auto", ""):
+        # The person chose the feed: a file of several colors sliced into
+        # fewer prints as it was sliced (kiln.printers.print_gate).
+        from kiln.printers.print_gate import print_in_one_color
+
+        print_in_one_color()
         return _color_only_said(decision, use_ams, file_path)
     return _color_only_hold(decision, file_path, wanted, ams_mapping, adapter)
 

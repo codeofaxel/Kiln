@@ -57,8 +57,12 @@ MEMBER = "Metadata/kiln_color_only.json"
 LINE_PREFIX = "; kiln_color_only = "
 VERSION = 1
 
-#: How many lines from the top of a G-code file the note is looked for in.
-_HEAD_LINES = 400
+#: How many lines from the top of a G-code file the note is looked for in:
+#: a file wrapped for a Bambu printer carries its header and start lines
+#: above the note, past six hundred lines.
+_HEAD_LINES = 5000
+#: How much of a sliced 3MF's printed G-code is read for the note.
+_HEAD_BYTES = 1024 * 1024
 #: The most pieces one note names, and the longest name kept.
 _MAX_PIECES = 16
 _MAX_NAME = 40
@@ -129,7 +133,11 @@ def read_note(path: str | None) -> dict[str, Any] | None:
                 member = sliced_gcode_member(zf)
                 if member is None:
                     return None
-                return _from_lines(read_member_text(zf, member, 512 * 1024).splitlines()[:_HEAD_LINES])
+                # The top of the printed G-code only: a whole plate runs to
+                # tens of megabytes, and the note sits above its first move.
+                with zf.open(member) as fh:
+                    head = fh.read(_HEAD_BYTES).decode("utf-8", errors="replace")
+                return _from_lines(head.splitlines()[:_HEAD_LINES])
         with open(path, encoding="utf-8", errors="replace") as fh:
             head = [next(fh, "") for _ in range(_HEAD_LINES)]
         return _from_lines(head)

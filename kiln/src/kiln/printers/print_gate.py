@@ -1752,6 +1752,60 @@ def unfinished_note() -> str:
     return " ".join(note for note in (_SIZE_UNCHECKED.get(), _UNFINISHED.get()) if note)
 
 
+#: Set for a call whose person chose to print a file of several colors in
+#: the one color it was sliced for (:func:`print_in_one_color`).
+_ONE_COLOR: ContextVar[bool] = ContextVar("kiln_print_gate_one_color", default=False)
+
+#: A file of several colors sliced into fewer, started with nobody saying
+#: to print it that way.
+COLORS_FLATTENED_CODE = "COLORS_FLATTENED"
+
+
+def print_in_one_color() -> None:
+    """The person chose the feed for this call's print themselves, so a file
+    of several colors sliced into fewer prints as it was sliced, and the
+    print's record says they agreed (:func:`_colors_flattened_verdict`)."""
+    _ONE_COLOR.set(True)
+
+
+def _colors_flattened_verdict(job_path: str, file_name: str, plate_number: int | None) -> dict[str, Any] | None:
+    """Hold a file whose own note says its colors were folded together
+    (:data:`kiln.slicer.COLORS_FLATTENED_LINE`), unless the person chose to
+    print it so; ``None`` otherwise.  Never raises."""
+    try:
+        from kiln.slicer import NOTE_HEAD_LINES, colors_flattened_note
+
+        note = colors_flattened_note(_gcode_head(job_path, NOTE_HEAD_LINES, plate_number) or [])
+        if note is None:
+            return None
+        if _ONE_COLOR.get():
+            from kiln.print_lineage import _note_on_record
+
+            _note_on_record(job_path, "colors_flattened", {**note, "agreed": True})
+            return None
+        name = os.path.basename(str(file_name)) or os.path.basename(str(job_path))
+        printed = "one color" if note["printed"] <= 1 else f"{note['printed']} colors"
+        return {
+            "ok": False,
+            "blocked": True,
+            "code": COLORS_FLATTENED_CODE,
+            "reason": (
+                f"{name} has {note['in_file']} colors and was sliced to print in {printed}. Kiln did not "
+                "start it. To print it in one color anyway, start it again with use_ams set to false; or "
+                "split the parts across plates by color, and print each plate with its filament loaded."
+            ),
+            "colors_in_file": note["in_file"],
+            "printed_in": note["printed"],
+            "suggestions": [
+                "Print it in one color: start it again with use_ams set to false.",
+                "Or split the parts across plates by color, and print each plate with its filament loaded.",
+            ],
+        }
+    except Exception:  # noqa: BLE001 -- a check that cannot read the file holds nothing
+        _logger.debug("colors-flattened check not made", exc_info=True)
+        return None
+
+
 def print_as_it_is() -> None:
     """The person chose to print this call's file without what its screen
     lacks, so the start says nothing more about it."""
@@ -1915,6 +1969,10 @@ def run_adapter_gate(
             paired = _filament_path_verdict(adapter, inspected, file_name, kwargs)
             if paired is not None:
                 verdict = paired
+        if inspected and not verdict.get("blocked"):
+            folded = _colors_flattened_verdict(inspected, file_name, plate_number)
+            if folded is not None:
+                verdict = folded
         if inspected and not verdict.get("blocked"):
             sized = _nozzle_size_verdict(
                 adapter, inspected, file_name, printer_id, override, _plate_number(kwargs)

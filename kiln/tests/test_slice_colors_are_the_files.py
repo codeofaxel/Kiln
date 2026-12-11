@@ -95,11 +95,18 @@ def test_a_prusaslicer_project_states_its_slot_colors(tmp_path: Path) -> None:
     assert _slot_colors(path) == files.STATED
 
 
-def test_a_slot_the_file_gives_no_color_gets_a_stand_in_and_only_that_slot(tmp_path: Path) -> None:
-    path = files.rewrite(files.compose(tmp_path), tmp_path / "bare.3mf", files.without_palette)
-    colors = _slot_colors(path)
-    assert len(colors) == 2 and all(re.fullmatch(r"#[0-9A-F]{6}", c) for c in colors)
-    assert colors[0] != colors[1]
+def test_the_object_settings_colors_are_the_files(tmp_path: Path) -> None:
+    """No palette at all: each part's color in the file's object settings
+    still states its slot's color."""
+    path = files.rewrite(files.compose(tmp_path), tmp_path / "settings_only.3mf", files.without_palette)
+    assert _slot_colors(path) == files.STATED
+
+
+def test_a_file_that_states_no_color_gets_none_made_up(tmp_path: Path) -> None:
+    """A slot the file gives no color has none here: never a stand-in
+    passed off as the file's."""
+    path = files.without_any_color(files.compose(tmp_path), tmp_path / "bare.3mf")
+    assert _slot_colors(path) == [None, None]
 
 
 @pytest.mark.parametrize(
@@ -130,3 +137,73 @@ def test_a_hostile_file_is_read_in_one_pass(tmp_path: Path, body: bytes) -> None
     started = time.monotonic()
     detect_3mf_multicolor(str(path))
     assert time.monotonic() - started < 3.0
+
+
+def test_a_file_whose_note_says_its_colors_were_folded_is_held_until_the_person_says(tmp_path: Path) -> None:
+    """The start reads the file's own note (written when it was sliced), so a
+    file started later, from anywhere, is held too; the person's choice of
+    feed lets it print, and the print's record says they agreed."""
+    import contextvars
+
+    from kiln.printers import print_gate
+    from kiln.slicer import COLORS_FLATTENED_LINE
+
+    gcode = tmp_path / "plate.gcode"
+    gcode.write_text(COLORS_FLATTENED_LINE + '{"v":1,"in_file":3,"printed":1}\nG28\nG1 X1 E1\n')
+    held = print_gate._colors_flattened_verdict(str(gcode), "plate.gcode", None)
+    assert held["code"] == print_gate.COLORS_FLATTENED_CODE and held["blocked"] is True
+    assert held["reason"].startswith("plate.gcode has 3 colors and was sliced to print in one color. Kiln did not start it.")
+
+    def after_the_choice() -> object:
+        print_gate.print_in_one_color()
+        return print_gate._colors_flattened_verdict(str(gcode), "plate.gcode", None)
+
+    assert contextvars.copy_context().run(after_the_choice) is None
+    plain = tmp_path / "plain.gcode"
+    plain.write_text("G28\nG1 X1 E1\n")
+    assert print_gate._colors_flattened_verdict(str(plain), "plain.gcode", None) is None
+
+
+def test_every_start_meets_the_hold_and_the_choice_of_feed_answers_it() -> None:
+    """The hold sits in the start step every start passes through, and the
+    one spool decision every print door makes answers it."""
+    import ast
+    import inspect
+
+    from kiln import server
+    from kiln.printers import print_gate
+
+    def calls(func, name: str) -> bool:
+        tree = ast.parse(inspect.getsource(func).lstrip())
+        return any(
+            isinstance(n, ast.Call) and (getattr(n.func, "id", None) == name or getattr(n.func, "attr", None) == name)
+            for n in ast.walk(tree)
+        )
+
+    gate = [f for f in vars(print_gate).values() if callable(f) and getattr(f, "__module__", "") == print_gate.__name__
+            and calls(f, "_filament_path_verdict")]
+    assert gate and all(calls(f, "_colors_flattened_verdict") for f in gate)
+    assert calls(server._resolve_use_ams, "print_in_one_color")
+
+
+def test_a_note_in_a_file_wrapped_for_the_printer_is_read(tmp_path: Path) -> None:
+    """A file wrapped for a Bambu printer carries its header and start lines
+    above Kiln's notes, and its printed G-code runs to megabytes: both notes
+    are still read, so both holds see them."""
+    from kiln import color_only
+    from kiln.printers import print_gate
+    from kiln.slicer import COLORS_FLATTENED_LINE
+
+    header = "".join(f"; header line {i}\n" for i in range(700))
+    notes = (
+        COLORS_FLATTENED_LINE + '{"v":1,"in_file":2,"printed":1}\n'
+        + color_only.LINE_PREFIX + '{"v":1,"base":1,"look":[{"name":"Logo","filament":2}],"what":"mark"}\n'
+    )
+    body = "G1 X1 Y1 E0.1\n" * 200_000
+    wrapped = tmp_path / "plate.gcode.3mf"
+    with zipfile.ZipFile(wrapped, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("Metadata/plate_1.gcode", header + notes + body)
+    assert wrapped.stat().st_size < 2_000_000
+    assert color_only.read_note(str(wrapped)) is not None
+    held = print_gate._colors_flattened_verdict(str(wrapped), wrapped.name, None)
+    assert held is not None and held["code"] == print_gate.COLORS_FLATTENED_CODE

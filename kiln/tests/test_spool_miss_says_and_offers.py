@@ -224,7 +224,6 @@ class TestSliceAndPrint:
                 mock.patch.object(srv, "_get_heater_watchdog", return_value=mock.MagicMock()), \
                 mock.patch.object(srv, "_audit", mock.MagicMock()), \
                 mock.patch.object(st, "_apply_bed_fit_gate", return_value=(model, None, {})), \
-                mock.patch.object(st, "_multicolor_flatten_advisory", return_value=(None, None)), \
                 mock.patch("kiln.slicer.slice_file", side_effect=fake_slice_file):
             out = _slicer_tools()["slice_and_print"](input_path=model, skip_validation=True, **kw)
         return out, printer, model

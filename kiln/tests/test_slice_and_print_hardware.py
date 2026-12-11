@@ -236,7 +236,6 @@ def _run(
     monkeypatch.setattr(
         _st, "_apply_bed_fit_gate", lambda *_a, **_k: (sliced_mesh or str(caller_mesh), None, {}),
     )
-    monkeypatch.setattr(_st, "_multicolor_flatten_advisory", lambda *_a, **_k: (None, None))
     monkeypatch.setattr("kiln.slicer.slice_file", fake_slice_file)
     monkeypatch.setattr(
         "kiln.printers.bed_fit.verify_3mf_is_safe_to_print", lambda *_a, **_k: {"ok": True, "failed": []},

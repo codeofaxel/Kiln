@@ -2070,6 +2070,14 @@ def _placed_slice(
     # whether Kiln measured it in the file or the slicer refused the file
     # for it.
     run_again = slicer or slice_file
+    if slicer is None and adapter is not None and str(effective_input).lower().endswith(".3mf"):
+        # A filament the file gives no color takes the color loaded in the
+        # printer's slot of the same number, when the printer reports it.
+        from kiln.slicer_filament import loaded_slot_colors
+
+        loaded = loaded_slot_colors(adapter)
+        if loaded:
+            slice_kwargs.setdefault("loaded_colors", loaded)
 
     def _reslice(profile: str | None) -> Any:
         return run_again(effective_input, profile=profile, **slice_kwargs)
@@ -2998,26 +3006,6 @@ def _count_gcode_tools(gcode_path: str | None) -> tuple[int, int] | None:
     from kiln.slicer import _counted_tools
 
     return _counted_tools(gcode_path)
-
-
-def _multicolor_flatten_advisory(
-    input_path: str,
-    profile_path: str | None,
-    gcode_path: str | None,
-) -> tuple[dict[str, Any] | None, str | None]:
-    """Advisory for a multicolor 3MF that just sliced down to fewer filaments
-    than it asks for: ``(info_block, warning_text)``, or ``(None, None)``.
-
-    One implementation, in the engine
-    (:func:`kiln.slicer.multicolor_flatten_note`), which
-    :func:`kiln.slicer.slice_file` runs on every slice and records on the
-    result (``multicolor_flattened``, and in its message), so every door that
-    carries a slice result says it.  This name keeps the advisory's tests
-    pointed at one place.  Never raises.
-    """
-    from kiln.slicer import multicolor_flatten_note
-
-    return multicolor_flatten_note(input_path, profile_path, gcode_path)
 
 
 class _SlicerToolsPlugin:
