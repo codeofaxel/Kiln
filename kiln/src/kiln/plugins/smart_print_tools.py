@@ -337,8 +337,7 @@ class _SmartPrintToolsPlugin:
                 )
             except SlicerNotFoundError as exc:
                 return _srv._error_dict(
-                    f"Kiln couldn't find a slicer: {_plain_words.said(exc)}. "
-                    "Install PrusaSlicer or OrcaSlicer.",
+                    f"Kiln couldn't find a slicer: {_plain_words.said(exc)}",
                     code="SLICER_NOT_FOUND",
                 )
             except SlicerError as exc:

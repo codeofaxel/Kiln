@@ -3756,12 +3756,14 @@ class TestResliceWithOverrides:
         from kiln.slicer import SlicerNotFoundError
 
         with patch("kiln.slicer.slice_file") as mock_slice:
-            mock_slice.side_effect = SlicerNotFoundError("No slicer found")
+            mock_slice.side_effect = SlicerNotFoundError("No slicer is installed where Kiln can find it.")
             result = reslice_with_overrides(input_path=str(stl))
 
         assert result["success"] is False
         assert result["error"]["code"] == "SLICER_NOT_FOUND"
-        assert "PrusaSlicer or OrcaSlicer" in result["error"]["message"]
+        assert result["error"]["message"] == (
+            "Kiln couldn't reslice the model: No slicer is installed where Kiln can find it."
+        )
 
     @patch("kiln.server._check_auth", return_value=None)
     @patch("kiln.slicer_profiles.validate_profile_for_printer")

@@ -3481,7 +3481,7 @@ class _SlicerToolsPlugin:
                 return plate_choice_refusal(exc)
             except SlicerNotFoundError as exc:
                 return _srv._error_dict(
-                    f"Kiln couldn't slice the model: {_plain_words.said(exc)}. Install PrusaSlicer or OrcaSlicer.",
+                    f"Kiln couldn't slice the model: {_plain_words.said(exc)}",
                     code="SLICER_NOT_FOUND",
                 )
             except SlicerError as exc:
@@ -3854,7 +3854,7 @@ class _SlicerToolsPlugin:
                 return plate_choice_refusal(exc)
             except SlicerNotFoundError as exc:
                 return _srv._error_dict(
-                    f"Kiln couldn't reslice the model: {_plain_words.said(exc)}. Install PrusaSlicer or OrcaSlicer.",
+                    f"Kiln couldn't reslice the model: {_plain_words.said(exc)}",
                     code="SLICER_NOT_FOUND",
                 )
             except SlicerError as exc:
@@ -3897,7 +3897,7 @@ class _SlicerToolsPlugin:
                 }
             except SlicerNotFoundError as exc:
                 return _srv._error_dict(
-                    f"Kiln couldn't find the slicer: {_plain_words.said(exc)}. Install PrusaSlicer or OrcaSlicer.",
+                    f"Kiln couldn't find the slicer: {_plain_words.said(exc)}",
                     code="SLICER_NOT_FOUND",
                 )
             except Exception as exc:
@@ -4753,7 +4753,7 @@ class _SlicerToolsPlugin:
                 return resp
             except SlicerNotFoundError as exc:
                 return _srv._error_dict(
-                    f"Kiln couldn't slice and print: {_plain_words.said(exc)}. Install PrusaSlicer or OrcaSlicer.",
+                    f"Kiln couldn't slice and print: {_plain_words.said(exc)}",
                     code="SLICER_NOT_FOUND",
                 )
             except SlicerError as exc:

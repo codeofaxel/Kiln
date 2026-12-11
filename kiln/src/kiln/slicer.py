@@ -28,11 +28,13 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import glob
 import json
 import logging
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -131,15 +133,74 @@ _MACOS_PATHS: list[str] = (
     else []
 )
 
-# One place to say how to get a slicer Kiln can drive, so the advice cannot
-# drift from the capability; this is the only copy of the sentence.
-_INSTALL_SLICER = (
-    "Kiln slices with PrusaSlicer, OrcaSlicer, BambuStudio or Creality Print:\n"
-    "  Windows: install OrcaSlicer or PrusaSlicer from orcaslicer.com / prusaslicer.org\n"
-    "  macOS: brew install --cask prusaslicer  (or orcaslicer)\n"
-    "  Linux/WSL: apt install prusa-slicer  (or download from prusaslicer.org)\n"
-    "Or set KILN_SLICER_PATH to any of their binaries."
+#: Slicers installed from Flathub, by application ID, and the name Kiln knows
+#: each one by.  OrcaSlicer is listed under both of its Flathub IDs, so either
+#: install is found.
+_FLATPAK_SLICERS: dict[str, str] = {
+    "com.prusa3d.PrusaSlicer": "prusaslicer",
+    "com.orcaslicer.OrcaSlicer": "orcaslicer",
+    "io.github.softfever.OrcaSlicer": "orcaslicer",
+    "com.bambulab.BambuStudio": "bambustudio",
+}
+
+#: Where Flatpak keeps the launchers of installed apps: one person's own
+#: installs first, then the ones installed for the whole computer.
+_FLATPAK_LAUNCHER_DIRS: tuple[str, ...] = (
+    "~/.local/share/flatpak/exports/bin",
+    "/var/lib/flatpak/exports/bin",
 )
+
+#: A word in an AppImage's file name (lowercase, letters and digits only) that
+#: says which slicer it is, and the name Kiln knows that slicer by.
+_APPIMAGE_SLICERS: dict[str, str] = {
+    "prusaslicer": "prusaslicer",
+    "orcaslicer": "orcaslicer",
+    "bambustudio": "bambustudio",
+    "crealityprint": "crealityprint",
+}
+
+#: Folders people keep AppImages in, read one level deep; the second list is
+#: also read one folder further down (``/opt/OrcaSlicer/...``).
+_APPIMAGE_DIRS: tuple[str, ...] = ("~/Applications", "~/.local/bin", "~/bin", "~/Downloads", "~/Desktop", "/opt")
+_APPIMAGE_PARENT_DIRS: tuple[str, ...] = ("~/Applications", "/opt")
+
+#: The program each slicer's Windows installer leaves in its folder under
+#: Program Files or a person's own Programs folder, and the name Kiln knows it
+#: by.  PrusaSlicer's console build is the one that answers on a command line.
+_WINDOWS_SLICERS: dict[str, str] = {
+    "prusa-slicer-console.exe": "prusa-slicer",
+    "orca-slicer.exe": "orcaslicer",
+    "bambu-studio.exe": "bambustudio",
+    "crealityprint.exe": "crealityprint",
+}
+
+#: How to get a slicer Kiln can run, said for the kind of computer Kiln is on.
+#: The one place the advice lives, so it cannot drift from what Kiln looks for.
+_INSTALL_ADVICE: dict[str, str] = {
+    "linux": (
+        "Install PrusaSlicer from Flathub with `flatpak install flathub com.prusa3d.PrusaSlicer`, "
+        "or keep OrcaSlicer or Bambu Studio as an AppImage in `~/Applications`; Kiln finds either."
+    ),
+    "darwin": (
+        "Install PrusaSlicer with `brew install --cask prusaslicer`, or put OrcaSlicer, "
+        "Bambu Studio or Creality Print in Applications from its maker's site."
+    ),
+    "win32": (
+        "Install PrusaSlicer, OrcaSlicer or Bambu Studio from its maker's site; Kiln looks "
+        "where the installer puts it."
+    ),
+}
+_INSTALL_ADVICE_ELSEWHERE = "Install PrusaSlicer, OrcaSlicer, Bambu Studio or Creality Print."
+_NAMED_SLICER_ADVICE = "Kiln also runs whichever slicer `KILN_SLICER_PATH` names."
+
+
+def install_advice(platform: str | None = None) -> str:
+    """How to get a slicer Kiln can run, in plain sentences for this kind of
+    computer (*platform* is a :data:`sys.platform` value; this computer's by
+    default)."""
+    where = platform or next((known for known in ("linux", "darwin", "win32") if _on(known)), sys.platform)
+    key = "linux" if where.startswith("linux") else where
+    return f"{_INSTALL_ADVICE.get(key, _INSTALL_ADVICE_ELSEWHERE)} {_NAMED_SLICER_ADVICE}"
 
 # CLI dialects.  OrcaSlicer and BambuStudio are forks of the same non-Slic3r
 # command line: they take --slice / --outputdir / --load-settings rather than
@@ -441,13 +502,125 @@ class SliceResult:
 # ---------------------------------------------------------------------------
 
 
+def _runs(path: str) -> bool:
+    """Whether *path* is a program file this computer lets Kiln start."""
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def _on(platform: str) -> bool:
+    """Whether Kiln is running on *platform* (``linux`` or ``win32``)."""
+    return sys.platform.startswith(platform)
+
+
+def _flatpak_slicers() -> list[str]:
+    """The launchers of the slicers installed from Flathub on this computer."""
+    if not _on("linux"):
+        return []
+    found: list[str] = []
+    for folder in _FLATPAK_LAUNCHER_DIRS:
+        for app_id in _FLATPAK_SLICERS:
+            launcher = os.path.join(os.path.expanduser(folder), app_id)
+            if _runs(launcher):
+                found.append(launcher)
+    return found
+
+
+def _appimage_slicers() -> tuple[list[str], list[str]]:
+    """The slicer AppImages on this computer, newest first: the ones that can
+    run, and the ones that are there but not yet allowed to run."""
+    if not _on("linux"):
+        return [], []
+    folders = [os.path.expanduser(d) for d in _APPIMAGE_DIRS]
+    for parent in _APPIMAGE_PARENT_DIRS:
+        top = os.path.expanduser(parent)
+        with contextlib.suppress(OSError):
+            folders += [entry.path for entry in os.scandir(top) if entry.is_dir()]
+    found: dict[str, float] = {}
+    for folder in folders:
+        with contextlib.suppress(OSError):
+            for entry in os.scandir(folder):
+                if entry.is_file() and _appimage_name(entry.name) is not None:
+                    found[entry.path] = entry.stat().st_mtime
+    newest_first = sorted(found, key=lambda path: found[path], reverse=True)
+    runnable = [path for path in newest_first if os.access(path, os.X_OK)]
+    return runnable, [path for path in newest_first if path not in runnable]
+
+
+def _appimage_name(file_name: str) -> str | None:
+    """The slicer an AppImage's *file_name* says it is, or ``None``."""
+    lowered = file_name.lower()
+    if not lowered.endswith(".appimage"):
+        return None
+    squashed = re.sub(r"[^a-z0-9]", "", lowered)
+    return next((name for word, name in _APPIMAGE_SLICERS.items() if word in squashed), None)
+
+
+def _windows_slicers() -> list[str]:
+    """The slicers installed in Program Files or a person's own Programs
+    folder, in the order :data:`_WINDOWS_SLICERS` names them."""
+    if not _on("win32"):
+        return []
+    roots: list[str] = []
+    for variable in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+        if os.environ.get(variable):
+            roots.append(os.environ[variable])
+    if os.environ.get("LOCALAPPDATA"):
+        roots.append(os.path.join(os.environ["LOCALAPPDATA"], "Programs"))
+    found: list[str] = []
+    for program in _WINDOWS_SLICERS:
+        for root in dict.fromkeys(roots):
+            for pattern in (os.path.join(root, "*", program), os.path.join(root, "*", "*", program)):
+                found += sorted(path for path in glob.glob(pattern) if _runs(path))
+    return list(dict.fromkeys(found))
+
+
+def installed_slicer_paths() -> list[str]:
+    """Every slicer Kiln can run on this computer, in the order Kiln picks
+    one: on the ``PATH``, the Mac apps, the one ``KILN_SLICER_PATH`` names,
+    then where each maker's installer puts it on Windows and Linux (Program
+    Files, Flathub, an AppImage).  Every door that looks for a slicer reads
+    this list."""
+    paths = [found for name in _SLICER_NAMES if (found := shutil.which(name))]
+    paths += [path for path in _MACOS_PATHS if _runs(path)]
+    named = os.environ.get("KILN_SLICER_PATH")
+    if named and _runs(named):
+        paths.append(named)
+    paths += _windows_slicers() + _flatpak_slicers() + _appimage_slicers()[0]
+    return list(dict.fromkeys(paths))
+
+
+def slicer_name(path: str) -> str:
+    """The name Kiln knows the slicer at *path* by: a Flatpak launcher by its
+    app, an AppImage by the slicer its file name says, anything else by its
+    file name."""
+    base = os.path.basename(path)
+    if base in _FLATPAK_SLICERS:
+        return _FLATPAK_SLICERS[base]
+    lowered = base.lower()
+    return _WINDOWS_SLICERS.get(lowered) or _appimage_name(base) or Path(path).stem.lower()
+
+
+def _no_slicer_sentence() -> str:
+    """What a person is told when this computer has no slicer Kiln can run:
+    the AppImage that is there but not yet allowed to run, else how to get
+    one."""
+    waiting = _appimage_slicers()[1]
+    if waiting:
+        path = waiting[0]
+        return (
+            f"There is a slicer at `{path}`, but this computer doesn't let it run yet. "
+            f"Run `chmod +x {shlex.quote(path)}` once, then try again."
+        )
+    return f"No slicer is installed where Kiln can find it. {install_advice()}"
+
+
 def find_slicer(slicer_path: str | None = None) -> SlicerInfo:
     """Locate a slicer binary on the system.
 
     Args:
         slicer_path: Explicit path to a slicer binary.  If provided,
             this is used directly (validated for existence).  If ``None``,
-            auto-detection is performed.
+            the first of :func:`installed_slicer_paths` is used.
 
     Returns:
         A :class:`SlicerInfo` with the resolved path and name.
@@ -456,34 +629,12 @@ def find_slicer(slicer_path: str | None = None) -> SlicerInfo:
         SlicerNotFoundError: If no slicer binary can be found.
     """
     if slicer_path:
-        if os.path.isfile(slicer_path) and os.access(slicer_path, os.X_OK):
-            name = Path(slicer_path).stem.lower()
-            version = _get_version(slicer_path)
-            return SlicerInfo(path=slicer_path, name=name, version=version)
+        if _runs(slicer_path):
+            return SlicerInfo(path=slicer_path, name=slicer_name(slicer_path), version=_get_version(slicer_path))
         raise SlicerNotFoundError(f"Slicer binary not found or not executable: {slicer_path}")
-
-    # Check PATH
-    for name in _SLICER_NAMES:
-        found = shutil.which(name)
-        if found:
-            version = _get_version(found)
-            return SlicerInfo(path=found, name=name.lower(), version=version)
-
-    # Check macOS app bundles
-    for path in _MACOS_PATHS:
-        if os.path.isfile(path) and os.access(path, os.X_OK):
-            name = Path(path).stem.lower()
-            version = _get_version(path)
-            return SlicerInfo(path=path, name=name, version=version)
-
-    # Check env var
-    env_path = os.environ.get("KILN_SLICER_PATH")
-    if env_path and os.path.isfile(env_path) and os.access(env_path, os.X_OK):
-        name = Path(env_path).stem.lower()
-        version = _get_version(env_path)
-        return SlicerInfo(path=env_path, name=name, version=version)
-
-    raise SlicerNotFoundError(f"No slicer found. {_INSTALL_SLICER}")
+    for path in installed_slicer_paths():
+        return SlicerInfo(path=path, name=slicer_name(path), version=_get_version(path))
+    raise SlicerNotFoundError(_no_slicer_sentence())
 
 
 def slicer_cli_family(info: SlicerInfo) -> str:
@@ -516,24 +667,12 @@ def _find_bambu_dialect_slicer(*, besides_creality_print: bool = False) -> Slice
     resolved.  *besides_creality_print* passes over Creality Print, for a
     file it cannot slice with Kiln's settings (:func:`kiln.slicer_creality.is_project_3mf`).
     """
-    candidates: list[str] = []
-    for name in _SLICER_NAMES:
-        found = shutil.which(name)
-        if found:
-            candidates.append(found)
-    candidates.extend(
-        p for p in _MACOS_PATHS if os.path.isfile(p) and os.access(p, os.X_OK)
-    )
-    env_path = os.environ.get("KILN_SLICER_PATH")
-    if env_path and os.path.isfile(env_path) and os.access(env_path, os.X_OK):
-        candidates.append(env_path)
+    candidates = installed_slicer_paths()
 
     for path in candidates:
         if besides_creality_print and named_creality_print(path):
             continue
-        info = SlicerInfo(
-            path=path, name=Path(path).stem.lower(), version=_get_version(path),
-        )
+        info = SlicerInfo(path=path, name=slicer_name(path), version=_get_version(path))
         if slicer_cli_family(info) == _CLI_BAMBU:
             return info
     return None
@@ -586,6 +725,10 @@ def _app_bundle_version(slicer_path: str) -> str | None:
     return None
 
 
+#: A line of ``--version`` output that names a slicer and its version.
+_VERSION_BANNER = re.compile(r"(?i)(prusaslicer|orcaslicer|bambu ?studio|creality ?print|superslicer|slic3r)\S*[ -]v?\d+\.\d+")
+
+
 def _get_version(slicer_path: str) -> str | None:
     """Try to get the slicer version string.
 
@@ -610,8 +753,13 @@ def _get_version(slicer_path: str) -> str | None:
         output = (result.stdout or result.stderr or "").strip()
         # PrusaSlicer outputs "PrusaSlicer-2.7.1+linux-..."
         # OrcaSlicer outputs "OrcaSlicer 2.0.0"
-        if output:
-            return output.split("\n")[0].rstrip("\r")[:100]
+        # A packaged slicer's launcher may print lines of its own first (a
+        # rule of dashes, a start message), so the banner is the first line
+        # that names a slicer with a version, else the first line with words.
+        lines = [line.strip() for line in output.splitlines() if re.search(r"[A-Za-z0-9]", line)]
+        banner = next((line for line in lines if _VERSION_BANNER.search(line)), lines[0] if lines else "")
+        if banner:
+            return banner[:100]
     except Exception as exc:
         logger.debug("Failed to get slicer version from %s: %s", slicer_path, exc)
     return None
@@ -2026,15 +2174,14 @@ def _slice_with_orca(
                     f"again, and if it crashes the same way, slice this printer with "
                     f"PrusaSlicer instead; Kiln wraps the result as a Bambu 3MF itself, "
                     f"so nothing about the print is lost. Please report it with "
-                    f"`report_issue` so it can be looked into.\n"
-                    f"{_INSTALL_SLICER}"
+                    f"`report_issue` so it can be looked into. {install_advice()}"
                 )
             for_printer = f" for the {printer_name}" if printer_name else ""
             raise SlicerError(
                 f"{slicer_name} crashed while slicing{for_printer} (it was stopped by "
                 f"signal {_signal_of(result.returncode)}): the slicer failed, not the "
                 f"print. Slice again; if it crashes the same way, slice this printer "
-                f"with PrusaSlicer instead.\n{_INSTALL_SLICER}"
+                f"with PrusaSlicer instead. {install_advice()}"
             )
 
         if result.returncode != 0 and not crashed_after_finishing:

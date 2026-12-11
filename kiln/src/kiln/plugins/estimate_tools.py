@@ -459,7 +459,7 @@ class _EstimateToolsPlugin:
                 return plate_choice_refusal(exc)
             except SlicerNotFoundError as exc:
                 return _srv._error_dict(
-                    f"Kiln couldn't slice the model: {_plain_words.said(exc)}. Install PrusaSlicer or OrcaSlicer.",
+                    f"Kiln couldn't slice the model: {_plain_words.said(exc)}",
                     code="SLICER_NOT_FOUND",
                 )
             except SlicerError as exc:

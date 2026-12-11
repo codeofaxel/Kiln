@@ -194,13 +194,8 @@ def _find(slicer_id: str) -> Any | None:
     it here."""
     from kiln import slicer as _slicer
 
-    candidates = [found for name in _slicer._SLICER_NAMES if (found := shutil.which(name))]
-    candidates.extend(p for p in _slicer._MACOS_PATHS if os.path.isfile(p) and os.access(p, os.X_OK))
-    env_path = os.environ.get("KILN_SLICER_PATH")
-    if env_path and os.path.isfile(env_path) and os.access(env_path, os.X_OK):
-        candidates.append(env_path)
-    for path in candidates:
-        info = _slicer.SlicerInfo(path=path, name=Path(path).stem.lower())
+    for path in _slicer.installed_slicer_paths():
+        info = _slicer.SlicerInfo(path=path, name=_slicer.slicer_name(path))
         if is_slicer(slicer_id, info):
             return info
     return None

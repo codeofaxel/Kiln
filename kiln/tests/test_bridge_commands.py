@@ -1206,7 +1206,8 @@ def test_slicer_note_speaks_only_when_the_slicer_is_missing(monkeypatch, capsys)
     _slicer_note()
     out = capsys.readouterr().out
     assert "printing needs a slicer" in out
-    assert "Windows" in out  # the hint covers every platform the paste targets
+    assert slicer_mod.install_advice() in out  # said for the computer being set up, once
+    assert out.count(slicer_mod.install_advice()) == 1
 
     monkeypatch.setattr(slicer_mod, "find_slicer", lambda *a, **kw: object())
     _slicer_note()

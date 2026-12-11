@@ -919,12 +919,11 @@ def _slicer_note() -> None:
 
         find_slicer()
     except SlicerNotFoundError:
-        from kiln.slicer import _INSTALL_SLICER
+        from kiln.slicer import install_advice
 
         click.echo(click.style("  One more thing — printing needs a slicer.", fg="yellow"))
-        for line in _INSTALL_SLICER.splitlines():
-            click.echo(f"  {line}")
-        click.echo("  Install one and you're done — nothing to re-run.")
+        click.echo(f"  {install_advice()}")
+        click.echo("  Once one is installed you're done — nothing to re-run.")
     except Exception:  # noqa: BLE001 — a broken probe must not break enable
         return
 
