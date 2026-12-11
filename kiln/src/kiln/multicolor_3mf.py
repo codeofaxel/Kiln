@@ -2184,7 +2184,7 @@ def _palette_of(raw: bytes) -> tuple[int, list[str]]:
     tag = _qualified(prefixes, b"color")
     entries = len(re.findall(rb"<" + tag + rb"\s", raw))
     values = re.findall(
-        rb"<" + tag + rb"""\s[^>]{0,4096}?\bcolor=["'](\#?[0-9A-Fa-f]{6,8})["']""", raw,
+        rb"<" + tag + rb"""\s[^<>]{0,4096}?\bcolor=["'](\#?[0-9A-Fa-f]{6,8})["']""", raw,
     )
     return entries, ["#" + v.decode("ascii").lstrip("#")[:6].upper() for v in values]
 
@@ -2241,18 +2241,18 @@ def stated_slot_colors(input_path: str) -> list[str | None]:
 _OBJECT_TRIANGLES_READ = 50_000
 
 _CORE = rb"(?:" + _NS_PREFIX + rb":)?"
-_OBJECT_OPEN_RE = re.compile(rb"<" + _CORE + rb"object\b([^>]{0,4096})>")
-_TRIANGLE_RE = re.compile(rb"<" + _CORE + rb"triangle\b([^>]{0,4096})>")
-_COMPONENT_RE = re.compile(rb"<" + _CORE + rb"""component\b[^>]{0,4096}\bobjectid=["'](\d+)["']""")
-_BASEMATERIALS_OPEN_RE = re.compile(rb"<(" + _CORE + rb"basematerials)\b([^>]{0,4096})>")
-_BASE_COLOR_RE = re.compile(rb"""<""" + _CORE + rb"""base\b[^>]{0,4096}\bdisplaycolor=["'](\#?[0-9A-Fa-f]{6,8})["']""")
+_OBJECT_OPEN_RE = re.compile(rb"<" + _CORE + rb"object\b([^<>]{0,4096})>")
+_TRIANGLE_RE = re.compile(rb"<" + _CORE + rb"triangle\b([^<>]{0,4096})>")
+_COMPONENT_RE = re.compile(rb"<" + _CORE + rb"""component\b[^<>]{0,4096}\bobjectid=["'](\d+)["']""")
+_BASEMATERIALS_OPEN_RE = re.compile(rb"<(" + _CORE + rb"basematerials)\b([^<>]{0,4096})>")
+_BASE_COLOR_RE = re.compile(rb"""<""" + _CORE + rb"""base\b[^<>]{0,4096}\bdisplaycolor=["'](\#?[0-9A-Fa-f]{6,8})["']""")
 _ATTR_ID_RE = re.compile(rb"""(?:^|\s)id=["'](\d+)["']""")
 _ATTR_PID_RE = re.compile(rb"""\bpid=["'](\d+)["']""")
 _ATTR_P1_RE = re.compile(rb"""\bp1=["'](\d+)["']""")
 _ATTR_PINDEX_RE = re.compile(rb"""\bpindex=["'](\d+)["']""")
-_SETTINGS_OBJECT_OPEN_RE = re.compile(rb"<(object)\b([^>]{0,4096})>")
-_SETTINGS_PART_OPEN_RE = re.compile(rb"<(part)\b([^>]{0,4096})>")
-_BUILD_ITEM_RE = re.compile(rb"<" + _CORE + rb"item\b([^>]{0,4096})>")
+_SETTINGS_OBJECT_OPEN_RE = re.compile(rb"<(object)\b([^<>]{0,4096})>")
+_SETTINGS_PART_OPEN_RE = re.compile(rb"<(part)\b([^<>]{0,4096})>")
+_BUILD_ITEM_RE = re.compile(rb"<" + _CORE + rb"item\b([^<>]{0,4096})>")
 
 
 def _elements(raw: bytes, opening: re.Pattern[bytes]) -> list[tuple[int | None, bytes]]:
@@ -2288,9 +2288,9 @@ def _color_groups(raw: bytes) -> dict[int, list[str]]:
     groups: dict[int, list[str]] = {}
     prefixes = _prefixes_or_conventional(raw, _MATERIAL_NS_URI, b"m")
     if prefixes:
-        group = re.compile(rb"<(" + _qualified(prefixes, b"colorgroup") + rb")\b([^>]{0,4096})>")
+        group = re.compile(rb"<(" + _qualified(prefixes, b"colorgroup") + rb")\b([^<>]{0,4096})>")
         color = re.compile(
-            rb"<" + _qualified(prefixes, b"color") + rb"""\s[^>]{0,4096}?\bcolor=["'](\#?[0-9A-Fa-f]{6,8})["']"""
+            rb"<" + _qualified(prefixes, b"color") + rb"""\s[^<>]{0,4096}?\bcolor=["'](\#?[0-9A-Fa-f]{6,8})["']"""
         )
         for gid, body in _elements(raw, group):
             if gid is not None:
