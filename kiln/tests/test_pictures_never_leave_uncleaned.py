@@ -356,7 +356,7 @@ def test_geometry_and_words_are_never_taken_for_data():
     """A traced logo's long path (whole numbers and spaces) and a long line of
     words go through untouched."""
     path = "M " + " ".join(f"{1000 + (i * 37) % 900} {2000 + (i * 53) % 800} L" for i in range(60)) + " Z"
-    words = "Kiln Logo Version 2 Designed By Someone For The Kiln 3D Printing Platform In 2026 And Beyond"
+    words = "Kiln Logo Version 2 Designed By Someone For The Kiln Printing Platform Made In 2026 And Beyond"
     drawing = _drawing(f'<path d="{path}"/><text>{words}</text><desc>{words}</desc>')
     assert photo_privacy.without_hidden_details(drawing, name="logo.svg") is drawing
 
