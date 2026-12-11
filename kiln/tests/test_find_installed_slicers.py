@@ -39,7 +39,7 @@ def linux(monkeypatch, tmp_path):
     monkeypatch.setattr(
         sl, "_FLATPAK_LAUNCHER_DIRS", (str(tmp_path / "user-flatpak"), str(tmp_path / "flatpak")), raising=False,
     )
-    monkeypatch.setattr(sl, "_APPIMAGE_DIRS", (str(tmp_path / "Applications"), str(tmp_path / "Downloads")), raising=False)
+    monkeypatch.setattr(sl, "_APPIMAGE_DIRS", (str(tmp_path / "Applications"), str(tmp_path / "bin")), raising=False)
     monkeypatch.setattr(sl, "_APPIMAGE_PARENT_DIRS", (str(tmp_path / "Applications"),), raising=False)
     return tmp_path
 
@@ -58,7 +58,7 @@ def test_orcaslicer_from_flathub_is_found_under_either_id(linux, app_id):
 
 
 def test_the_newest_appimage_is_found(linux):
-    older = _program(linux / "Downloads" / "OrcaSlicer_Linux_V2.2.0.AppImage")
+    older = _program(linux / "bin" / "OrcaSlicer_Linux_V2.2.0.AppImage")
     newer = _program(linux / "Applications" / "OrcaSlicer" / "OrcaSlicer_Linux_AppImage_Ubuntu2404_V2.3.1.AppImage")
     os.utime(older, (1_000_000, 1_000_000))
     info = find_slicer()
@@ -66,13 +66,38 @@ def test_the_newest_appimage_is_found(linux):
     assert info.name == "orcaslicer"
 
 
-def test_an_appimage_not_yet_allowed_to_run_is_named_with_the_fix(linux):
-    waiting = _program(linux / "Downloads" / "Bambu_Studio_linux_ubuntu_v02.04.AppImage", runnable=False)
+def test_an_appimage_not_allowed_to_run_is_named_and_left_to_the_person(linux):
+    """Kiln names it and leaves allowing it to the person: no command an
+    agent reading the reply could run on a file Kiln did not install."""
+    waiting = _program(linux / "Applications" / "Bambu_Studio_linux_ubuntu_v02.04.AppImage", runnable=False)
     with pytest.raises(SlicerNotFoundError) as caught:
         find_slicer()
     said = str(caught.value)
     assert str(waiting) in said
-    assert f"chmod +x {waiting}" in said
+    assert "allow it to run" in said
+    assert "chmod" not in said
+
+
+def test_a_download_nobody_installed_is_never_started(monkeypatch, tmp_path):
+    """Kiln starts what it finds to read its version, so it looks only where
+    a slicer is installed: a file in Downloads or on the Desktop is passed
+    over however it is named."""
+    monkeypatch.setattr(sl.shutil, "which", lambda _name, **_kw: None)
+    monkeypatch.setattr(sl, "_MACOS_PATHS", [])
+    monkeypatch.delenv("KILN_SLICER_PATH", raising=False)
+    monkeypatch.setattr(sl, "_on", lambda platform: platform == "linux", raising=False)
+    monkeypatch.setattr(sl, "_FLATPAK_LAUNCHER_DIRS", (), raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for folder in ("Downloads", "Desktop"):
+        _program(tmp_path / folder / "OrcaSlicer_Linux_V2.3.1.AppImage")
+    assert not [path for path in sl.installed_slicer_paths() if path.startswith(str(tmp_path))]
+
+
+def test_a_file_someone_else_could_change_is_passed_over(linux):
+    shared = _program(linux / "Applications" / "OrcaSlicer_Linux_V2.3.1.AppImage")
+    shared.chmod(0o777)
+    with pytest.raises(SlicerNotFoundError):
+        find_slicer()
 
 
 def test_with_no_slicer_the_advice_is_for_this_computer_only(linux):

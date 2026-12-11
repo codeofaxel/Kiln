@@ -34,7 +34,6 @@ import logging
 import os
 import plistlib
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -159,9 +158,11 @@ _APPIMAGE_SLICERS: dict[str, str] = {
     "crealityprint": "crealityprint",
 }
 
-#: Folders people keep AppImages in, read one level deep; the second list is
-#: also read one folder further down (``/opt/OrcaSlicer/...``).
-_APPIMAGE_DIRS: tuple[str, ...] = ("~/Applications", "~/.local/bin", "~/bin", "~/Downloads", "~/Desktop", "/opt")
+#: Folders an AppImage is installed into, read one level deep; the second
+#: list is also read one folder further down (``/opt/OrcaSlicer/...``).
+#: Only install folders: Kiln starts what it finds here to read its version,
+#: so a download nobody installed is never one of them.
+_APPIMAGE_DIRS: tuple[str, ...] = ("~/Applications", "~/.local/bin", "~/bin", "/opt")
 _APPIMAGE_PARENT_DIRS: tuple[str, ...] = ("~/Applications", "/opt")
 
 #: The program each slicer's Windows installer leaves in its folder under
@@ -512,6 +513,18 @@ def _on(platform: str) -> bool:
     return sys.platform.startswith(platform)
 
 
+def _installed_safely(path: str) -> bool:
+    """Whether *path* belongs to this person or the computer's administrator
+    and nobody else can change it: Kiln starts what it finds, so a file
+    another account could rewrite is passed over."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    owners = {0, os.getuid()} if hasattr(os, "getuid") else set()
+    return (not owners or st.st_uid in owners) and not st.st_mode & 0o022
+
+
 def _flatpak_slicers() -> list[str]:
     """The launchers of the slicers installed from Flathub on this computer."""
     if not _on("linux"):
@@ -520,7 +533,7 @@ def _flatpak_slicers() -> list[str]:
     for folder in _FLATPAK_LAUNCHER_DIRS:
         for app_id in _FLATPAK_SLICERS:
             launcher = os.path.join(os.path.expanduser(folder), app_id)
-            if _runs(launcher):
+            if _runs(launcher) and _installed_safely(launcher):
                 found.append(launcher)
     return found
 
@@ -539,7 +552,7 @@ def _appimage_slicers() -> tuple[list[str], list[str]]:
     for folder in folders:
         with contextlib.suppress(OSError):
             for entry in os.scandir(folder):
-                if entry.is_file() and _appimage_name(entry.name) is not None:
+                if entry.is_file() and _appimage_name(entry.name) is not None and _installed_safely(entry.path):
                     found[entry.path] = entry.stat().st_mtime
     newest_first = sorted(found, key=lambda path: found[path], reverse=True)
     runnable = [path for path in newest_first if os.access(path, os.X_OK)]
@@ -606,10 +619,10 @@ def _no_slicer_sentence() -> str:
     one."""
     waiting = _appimage_slicers()[1]
     if waiting:
-        path = waiting[0]
         return (
-            f"There is a slicer at `{path}`, but this computer doesn't let it run yet. "
-            f"Run `chmod +x {shlex.quote(path)}` once, then try again."
+            f"`{waiting[0]}` looks like a slicer, but it isn't allowed to run, so Kiln won't start it. "
+            "If you downloaded it from its maker yourself, allow it to run in its file properties, "
+            "then try again."
         )
     return f"No slicer is installed where Kiln can find it. {install_advice()}"
 
