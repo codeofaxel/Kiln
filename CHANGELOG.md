@@ -38,7 +38,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **Bed leveling on Marlin printers runs to completion,** and Kiln calls a bed leveled only after the printer reports fresh measurements.
 - Creality printers stay readable mid-print on the free plan. Bug fixed.
 - **A sliced file Kiln can't show yet says so in one line**, with what to hand over instead.
-- **A picture Kiln couldn't draw now says so plainly,** and that your file is fine.
+- **A picture Kiln couldn't draw now says why,** such as an empty file or a mistake on a named line.
 
 ## [1.6.0] - 2026-11-24
 
