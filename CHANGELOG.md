@@ -5,6 +5,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+- **Kiln finds your slicer however you installed it.**
+
 ## [1.6.1] - 2026-12-10
 
 ### Added
