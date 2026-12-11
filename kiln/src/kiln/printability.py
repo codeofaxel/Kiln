@@ -6519,82 +6519,6 @@ def _analyze_warping(
     )
 
 
-def _clip_triangle_above(
-    tri: tuple[tuple[float, ...], ...], z0: float,
-) -> list[tuple[tuple[float, ...], ...]]:
-    """Return the portion of ``tri`` with z >= z0, as 0-2 triangles."""
-    above = [v for v in tri if v[2] >= z0]
-    if len(above) == 3:
-        return [tri]
-    if not above:
-        return []
-
-    def lerp(a, b):
-        t = (z0 - a[2]) / (b[2] - a[2])
-        return (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), z0)
-
-    # Preserve winding: walk the original vertex order.
-    poly: list[tuple[float, ...]] = []
-    for i in range(3):
-        a, b = tri[i], tri[(i + 1) % 3]
-        if a[2] >= z0:
-            poly.append(a)
-        if (a[2] >= z0) != (b[2] >= z0):
-            poly.append(lerp(a, b))
-    if len(poly) < 3:
-        return []
-    return [(poly[0], poly[i], poly[i + 1]) for i in range(1, len(poly) - 1)]
-
-
-def _volume_above_plane(
-    triangles: list[tuple[tuple[float, ...], ...]], z0: float,
-) -> float:
-    """Exact mesh volume above the plane z=z0.
-
-    Each boundary triangle is clipped at z0 and its signed tetrahedron
-    volume taken against an apex ON the plane, so the unknown
-    cross-section cap at z0 contributes nothing.
-    """
-    apex = (0.0, 0.0, z0)
-    volume = 0.0
-    for tri in triangles:
-        for piece in _clip_triangle_above(tri, z0):
-            p = tuple(c - a for c, a in zip(piece[0], apex, strict=True))
-            q = tuple(c - a for c, a in zip(piece[1], apex, strict=True))
-            r = tuple(c - a for c, a in zip(piece[2], apex, strict=True))
-            volume += (
-                p[0] * (q[1] * r[2] - q[2] * r[1])
-                - p[1] * (q[0] * r[2] - q[2] * r[0])
-                + p[2] * (q[0] * r[1] - q[1] * r[0])
-            ) / 6.0
-    return abs(volume)
-
-
-def _section_thickness_mm(
-    triangles: list[tuple[tuple[float, ...], ...]], z0: float, band: float, wall_normal_max: float,
-) -> float:
-    """Thickness in mm of the part's section in the *band* mm above ``z0``.
-
-    Read from the band's volume and the area of its walls: the faces whose
-    normal has a vertical part under *wall_normal_max*.  ``0.0`` when the
-    band holds no wall.
-    """
-    volume = (_volume_above_plane(triangles, z0)
-              - _volume_above_plane(triangles, z0 + band))
-    wall_area = 0.0
-    for tri in triangles:
-        for piece in _clip_triangle_above(tri, z0):
-            # Clip the band's top by mirroring through its midplane.
-            flipped = tuple((v[0], v[1], 2 * z0 + band - v[2]) for v in piece)
-            for kept in _clip_triangle_above(flipped, z0):
-                n = _normalize(_triangle_normal(*kept))
-                if abs(n[2]) < wall_normal_max:
-                    wall_area += _triangle_area(*kept)
-    if wall_area < 1e-6:
-        return 0.0
-    return 4.0 * abs(volume) / wall_area
-
-
 def _wall_area_by_layer(
     triangles: list[tuple[tuple[float, ...], ...]], z_min: float, layer_height: float, num_layers: int,
 ) -> list[float]:
@@ -6725,50 +6649,6 @@ def _wall_area_by_layer_by_face(
     return layer_areas
 
 
-_RISK_LEVELS = ("low", "moderate", "high", "critical")
-
-
-def _shift_risk_level(
-    rules: list[dict[str, Any]],
-    risk_level: str,
-    *,
-    triangles: list[tuple[tuple[float, ...], ...]],
-    stress_zones: list[dict[str, float]],
-    stress_factor: float,
-) -> str:
-    """Move *risk_level* by the first rule in *rules* whose every condition
-    holds; with no such rule the level comes back as it was.
-
-    A rule is ``{"when": [conditions], "shift": steps}``; a condition is a
-    ``metric`` / ``operator`` / ``threshold`` triple, as the recommendation
-    rules are.  A rule that reads the section above the peak zone says how
-    it is measured under ``section``.  A rule that cannot be read is skipped.
-    """
-    if not rules or risk_level not in _RISK_LEVELS:
-        return risk_level
-    measured: dict[tuple[float, float], float] = {}
-    for rule in rules:
-        try:
-            metrics: dict[str, Any] = {"risk_level": risk_level, "material_stress_factor": stress_factor}
-            section = rule.get("section")
-            if section and stress_zones:
-                key = (float(section["band_mm"]), float(section["wall_normal_max"]))
-                if key not in measured:
-                    measured[key] = _section_thickness_mm(triangles, stress_zones[0]["z_mm"], *key)
-                metrics["section_thickness_mm"] = measured[key]
-            conditions = rule["when"]
-            if not conditions or not all(
-                c["metric"] in metrics and _check_rule_op(c.get("operator", ">"), metrics[c["metric"]], c.get("threshold"))
-                for c in conditions
-            ):
-                continue
-            moved = _RISK_LEVELS.index(risk_level) + int(rule["shift"])
-            return _RISK_LEVELS[max(0, min(len(_RISK_LEVELS) - 1, moved))]
-        except (AttributeError, KeyError, TypeError, ValueError):
-            continue
-    return risk_level
-
-
 def _analyze_thermal_stress(
     triangles: list[tuple[tuple[float, ...], ...]],
     bbox: dict[str, float],
@@ -6865,13 +6745,6 @@ def _analyze_thermal_stress(
         risk_level = "moderate"
     else:
         risk_level = "low"
-
-    # Rules that move the level come from the judgment block.  The public
-    # floor has none, so its level stands as worked out above.
-    risk_level = _shift_risk_level(
-        cfg.get("level_shift_rules") or [], risk_level,
-        triangles=triangles, stress_zones=stress_zones, stress_factor=stress_factor,
-    )
 
     score_deduction = int(cfg.get("score_deductions", {}).get(risk_level, 0))
 
