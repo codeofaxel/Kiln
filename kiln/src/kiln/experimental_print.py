@@ -148,7 +148,7 @@ _NOZZLE_WORD = re.compile(r"^[a-z][a-z_]{0,23}$")
 #: nozzle position it may name.
 _MOST_LISTED = 8
 _HIGHEST_POSITION = 16
-#: The nozzle sizes a fact may state: thousandths of a millimetre, within
+#: The nozzle sizes a fact may state: thousandths of a millimeter, within
 #: these bounds.
 _SIZE_RANGE_MM = (0.05, 3.0)
 #: The filament an approval names when the facts name none.
@@ -279,7 +279,7 @@ def print_anyway_line(job_path: str | None) -> str | None:
 def checked_experiment(facts: Any) -> dict[str, Any] | None:
     """*facts* for the experimental row, checked: ``{"sizes": [mm, ...]}``,
     two or more nozzle sizes of which at least two differ, each in
-    thousandths of a millimetre within the sizes a nozzle comes in, or an
+    thousandths of a millimeter within the sizes a nozzle comes in, or an
     empty list when they are not known yet.  ``None`` for anything else."""
     if not isinstance(facts, Mapping) or set(facts) - {"sizes"}:
         return None

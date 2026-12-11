@@ -210,7 +210,7 @@ class InterceptionRule:
     created_at: str = ""
     # Restricts a temperature rule to one command family so a bed limit
     # is not applied to hotend commands (and vice versa).  ``None`` keeps
-    # the historical behaviour of checking both families.
+    # the historical behavior of checking both families.
     applies_to: list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -315,7 +315,7 @@ def _strip_line_prefix(line: str) -> str:
 
 
 def _parse_command_word(line: str) -> str | None:
-    """Extract and normalise the command word from a G-code line."""
+    """Extract and normalize the command word from a G-code line."""
     stripped = _strip_line_prefix(line.strip()).strip()
     if not stripped:
         return None
@@ -406,7 +406,7 @@ def _check_temp_exceeds(
 
     # A rule scoped to one command family must not judge the other:
     # a 130C bed limit applied to M104 would block every normal hotend
-    # temperature.  An unscoped rule keeps the historical behaviour.
+    # temperature.  An unscoped rule keeps the historical behavior.
     if rule.applies_to is not None and cmd not in rule.applies_to:
         return False
 
@@ -419,7 +419,7 @@ def _check_temp_exceeds(
     if cmd in _BED_TEMP_COMMANDS and s_val is not None:
         return s_val > rule.threshold
 
-    # Also check live telemetry if available, honouring the same scoping
+    # Also check live telemetry if available, honoring the same scoping
     # so a bed limit is not compared against the hotend reading.
     if telemetry is not None:
         scope = rule.applies_to
@@ -581,9 +581,9 @@ def _check_pattern_match(
         return False
 
     candidates = [command]
-    normalised = _strip_line_prefix(command.strip()).strip()
-    if normalised and normalised != command:
-        candidates.append(normalised)
+    normalized = _strip_line_prefix(command.strip()).strip()
+    if normalized and normalized != command:
+        candidates.append(normalized)
 
     try:
         return any(re.search(rule.pattern, c, re.IGNORECASE) for c in candidates)

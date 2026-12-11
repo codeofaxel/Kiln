@@ -9,7 +9,7 @@ it, and retries, though nothing about the parameter changed.
 
 The fresh process takes up the handshake the pipe already made, and
 refuses — in words naming the restart — only when none was handed down.
-Behavioural on the SDK that is installed: every request below goes through
+Behavioral on the SDK that is installed: every request below goes through
 the SDK's real server loop on memory streams, and ``restart_server`` runs
 with only its final exec intercepted.
 """

@@ -29,7 +29,7 @@ def _settle_drains(module, timeout: float = 10.0) -> None:
     Run serially the straggler finishes during the next test's setup and
     nothing shows.  Under parallel load it does not, which is why this
     surfaced as a different victim test on every run and always passed when
-    re-run on its own.  The product behaviour is correct — in production a
+    re-run on its own.  The product behavior is correct — in production a
     skipped drain is picked up by the next one — so the fixture is what has
     to wait.
     """

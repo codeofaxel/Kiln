@@ -26,8 +26,8 @@ import pytest
 pytest.importorskip("manifold3d")  # trimesh's boolean backend builds the fixture
 
 #: The printers the verdicts are read for: synthetic rows the session holds
-#: (tests/fixtures/printer_catalogue_test.json), one open-frame and one
-#: enclosed.  Whether a real printer has an enclosure is its catalogue
+#: (tests/fixtures/printer_catalog_test.json), one open-frame and one
+#: enclosed.  Whether a real printer has an enclosure is its catalog
 #: record, which public CI does not hold.
 _OPEN_FRAME = "kilntest_open"
 _ENCLOSED = "kilntest_enclosed"

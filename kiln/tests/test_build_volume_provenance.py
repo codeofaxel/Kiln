@@ -2,9 +2,9 @@
 
 The last door in the limit-provenance sweep, and the one that could not
 be wired until the resolver reported its source.  Build volume comes
-from two places — Kiln's printer-intelligence catalogue, then a safety
+from two places — Kiln's printer-intelligence catalog, then a safety
 profile — and a safety profile may hold numbers the machine's owner
-typed.  Attributing a curated catalogue number to the owner (or the
+typed.  Attributing a curated catalog number to the owner (or the
 reverse) would be a false claim, so the verdict said nothing at all
 until the resolver could tell them apart.
 
@@ -35,10 +35,10 @@ from kiln.plugins._validation_pipeline_internals import (
 _OWNER_NOTE = "(owner-set limit, not Kiln-verified)"
 _GENERIC_NOTE = "generic fallback"
 
-#: Synthetic catalogue printers (tests/fixtures/printer_catalogue_test.json):
-#: a real printer's bed is kiln-pro's catalogue and is not in public CI.
-_CATALOGUED = "kilntest_enclosed"  # a 256 mm cube
-_CATALOGUED_DIMS = (256.0, 256.0, 256.0)
+#: Synthetic catalog printers (tests/fixtures/printer_catalog_test.json):
+#: a real printer's bed is kiln-pro's catalog and is not in public CI.
+_CATALOGED = "kilntest_enclosed"  # a 256 mm cube
+_CATALOGED_DIMS = (256.0, 256.0, 256.0)
 _CURATED = "kilntest_ptfe"
 
 _GARAGE = {
@@ -70,24 +70,24 @@ def _override(key: str, payload: dict) -> None:
     sp._local_override_cache.clear()
 
 
-class TestTheCuratedCatalogueClaimsNothing:
+class TestTheCuratedCatalogClaimsNothing:
     def test_known_printer_resolves_with_no_note(self) -> None:
-        """The intelligence catalogue is entirely Kiln's own — a narrow
+        """The intelligence catalog is entirely Kiln's own — a narrow
         variant dict plus printer_intelligence.json — so a hit there has
         no owner to attribute and must stay silent."""
-        got = _resolve_build_volume(_CATALOGUED)
+        got = _resolve_build_volume(_CATALOGED)
         assert got is not None
-        assert got.dims == _CATALOGUED_DIMS
+        assert got.dims == _CATALOGED_DIMS
         assert got.provenance == ""
 
-    def test_catalogue_wins_over_an_override_and_stays_silent(self) -> None:
+    def test_catalog_wins_over_an_override_and_stays_silent(self) -> None:
         """Resolution order is unchanged: intelligence first.  An override
-        on a catalogued printer must not make the catalogue's own number
+        on a cataloged printer must not make the catalog's own number
         read as the owner's."""
-        _override(_CATALOGUED, dict(_GARAGE))
-        got = _resolve_build_volume(_CATALOGUED)
+        _override(_CATALOGED, dict(_GARAGE))
+        got = _resolve_build_volume(_CATALOGED)
         assert got is not None
-        assert got.dims == _CATALOGUED_DIMS
+        assert got.dims == _CATALOGED_DIMS
         assert got.provenance == ""
 
 
@@ -122,8 +122,8 @@ class TestAnUnrecognisedPrinterGetsNoGuessedBed:
 
 class TestTheDimensionsOnlyWrapperIsUnchanged:
     def test_wrapper_returns_a_bare_triple(self) -> None:
-        got = _get_build_volume_for_printer(_CATALOGUED)
-        assert got == _CATALOGUED_DIMS
+        got = _get_build_volume_for_printer(_CATALOGED)
+        assert got == _CATALOGED_DIMS
 
     def test_wrapper_agrees_with_the_resolver(self) -> None:
         """One resolution path, so the two can never disagree about
@@ -146,7 +146,7 @@ class TestTheDimensionsOnlyWrapperIsUnchanged:
 
 
 def _bed_fit_details(
-    tmp_path: Path, dims_mm: dict[str, float], profile: Any, *, hide_the_catalogue: bool = True,
+    tmp_path: Path, dims_mm: dict[str, float], profile: Any, *, hide_the_catalog: bool = True,
 ) -> str:
     """Run the real validate_and_prepare tool and return its bed_fit text."""
     from tests.test_validation_pipeline import (  # noqa: PLC0415
@@ -167,9 +167,9 @@ def _bed_fit_details(
         patch("kiln.generation.validation.analyze_mesh", return_value=analysis),
         patch("kiln.generation.validation.validate_mesh", return_value=_make_mock_validation()),
         patch("kiln.printability.analyze_printability", side_effect=ImportError),
-        # Force the owner's branch: the catalogue says nothing, so the bed
+        # Force the owner's branch: the catalog says nothing, so the bed
         # is the one stated on this machine.
-        patch("kiln.printers.bed_fit.get_build_volume", return_value=None) if hide_the_catalogue else nullcontext(),
+        patch("kiln.printers.bed_fit.get_build_volume", return_value=None) if hide_the_catalog else nullcontext(),
         patch("kiln.safety_profiles.get_profile", return_value=profile),
     ):
         tools = _build_tools()
@@ -205,15 +205,15 @@ class TestTheNoteReachesTheVerdict:
         assert "exceeds" in details
         assert _OWNER_NOTE in details
 
-    def test_a_catalogue_bed_verdict_stays_clean(self, tmp_path: Path) -> None:
-        """The catalogue's own bed carries no note.  (The helper hides the
-        catalogue to force an owner's bed; here the catalogue answers.)"""
+    def test_a_catalog_bed_verdict_stays_clean(self, tmp_path: Path) -> None:
+        """The catalog's own bed carries no note.  (The helper hides the
+        catalog to force an owner's bed; here the catalog answers.)"""
         with patch("kiln.printers.bed_fit.get_build_volume", return_value=(256.0, 256.0, 256.0)):
             details = _bed_fit_details(
                 tmp_path,
                 {"width_mm": 20.0, "depth_mm": 20.0, "height_mm": 20.0},
                 sp.get_profile(_CURATED),
-                hide_the_catalogue=False,
+                hide_the_catalog=False,
             )
         assert "Fits build volume" in details
         assert _OWNER_NOTE not in details

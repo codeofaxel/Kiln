@@ -839,7 +839,7 @@ def _plate_translation(
     tx = plate_width / 2.0 - (min_x + max_x) / 2.0
     ty = plate_depth / 2.0 - (min_y + max_y) / 2.0
     tz = -min_z
-    # 0.0 + x normalises -0.0 (e.g. -min(0.0)) out of the emitted XML
+    # 0.0 + x normalizes -0.0 (e.g. -min(0.0)) out of the emitted XML
     return (0.0 + tx, 0.0 + ty, 0.0 + tz)
 
 
@@ -1234,7 +1234,7 @@ def compose_multicolor_3mf(
         "output_path": output_path,
         "parts": len(parsed),
         "objects": len(groups),
-        "colours": len(slot_lines),
+        "colours": len(slot_lines),  # spelling-ok: wire key
         "total_vertices": total_v,
         "total_triangles": total_t,
         "extruder_map": extruder_summary,
@@ -1281,9 +1281,9 @@ def compose_multicolor_3mf(
             f" {pieces} parts touch, so they print as {objects}; where two "
             "overlap, the smaller one is printed in the space they share."
         )
-    colours = len(slot_lines)
+    colors = len(slot_lines)
     result["message"] = (
-        f"Created a {colours}-colour 3MF ({total_t:,} triangles): "
+        f"Created a {colors}-color 3MF ({total_t:,} triangles): "
         f"{extruder_summary}.{joined_note} "
         f"Compatible with BambuStudio (AMS), PrusaSlicer (MMU), and Cura."
         + (" Flush matrix embedded for purge tower sizing." if flush_matrix_str else "")
@@ -1694,8 +1694,8 @@ def _write_one_object_copy(input_path: str, out_path: str, *, as_kiln_plate: boo
             return False
         placed = [(volume, tp._transform_columns(volume.placed.transform, volume.info.vertices)) for volume in volumes]
         # The joined object stands where the plate's parts stand: its build
-        # transform carries the centre of their footprint, and each part's
-        # vertices are written relative to that centre.
+        # transform carries the center of their footprint, and each part's
+        # vertices are written relative to that center.
         x_lo = min(float(xs.min()) for _, (xs, _, _) in placed)
         x_hi = max(float(xs.max()) for _, (xs, _, _) in placed)
         y_lo = min(float(ys.min()) for _, (_, ys, _) in placed)
@@ -1903,8 +1903,8 @@ def compose_painted_3mf(
         return {
             "success": False,
             "error": (
-                f"`triangle_colors` has {len(triangle_colors)} colours for "
-                f"{len(triangles)} triangles; it needs one colour per triangle."
+                f"`triangle_colors` has {len(triangle_colors)} colors for "
+                f"{len(triangles)} triangles; it needs one color per triangle."
             ),
         }
 

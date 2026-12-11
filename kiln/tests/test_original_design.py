@@ -1149,7 +1149,7 @@ class TestUnrunGatesAreReported:
             if not gate.checked:
                 assert gate.passed is False, gate.name
 
-    def test_checked_survives_serialisation(self, monkeypatch):
+    def test_checked_survives_serialization(self, monkeypatch):
         # Callers read the audit as a dict; the distinction has to reach
         # them, not just live on the dataclass.
         _no_kiln_pro(monkeypatch)

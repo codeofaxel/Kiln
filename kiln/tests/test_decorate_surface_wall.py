@@ -7,7 +7,7 @@ install — input validation fires before any engine import (text-only,
 deboss-only), and a missing engine yields the honest ENGINE_UNAVAILABLE
 pointer to the hosted service instead of a crash or a wrong-face carve.
 The success path runs only where kiln-pro and OpenSCAD are both present
-(dev machines; the kiln-pro suite owns its behaviour in depth).
+(dev machines; the kiln-pro suite owns its behavior in depth).
 """
 
 from __future__ import annotations
@@ -323,7 +323,7 @@ def test_wall_success_wraps_text_on_a_cup():
 
 @pytest.mark.slow
 @pytest.mark.skipif(not _openscad_available(), reason="needs OpenSCAD")
-def test_wall_honours_sizing_parameters():
+def test_wall_honors_sizing_parameters():
     """``scale`` and ``absolute_size_mm`` must actually change the letters —
     they were previously echoed back while being ignored."""
     pytest.importorskip("kiln_pro.wall_text")

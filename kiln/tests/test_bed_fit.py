@@ -70,9 +70,9 @@ def _write_cube_stl(
 # ---------------------------------------------------------------------------
 #
 # The rows here are the session fixture's synthetic printers
-# (tests/fixtures/printer_catalogue_test.json): a real printer's bed is
-# served from its catalogue record, and the real beds are pinned beside the
-# records in kiln-pro (tests/test_printer_catalogue_numbers.py).  What is
+# (tests/fixtures/printer_catalog_test.json): a real printer's bed is
+# served from its catalog record, and the real beds are pinned beside the
+# records in kiln-pro (tests/test_printer_catalog_numbers.py).  What is
 # tested here is the resolution -- id, vendor-prefixed id, the printer's own
 # name -- and the guard built on the number.
 
@@ -108,9 +108,9 @@ class TestBuildVolumeLookup:
         bed as "allow").  The roster's rated bed stands in -- the fixture
         row's safety volume, the way kiln-pro writes the real rows -- and
         never the generic 200 mm cube."""
-        from kiln.printers.bed_fit import catalogue_printer_id
+        from kiln.printers.bed_fit import catalog_printer_id
 
-        assert catalogue_printer_id("kilntest_served") == "kilntest_served"
+        assert catalog_printer_id("kilntest_served") == "kilntest_served"
         assert get_build_volume("kilntest_served") == (200.0, 200.0, 210.0)
 
     def test_a_roster_row_with_no_rated_bed_is_unknown(self, signed_out_install, monkeypatch):

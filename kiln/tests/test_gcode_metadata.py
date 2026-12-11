@@ -5,7 +5,7 @@ Covers:
     - Cura comment patterns
     - Simplify3D comment patterns
     - Time string parsing (all formats)
-    - Material name normalisation
+    - Material name normalization
     - Temperature fallback from M-commands
     - PrinterFile enrichment
     - Edge cases (empty, binary, no metadata, huge header)
@@ -73,16 +73,16 @@ class TestGCodeMetadataDataclass:
 
 
 # ===================================================================
-# Material normalisation
+# Material normalization
 # ===================================================================
 
 class TestMaterialExtraction:
-    """Test material name normalisation."""
+    """Test material name normalization."""
 
     def test_simple_uppercase(self) -> None:
         assert _normalize_material("PLA") == "PLA"
 
-    def test_lowercase_normalised(self) -> None:
+    def test_lowercase_normalized(self) -> None:
         assert _normalize_material("pla") == "PLA"
 
     def test_mixed_case(self) -> None:
@@ -196,7 +196,7 @@ class TestExtractMetadataCura:
         meta = extract_metadata_from_content(content)
         assert meta.filament_used_mm == pytest.approx(4523.0)
 
-    def test_cura_filament_in_metres(self) -> None:
+    def test_cura_filament_in_meters(self) -> None:
         content = ";Filament used: 4.523m\n"
         meta = extract_metadata_from_content(content)
         assert meta.filament_used_mm == pytest.approx(4523.0)
@@ -227,7 +227,7 @@ class TestExtractMetadataSimplify3D:
         # The slicer's name with its version, not the version alone.
         assert meta.slicer == "Simplify3D 5.0"
 
-    def test_s3d_filament_in_metres(self) -> None:
+    def test_s3d_filament_in_meters(self) -> None:
         content = "; Filament length: 4.523 m\n"
         meta = extract_metadata_from_content(content)
         assert meta.filament_used_mm == pytest.approx(4523.0)

@@ -20,7 +20,7 @@ import pytest
 
 trimesh = pytest.importorskip("trimesh")
 
-#: A synthetic printer from the test catalogue with a 256 x 256 x 256 mm bed.
+#: A synthetic printer from the test catalog with a 256 x 256 x 256 mm bed.
 BED_256 = "kilntest_enclosed"
 REMEDY = "Use fewer parts or copies, split them across plates, or print on a printer with a bigger bed."
 
@@ -138,8 +138,8 @@ class TestThePrintingDoorsStopAtTheLayout:
         trays = {
             "success": True,
             "units": [{"unit_id": 0, "trays": [
-                {"slot": s, "tray_id": s, "name": f"A{s + 1}", "tray_type": "PLA", "tray_color": colour}
-                for s, colour in enumerate(["E53935FF", "1E88E5FF", "F2F2F2FF", "1A1A1AFF"])
+                {"slot": s, "tray_id": s, "name": f"A{s + 1}", "tray_type": "PLA", "tray_color": color}
+                for s, color in enumerate(["E53935FF", "1E88E5FF", "F2F2F2FF", "1A1A1AFF"])
             ]}],
         }
         model = _part(tmp_path, "tile", size=(130.0, 130.0, 5.0))

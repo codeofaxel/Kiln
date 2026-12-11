@@ -1,15 +1,15 @@
-"""Tests for colour-aware AMS routing.
+"""Tests for color-aware AMS routing.
 
 A multi-color file is routed to the loaded spools by color, not by slot
 order.
 
 Coverage areas:
     - reading filaments out of a sliced G-code, a Bambu .gcode.3mf, a painted 3MF
-    - loaded-tray parsing, including the firmware's unread-colour sentinel
+    - loaded-tray parsing, including the firmware's unread-color sentinel
     - the planner: exact, near, no match, duplicates, material mismatch,
       more colors than spools, unread trays, the painted jar case
-    - the resolver: a multi-colour file blocks on a missing colour and
-      routes by colour otherwise; explicit mappings are kept and compared
+    - the resolver: a multi-color file blocks on a missing color and
+      routes by color otherwise; explicit mappings are kept and compared
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ import pytest
 from kiln.ams_routing import (
     Filament,
     Tray,
-    advise_colours,
+    advise_colors,
     loaded_trays,
     normalize_hex,
     plan_ams_mapping,
@@ -94,7 +94,7 @@ class TestNormalizeHex:
         assert normalize_hex("#c81e1e") == "C81E1E"
 
     @pytest.mark.parametrize("bad", ["", "0x1234", "-10000", "gg0000", None, 12])
-    def test_non_colours_are_none(self, bad):
+    def test_non_colors_are_none(self, bad):
         assert normalize_hex(bad) is None
 
 
@@ -110,7 +110,7 @@ class TestLoadedTrays:
         info = {"units": [{"trays": [{"slot": "0", "tray_type": "", "tray_color": "FF0000FF"}]}]}
         assert loaded_trays(info) == []
 
-    def test_all_zero_colour_is_unknown_not_black(self):
+    def test_all_zero_color_is_unknown_not_black(self):
         info = {"units": [{"trays": [{"slot": "2", "tray_type": "PETG", "tray_color": "000000FF"}]}]}
         (tray,) = loaded_trays(info)
         assert tray.hex6 is None
@@ -139,7 +139,7 @@ class TestReadFileFilaments:
         assert got.source == "gcode_3mf"
         assert [f.hex6 for f in got.filaments] == ["FFFFFF", "C81E1E", "161616"]
 
-    def test_painted_3mf_reports_its_distinct_colours(self, tmp_path):
+    def test_painted_3mf_reports_its_distinct_colors(self, tmp_path):
         pytest.importorskip("kiln.multicolor_3mf")
         from kiln.multicolor_3mf import compose_painted_3mf
 
@@ -159,8 +159,8 @@ class TestReadFileFilaments:
         assert all(f.material is None for f in got.filaments)
 
     def test_uncoloured_model_3mf_declares_no_filaments(self, tmp_path):
-        """A MakerWorld project with no colour data is not a one-filament
-        grey print — the reader must say "none", not invent a colour."""
+        """A MakerWorld project with no color data is not a one-filament
+        gray print — the reader must say "none", not invent a color."""
         core = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
         prod = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
         part = "3D/Objects/object_1.model"
@@ -190,7 +190,7 @@ class TestReadFileFilaments:
         assert got.source == "none"
         assert got.filaments == []
 
-    def test_single_colour_gcode_is_not_multicolour(self, tmp_path):
+    def test_single_color_gcode_is_not_multicolour(self, tmp_path):
         p = tmp_path / "one.gcode"
         p.write_text("G28\n; filament_colour = #29B2B2\n; filament_type = PETG\n")
         got = read_file_filaments(str(p))
@@ -225,8 +225,8 @@ class TestPlanAmsMapping:
         assert plan.warnings == []
 
     def test_slot_order_is_not_extruder_order(self):
-        # The old behaviour, made explicit: with no planning this file feeds
-        # slots 1, 2, 3 — white, black, grey.  The plan must not be that.
+        # The old behavior, made explicit: with no planning this file feeds
+        # slots 1, 2, 3 — white, black, gray.  The plan must not be that.
         wanted = [Filament("FFFFFF"), Filament("C81E1E"), Filament("161616")]
         plan = plan_ams_mapping(wanted, loaded_trays(JAR_NIGHT_AMS))
         assert plan.mapping != [0, 1, 2]
@@ -236,7 +236,7 @@ class TestPlanAmsMapping:
         assert plan.ok and plan.mapping == [0]
         assert plan.matches[0]["delta_e"] is not None
 
-    def test_a_missing_colour_blocks_the_whole_plan(self):
+    def test_a_missing_color_blocks_the_whole_plan(self):
         wanted = [Filament("FFFFFF"), Filament("0000FF")]  # blue: nothing loaded is blue
         plan = plan_ams_mapping(wanted, loaded_trays(JAR_NIGHT_AMS))
         assert not plan.ok
@@ -245,7 +245,7 @@ class TestPlanAmsMapping:
         assert "no spool loaded" in plan.summary
         assert "nearest" in plan.warnings[0]
 
-    def test_grey_is_not_red(self):
+    def test_gray_is_not_red(self):
         plan = plan_ams_mapping([Filament("F72323")], _trays("898989"))
         assert not plan.ok
 
@@ -269,7 +269,7 @@ class TestPlanAmsMapping:
         assert plan.unmatched == [0]
         assert plan.warnings == ["no loaded spool is PETG"]
 
-    def test_a_word_that_names_no_type_still_matches_on_colour_with_a_warning(self):
+    def test_a_word_that_names_no_type_still_matches_on_color_with_a_warning(self):
         plan = plan_ams_mapping([Filament("F72323", "FLEX")], _trays("F72323", material="TPU"))
         assert plan.ok
         assert any("material differs" in w for w in plan.warnings)
@@ -287,11 +287,11 @@ class TestPlanAmsMapping:
         assert plan.mapping == [1, 0]
         assert any("not read" in w for w in plan.warnings)
 
-    def test_colourless_filament_matches_by_material(self):
+    def test_colorless_filament_matches_by_material(self):
         plan = plan_ams_mapping([Filament(None, "PETG")], [Tray(0, "PLA", "FFFFFF"), Tray(1, "PETG", "FFFFFF")])
         assert plan.ok and plan.mapping == [1]
 
-    def test_more_colours_than_spools_blocks(self):
+    def test_more_colors_than_spools_blocks(self):
         wanted = [Filament(h) for h in ("FFFFFF", "161616", "898989", "F72323", "0000FF")]
         plan = plan_ams_mapping(wanted, loaded_trays(JAR_NIGHT_AMS))
         assert not plan.ok
@@ -316,13 +316,13 @@ class TestPlanAmsMapping:
 # ---------------------------------------------------------------------------
 
 
-class TestResolverRoutesByColour:
+class TestResolverRoutesByColor:
     def _adapter(self, ams=JAR_NIGHT_AMS):
         adapter = MagicMock()
         adapter.get_ams_status.return_value = ams
         return adapter
 
-    def test_the_jar_gcode_is_routed_by_colour(self, tmp_path):
+    def test_the_jar_gcode_is_routed_by_color(self, tmp_path):
         from kiln.server import _resolve_use_ams
 
         got = _resolve_use_ams("auto", None, self._adapter(), file_path=_gcode(tmp_path))
@@ -338,7 +338,7 @@ class TestResolverRoutesByColour:
         assert got["ams_mapping"] == [0]
         assert "plan" not in got
 
-    def test_a_missing_colour_blocks_a_multicolour_print(self, tmp_path):
+    def test_a_missing_color_blocks_a_multicolour_print(self, tmp_path):
         from kiln.server import _resolve_use_ams
 
         p = tmp_path / "blue.gcode"
@@ -346,9 +346,9 @@ class TestResolverRoutesByColour:
         got = _resolve_use_ams("auto", None, self._adapter(), file_path=str(p))
         assert got.get("blocked") is True
         assert got["ams_mapping"] is None
-        assert got["warnings"][0].startswith("One of the two colours is loaded. The blue part needs blue PLA")
+        assert got["warnings"][0].startswith("One of the two colors is loaded. The blue part needs blue PLA")
 
-    def test_a_single_unmatched_colour_falls_back_with_a_warning(self, tmp_path):
+    def test_a_single_unmatched_color_falls_back_with_a_warning(self, tmp_path):
         from kiln.server import _resolve_use_ams
 
         p = tmp_path / "blue.gcode"
@@ -408,7 +408,7 @@ class TestUploadMemory:
 
 
 class TestApprovalDialogSaysTheRouting:
-    def test_the_line_names_each_colour_and_slot(self, tmp_path, monkeypatch):
+    def test_the_line_names_each_color_and_slot(self, tmp_path, monkeypatch):
         from kiln import server
 
         adapter = MagicMock()
@@ -419,7 +419,7 @@ class TestApprovalDialogSaysTheRouting:
         line = server._consent_filament_line("start_print", "jar.gcode.3mf", None)
         assert line == "white PLA → slot A1, red PLA → slot A4, black PLA → slot A2"
 
-    def test_a_missing_colour_is_said_loudly(self, tmp_path, monkeypatch):
+    def test_a_missing_color_is_said_loudly(self, tmp_path, monkeypatch):
         from kiln import server
 
         adapter = MagicMock()
@@ -428,7 +428,7 @@ class TestApprovalDialogSaysTheRouting:
         p = tmp_path / "blue.gcode"
         p.write_text("G28\n; filament_colour = #FFFFFF;#0000FF\n; filament_type = PLA;PLA\n")
         line = server._consent_filament_line("slice_and_print", str(p), None)
-        assert line.startswith("MISSING COLOUR")
+        assert line.startswith("MISSING COLOR")
 
     def test_an_unreadable_file_adds_no_line(self, monkeypatch):
         from kiln import server
@@ -475,22 +475,22 @@ def _unused():  # keeps io imported for readers that patch it
 
 
 # ---------------------------------------------------------------------------
-# advise_colours — what a colouring tool says at the moment of intent
+# advise_colors — what a coloring tool says at the moment of intent
 # ---------------------------------------------------------------------------
 
 
-class TestAdviseColours:
-    def test_every_colour_loaded_is_true(self):
-        adv = advise_colours(
+class TestAdviseColors:
+    def test_every_color_loaded_is_true(self):
+        adv = advise_colors(
             ["#FFFFFF", "#F72323"], _trays("FFFFFF", "161616", "F72323"), printer="default",
         )
         assert adv.verdict == "true"
         assert adv.missing == []
         assert [m["name"] for m in adv.matched] == ["white", "red"]
-        assert adv.message == "Every colour is loaded on default: white, red."
+        assert adv.message == "Every color is loaded on default: white, red."
 
-    def test_missing_colour_names_the_nearest_spool(self):
-        adv = advise_colours(["#F72323"], _trays("FFFFFF", "161616"), printer="default")
+    def test_missing_color_names_the_nearest_spool(self):
+        adv = advise_colors(["#F72323"], _trays("FFFFFF", "161616"), printer="default")
         assert adv.verdict == "mismatch"
         assert adv.matched == []
         (m,) = adv.missing
@@ -501,41 +501,41 @@ class TestAdviseColours:
         assert adv.message.startswith("No red (#F72323) loaded on default — nearest is ")
         assert adv.message.endswith(").")
 
-    def test_two_colours_competing_for_one_spool_is_a_mismatch(self):
+    def test_two_colors_competing_for_one_spool_is_a_mismatch(self):
         # The print gate feeds one tray per extruder; the advice must say
         # so before the print does.
-        adv = advise_colours(["#F72323", "#F03030"], _trays("F72323"))
+        adv = advise_colors(["#F72323", "#F03030"], _trays("F72323"))
         assert adv.verdict == "mismatch"
         assert len(adv.matched) == 1
         assert len(adv.missing) == 1
 
     def test_agrees_with_the_print_gate(self):
         trays = _trays("FFFFFF", "161616", "898989", "F72323")
-        for colours in (["#FFFFFF", "#C81E1E"], ["#00FF00"], ["#F72323", "#F03030"]):
-            adv = advise_colours(colours, trays)
-            plan = plan_ams_mapping([Filament(hex6=normalize_hex(c)) for c in colours], trays)
+        for colors in (["#FFFFFF", "#C81E1E"], ["#00FF00"], ["#F72323", "#F03030"]):
+            adv = advise_colors(colors, trays)
+            plan = plan_ams_mapping([Filament(hex6=normalize_hex(c)) for c in colors], trays)
             assert (adv.verdict == "true") is plan.ok
 
     def test_no_trays_is_empty(self):
-        adv = advise_colours(["#F72323"], [], printer="default")
+        adv = advise_colors(["#F72323"], [], printer="default")
         assert adv.verdict == "empty"
         assert "on default" in adv.message
 
-    def test_unread_colours_is_unknown(self):
-        adv = advise_colours(["#F72323"], _trays(None, None))
+    def test_unread_colors_is_unknown(self):
+        adv = advise_colors(["#F72323"], _trays(None, None))
         assert adv.verdict == "unknown"
 
     def test_nothing_to_judge_is_none(self):
-        assert advise_colours([None, "", "nope"], _trays("FFFFFF")) is None
-        assert advise_colours([], _trays("FFFFFF")) is None
+        assert advise_colors([None, "", "nope"], _trays("FFFFFF")) is None
+        assert advise_colors([], _trays("FFFFFF")) is None
 
     def test_duplicates_collapse(self):
-        adv = advise_colours(["#FFFFFF", "#ffffff", "FFFFFF"], _trays("FFFFFF"))
+        adv = advise_colors(["#FFFFFF", "#ffffff", "FFFFFF"], _trays("FFFFFF"))
         assert adv.verdict == "true"
         assert len(adv.matched) == 1
 
     def test_no_printer_name_leaves_the_message_unplaced(self):
-        adv = advise_colours(["#FFFFFF"], _trays("FFFFFF"))
+        adv = advise_colors(["#FFFFFF"], _trays("FFFFFF"))
         assert adv.printer is None
         assert " on " not in adv.message
         assert adv.to_dict()["verdict"] == "true"

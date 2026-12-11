@@ -1,7 +1,7 @@
 {
   "_meta": {
     "version": "2.0.0",
-    "description": "The slicer-profile roster: each printer's row is its display name. Since 2026-10-12 a printer's tuned PrusaSlicer/OrcaSlicer settings (INI-style key-value pairs written to a temporary .ini and passed to the slicer via --load, the recommended slicer, and the built-in tool-change record) are its catalogue record, served one printer at a time by Kiln and read through kiln.slicer_profiles.get_slicer_profile; a roster printer whose record this install does not hold slices with the generic 'default' profile, which stays bundled whole. The multi-material add-on definitions under _multi_material_addons stay bundled too.",
+    "description": "The slicer-profile roster: each printer's row is its display name. Since 2026-10-12 a printer's tuned PrusaSlicer/OrcaSlicer settings (INI-style key-value pairs written to a temporary .ini and passed to the slicer via --load, the recommended slicer, and the built-in tool-change record) are its catalog record, served one printer at a time by Kiln and read through kiln.slicer_profiles.get_slicer_profile; a roster printer whose record this install does not hold slices with the generic 'default' profile, which stays bundled whole. The multi-material add-on definitions under _multi_material_addons stay bundled too.",
     "updated": "2026-10-12"
   },
   "_multi_material_addons": {
@@ -69,7 +69,7 @@
         "elegoo_centauri_carbon_2"
       ],
       "requires_klipper": false,
-      "notes": "Elegoo's four-spool, single-nozzle multi-colour feeder. Ships with the Centauri Carbon 2 Combo (and the Centauri 2 Combo); sold separately by the maker as a fitting add-on for the first Centauri Carbon (its own CANVAS product) and for the Centauri Carbon 2 / Centauri 2. 70s average per color change. RFID filament detection. Source: NotebookCheck CC2 review (Jan 2026) for the timing; the maker's two CANVAS product pages for the fit."
+      "notes": "Elegoo's four-spool, single-nozzle multi-color feeder. Ships with the Centauri Carbon 2 Combo (and the Centauri 2 Combo); sold separately by the maker as a fitting add-on for the first Centauri Carbon (its own CANVAS product) and for the Centauri Carbon 2 / Centauri 2. 70s average per color change. RFID filament detection. Source: NotebookCheck CC2 review (Jan 2026) for the timing; the maker's two CANVAS product pages for the fit."
     }
   },
   "default": {

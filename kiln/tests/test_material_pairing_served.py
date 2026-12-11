@@ -128,7 +128,7 @@ class TestTheServedVerdict:
     def test_a_pair_nothing_covers_points_at_the_general_rules_it_came_with(self, monkeypatch):
         """Kiln's servers send the general rules with a pair the table lacks;
         the caution points at them instead of saying they are missing."""
-        rules = ["Materials with similar print temperatures usually bond better.", "Purge more after dark colours."]
+        rules = ["Materials with similar print temperatures usually bond better.", "Purge more after dark colors."]
         _served(monkeypatch, _answer(found="none", compatible=False, interface_adhesion="unknown",
                                      notes="No compatibility data for pla + hips.", material_b="hips",
                                      general_rules=rules))

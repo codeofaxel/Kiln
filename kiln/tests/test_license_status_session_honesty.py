@@ -58,7 +58,7 @@ def test_expired_session_is_not_reported_valid(monkeypatch):
     _annotate_session_liveness(payload)
 
     assert payload["is_valid"] is False, (
-        "a lapsed sign-in was still reported as a valid licence"
+        "a lapsed sign-in was still reported as a valid license"
     )
     assert payload["session_state"] == "needs_signin"
     assert payload["action_required"] == EXPIRED

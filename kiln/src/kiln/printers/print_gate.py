@@ -656,7 +656,7 @@ def _peer_states(registry: Any, this_machine: str) -> dict[str, Any]:
 def _read_back_refusal(
     file_name: str, printer_id: str | None, cause: str, override: bool,
 ) -> dict[str, Any] | None:
-    """The verdict for a file Kiln could not read back: refuse, or honour the single-use human override the way every other block does."""
+    """The verdict for a file Kiln could not read back: refuse, or honor the single-use human override the way every other block does."""
     name = os.path.basename(str(file_name))
     reason = (
         f"Could not verify {name} before starting it: Kiln reads a file back from "
@@ -786,10 +786,10 @@ def _bed_the_printer_states(adapter: Any, printer_id: str | None) -> tuple[str, 
         return None
     try:
         from kiln.catalog_keys import GENERIC_ROWS, printer_key_candidates
-        from kiln.printers.bed_fit import PrinterBed, catalogue_printer_id
+        from kiln.printers.bed_fit import PrinterBed, catalog_printer_id
 
-        if catalogue_printer_id(printer_id) is not None:
-            return None  # a catalogue printer's bed is the catalogue's to give
+        if catalog_printer_id(printer_id) is not None:
+            return None  # a catalog printer's bed is the catalog's to give
         limits = adapter.read_machine_limits()
         volume = ((limits or {}).get("profile") or {}).get("build_volume")
         if not volume:
@@ -814,10 +814,10 @@ def _learn_kit_size(adapter: Any, printer_id: str | None) -> None:
     have been set up to reach further."""
     try:
         from kiln.printers import kit_bed
-        from kiln.printers.bed_fit import catalogue_printer_id, kit_beds
+        from kiln.printers.bed_fit import catalog_printer_id, kit_beds
         from kiln.safety_profiles import BED_FROM_PRINTER
 
-        row = catalogue_printer_id(printer_id) if printer_id else None
+        row = catalog_printer_id(printer_id) if printer_id else None
         if not row or not kit_beds(row):
             return
         held = kit_bed.bed_of(kit_bed.config_name_of(adapter) or row, row)
@@ -943,8 +943,8 @@ FILAMENT_SLOTS_CODE = "FILAMENTS_EXCEED_SLOTS"
 
 CHUTE_MISMATCH_CODE = "COLOR_CHANGE_CHUTE_MISMATCH"
 
-_COLOUR_CHANGE_SCAN_BYTES = 64 * 1024 * 1024
-_COLOUR_CHANGE_LINE_BYTES = 4096
+_COLOR_CHANGE_SCAN_BYTES = 64 * 1024 * 1024
+_COLOR_CHANGE_LINE_BYTES = 4096
 
 #: Two chute positions within this are the same chute.
 _CHUTE_MATCH_MM = 0.5
@@ -1034,8 +1034,8 @@ def _printed_plate_verdict(job_path: str, file_name: str, plate_number: int) -> 
     return {"ok": False, "blocked": True, "code": PLATE_NOT_IN_FILE, "reason": reason}
 
 
-def _plate_colours(job_path: str, plate_number: int) -> list[str]:
-    """The colours a sliced plate declares for the filaments it uses, read from its own."""
+def _plate_colors(job_path: str, plate_number: int) -> list[str]:
+    """The colors a sliced plate declares for the filaments it uses, read from its own."""
     from kiln.printers.bambu_3mf import _declared_filament_colors
 
     try:
@@ -1046,15 +1046,15 @@ def _plate_colours(job_path: str, plate_number: int) -> list[str]:
     return _declared_filament_colors(text) or []
 
 
-def _kiln_colour_change_chute(
+def _kiln_color_change_chute(
     job_path: str, plate_number: int | None = None,
 ) -> tuple[float | None, float | None] | None:
-    """Where the first colour change Kiln wrote into plate *plate_number* (or the only plate) sends the head to purge, as ``(x, y)``."""
+    """Where the first color change Kiln wrote into plate *plate_number* (or the only plate) sends the head to purge, as ``(x, y)``."""
     from kiln.gcode import axis_value
     from kiln.gcode_metadata import plate_gcode_member, unpacks_in_chunks
-    from kiln.printers.bambu_3mf import KILN_COLOUR_CHANGE_NOTE
+    from kiln.printers.bambu_3mf import KILN_COLOR_CHANGE_NOTE
 
-    note = KILN_COLOUR_CHANGE_NOTE.encode("ascii")
+    note = KILN_COLOR_CHANGE_NOTE.encode("ascii")
     try:
         with UntrustedZipFile(job_path) as zf:
             member = plate_gcode_member(zf, plate_number)
@@ -1066,8 +1066,8 @@ def _kiln_colour_change_chute(
             with zf.open(info) as fh:
                 in_block = False
                 read = 0
-                while read < _COLOUR_CHANGE_SCAN_BYTES:
-                    line = fh.readline(_COLOUR_CHANGE_LINE_BYTES)
+                while read < _COLOR_CHANGE_SCAN_BYTES:
+                    line = fh.readline(_COLOR_CHANGE_LINE_BYTES)
                     if not line:
                         return None
                     read += len(line)
@@ -1083,7 +1083,7 @@ def _kiln_colour_change_chute(
                         if x is not None or y is not None:
                             return (x, y)
     except Exception:  # noqa: BLE001 -- an archive Kiln cannot read is not judged here
-        _logger.debug("print_gate: colour-change scan skipped for %s", job_path, exc_info=True)
+        _logger.debug("print_gate: color-change scan skipped for %s", job_path, exc_info=True)
     return None
 
 
@@ -1101,7 +1101,7 @@ def _chute_words(point: tuple[float | None, float | None]) -> str:
 def _chute_verdict(
     adapter: Any, job_path: str, name: str, plate_number: int | None = None,
 ) -> dict[str, Any] | None:
-    """Refuse a plate whose Kiln colour change purges at a chute this printer does not have there.
+    """Refuse a plate whose Kiln color change purges at a chute this printer does not have there.
 
     Plate *plate_number* is judged; with none named, every plate, the first
     that purges elsewhere answering."""
@@ -1114,7 +1114,7 @@ def _chute_verdict(
     station = flush_station_for(declared)
     found = None
     for plate in _plates_to_judge(job_path, plate_number):
-        here = _kiln_colour_change_chute(job_path, plate)
+        here = _kiln_color_change_chute(job_path, plate)
         if here is not None and not (station is not None and _same_chute(here, station)):
             found = here
             break
@@ -1133,23 +1133,23 @@ def _chute_verdict(
         "blocked": True,
         "code": CHUTE_MISMATCH_CODE,
         "reason": (
-            f"{name} changes colour with a block Kiln wrote for another printer: before each "
+            f"{name} changes color with a block Kiln wrote for another printer: before each "
             f"purge it sends the head to {_chute_words(found)}, where that printer's waste "
             f"chute is. This printer is set up as a {printer}, and {where}, so Kiln did not "
             f"start it here. Print it on the printer it was sliced for, or slice it again for "
-            f"the {printer} in a single colour."
+            f"the {printer} in a single color."
         ),
         "chute_in_file": list(found),
         "suggestions": [
             "Print it on the printer it was sliced for.",
-            f"Or slice it again for the {printer} in a single colour.",
+            f"Or slice it again for the {printer} in a single color.",
         ],
     }
 
 
-def _slots_verdict(adapter: Any, name: str, colours: list[str]) -> dict[str, Any] | None:
+def _slots_verdict(adapter: Any, name: str, colors: list[str]) -> dict[str, Any] | None:
     """Refuse a plate that uses more filaments than the filament unit Kiln drives on this printer has slots."""
-    needed = len(colours)
+    needed = len(colors)
     if needed < 2:
         return None
     try:
@@ -1168,15 +1168,15 @@ def _slots_verdict(adapter: Any, name: str, colours: list[str]) -> dict[str, Any
         "reason": (
             f"{name} uses {needed} filaments, and this printer's {unit.label} has {slots} slots, "
             "so it cannot load them all at once. Kiln did not start it. Slice it again with "
-            f"{slots} filaments or fewer (parts in the same colour can share one filament), or "
-            "split the parts across plates by colour and print each plate with its filaments loaded."
+            f"{slots} filaments or fewer (parts in the same color can share one filament), or "
+            "split the parts across plates by color and print each plate with its filaments loaded."
         ),
         "filaments": needed,
         "slots": slots,
         "multi_material": unit.to_dict(),
         "suggestions": [
-            f"Slice it again with {slots} filaments or fewer; parts in the same colour can share one.",
-            "Or split the parts across plates by colour, and print each plate with its filaments loaded.",
+            f"Slice it again with {slots} filaments or fewer; parts in the same color can share one.",
+            "Or split the parts across plates by color, and print each plate with its filaments loaded.",
         ],
     }
 
@@ -1187,11 +1187,11 @@ def _filament_path_verdict(
     """The plate against this printer's filament path, or ``None``."""
     if not str(job_path).lower().endswith(".3mf"):
         return None
-    colours = _plate_colours(job_path, _plate_number(kwargs))
-    if len(colours) < 2:
+    colors = _plate_colors(job_path, _plate_number(kwargs))
+    if len(colors) < 2:
         return None
     name = os.path.basename(str(file_name)) or os.path.basename(str(job_path))
-    return _chute_verdict(adapter, job_path, name, _plate_number(kwargs)) or _slots_verdict(adapter, name, colours)
+    return _chute_verdict(adapter, job_path, name, _plate_number(kwargs)) or _slots_verdict(adapter, name, colors)
 
 
 # ---------------------------------------------------------------------------

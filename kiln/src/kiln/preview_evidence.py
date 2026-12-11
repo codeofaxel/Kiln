@@ -62,7 +62,7 @@ EVIDENCE_TTL_S = 3600.0
 #: The renderers whose still is the stage's own look — photographed from
 #: the stage document, or painted to match it.  A raw OpenSCAD render is a
 #: different picture (flat background, no plate, no stage lighting, and
-#: not the part's own colours), so a person could approve a white part
+#: not the part's own colors), so a person could approve a white part
 #: from one that prints black.  Only these sign off; the rest are for
 #: inspection.
 STAGE_RENDERERS: tuple[str, ...] = ("stage", "stage_paint")

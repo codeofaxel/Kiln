@@ -85,7 +85,7 @@ def _try_orient_to_fit(
     input_path: str,
     printer_id: str,
     *,
-    recentre: bool = True,
+    recenter: bool = True,
     bbox: dict[str, float] | None = None,
 ) -> tuple[str, tuple[float, float, float], dict] | None:
     """Turn an oversized STL a quarter turn at a time until it fits the bed.
@@ -98,7 +98,7 @@ def _try_orient_to_fit(
     extents are read), and spares the turns that cannot fit.
 
     A turn is judged by SIZE.  The helper turns a part about the origin, so
-    a part that fits once turned usually lands off the bed; with *recentre*
+    a part that fits once turned usually lands off the bed; with *recenter*
     the copy is moved back onto it, and without (the caller forbade moving
     the part) a turn counts only if it lands on the bed by itself.
     """
@@ -118,7 +118,7 @@ def _try_orient_to_fit(
         try:
             apply_orientation(input_path, *turn, output_path=oriented)
             fit = validate_mesh_for_printer(oriented, printer_id)
-            if recentre and fit.get("error_code") == "OFF_BED_GEOMETRY" and fit.get("suggested_translate"):
+            if recenter and fit.get("error_code") == "OFF_BED_GEOMETRY" and fit.get("suggested_translate"):
                 apply_translation_to_stl(oriented, fit["suggested_translate"])
                 fit = validate_mesh_for_printer(oriented, printer_id)
             if fit.get("ok") and not fit.get("error_code"):
@@ -285,7 +285,7 @@ def _attach_bed_fit(response: dict, gate_info: dict | None) -> None:
     """Put the bed-fit block on a slice door's success response.
 
     One helper for every door that runs the bed-fit gate, because the gate
-    may hand the slicer a COPY -- centred, turned, or Kiln's mesh of a STEP
+    may hand the slicer a COPY -- centered, turned, or Kiln's mesh of a STEP
     turned -- and a result that does not carry the block cannot say so.
     A slice with no printer to check against has no block,
     and neither does a gate that reported nothing.  A sliced file that
@@ -307,7 +307,7 @@ def _auto_center_off_bed(
     input_path: str, fit: dict, effective_printer_id: str, auto_center: bool,
     bed: Any | None = None,
 ) -> tuple[str, dict | None, dict]:
-    """Move an off-bed STL or 3MF onto the bed centre in a temp copy.
+    """Move an off-bed STL or 3MF onto the bed center in a temp copy.
 
     *fit* is the file's own ``OFF_BED_GEOMETRY`` verdict.  Returns the bed
     gate's ``(effective_input_path, error_dict_or_None, bed_fit_info)``: the
@@ -380,7 +380,7 @@ def _cannot_move_sentence(input_path: str, fit: dict) -> str:
     bed = fit.get("build_volume") or (256, 256)
     return (
         f"This {ext} file sits off the printer's bed, and Kiln moves only STL and 3MF files onto "
-        f"the bed itself. Centre it first with center_model_on_bed(file_path=..., "
+        f"the bed itself. Center it first with center_model_on_bed(file_path=..., "
         f"bed_x_mm={float(bed[0]):g}, bed_y_mm={float(bed[1]):g}), which writes an STL beside "
         "it, then slice that file."
     )
@@ -427,12 +427,12 @@ def _apply_bed_fit_gate(
 
     if not input_path.lower().endswith(".stl"):
         # An STL and a 3MF are moved onto the bed in a copy (the 3MF by its
-        # build-item transforms, so its parts, colours and settings stay as
+        # build-item transforms, so its parts, colors and settings stay as
         # they are); other formats are measured and never moved.  A STEP the
         # slicer places itself, with one exception -- a part that fits only
         # lying on another face is turned as Kiln's mesh of it.
         fit = validate_mesh_for_printer(input_path, effective_printer_id, bed=bed)
-        fit["approval_carries"] = True  # nothing below moves the mesh but the turn or the centring
+        fit["approval_carries"] = True  # nothing below moves the mesh but the turn or the centering
         if fit.get("fits_on_another_face") and auto_center:
             laid = _lay_step_down_to_fit(input_path, effective_printer_id, fit.get("bbox"))
             if laid is not None:
@@ -461,7 +461,7 @@ def _apply_bed_fit_gate(
         # Auto-orient before giving up: a part too tall/wide as-modelled often
         # fits once rotated. (Free: public orientation helper + datasheet bed.)
         oriented = _try_orient_to_fit(
-            input_path, effective_printer_id, recentre=auto_center, bbox=fit.get("bbox"),
+            input_path, effective_printer_id, recenter=auto_center, bbox=fit.get("bbox"),
         )
         if oriented is not None:
             return oriented[0], None, _oriented_fit(oriented)
@@ -477,7 +477,7 @@ def _apply_bed_fit_gate(
 # Placement on an occupied plate
 # ---------------------------------------------------------------------------
 #
-# A slice must not move the new part to the centre of the plate whatever is
+# A slice must not move the new part to the center of the plate whatever is
 # already there -- onto the part the last print left behind.  The plate
 # record (kiln.plate_state) says when that part is still there; from here
 # every slice door takes a ``placement`` and, on an occupied plate, refuses
@@ -526,11 +526,11 @@ def _places_withheld(verdict: Any) -> bool:
 
 #: The nine regions a person can name: thirds of the bed in X and Y.  Front
 #: is low Y and left is low X, the way the printer's own screen draws the
-#: plate.  ``center`` spellings are accepted too.
+#: plate.  ``centre`` spellings are accepted too (spelling-ok: typed word).
 _REGION_ROWS = ("front", "middle", "back")
-_REGION_COLUMNS = ("left", "centre", "right")
+_REGION_COLUMNS = ("left", "center", "right")
 PLACEMENT_REGIONS = tuple(
-    "centre" if (r, c) == (1, 1) else f"{_REGION_ROWS[r]}-{_REGION_COLUMNS[c]}"
+    "center" if (r, c) == (1, 1) else f"{_REGION_ROWS[r]}-{_REGION_COLUMNS[c]}"
     for r in range(3)
     for c in range(3)
 )
@@ -570,8 +570,8 @@ def _no_verdict_sentence(state: Any, miss: Any) -> str:
 
 def _region_cell(name: str) -> tuple[int, int] | None:
     """``"back-left"`` -> ``(2, 0)``; ``None`` for anything that is not a region."""
-    n = name.strip().lower().replace("_", "-").replace(" ", "-").replace("center", "centre")
-    if n in ("centre", "middle", "middle-centre", "centre-centre"):
+    n = name.strip().lower().replace("_", "-").replace(" ", "-").replace("centre", "center")  # spelling-ok: typed word
+    if n in ("center", "middle", "middle-center", "center-center"):
         return (1, 1)
     parts = n.split("-")
     if len(parts) != 2 or parts[0] not in _REGION_ROWS or parts[1] not in _REGION_COLUMNS:
@@ -590,8 +590,8 @@ def _cell_of(x: float, y: float, bed: list[float]) -> tuple[int, int]:
     return (row, col)
 
 
-def _spot_centre(spot: dict[str, Any], part: dict[str, Any] | None) -> tuple[float, float] | None:
-    """The footprint centre of a verdict spot: its rect when it names one,
+def _spot_center(spot: dict[str, Any], part: dict[str, Any] | None) -> tuple[float, float] | None:
+    """The footprint center of a verdict spot: its rect when it names one,
     else its origin plus half the part's size (``at_mm`` is the min corner)."""
     rect = spot.get("footprint_mm")
     if isinstance(rect, (list, tuple)) and len(rect) == 4:
@@ -606,9 +606,9 @@ def _spot_centre(spot: dict[str, Any], part: dict[str, Any] | None) -> tuple[flo
 def _regions_with_room(spots: list[dict[str, Any]], part: dict[str, Any] | None, bed: list[float]) -> list[str]:
     cells: set[tuple[int, int]] = set()
     for spot in spots:
-        centre = _spot_centre(spot, part)
-        if centre is not None:
-            cells.add(_cell_of(centre[0], centre[1], bed))
+        center = _spot_center(spot, part)
+        if center is not None:
+            cells.add(_cell_of(center[0], center[1], bed))
     return [_region_name(cell) for cell in sorted(cells)]
 
 
@@ -697,7 +697,7 @@ def _part_envelope(input_path: str, profile_path: str | None) -> tuple[dict[str,
     layer height and the widest thing the slicer draws around it (skirt or
     brim) from the profile -- the slicer's own defaults when the profile is
     silent -- and a tower when the 3MF asks for more than one filament.
-    Colour changes are unknown before slicing.  ``(None, None)`` when the
+    Color changes are unknown before slicing.  ``(None, None)`` when the
     geometry cannot be read."""
     from kiln.printers.bed_fit import compute_mesh_bbox
 
@@ -725,7 +725,7 @@ def _part_envelope(input_path: str, profile_path: str | None) -> tuple[dict[str,
         ],
         "layer_height_mm": numbers.get("layer_height", 0.2),
         "tower_mm": tower,
-        "colour_changes_at_mm": [],
+        "colour_changes_at_mm": [],  # spelling-ok: wire key
         "skirt_mm": skirt,
     }
     return part, bbox
@@ -897,7 +897,7 @@ def _apply_plate_placement(
       is obtainable, the spots that would work;
     * a spot ``[x, y]``, ``"keep"`` or a named region: ask the bridge.  A
       region is resolved here, never in the engine -- the spots of an
-      ``"auto"`` verdict whose footprint centre falls in that third of the
+      ``"auto"`` verdict whose footprint center falls in that third of the
       bed, best clearance first -- and refused by name when none does;
     * refused: the verdict's own sentences, spots and occupancy ride the
       error;
@@ -1012,8 +1012,8 @@ def _apply_plate_placement(
         spots = [s for s in (probe.get("spots") or []) if isinstance(s, dict)]
         in_region = []
         for spot in spots:
-            centre = _spot_centre(spot, part)
-            if centre is not None and _cell_of(centre[0], centre[1], bed) == value:
+            center = _spot_center(spot, part)
+            if center is not None and _cell_of(center[0], center[1], bed) == value:
                 in_region.append(spot)
         if not in_region:
             rooms = _regions_with_room(spots, part, bed)
@@ -1138,7 +1138,7 @@ def _fill_plate_placement(
 
     Same return shape; ``info["fill"]`` is ``{"wanted", "placed", "basis"}``
     with *basis* ``"engine"`` (the verdict's own places) or ``"grid"`` (a
-    centred grid on a clear bed).  STL only.
+    centered grid on a clear bed).  STL only.
 
     * plate ``occupied``: the engine is asked for the copies beside what is
       there.  No verdict refuses, fail closed; a refusing verdict refuses
@@ -1148,7 +1148,7 @@ def _fill_plate_placement(
     * plate ``clear`` or ``unknown``: the engine is asked when there is a
       printer, and its places are used when it gives them.  Otherwise --
       places withheld, no answer, no printer -- a clear plate is the free
-      floor and never fails closed: a centred grid of as many copies as
+      floor and never fails closed: a centered grid of as many copies as
       both the bed and any count the verdict gave allow.
     """
     import kiln.server as _srv
@@ -1273,7 +1273,7 @@ def _fill_plate_placement(
         }
 
     # A clear or unrecorded plate: the engine's places when it gives them,
-    # else the free floor -- a centred grid, bounded by any count it gave.
+    # else the free floor -- a centered grid, bounded by any count it gave.
     verdict = None
     if adapter is not None:
         verdict, _reason = bridge.ask(bridge.request_for(adapter, pid, placement="auto", part=part, copies=copies))
@@ -1354,7 +1354,7 @@ def _verify_plate_placement(gcode_path: str | None, info: dict | None) -> tuple[
 
     Called by every slice door right after ``slice_file`` and before any
     wrap or upload.  The pre-slice verdict was about an envelope; this one
-    is about the real toolpath -- its skirt, its tower, its colour changes.
+    is about the real toolpath -- its skirt, its tower, its color changes.
     A verdict that is not ok, or no verdict at all, refuses the result: the
     door returns the error dict and never hands the file on.  Returns
     ``(error_dict_or_None, info)`` with ``info["placement"]`` replaced by
@@ -1888,7 +1888,7 @@ def _check_declared_none(
     if served_answer.classify_answer(answer) is not None:
         return block, None
     sealed = [s for s in (answer.get("sealed_pockets") or []) if isinstance(s, dict)]
-    # A filament change (a colour change, in the planner's words) is a pause
+    # A filament change (a color change, in the planner's words) is a pause
     # with its own purpose; it contradicts nothing about hardware.
     pauses = [s for s in (answer.get("stops_in_file") or [])
               if isinstance(s, dict) and s.get("purpose") != "filament_change"]
@@ -1984,9 +1984,9 @@ def _placed_slice(
 
     Returns ``(result, error_dict_or_None, info)``.  *auto_center* ``None``
     means the door never had a bed-fit gate and keeps not having one; a
-    bool runs :func:`_apply_bed_fit_gate` with it, which never re-centres a
+    bool runs :func:`_apply_bed_fit_gate` with it, which never re-centers a
     part placed beside an occupant.  *slicer* is ``kiln.slicer.slice_file``
-    unless a door slices another way (the CLI's multi-colour copies); it is
+    unless a door slices another way (the CLI's multi-color copies); it is
     called as ``slicer(path, profile=profile_path, **slice_kwargs)`` and
     must return a ``SliceResult``.  ``info`` carries ``placement`` (the
     plate gate's info, for :func:`_attach_placement`), ``bed_fit`` (the bed
@@ -2058,7 +2058,7 @@ def _placed_slice(
         if gate_err is not None:
             return None, _gate_error_response(gate_err), info
     info["effective_input"] = effective_input
-    # A placed or centred copy is designed in the same layers as the part.
+    # A placed or centered copy is designed in the same layers as the part.
     if effective_input != input_path:
         from kiln.slicer_layer import carry as _carry_layer
 
@@ -2112,7 +2112,7 @@ def _placed_slice(
     # The quiet start's plan and the lift floor, for whichever door wraps
     # the file next: the plan when the verdict carries one this account may
     # use, the floor whenever there is one (it is a safety number, and the
-    # wrap honours it on every tier).
+    # wrap honors it on every tier).
     info["quiet_start"] = _quiet_start_plan(place_info)
     info["lift_floor_mm"] = _lift_floor_of(place_info)
     if plate_gate and finish:
@@ -2195,7 +2195,7 @@ def _report_the_sliced_footprint(info: dict[str, Any], gcode_path: str | None) -
         if part is None or not parsed.labelled:
             return  # unlabelled: the part cannot be told from its skirt or tower
         px0, py0, px1, py1 = part
-        # Half a line width of shrink is the toolpath centreline, not a move.
+        # Half a line width of shrink is the toolpath centerline, not a move.
         moved = any(
             abs(float(measured.get(k, 0.0)) - v) > 1.5
             for k, v in (("x_min", px0), ("y_min", py0), ("x_max", px1), ("y_max", py1))
@@ -2261,7 +2261,7 @@ def _keep_the_print_on_the_bed(
 ) -> tuple[Any, dict | None, str | None]:
     """Settle a skirt or brim that prints past the edge of the bed.
 
-    A part within a few millimetres of the edge -- a part turned to fit is
+    A part within a few millimeters of the edge -- a part turned to fit is
     exactly that part -- fits while what the slicer draws around it does
     not, and the check before a print refuses the file: extrusion off the
     plate is never sent.
@@ -2585,12 +2585,12 @@ def _auto_wrap_bambu_3mf(
 
         gcode_body = _Path(gcode_path).read_text(encoding="utf-8")
         # This door builds its own settings rather than going through the
-        # adapter, so it has to ask the machine what colour is loaded the
+        # adapter, so it has to ask the machine what color is loaded the
         # same way the adapter does — otherwise the everyday slice keeps
         # declaring white at a printer holding red, drawing a white
         # preview and then warning about the mismatch it just created.
         # Best-effort and cached-only: an unreachable printer costs the
-        # colour, never the wrap.
+        # color, never the wrap.
         _loaded_color: str | None = None
         try:
             import kiln.server as _s
@@ -2599,20 +2599,20 @@ def _auto_wrap_bambu_3mf(
             if hasattr(_adapter, "active_filament_color"):
                 _loaded_color = _adapter.active_filament_color()
         except Exception as exc:  # noqa: BLE001
-            _logger.debug("Filament colour unavailable for wrap: %s", exc)
-        # The colour the part was ASKED for outranks the one that happens to
+            _logger.debug("Filament color unavailable for wrap: %s", exc)
+        # The color the part was ASKED for outranks the one that happens to
         # be loaded: the 3MF then says what the person said, and the AMS
-        # resolver routes it to the spool of that colour (or holds the print
+        # resolver routes it to the spool of that color (or holds the print
         # and says none is loaded) instead of quietly printing in whatever
         # was in the active slot.
         _asked_color: str | None = None
         try:
-            from kiln.declared_color import read as _read_colour
+            from kiln.declared_color import read as _read_color
 
-            _asked = _read_colour(gcode_path)
+            _asked = _read_color(gcode_path)
             _asked_color = _asked.hex6 if _asked else None
         except Exception as exc:  # noqa: BLE001
-            _logger.debug("asked colour unavailable for wrap: %s", exc)
+            _logger.debug("asked color unavailable for wrap: %s", exc)
         _wrap_color = _asked_color or _loaded_color
 
         settings = BambuPrintSettings(
@@ -2630,7 +2630,7 @@ def _auto_wrap_bambu_3mf(
             source_3mf_path=source_3mf,
             stl_paths=stl_paths,
             # A part is on the plate: the plan becomes the file's prologue and
-            # contract, and the floor lifts every colour change and the end.
+            # contract, and the floor lifts every color change and the end.
             quiet_start=quiet_start,
             lift_floor_mm=lift_floor_mm,
             # The profile id the caller asked for, or the configured
@@ -2653,14 +2653,14 @@ def _auto_wrap_bambu_3mf(
             note_wrapped(gcode_path, threemf_path)
         except Exception:  # noqa: BLE001 — bookkeeping never blocks a wrap
             _logger.debug("monitor-twin wrap note failed", exc_info=True)
-        # The asked colour follows the wrap too, so a later start_print on
+        # The asked color follows the wrap too, so a later start_print on
         # the 3MF is held to the same promise as the slice that made it.
         try:
-            from kiln.declared_color import carry as _carry_colour
+            from kiln.declared_color import carry as _carry_color
 
-            _carry_colour(gcode_path, threemf_path)
+            _carry_color(gcode_path, threemf_path)
         except Exception:  # noqa: BLE001 — a note never blocks a wrap
-            _logger.debug("colour note not carried to the wrap", exc_info=True)
+            _logger.debug("color note not carried to the wrap", exc_info=True)
         # A successful wrap can still hand back a file whose startup sequence
         # belongs to another machine.  A log line alone is invisible to the
         # agent holding the 3MF.  The wrap succeeded, so this is a warning,
@@ -3048,11 +3048,11 @@ def _multicolor_flatten_advisory(
                 int(evidence.get("palette_colors") or 0),
             )
         )
-        from kiln.slicer import colours_expressed
+        from kiln.slicer import colors_expressed
 
         slots = _profile_filament_slots(profile_path)
         counted = _count_gcode_tools(gcode_path)
-        expressed = colours_expressed(profile_path, counted)
+        expressed = colors_expressed(profile_path, counted)
         if expressed >= colors_needed:
             return None, None
 
@@ -3157,7 +3157,7 @@ class _SlicerToolsPlugin:
                 speed_by_height: The person's own speeds for height ranges of the
                     part, only when they ask for them: a list like
                     ``[{"from_mm": 0, "to_mm": 6, "percent": 50}, {"from_mm": 6,
-                    "speed_mm_s": 120}]``.  Heights are millimetres up from the
+                    "speed_mm_s": 120}]``.  Heights are millimeters up from the
                     plate; ``to_mm`` left out means to the top of the part; each
                     range has one speed, ``percent`` (of the profile's own speeds)
                     or ``speed_mm_s``, or ``max_mm_s`` (no line in the range
@@ -3289,7 +3289,7 @@ class _SlicerToolsPlugin:
                 placement: Where the part goes when the plate still holds the
                     last print.  ``[x, y]`` in mm (where the part's footprint
                     origin lands), a named region (``"front-left"``,
-                    ``"centre"``, ``"back-right"``, …), or ``"keep"`` to leave
+                    ``"center"``, ``"back-right"``, …), or ``"keep"`` to leave
                     it where the file puts it.  Omitted, an occupied plate
                     refuses and lists the spots that would work; a clear
                     plate slices as before.  The response's ``placement``
@@ -3346,7 +3346,7 @@ class _SlicerToolsPlugin:
                 # One shared step: the plate gate (a plate that still holds
                 # the last print refuses until a spot is named, and the part
                 # is moved beside the occupant), the bed-fit gate (which
-                # never re-centres a placed part), the slicer, and the
+                # never re-centers a placed part), the slicer, and the
                 # second verdict on the sliced file.
                 result, slice_err, sinfo = _placed_slice(
                     input_path, effective_printer_id=effective_printer_id,
@@ -3583,7 +3583,7 @@ class _SlicerToolsPlugin:
                     says which.
                 placement: Where the part goes when the plate still holds the
                     last print: ``[x, y]`` in mm (the part's footprint
-                    origin), a named region (``"front-left"``, ``"centre"``,
+                    origin), a named region (``"front-left"``, ``"center"``,
                     ``"back-right"``, …), or ``"keep"``.  Omitted, an
                     occupied plate refuses and lists the spots that would
                     work; a clear plate reslices as before.  The response's
@@ -3591,7 +3591,7 @@ class _SlicerToolsPlugin:
                     again on the sliced file.  The clearance verdict is
                     always given; placing and starting a second print on an
                     occupied plate is included where the plan carries it.
-                auto_center: Centre the model on the plate before slicing
+                auto_center: Center the model on the plate before slicing
                     (default ``True``).  ``False`` keeps the model where its
                     file places it.
             """
@@ -3949,17 +3949,17 @@ class _SlicerToolsPlugin:
             the person's Kiln account, when the door that sent the print
             opened it there first; agents leave it unset.
 
-            Colour is a promise kept here.  A part made in a colour (the
+            Color is a promise kept here.  A part made in a color (the
             ``color`` the make was asked for, or the one its source named)
-            prints from a loaded spool of that colour: on a printer with an
+            prints from a loaded spool of that color: on a printer with an
             AMS the slot is chosen and named in the result; with none of that
-            colour loaded the print is HELD (``code: "COLOR_NOT_LOADED"``),
+            color loaded the print is HELD (``code: "COLOR_NOT_LOADED"``),
             naming the nearest loaded spool, so the person decides before
-            anything prints -- call again with ``color="<that colour>"`` to
-            print in it, or load the asked colour and call again; on a
+            anything prints -- call again with ``color="<that color>"`` to
+            print in it, or load the asked color and call again; on a
             printer with no unit Kiln can read it prints in whatever is
             loaded and the result says so.  ``color`` here overrides the
-            make's: a colour word or hex to print in instead, or ``"any"``
+            make's: a color word or hex to print in instead, or ``"any"``
             to print in whatever is loaded.
 
             For a more comprehensive pipeline with validation and profile auto-detection,
@@ -3983,7 +3983,7 @@ class _SlicerToolsPlugin:
             Args:
                 speed_by_height: The person's own speeds for height ranges of the part, only when they ask
                     for them: a list like ``[{"from_mm": 0, "to_mm": 6, "percent": 50}, {"from_mm": 6,
-                    "speed_mm_s": 120}]`` (millimetres up from the plate; ``to_mm`` left out means to the
+                    "speed_mm_s": 120}]`` (millimeters up from the plate; ``to_mm`` left out means to the
                     top; one speed per range), or ``"kiln"`` to have Kiln choose them from the part's shape
                     (Kiln Pro).  ``slice_model`` says what is read back and what is refused.
                 mixed_nozzle_experiment: The person has said yes, for this print, to a slice refused
@@ -4013,7 +4013,7 @@ class _SlicerToolsPlugin:
                     answers, then PLA — the response's ``slice.filament``
                     says which.
                 metadata: Optional pass-through fields for a printable
-                    assembly manual made beside the print.  Recognised keys
+                    assembly manual made beside the print.  Recognized keys
                     (all optional): ``assembly_json``, ``manual_output_dir``,
                     ``manual_design_name``, ``manual_branding``,
                     ``manual_co_brand_name``, ``manual_languages``,
@@ -4029,7 +4029,7 @@ class _SlicerToolsPlugin:
                     can't introspect.
                 placement: Where the part goes when the plate still holds the
                     last print: ``[x, y]`` in mm (the part's footprint
-                    origin), a named region (``"front-left"``, ``"centre"``,
+                    origin), a named region (``"front-left"``, ``"center"``,
                     ``"back-right"``, …), or ``"keep"``.  Omitted, an
                     occupied plate refuses before anything is sliced and
                     lists the spots that would work; a clear plate prints as
@@ -4054,16 +4054,16 @@ class _SlicerToolsPlugin:
                     pause already in the sliced file over a sealed pocket
                     is refused as a contradiction (``HARDWARE_NONE_BUT_PAUSED``).
                     The pause is written where the plan carries it.
-                auto_center: Centre the model on the plate before slicing
+                auto_center: Center the model on the plate before slicing
                     (default ``True``).  ``False`` keeps the model where its
                     file places it.
                 preview_token: Token from ``issue_preview_token`` proving this
                     model was shown to the person before printing.  Required
                     beside their go-ahead: a print is shown to its owner
                     before it starts.
-                color: The colour to print in, overriding the make's: a colour
+                color: The color to print in, overriding the make's: a color
                     word or hex, or ``"any"`` to print in whatever is loaded.
-                    Omitted, the colour the part was made in is matched to a
+                    Omitted, the color the part was made in is matched to a
                     loaded spool, or the print is held.
                 version_id: The kept design version this file came from, so
                     the print's record lands on that version's history.  A
@@ -4128,7 +4128,7 @@ class _SlicerToolsPlugin:
                 # repaired copy that no longer carries the color story.
                 _multicolor_source = input_path
 
-                # The colour this part is to print in, decided before the
+                # The color this part is to print in, decided before the
                 # slice so the slicer and the wrap carry it to the file the
                 # printer gets: the person's word on this call outranks the
                 # make's note; "any" means whatever is loaded.
@@ -4142,16 +4142,16 @@ class _SlicerToolsPlugin:
                         _hex = _declared.hex_for(_said)
                         if _hex is None:
                             return _srv._error_dict(
-                                f"I don't know the colour {_said!r}. Say a colour "
+                                f"I don't know the color {_said!r}. Say a color "
                                 "name (teal, orange, navy ...) or a #rrggbb hex, "
                                 "or color=\"any\" to print in whatever is loaded.",
                                 code="UNKNOWN_COLOR",
                             )
                         _declared.record(
-                            input_path, _declared.ShownColour(shown=_said, hex6=_hex),
+                            input_path, _declared.ShownColor(shown=_said, hex6=_hex),
                         )
                 except Exception:  # noqa: BLE001 — the note never costs a print
-                    _logger.debug("colour note not updated for %s", input_path, exc_info=True)
+                    _logger.debug("color note not updated for %s", input_path, exc_info=True)
 
                 # --- Calibration overlay ---
                 # Same overlay as reslice_with_overrides: the settings the
@@ -4231,7 +4231,7 @@ class _SlicerToolsPlugin:
                         input_path = gate.path
                     validation_summary = gate.summary
 
-                # --- Auto-adhesion: analyse model and inject brim/raft if needed ---
+                # --- Auto-adhesion: analyze model and inject brim/raft if needed ---
                 # Every format the engine reads, a STEP as Kiln's mesh of it:
                 # there is no format list here to fall behind the engine's
                 # (a list would skip a STEP's brim decision without a word).
@@ -4520,15 +4520,15 @@ class _SlicerToolsPlugin:
                 ams_routing: dict[str, Any] | None = None
                 ams_routing_warnings: list[str] = []
                 # Ask the adapter that will receive the job, whatever it is.
-                # Never vendor-gate this block: a colour-mismatch refusal that
-                # ran only for one brand would let a four-colour file at a
+                # Never vendor-gate this block: a color-mismatch refusal that
+                # ran only for one brand would let a four-color file at a
                 # Klipper MMU sail through.  ``_resolve_use_ams`` reads every
                 # kind of unit (and says when it cannot), so the refusal is
                 # about the hardware, not the brand.
                 ams_decision = _srv._resolve_use_ams(
                     "auto", None, adapter, material=material,
-                    # The sliced file says which colours it wants, so
-                    # each extruder routes to the tray of that colour.
+                    # The sliced file says which colors it wants, so
+                    # each extruder routes to the tray of that color.
                     file_path=upload_path,
                     goal={"version_id": version_id} if isinstance(version_id, str) and version_id.strip() else None,
                 )
@@ -4536,7 +4536,7 @@ class _SlicerToolsPlugin:
                 if ams_decision.get("blocked"):
                     _here = {"input_path": _multicolor_source, **({"printer_name": printer_name} if printer_name else {})}
                     _mat = {"material": material} if material else {}
-                    # A held colour is its own refusal: the person is asked.
+                    # A held color is its own refusal: the person is asked.
                     return _srv._spool_refusal(
                         ams_decision, prefix="",
                         print_from=lambda o: (
@@ -4680,15 +4680,15 @@ class _SlicerToolsPlugin:
                     )
                 if ams_routing is not None:
                     resp["ams_routing"] = ams_routing
-                # The colour the part was asked for, and what became of it
+                # The color the part was asked for, and what became of it
                 # (loaded from a named slot / a picture only on this printer).
-                if ams_decision.get("colour"):
-                    resp["colour"] = ams_decision["colour"]
+                if ams_decision.get("colour"):  # spelling-ok: wire key
+                    resp["colour"] = ams_decision["colour"]  # spelling-ok: wire key
                 if ams_routing_warnings:
                     resp["warnings"] = ams_routing_warnings
                 if cal_used is not None:
                     resp["calibration_used"] = cal_used
-                # What the gate did to the mesh that printed (centred it,
+                # What the gate did to the mesh that printed (centered it,
                 # turned it, turned Kiln's mesh of a STEP), as slice_model says it.
                 _attach_bed_fit(resp, sinfo.get("bed_fit"))
                 _attach_placement(resp, place_info)
@@ -4791,7 +4791,7 @@ class _SlicerToolsPlugin:
                 # The roster, never a fetch per printer: a profile's settings
                 # are served one printer at a time when that printer is
                 # asked for (get_slicer_profile), and a listing must not
-                # walk the catalogue.  ``slicer`` is null for a printer
+                # walk the catalog.  ``slicer`` is null for a printer
                 # whose profile this install has not fetched.
                 profiles = roster_entries()
                 return {"success": True, "count": len(profiles), "profiles": profiles}
@@ -4808,7 +4808,7 @@ class _SlicerToolsPlugin:
             """Get the full tuned slicer profile for a printer model.
 
             Returns all INI settings (layer height, speeds, temps, retraction, etc.)
-            and the recommended slicer.  A catalogued printer's profile is
+            and the recommended slicer.  A cataloged printer's profile is
             served one printer per call and kept on this computer; a printer
             whose record this install does not hold answers with the generic
             ``default`` profile (``profile.id == "default"``).  Free-tier

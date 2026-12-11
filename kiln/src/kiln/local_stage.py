@@ -603,7 +603,7 @@ def host_declares_apps(mcp: Any, ctx: Any = None) -> bool:
     """Whether the host DECLARED the MCP Apps extension at initialize.
 
     The declaration alone — not the stage-read safety net that
-    :func:`host_renders_apps` also honours — because a reader describing
+    :func:`host_renders_apps` also honors — because a reader describing
     the host (``kiln.agent_host``) wants what the host said about itself,
     not what this session later proved.
     """
@@ -675,7 +675,7 @@ def _log_signal_once(mcp: Any, renders: bool, ctx: Any = None) -> None:
 
 
 def _mesh_from_result_json(text: str) -> str | None:
-    """The mesh a serialised tool result names, if any."""
+    """The mesh a serialized tool result names, if any."""
     try:
         parsed = json.loads(text)
     except Exception:  # noqa: BLE001 — prose content, not a result envelope
@@ -752,7 +752,7 @@ def token_for_call_result(result: Any) -> str | None:
                 # NOT a reason to bail out.  The hosted shape is what the
                 # viewer will present to this door, and this door only knows
                 # local tokens — so leaving now is precisely what produced the
-                # grey stage.  Carry the token down and bind it to the mesh.
+                # gray stage.  Carry the token down and bind it to the mesh.
                 hosted_token = str(art["artifact_token"]) or None
         for block in getattr(result, "content", None) or []:
             text = getattr(block, "text", None)
@@ -782,7 +782,7 @@ def token_for_call_result(result: Any) -> str | None:
 
 
 def _center_on_plate(payload: dict | None) -> dict | None:
-    """Kept for callers and tests that reach it here; the centring itself
+    """Kept for callers and tests that reach it here; the centering itself
     now lives beside the plate in :func:`kiln.stage_plate.stand_on_plate`,
     where every door that stamps a bed gets it."""
     from kiln.stage_plate import stand_on_plate
@@ -805,7 +805,7 @@ def _payload_for_mesh(
     the software painter in :mod:`kiln.stage_paint`, which paints it
     where no browser can photograph it, and the print monitor's 3D view of
     a running print (:func:`kiln.local_monitor.local_twin`).  A painter
-    that read files itself would never see a painted part's colours.
+    that read files itself would never see a painted part's colors.
 
     *plate_printer* names the printer whose plate the part stands on (left
     out, this install's default printer; ``""``, the reference plate) and
@@ -814,7 +814,7 @@ def _payload_for_mesh(
     None of them can ship geometry with no bed under it: the stage draws the
     plate from what arrives here, and a payload that names no plate falls
     back to a reference square for a bed it knows nothing about.  Same
-    reasoning puts the centring here: a door that forgot it would draw a
+    reasoning puts the centering here: a door that forgot it would draw a
     correct bed with the part parked in a corner of it.
 
     A stills door that built its payload directly would be exempt from
@@ -822,7 +822,7 @@ def _payload_for_mesh(
     mesh.  That is the failure this docstring is here to prevent, and
     it is why the count above is worth keeping accurate: a sixth caller
     that reaches for ``mesh_to_viewer_payload`` instead of this function
-    silently opts out of the bed and the centring.
+    silently opts out of the bed and the centering.
 
     Raises whatever the encoder raises; each door decides what to say about
     it, since they are not all answering a person.
@@ -1101,7 +1101,7 @@ def _register_payload_verb(mcp: Any) -> bool:
     the tool list a host caches at initialize.
 
     It is the only route to a mesh under the lean result.  It is
-    app-visible only, so hosts that honour ``_meta.ui.visibility`` hide it
+    app-visible only, so hosts that honor ``_meta.ui.visibility`` hide it
     from the model.
 
     Serves the operator's own local files at full fidelity — the hosted
@@ -1275,7 +1275,7 @@ async def _attach_link_within_budget(sc: dict, mesh: str) -> bool:
     refused and recorded why — and ``False`` when the upload is still
     running past the budget.  The door mutates the dict it is handed, so
     it is handed a scratch one: a thread that finishes after the budget
-    must not edit a result the server has already serialised.
+    must not edit a result the server has already serialized.
     """
     import asyncio
 
@@ -1523,12 +1523,12 @@ def _mirror_into_text(result: Any, sc: dict) -> None:
     """Write what the hook added into the result's text block too.
 
     A tool's return reaches the model two ways: ``structuredContent``, and the
-    same dict serialised into the first text content block.  Hosts differ in
+    same dict serialized into the first text content block.  Hosts differ in
     which they feed the model, so the hook writes its additions into both,
     and a text-reading model still sees ``shown``, the token and the link.
 
     The inline geometry payload is left out: it is for the panel.
-    Only a text block that IS the tool's serialised dict is rewritten; prose
+    Only a text block that IS the tool's serialized dict is rewritten; prose
     is never touched.  Never raises.
     """
     try:

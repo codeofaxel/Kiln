@@ -4,11 +4,11 @@ Python's ``open()`` with no ``encoding`` uses the operating system's
 default.  On macOS and Linux that is UTF-8; on Windows it is the ANSI
 code page (cp1252 in the West, cp936 in China) until UTF-8 mode becomes
 the default in Python 3.15.  Kiln's bundled data is UTF-8 -- the printer
-catalogue carries Chinese firmware text, material notes carry ``µ`` --
+catalog carries Chinese firmware text, material notes carry ``µ`` --
 so a read with no encoding is a read that works on the author's Mac and
 not on a third of the installs.
 
-The shape of the failure: a catalogue loader that opens
+The shape of the failure: a catalog loader that opens
 ``printer_intelligence.json`` with no encoding fails on Windows with
 ``'charmap' codec can't decode byte 0x90`` the moment a record carries a
 byte cp1252 does not define.  The same loader feeds the slice bed-fit
@@ -22,13 +22,13 @@ Two halves, because each can pass while the other fails:
   ``Path.open``, ``read_text`` or ``write_text`` with no ``encoding``
   keyword fails, naming the site.  Vendored OpenSCAD libraries are not
   Kiln's code and are left alone.
-* **Behavioural** -- a fresh interpreter whose default encoding is
+* **Behavioral** -- a fresh interpreter whose default encoding is
   forced to cp1252 loads the bundled data through the real loaders.  A
   control proves the forcing is real (the incident's own bytes fail
   through an unencoded read) before any loader is trusted to pass.
 
 A/B: both halves fail at the revision before the fix (the structural
-half with 65 findings, the behavioural half with the incident's exact
+half with 65 findings, the behavioral half with the incident's exact
 error) and pass after it.
 
 The scan also refuses an ``encoding`` on a call that takes none: a
@@ -37,7 +37,7 @@ so it raises ``TypeError``) and a binary-mode open (``ValueError``).
 A scan that reads the member name in ``zf.open("3D/3dmodel.model")`` as
 a text mode asks for an encoding, and the line that answers it makes
 every STEP conversion with a 3MF already at its output name raise
-``TypeError``.  A zip member is recognised by its receiver, so the scan
+``TypeError``.  A zip member is recognized by its receiver, so the scan
 neither asks for that encoding nor lets one through.
 """
 
@@ -362,10 +362,10 @@ def test_a_zip_member_is_bytes_and_takes_no_encoding(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Behavioural: the real loaders, in a process whose default is cp1252.
+# Behavioral: the real loaders, in a process whose default is cp1252.
 # ---------------------------------------------------------------------------
 
-# Firmware text from the catalogue's head-motion records: ``限`` encodes
+# Firmware text from the catalog's head-motion records: ``限`` encodes
 # to a byte (0x90) that cp1252 leaves undefined, which is the incident.
 _INCIDENT_TEXT = "默认喷嘴停止位置（暂停一开喷嘴，防止烫坏模型）轴限位开关"
 
@@ -399,7 +399,7 @@ _HARNESS = textwrap.dedent(
     from kiln import components, pre_estimate, printability, support_assessment, tool_schema
 
     results = {}
-    results["catalogue_rows"] = len(bed_fit._load_printer_intelligence())
+    results["catalog_rows"] = len(bed_fit._load_printer_intelligence())
     results["resolved"] = resolve_declared_model("Bambu Lab P2S")[0]
     results["components"] = len(components._get_catalog())
     results["slicer_profiles"] = len(pre_estimate._load_slicer_profiles())
@@ -425,7 +425,7 @@ def test_bundled_data_loads_under_the_windows_code_page(tmp_path: Path) -> None:
     )
     results = json.loads(proc.stdout.strip().splitlines()[-1])
     assert results["resolved"] == "bambu_p2s", results
-    assert results["catalogue_rows"] > 50, results
+    assert results["catalog_rows"] > 50, results
     for key, count in results.items():
         if key != "resolved":
             assert count > 0, (key, results)

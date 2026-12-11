@@ -858,7 +858,7 @@ class TestExtrudedMmPerTool:
         assert self._count(["M83", "G1X10Y10E.5", "G01 X20 Y10 E.5", "G2 X0 Y0 I-5 J0 E1"]) == [pytest.approx(2.0)]
 
     def test_an_arc_mode_subcode_does_not_change_how_e_is_read(self):
-        # G91.1 sets arc centres relative on firmware that has it; read as
+        # G91.1 sets arc centers relative on firmware that has it; read as
         # G91 it would turn absolute E relative and count 6 as a 6 mm move.
         assert self._count("M82\nG1 X1 E5\nG91.1\nG1 X2 E6\n") == [pytest.approx(6.0)]
 
@@ -900,7 +900,7 @@ class TestSlicerFilamentTotals:
         t = self._read("; total filament length [mm] : 1227.58\n; total filament weight [g] : 3.66\n")
         assert t.mm == (1227.58,) and t.grams == (3.66,)
 
-    def test_cura_and_simplify3d_write_metres(self):
+    def test_cura_and_simplify3d_write_meters(self):
         assert self._read(";Filament used: 4.523m\n").mm == (4523.0,)
         assert self._read("; Filament length: 4523.4 mm (4.52 m)\n").mm == (4523.4,)
         assert self._read("; Filament length: 4.523 m\n").mm == (4523.0,)

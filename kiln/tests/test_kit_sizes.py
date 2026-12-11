@@ -98,7 +98,7 @@ class TestUntilItSaysWhichSize:
     ])
     def test_a_size_in_the_name_is_that_sizes_bed(self, name, bed):
         assert bed_fit.get_build_volume(name) == bed
-        assert bed_fit.printer_bed(name).source == bed_fit.BED_FROM_CATALOGUE
+        assert bed_fit.printer_bed(name).source == bed_fit.BED_FROM_CATALOG
 
     @pytest.mark.parametrize("name", ["voron_350", "voron_2_4_320", "ratrig_vcore3_350"])
     def test_a_size_that_names_no_one_size_is_no_bed(self, name):
@@ -207,7 +207,7 @@ class TestTheOwnerSaysWhichSize:
         out = self._set(config, bed)
         assert out["code"] == "NOT_ONE_OF_ITS_SIZES" and "kit_bed_mm" not in _saved(config)["shed"]
 
-    def test_a_one_size_printers_bed_is_still_the_catalogues(self, config):
+    def test_a_one_size_printers_bed_is_still_the_catalogs(self, config):
         assert self._set(config, [130, 130, 130], model="Voron 0")["code"] == "BED_IS_THE_CATALOGUES"
 
 
@@ -300,7 +300,7 @@ class TestTheAccountCarriesIt:
 
 class TestAnotherPrintersSizeNeverStandsIn:
     """Two printers of one model, one with a size and one without: the one
-    without is held to the smallest, never to its neighbour's size."""
+    without is held to the smallest, never to its neighbor's size."""
 
     def test_by_model_one_printer_without_a_size_means_the_smallest(self, config):
         kit_bed.remember("shed", VORON_SIZES[350], kind=sp.BED_FROM_PRINTER, where="printer.cfg")

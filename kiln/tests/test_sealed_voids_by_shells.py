@@ -29,9 +29,9 @@ _REAL_CUP = os.environ.get(
 )
 
 
-def _placed_box(extents: tuple[float, float, float], centre: tuple[float, float, float]) -> trimesh.Trimesh:
+def _placed_box(extents: tuple[float, float, float], center: tuple[float, float, float]) -> trimesh.Trimesh:
     mesh = box(extents=list(extents))
-    mesh.apply_translation(list(centre))
+    mesh.apply_translation(list(center))
     return mesh
 
 

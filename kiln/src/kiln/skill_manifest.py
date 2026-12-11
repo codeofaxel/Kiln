@@ -45,21 +45,21 @@ def design_template_counts() -> dict[str, int]:
         return {"parametric_parts": 0, "design_patterns": 0}
 
 
-#: The catalogue of Kiln's served tools, written by kiln-pro
+#: The catalog of Kiln's served tools, written by kiln-pro
 #: (https://kiln3d.com) and bundled with this package.
-_SERVED_CATALOGUE = Path(__file__).parent / "pro_tool_manifest.json"
+_SERVED_CATALOG = Path(__file__).parent / "pro_tool_manifest.json"
 #: The band that says what each plan keeps of a design's own history.
 _HISTORY_BAND = "design_versions"
 
 
 @lru_cache(maxsize=1)
-def _served_catalogue() -> dict[str, Any]:
-    """The bundled served-tool catalogue, or ``{}`` when it cannot be read."""
+def _served_catalog() -> dict[str, Any]:
+    """The bundled served-tool catalog, or ``{}`` when it cannot be read."""
     try:
-        catalogue = json.loads(_SERVED_CATALOGUE.read_text(encoding="utf-8"))
+        catalog = json.loads(_SERVED_CATALOG.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return catalogue if isinstance(catalogue, dict) else {}
+    return catalog if isinstance(catalog, dict) else {}
 
 
 def _pro_printer_clause() -> str:
@@ -81,22 +81,22 @@ def pro_tier_line() -> str:
     """What Kiln Pro adds, as the manifest's ``tiers["pro"]`` line.
 
     Every fact in it is read where it is kept, never restated here: the
-    paid-tier summary and the design-history band from the served catalogue,
+    paid-tier summary and the design-history band from the served catalog,
     the printer cap from :mod:`kiln.licensing`, and the price from the pricing
-    page the line links to.  Without a readable catalogue the line keeps the
+    page the line links to.  Without a readable catalog the line keeps the
     printer cap and the link and names no capability.
     """
     from kiln.tiers_and_terms import PRICING_URL
 
-    catalogue = _served_catalogue()
+    catalog = _served_catalog()
     said: list[str] = []
-    summary = ((catalogue.get("tiers") or {}).get("pro") or {}).get("benefits")
+    summary = ((catalog.get("tiers") or {}).get("pro") or {}).get("benefits")
     if isinstance(summary, str) and summary.strip():
         said.append(summary.strip())
     band = next(
         (
             entry["band"]
-            for entry in catalogue.get("tools") or []
+            for entry in catalog.get("tools") or []
             if isinstance(entry, dict)
             and isinstance(entry.get("band"), dict)
             and entry["band"].get("domain") == _HISTORY_BAND

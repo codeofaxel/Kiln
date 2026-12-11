@@ -80,14 +80,14 @@ def test_every_finish_on_disk_carries_a_safety_note():
     assert not missing, f"finishes with no safety note on disk: {missing}"
 
 
-def test_every_catalogued_plastic_has_its_finishes_on_disk():
+def test_every_cataloged_plastic_has_its_finishes_on_disk():
     from kiln.design_intelligence import _DATA_DIR
 
     raw = json.loads((_DATA_DIR / "materials.json").read_text(encoding="utf-8"))
     raw = raw.get("materials", raw)
-    catalogued = {k for k in raw if not k.startswith("_")}
+    cataloged = {k for k in raw if not k.startswith("_")}
     table = _table()
-    assert set(table) == catalogued
+    assert set(table) == cataloged
     assert all(rec.get("techniques") for rec in table.values())
 
 

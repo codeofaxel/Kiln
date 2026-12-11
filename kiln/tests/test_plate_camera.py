@@ -51,14 +51,14 @@ from kiln.plate_state import (
 )
 
 
-def _png(width: int = 640, height: int = 480, grey: int = 128) -> bytes:
+def _png(width: int = 640, height: int = 480, gray: int = 128) -> bytes:
     """A real PNG the snapshot screen will accept: big enough, mid-bright,
     and with enough variance not to read as a blank frame."""
     rows = b""
     for y in range(height):
         row = b"\x00"
         for x in range(width):
-            v = (grey + ((x * 7 + y * 13) % 90)) % 256
+            v = (gray + ((x * 7 + y * 13) % 90)) % 256
             row += bytes((v, v, v))
         rows += row
     def chunk(tag: bytes, data: bytes) -> bytes:

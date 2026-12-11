@@ -1,6 +1,6 @@
 """Cloud sync for Kiln.
 
-Synchronises printer configurations, job history, and events to a
+Synchronizes printer configurations, job history, and events to a
 remote REST API.  Runs as a background daemon thread that periodically
 pushes local SQLite changes.
 

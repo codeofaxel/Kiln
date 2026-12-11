@@ -35,7 +35,7 @@ def _openscad_look_only(monkeypatch: pytest.MonkeyPatch):
     OpenSCAD -- the paint backend needs nothing but numpy, so unlike the
     browser path there is no environmental reason it would decline here.
     Opting the whole family out keeps every assertion below about the
-    code it was written to test.  Stage-look behaviour has its own
+    code it was written to test.  Stage-look behavior has its own
     files: test_stage_still.py and test_stage_paint.py.
     """
     monkeypatch.setenv("KILN_NO_STAGE_STILLS", "1")
@@ -383,7 +383,7 @@ def _cube_stl(path: Path, x0: float) -> str:
 
 
 class TestAPaintedPartTheStageDeclines:
-    """A painted 3MF the stage does not draw is painted by the colour renderer,
+    """A painted 3MF the stage does not draw is painted by the color renderer,
     handed every angle this module picks -- which that renderer must draw.
 
     The autouse fixture above keeps the stage out, which is exactly the case:
@@ -442,7 +442,7 @@ def bambu_3mf(tmp_path: Path) -> Path:
 
 
 class TestBambuWrapped3MFDetection:
-    def test_recognises_bambu_wrapper(self, bambu_3mf: Path):
+    def test_recognizes_bambu_wrapper(self, bambu_3mf: Path):
         from kiln.model_visualizer import _is_bambu_wrapped_3mf
         assert _is_bambu_wrapped_3mf(str(bambu_3mf)) is True
 
@@ -681,7 +681,7 @@ class TestDefaultOutputDirIsUnshared:
 
 
 # ---------------------------------------------------------------------------
-# The whole-call budget -- one clock every backend honours
+# The whole-call budget -- one clock every backend honors
 # ---------------------------------------------------------------------------
 
 
@@ -703,7 +703,7 @@ def _preview_run_advancing(clock: list[float], step_s: float, timeouts: list):
 
 
 class TestCallBudget:
-    """One budget for the whole ``visualize_model`` call, honoured by every backend.
+    """One budget for the whole ``visualize_model`` call, honored by every backend.
 
     One deadline for the call, handed to each backend and checked between
     views, keeps the call inside the MCP host's request window; the angles

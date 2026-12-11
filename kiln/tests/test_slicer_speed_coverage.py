@@ -37,7 +37,7 @@ def _profiles_in_hand() -> list[str]:
     """The roster printers whose own profile this process holds.
 
     A printer's slicer profile is its served record; here
-    that is every printer with kiln-pro's catalogue on this computer (the
+    that is every printer with kiln-pro's catalog on this computer (the
     pre-push pace gate's run) and only the generic profile and the session's
     synthetic printers without it (public CI).  A roster printer with no
     record slices with the generic profile, which is judged once under its
@@ -204,7 +204,7 @@ def _pace_floor(settings: dict[str, str]) -> float:
 def _fresh_profile_cache(signed_out_install) -> Iterator[None]:
     # Signed out on purpose: this file judges the profiles REALLY in hand --
     # the generic one and the session's synthetic rows here, every real
-    # printer's record where kiln-pro's catalogue is on the machine (the
+    # printer's record where kiln-pro's catalog is on the machine (the
     # pre-push pace gate's run).  Serving 71 synthetic copies of one
     # profile and slicing each would judge nothing about any printer.
     sp_mod._cache.clear()
@@ -404,7 +404,7 @@ class TestTheHotendCeilingIsStated:
         a synthetic ceiling: the door must state whatever the profile says."""
         import json
 
-        from kiln import _pro_catalogue_bridge as bridge
+        from kiln import _pro_catalog_bridge as bridge
         from kiln import printer_intelligence as pi
         from kiln import safety_profiles as sp
         from kiln.safety_profiles import get_profile
@@ -753,7 +753,7 @@ def _peak_flow(gcode: str, filament_diameter: float) -> float:
 
     Read from the extruder's commands rather than a line's reported width:
     a width times a height overstates a rounded line by several percent.
-    Moves under half a millimetre are skipped, where E's rounding dominates.
+    Moves under half a millimeter are skipped, where E's rounding dominates.
     """
     area = 3.141592653589793 * filament_diameter**2 / 4
     x = y = e = feed = 0.0
@@ -880,7 +880,7 @@ def slice_ceilings(prusa_slices) -> dict[str, float | None]:
     signed-out autouse fixture, so a ceiling read in the test body would come
     from the generic floor while the G-code came from the printer's own
     record, judging every printer against the floor's ceiling wherever
-    kiln-pro's catalogue is on the machine."""
+    kiln-pro's catalog is on the machine."""
     from kiln.safety_profiles import get_profile
 
     return {pid: get_profile(pid).max_volumetric_flow for pid in prusa_slices}
@@ -971,7 +971,7 @@ class TestTheGcodeKeepsThePace:
 # The material axis: a slice declared for a material keeps ITS pace
 # ---------------------------------------------------------------------------
 
-#: Two flavours: a Bambu (wrapped later, relative E) and a Klipper machine.
+#: Two flavors: a Bambu (wrapped later, relative E) and a Klipper machine.
 _MATERIAL_PRINTERS = ("bambu_a1", "voron_2")
 
 
@@ -1048,7 +1048,7 @@ class TestEveryMaterialKeepsItsOwnPace:
         assert sum(1 for _, gcode in material_slices.values() if gcode) >= len(_MATERIAL_PRINTERS) * 5
 
 
-# Orca: one profile per G-code flavour is enough to prove the translation.
+# Orca: one profile per G-code flavor is enough to prove the translation.
 _ORCA_SAMPLE = ("bambu_a1", "k1c", "ender3")
 
 
@@ -1104,7 +1104,7 @@ _SLICERS = {
     "PrusaSlicer": _PRUSA, "OrcaSlicer": _ORCA, "Bambu Studio": _BAMBU_STUDIO, "Creality Print": _CREALITY_PRINT,
 }
 
-#: One printer per start-sequence family and G-code flavour, and the generic
+#: One printer per start-sequence family and G-code flavor, and the generic
 #: profile.  A printer whose record is not in hand slices as the generic one.
 _MOTION_SAMPLE = ("bambu_p1s", "bambu_a1", "k1c", "ender3", "default")
 

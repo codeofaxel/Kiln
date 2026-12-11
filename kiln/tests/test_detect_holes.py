@@ -1158,7 +1158,7 @@ def _revolved(
     going up a bore and out along the top face is a hole, one coming down
     a post and out along the face is a pillar.  The rings start half a
     segment round, so the last ring's polygon has an edge square to +X
-    and to -X for a neighbour to share.
+    and to -X for a neighbor to share.
     """
     phase = math.pi / segments
     tris: list[tuple[tuple[float, ...], ...]] = []

@@ -5,7 +5,7 @@ failed look MEANS depends on whether the printer has a camera, and printer
 software that can serve one says so whether or not one is plugged in.  So
 Kiln has to know, and it has four ways of knowing, in this order: a camera
 the person registered beside the printer; what it has seen or been told for
-that machine; what its catalogue says about the model (one word, asked of
+that machine; what its catalog says about the model (one word, asked of
 Kiln's servers once and kept here); and, only when none of those says, the
 person.
 
@@ -113,8 +113,8 @@ NO_PICTURE = RuntimeError("Webcam snapshot failed (HTTP 404)")
 class TestTheLookup:
     def test_the_word_is_asked_once_and_kept(self, served):
         _says(served, FITTED)
-        assert bridge.catalogue_word(MODEL) == FITTED
-        assert bridge.catalogue_word(MODEL.upper() + "  ") == FITTED
+        assert bridge.catalog_word(MODEL) == FITTED
+        assert bridge.catalog_word(MODEL.upper() + "  ") == FITTED
         assert served.asked == [MODEL], "the second ask is answered from this computer"
         assert bridge.kept_word(MODEL) == FITTED and bridge.why_unanswered(MODEL) == ""
 
@@ -122,44 +122,44 @@ class TestTheLookup:
         "declared, asked",
         [("creality_k1", "k1"), ("K1", "k1"), ("bambu_a1", "bambu_a1"), ("some_unlisted_printer", "some_unlisted_printer")],
     )
-    def test_the_model_is_asked_about_by_its_catalogue_id(self, served, declared, asked):
+    def test_the_model_is_asked_about_by_its_catalog_id(self, served, declared, asked):
         """A/B: with the declared spelling sent as written this fails on
-        ``creality_k1`` — the catalogue is asked about an id it does not
+        ``creality_k1`` — the catalog is asked about an id it does not
         list, and answers unknown for a model it knows."""
-        bridge.catalogue_word(declared)
+        bridge.catalog_word(declared)
         assert served.asked == [asked]
 
     def test_no_model_asks_nothing(self, served):
-        assert bridge.catalogue_word("") is None and bridge.catalogue_word(None) is None
+        assert bridge.catalog_word("") is None and bridge.catalog_word(None) is None
         assert served.asked == []
 
     def test_signed_out_is_no_answer_and_says_so(self, served):
         served.answer = {"success": False, "code": "KILN_ACCOUNT_NOT_PAIRED", "error": "sign in"}
-        assert bridge.catalogue_word(MODEL) is None
+        assert bridge.catalog_word(MODEL) is None
         assert bridge.why_unanswered(MODEL) == "signed_out"
         assert bridge.kept_word(MODEL) is None, "a miss is never kept as a word"
 
     def test_an_offline_computer_uses_what_it_was_told(self, served, monkeypatch):
         """A/B: with the kept word not returned on a miss this fails."""
-        plate_state.keep_catalogue_word(MODEL, ADD_ON)
+        plate_state.keep_catalog_word(MODEL, ADD_ON)
         monkeypatch.setattr(bridge, "FRESH_FOR_S", 0.0)  # old enough to ask again
         served.answer = OSError("no route to host")
-        assert bridge.catalogue_word(MODEL) == ADD_ON
+        assert bridge.catalog_word(MODEL) == ADD_ON
         assert bridge.why_unanswered(MODEL) in ("offline", "unanswered")
         # And the service is left alone for a while: no second call.
-        assert bridge.catalogue_word(MODEL) == ADD_ON and len(served.asked) == 1
+        assert bridge.catalog_word(MODEL) == ADD_ON and len(served.asked) == 1
 
     def test_unknown_is_asked_about_again_sooner(self, served, monkeypatch):
         _says(served, UNKNOWN)
-        assert bridge.catalogue_word(MODEL) == UNKNOWN
+        assert bridge.catalog_word(MODEL) == UNKNOWN
         monkeypatch.setattr(bridge, "UNKNOWN_FRESH_FOR_S", 0.0)
         _says(served, NONE)
-        assert bridge.catalogue_word(MODEL) == NONE and served.asked == [MODEL, MODEL]
+        assert bridge.catalog_word(MODEL) == NONE and served.asked == [MODEL, MODEL]
 
     def test_a_word_kiln_does_not_have_is_not_an_answer(self, served):
         """A/B: with any string accepted this fails — "built_in" is kept."""
         served.answer = {"success": True, "status": "ok", "word": "built_in"}
-        assert bridge.catalogue_word(MODEL) is None and bridge.kept_word(MODEL) is None
+        assert bridge.catalog_word(MODEL) is None and bridge.kept_word(MODEL) is None
 
     def test_with_the_private_package_here_nothing_is_asked(self, served, monkeypatch):
         *parents, leaf = _local_module_names()
@@ -168,7 +168,7 @@ class TestTheLookup:
         local = types.ModuleType(leaf)
         local.camera_word = lambda model: FITTED
         monkeypatch.setitem(sys.modules, leaf, local)
-        assert bridge.catalogue_word(MODEL) == FITTED and served.asked == []
+        assert bridge.catalog_word(MODEL) == FITTED and served.asked == []
 
     def test_the_words_are_the_four(self):
         assert WORDS == (FITTED, ADD_ON, NONE, UNKNOWN)
@@ -183,9 +183,9 @@ class TestTheLookup:
 
 
 class TestTheTurnOnScreen:
-    def test_a_model_the_catalogue_says_has_none_is_not_asked_about(self, served, at_terminal, tmp_path):
-        """A/B: with the catalogue left out of ``bed_camera`` this fails —
-        the person is asked a question Kiln's catalogue already answers."""
+    def test_a_model_the_catalog_says_has_none_is_not_asked_about(self, served, at_terminal, tmp_path):
+        """A/B: with the catalog left out of ``bed_camera`` this fails —
+        the person is asked a question Kiln's catalog already answers."""
         printer = _printer(NO_PICTURE)
         _says(served, NONE)
         on = _kiln("consent", "window", "--always", "--printer", "garage", typed="garage")
@@ -216,9 +216,9 @@ class TestTheTurnOnScreen:
         on = _kiln("consent", "window", "--always", "--printer", "garage", typed="n\ngarage")
         assert on.exit_code == 0, on.output
         assert "Does garage have a camera" in _said(on)
-        assert "Sign in" not in _said(on), "Kiln asked its catalogue; signing in would change nothing"
+        assert "Sign in" not in _said(on), "Kiln asked its catalog; signing in would change nothing"
 
-    def test_a_camera_that_answers_beats_a_catalogue_that_says_none(self, served, at_terminal):
+    def test_a_camera_that_answers_beats_a_catalog_that_says_none(self, served, at_terminal):
         """The owner plugged a webcam into the print server of a model that
         ships with none.  Kiln uses what it can see."""
         _printer(_FRAME)
@@ -245,7 +245,7 @@ class TestTheTurnOnScreen:
         assert on.exit_code == 0, on.output
         assert "Does garage have a camera" in _said(on) and "Sign in" not in _said(on)
 
-    def test_a_printer_with_no_declared_model_asks_the_catalogue_nothing(self, served, at_terminal):
+    def test_a_printer_with_no_declared_model_asks_the_catalog_nothing(self, served, at_terminal):
         printer = _CameraPrinter("SERIAL-A", frame=NO_PICTURE)
         server._get_registry().register("garage", printer)
         on = _kiln("consent", "window", "--always", "--printer", "garage", typed="n\ngarage")
@@ -285,12 +285,12 @@ class TestWhichBambu:
         assert self._bambu(serial, declared).camera_fitted_at_factory is fitted
 
     def test_a_machine_that_could_be_the_x1_is_not_answered_from_the_x1_carbons_row(self):
-        """The catalogue's row for this family is the X1 Carbon's, whose
+        """The catalog's row for this family is the X1 Carbon's, whose
         camera is fitted.  A/B: with the declared model always asked about,
         this fails — a possible X1 is told it ships with a camera."""
-        assert self._bambu("ZZZ00A000000001", "bambu_x1c").camera_catalogue_model() == ""
-        assert self._bambu("00M00A000000001", "bambu_x1c").camera_catalogue_model() == "bambu_x1c"
-        assert self._bambu("03900A000000001", "bambu_a1").camera_catalogue_model() == "bambu_a1"
+        assert self._bambu("ZZZ00A000000001", "bambu_x1c").camera_catalog_model() == ""
+        assert self._bambu("00M00A000000001", "bambu_x1c").camera_catalog_model() == "bambu_x1c"
+        assert self._bambu("03900A000000001", "bambu_a1").camera_catalog_model() == "bambu_a1"
 
     def test_other_backends_do_not_say(self):
         from kiln.printers.base import PrinterAdapter
@@ -328,7 +328,7 @@ class TestWhatIsReported:
     )
     def test_a_camera_the_owner_registered_is_reported_as_theirs(self, reported, monkeypatch, camera_url, source):
         """A camera on a tripod must never be reported as the printer's own:
-        it would teach the catalogue that the model ships with one.  A/B:
+        it would teach the catalog that the model ships with one.  A/B:
         with the source taken as ``printer`` for every still this fails."""
         from kiln.printers import base
 
@@ -360,12 +360,12 @@ class TestWhatIsReported:
 
 
 def test_the_word_is_kept_by_model_beside_the_cameras_seen(tmp_path):
-    plate_state.keep_catalogue_word("  Ender3_V3_KE ", FITTED)
-    word, age = plate_state.catalogue_word_on_record(MODEL)
+    plate_state.keep_catalog_word("  Ender3_V3_KE ", FITTED)
+    word, age = plate_state.catalog_word_on_record(MODEL)
     assert word == FITTED and 0 <= age < 5
     stored = json.loads((tmp_path / "home" / "plate_state.json").read_text())
     assert stored["camera_words"][MODEL]["word"] == FITTED
-    assert plate_state.catalogue_word_on_record("some_other_model") is None
+    assert plate_state.catalog_word_on_record("some_other_model") is None
     assert time.time() > 0
 
 
@@ -376,9 +376,9 @@ class TestWhatALookWritesDown:
     ``remember_camera``, the two "writes nothing" tests fail -- the record
     gains a note that tells Kiln nothing new."""
 
-    def test_a_model_the_catalogue_says_ships_with_one_writes_nothing(self):
+    def test_a_model_the_catalog_says_ships_with_one_writes_nothing(self):
         printer = _printer(_FRAME)
-        plate_state.keep_catalogue_word(MODEL, FITTED)
+        plate_state.keep_catalog_word(MODEL, FITTED)
         assert plate_state.look(printer).camera == "printer"
         assert plate_state.cameras_on_record(printer) == {}
         assert plate_state.knows_a_camera(printer) == "printer"
@@ -394,7 +394,7 @@ class TestWhatALookWritesDown:
     def test_a_model_kiln_is_still_learning_about_is_remembered(self, word):
         printer = _printer(_FRAME)
         if word:
-            plate_state.keep_catalogue_word(MODEL, word)
+            plate_state.keep_catalog_word(MODEL, word)
         plate_state.look(printer)
         assert "printer" in plate_state.cameras_on_record(printer)
         assert plate_state.knows_a_camera(printer) == "printer"
@@ -403,7 +403,7 @@ class TestWhatALookWritesDown:
         from kiln.printers import base
 
         printer = _printer(_FRAME)
-        plate_state.keep_catalogue_word(MODEL, FITTED)
+        plate_state.keep_catalog_word(MODEL, FITTED)
         monkeypatch.setattr(base, "fetch_external_snapshot", lambda camera: _FRAME)
         printer.set_external_camera(snapshot_url="http://192.168.1.50/snap.jpg")
         assert plate_state.look(printer).camera == "user_supplied"

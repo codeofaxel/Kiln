@@ -1,4 +1,4 @@
-"""One Kiln session's reservation of a printer, honoured by every other session.
+"""One Kiln session's reservation of a printer, honored by every other session.
 
 Several Kiln sessions can reach the same printer from one computer: each AI
 app starts its own Kiln, a terminal runs another, the bridge that carries a

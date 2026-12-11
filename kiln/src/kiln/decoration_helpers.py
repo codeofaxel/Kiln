@@ -31,7 +31,7 @@ The LAYOUT layer decides, the engine executes:
   the real inscribed width at each line's band.  Because its sizes are
   computed from real metrics, the engine's overflow guard never fires
   for them: the size this helper requests is the size that ships.
-- :func:`kiln.emboss_generator.generate_emboss_scad` honours explicit
+- :func:`kiln.emboss_generator.generate_emboss_scad` honors explicit
   sizes that fit VERBATIM and clamps down — always warning — only on
   genuine overflow (face box, or an elliptical face's rim).  Its auto
   mode fills the caller's box exactly; margins are a layout concern.
@@ -207,7 +207,7 @@ def _depth_legibility_floor_mm(nozzle_diameter_mm: float) -> float:
     1.2 mm.
 
     :param nozzle_diameter_mm: The active printer's nozzle diameter.
-    :returns: Floor depth in millimetres.
+    :returns: Floor depth in millimeters.
     """
     return nozzle_diameter_mm * _DEPTH_LEGIBILITY_FLOOR_MULTIPLIER
 
@@ -1002,8 +1002,8 @@ def emboss_text_on_face(
         drops it to 0.75mm.
     :param scale: Fraction of the face the text spans (0.0–1.0).
         Engine auto-sizes the font so the text fits at this scale.
-    :param offset_x_mm: Horizontal offset from face centre in mm.
-    :param offset_y_mm: Vertical offset from face centre in mm.
+    :param offset_x_mm: Horizontal offset from face center in mm.
+    :param offset_y_mm: Vertical offset from face center in mm.
     :param font: OpenSCAD font specifier.
     :param font_size_mm: Explicit font size in mm.  When 0 (default),
         the engine auto-sizes to fit the face.  Pass a positive value
@@ -1206,9 +1206,9 @@ def emboss_text_lines_on_face(
     band, never the square bounding box.
 
     Each line is positioned at a different *offset_y_mm* relative to
-    the face centre — top line at +line_spacing/2 if 2 lines, etc.
+    the face center — top line at +line_spacing/2 if 2 lines, etc.
 
-    For per-line scale customisation pass ``hierarchy=[1.0, 0.6, 0.4]``
+    For per-line scale customization pass ``hierarchy=[1.0, 0.6, 0.4]``
     or call :func:`emboss_text_on_face` directly per line.
 
     :param depth_mm: Depth of the emboss/deboss in mm.  ``None``

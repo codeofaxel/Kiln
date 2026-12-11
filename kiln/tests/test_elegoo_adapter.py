@@ -1076,7 +1076,7 @@ class TestGetPrinterInfo:
         assert info.source == "sdcp"
 
     def test_a_carbon_2_lands_on_its_own_row_not_the_carbon_and_not_verbatim(self) -> None:
-        """The catalogue keys the Carbon 2 family ``elegoo_centauri_carbon_2``,
+        """The catalog keys the Carbon 2 family ``elegoo_centauri_carbon_2``,
         with the underscore the digit-collapsing rule would drop; the
         normalizer tries that spelling too, so the machine's own name maps."""
         adapter = _adapter()

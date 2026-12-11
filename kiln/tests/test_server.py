@@ -1001,7 +1001,7 @@ class TestSendGcode:
 # ---------------------------------------------------------------------------
 
 class TestGetAdapter:
-    """Tests for the _get_adapter lazy-initialisation function."""
+    """Tests for the _get_adapter lazy-initialization function."""
 
     def test_missing_host(self, monkeypatch):
         """Missing KILN_PRINTER_HOST raises RuntimeError."""
@@ -1756,7 +1756,7 @@ class TestRegisterPrinter:
         assert "my-moonraker" in fresh_registry
 
     def test_an_unknown_printer_model_is_recorded_and_said_so(self, monkeypatch):
-        """A model the catalogue does not know is recorded once its make is
+        """A model the catalog does not know is recorded once its make is
         said (kiln.printer_declaration), and the door says what the home/park
         gate will say later.  With no make it is refused, never guessed.
         (The unknown printer is one Kiln has no row for, the Switchwire; a
@@ -1771,7 +1771,7 @@ class TestRegisterPrinter:
             printer_model="Voron Trident",
         )
         assert result["success"] is True
-        assert not any("catalogue row" in w for w in result.get("warnings", []))  # a name the row lists
+        assert not any("catalog row" in w for w in result.get("warnings", []))  # a name the row lists
 
         result = register_printer(
             name="mystery2", printer_type="moonraker", host="http://klipper.local",
@@ -1787,9 +1787,9 @@ class TestRegisterPrinter:
         )
         assert result["success"] is True
         warning = "\n".join(result["warnings"])
-        assert "'voron_switchwire' is not a catalogue row" in warning
+        assert "'voron_switchwire' is not a catalog row" in warning
         assert "home_axes / park_head will refuse" in warning
-        assert "Closest catalogue rows: voron_trident" in warning
+        assert "Closest catalog rows: voron_trident" in warning
         assert fresh_registry.get("mystery2").declared_printer_model() == "voron_switchwire"
 
     def test_moonraker_no_api_key(self, monkeypatch):
@@ -2818,7 +2818,7 @@ class TestRecentEvents:
 # ---------------------------------------------------------------------------
 
 class TestGetThingiverse:
-    """Tests for the _get_thingiverse lazy-initialisation function."""
+    """Tests for the _get_thingiverse lazy-initialization function."""
 
     def test_missing_token(self, monkeypatch):
         import kiln.server as mod
@@ -4927,8 +4927,8 @@ class TestResolveUseAms:
         assert result["selection"] == {"slot": 0, "name": "A1", "type": "PLA", "color": ""}
 
 
-class TestWrapGcodeSaysWhetherColoursAreLoaded:
-    """wrap_gcode_as_3mf is a colouring door when filament colours are given."""
+class TestWrapGcodeSaysWhetherColorsAreLoaded:
+    """wrap_gcode_as_3mf is a coloring door when filament colors are given."""
 
     _AMS = {
         "units": [{"unit_id": "0", "trays": [
@@ -4939,7 +4939,7 @@ class TestWrapGcodeSaysWhetherColoursAreLoaded:
 
     @patch("kiln.server._resolve_effective_printer_name", return_value="default")
     @patch("kiln.server._get_adapter")
-    def test_colours_given_are_checked_against_the_spools(self, mock_get_adapter, _name):
+    def test_colors_given_are_checked_against_the_spools(self, mock_get_adapter, _name):
         adapter = MagicMock(spec=BambuAdapter)
         adapter.wrap_gcode_as_3mf.return_value = "/tmp/output.3mf"
         adapter.get_ams_status.return_value = self._AMS
@@ -4958,7 +4958,7 @@ class TestWrapGcodeSaysWhetherColoursAreLoaded:
         assert "ams_advisory" not in result
 
     @patch("kiln.server._get_adapter")
-    def test_no_colours_given_means_nothing_to_say(self, mock_get_adapter):
+    def test_no_colors_given_means_nothing_to_say(self, mock_get_adapter):
         adapter = MagicMock(spec=BambuAdapter)
         adapter.wrap_gcode_as_3mf.return_value = "/tmp/output.3mf"
         mock_get_adapter.return_value = adapter

@@ -229,7 +229,7 @@ def test_pause_and_resume_reach_the_printer_they_name(monkeypatch):
     [("cancel_print", {}), ("pause_print", {}), ("resume_print", {})],
 )
 def test_naming_no_printer_still_means_the_default(monkeypatch, verb, kwargs):
-    """Every existing caller passes no name and must keep the old behaviour."""
+    """Every existing caller passes no name and must keep the old behavior."""
     garage, workshop = _two_printers(monkeypatch)
 
     out = getattr(server, verb)(**kwargs)

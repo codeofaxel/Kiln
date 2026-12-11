@@ -146,7 +146,7 @@ def full_cylinders(solid: Any, *, concave: bool) -> list[dict[str, Any]]:
     boss (it points away).  A partial arc -- an inner-corner rounding, the end
     of a slot, a rounded outside corner -- is neither.  Each answer carries its
     ``faces``, ``radius``, a point on the axis (``origin``), the axis direction
-    (``axis``, sign-normalised) and the ``span`` of its first face in degrees.
+    (``axis``, sign-normalized) and the ``span`` of its first face in degrees.
     """
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.GeomAbs import GeomAbs_Cylinder

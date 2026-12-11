@@ -183,7 +183,7 @@ class TestLicenseValidation:
     Two deliberate security changes moved under these tests and left two of
     them asserting the old contract:
 
-    * an unsigned bearer is no longer a licence at all (``verify_license_key``
+    * an unsigned bearer is no longer a license at all (``verify_license_key``
       gates every path, so an invented string cannot mint an identity), and
     * the tier now comes from the key's SIGNATURE-VERIFIED claims rather than
       ``LicenseManager.get_tier()``, which resolves the local OAuth session
@@ -191,7 +191,7 @@ class TestLicenseValidation:
       about somebody else's key.
 
     The two failing tests mocked ``get_tier`` and asserted the result
-    followed it, i.e. they pinned exactly the behaviour that was removed.
+    followed it, i.e. they pinned exactly the behavior that was removed.
     Making them green against ``get_tier`` would have restored the defect,
     so they are rewritten to the real contract and the security property is
     now asserted directly rather than left implied.
@@ -249,11 +249,11 @@ class TestLicenseValidation:
             "the host's own session must not upgrade a stranger's key"
         )
 
-    def test_an_unsigned_bearer_is_not_a_licence(self, orch: ProxyOrchestrator):
+    def test_an_unsigned_bearer_is_not_a_license(self, orch: ProxyOrchestrator):
         """No patching: a made-up string must not resolve to a paid tier.
 
         ``LicenseInfo.is_valid`` only asks "is it past its expiry?", and a
-        licence with no expiry is never expired — so it answers True for
+        license with no expiry is never expired — so it answers True for
         every garbage string.  The signature check is what stops an invented
         bearer minting an identity.
         """
@@ -290,7 +290,7 @@ class TestLicenseValidation:
         """Expiry and tier are separate answers, and both stay the key's.
 
         Reporting the real tier alongside ``valid: False`` is what lets a
-        caller say "your Pro licence lapsed" instead of the uselessly vague
+        caller say "your Pro license lapsed" instead of the uselessly vague
         "you are on free".
         """
         mock_info = MagicMock(spec=LicenseInfo)
@@ -586,7 +586,7 @@ class TestHandleOrder:
         """Volume is uncapped at every tier -- past orders do not block.
 
         Replaces the old ``FREE_TIER_LIMIT`` item-cap tests.  That cap was
-        retired in favour of unlimited volume with a fee-free monthly
+        retired in favor of unlimited volume with a fee-free monthly
         allowance, so a free-tier user well past the old 3-item ceiling
         must still be able to order.  The blocking refusal now lives at
         quote time and is ``PAYMENT_METHOD_REQUIRED`` -- see

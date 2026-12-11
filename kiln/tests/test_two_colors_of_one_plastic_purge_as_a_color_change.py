@@ -1,7 +1,7 @@
-"""Signed out, two colours of one plastic purge like a colour change.
+"""Signed out, two colors of one plastic purge like a color change.
 
 With no answer from Kiln's multi-material check, ``compose_multicolor_3mf``
-still writes the purge between filaments into the plate.  Two colours of one
+still writes the purge between filaments into the plate.  Two colors of one
 plastic get a slicer's default purge for a change of filament; two different
 plastics keep the conservative purge, and the reply says that figure once.
 """
@@ -55,11 +55,11 @@ def _compose(tmp_path: Path, materials: tuple[str, str]) -> tuple[dict, list[str
     return reply, matrix
 
 
-def test_two_colours_of_one_plastic_purge_as_a_colour_change(tmp_path):
+def test_two_colors_of_one_plastic_purge_as_a_color_change(tmp_path):
     reply, matrix = _compose(tmp_path, ("PLA", "PLA"))
     assert reply["safety_basic"] is True
     assert matrix == ["0", "280", "280", "0"]
-    assert "a slicer's default purge between its colours" in reply["safety_caution"]
+    assert "a slicer's default purge between its colors" in reply["safety_caution"]
 
 
 def test_two_plastics_keep_the_conservative_purge_and_say_it_once(tmp_path):

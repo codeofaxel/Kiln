@@ -79,11 +79,11 @@ def _outer_wall_chord_depth(body, z: float) -> tuple[int, float]:
     pytest.importorskip("scipy", reason="trimesh needs scipy to cut a section; Kiln does not install it")
     section = body.section(plane_origin=[0, 0, z], plane_normal=[0, 0, 1])
     planar, to_3d = section.to_2D()
-    centre = body.bounds.mean(axis=0)[:2]
+    center = body.bounds.mean(axis=0)[:2]
     best = None
     for loop in planar.discrete:
         xyz = np.column_stack([loop, np.zeros(len(loop))])
-        xy = (to_3d[:3, :3] @ xyz.T).T[:, :2] + to_3d[:2, 3] - centre
+        xy = (to_3d[:3, :3] @ xyz.T).T[:, :2] + to_3d[:2, 3] - center
         corners = _loop_facets(xy)
         radius = np.linalg.norm(corners, axis=1)
         if best is None or radius.mean() > best[0].mean():
@@ -102,8 +102,8 @@ def _thread_crest_chord_depth(body, pitch: float) -> float:
     the turns.  The widest step between stations is the longest chord.
     """
     v = body.vertices
-    centre = body.bounds.mean(axis=0)[:2]
-    r = np.linalg.norm(v[:, :2] - centre, axis=1)
+    center = body.bounds.mean(axis=0)[:2]
+    r = np.linalg.norm(v[:, :2] - center, axis=1)
     crest = v[r > r.max() - 0.02]
     crest_r = float(r.max())
     turn = np.sort((crest[:, 2] - crest[:, 2].min()) / pitch * 360.0)

@@ -22,7 +22,7 @@ from kiln import account_plan, plan_proof
 from kiln.account_plan import LicenseTier
 
 #: The package's own value, read before any fixture replaces it.
-SHIPPED_CUTOFF = plan_proof.UNPROVEN_PLAN_HONOURED_UNTIL
+SHIPPED_CUTOFF = plan_proof.UNPROVEN_PLAN_HONORED_UNTIL
 
 ACCOUNT = "acct-1111"
 OTHER_ACCOUNT = "acct-2222"
@@ -86,7 +86,7 @@ def plain_install(monkeypatch, tmp_path):
     monkeypatch.setattr(account_plan, "_last_ask_at", 0.0)
     monkeypatch.setattr(account_plan, "_last_ask_answered", True)
     monkeypatch.setattr(plan_proof, "PUBLIC_KEYS", (_public_b64(SERVER_KEY),))
-    monkeypatch.setattr(plan_proof, "UNPROVEN_PLAN_HONOURED_UNTIL", 0.0)
+    monkeypatch.setattr(plan_proof, "UNPROVEN_PLAN_HONORED_UNTIL", 0.0)
     yield tmp_path
 
 
@@ -216,13 +216,13 @@ class TestAProvenPlan:
 class TestThePackageAsShipped:
     """With the package's own value, a paid plan with no proof never counts."""
 
-    def test_no_moment_honours_a_plan_with_no_proof(self, monkeypatch):
-        monkeypatch.setattr(plan_proof, "UNPROVEN_PLAN_HONOURED_UNTIL", SHIPPED_CUTOFF)
-        assert not plan_proof.unproven_plan_still_honoured(0.0)
-        assert not plan_proof.unproven_plan_still_honoured(time.time())
+    def test_no_moment_honors_a_plan_with_no_proof(self, monkeypatch):
+        monkeypatch.setattr(plan_proof, "UNPROVEN_PLAN_HONORED_UNTIL", SHIPPED_CUTOFF)
+        assert not plan_proof.unproven_plan_still_honored(0.0)
+        assert not plan_proof.unproven_plan_still_honored(time.time())
 
     def test_a_typed_in_plan_reads_free_offline(self, plain_install, monkeypatch):
-        monkeypatch.setattr(plan_proof, "UNPROVEN_PLAN_HONOURED_UNTIL", SHIPPED_CUTOFF)
+        monkeypatch.setattr(plan_proof, "UNPROVEN_PLAN_HONORED_UNTIL", SHIPPED_CUTOFF)
         _sign_in(plain_install, plan_checked_at=int(time.time()) + 365 * 24 * 3600)
         with _account_unreachable():
             _is(LicenseTier.FREE)
@@ -230,7 +230,7 @@ class TestThePackageAsShipped:
     def test_online_the_account_answer_restores_a_paying_plan(
         self, plain_install, monkeypatch
     ):
-        monkeypatch.setattr(plan_proof, "UNPROVEN_PLAN_HONOURED_UNTIL", SHIPPED_CUTOFF)
+        monkeypatch.setattr(plan_proof, "UNPROVEN_PLAN_HONORED_UNTIL", SHIPPED_CUTOFF)
         _sign_in(plain_install, checked_ago_s=31 * 60)
         with _account_answers({"tier": "business", "plan_proof": _proof()}):
             assert account_plan.get_tier() is LicenseTier.BUSINESS
@@ -241,7 +241,7 @@ class TestASignInWithNoProof:
         self, plain_install, monkeypatch
     ):
         monkeypatch.setattr(
-            plan_proof, "UNPROVEN_PLAN_HONOURED_UNTIL", time.time() + 30 * 24 * 3600
+            plan_proof, "UNPROVEN_PLAN_HONORED_UNTIL", time.time() + 30 * 24 * 3600
         )
         _sign_in(plain_install, checked_ago_s=31 * 60)
         proof = _proof()
@@ -257,11 +257,11 @@ class TestASignInWithNoProof:
         with _account_answers({"tier": "business", "plan_proof": _proof()}):
             assert account_plan.get_tier() is LicenseTier.BUSINESS
 
-    def test_offline_before_the_cutoff_it_is_still_honoured(
+    def test_offline_before_the_cutoff_it_is_still_honored(
         self, plain_install, monkeypatch
     ):
         monkeypatch.setattr(
-            plan_proof, "UNPROVEN_PLAN_HONOURED_UNTIL", time.time() + 30 * 24 * 3600
+            plan_proof, "UNPROVEN_PLAN_HONORED_UNTIL", time.time() + 30 * 24 * 3600
         )
         _sign_in(plain_install, checked_ago_s=31 * 60)
         with _account_unreachable() as get:
@@ -313,7 +313,7 @@ class TestAMisplacedOrDamagedProof:
         self, plain_install, monkeypatch
     ):
         monkeypatch.setattr(
-            plan_proof, "UNPROVEN_PLAN_HONOURED_UNTIL", time.time() + 30 * 24 * 3600
+            plan_proof, "UNPROVEN_PLAN_HONORED_UNTIL", time.time() + 30 * 24 * 3600
         )
         _sign_in(plain_install, plan_proof=_proof(account=OTHER_ACCOUNT))
         with _account_unreachable():

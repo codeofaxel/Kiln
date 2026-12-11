@@ -540,7 +540,7 @@ class TestPrusaAutoSwitch:
         # never re-scans the archive to learn what slice_file already knew.
         assert seen["multicolor"]["filament_slots_needed"] == 3
 
-    def test_explicit_slicer_path_is_honoured(self, tmp_path):
+    def test_explicit_slicer_path_is_honored(self, tmp_path):
         """An explicit slicer_path is the user's choice: no switch, even
         for a painted file with an Orca installed."""
         threemf = _painted_3mf(tmp_path)
@@ -710,7 +710,7 @@ class TestRealOrcaMulticolor:
     refusal of an off-bed plate is pinned in ``test_slicer_refusals.py``.
     """
 
-    #: The bed centre of the A1 the bundled profile is for, less half a part.
+    #: The bed center of the A1 the bundled profile is for, less half a part.
     _MID_BED = (113.0, 113.0)
 
     def test_painted_3mf_keeps_all_colors(self, tmp_path):
@@ -867,7 +867,7 @@ class TestTheOpeningFilamentIsStated:
         """The mark's filament is loaded before the first layer and the
         part's after it; unstated, the package loads neither."""
         from kiln.gcode import state_first_filament
-        from kiln.printers.bambu_3mf import KILN_COLOUR_CHANGE_NOTE, _reset_cache, build_bambu_3mf
+        from kiln.printers.bambu_3mf import KILN_COLOR_CHANGE_NOTE, _reset_cache, build_bambu_3mf
 
         def loads(body: str) -> list[str]:
             _reset_cache()
@@ -876,7 +876,7 @@ class TestTheOpeningFilamentIsStated:
             with zipfile.ZipFile(out) as zf:
                 plate = zf.read("Metadata/plate_1.gcode").decode(errors="replace")
             _reset_cache()
-            return [ln.split()[1] for ln in plate.splitlines() if KILN_COLOUR_CHANGE_NOTE in ln]
+            return [ln.split()[1] for ln in plate.splitlines() if KILN_COLOR_CHANGE_NOTE in ln]
 
         path = tmp_path / "plate.gcode"
         path.write_text(_opens_with(";VT1 H-1"))

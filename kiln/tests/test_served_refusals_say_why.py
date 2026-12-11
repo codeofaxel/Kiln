@@ -662,7 +662,7 @@ class TestTheProbeAndTheCap:
     def test_an_identifier_keeps_its_spelling(self):
         from kiln.served_answer import Miss, sentence
 
-        out = sentence(Miss("refused", "INVALID_ARGUMENT", "printer_id must name the printer's catalogue model."),
+        out = sentence(Miss("refused", "INVALID_ARGUMENT", "printer_id must name the printer's catalog model."),
                        feature="servers", on_the_line="X", cannot="do it", wont="did nothing")
         assert "printer_id must name" in out and "Printer_id" not in out
 
@@ -935,7 +935,7 @@ class TestAReasonNeverCrossesATest:
 
     Each bridge remembers WHY its last served answer did not arrive, and a
     reason left behind changes the SENTENCE the next test's door produces:
-    a door faked to answer "no plan" reads the neighbour's reason instead
+    a door faked to answer "no plan" reads the neighbor's reason instead
     of its own floor.  Measured on a 27-file run, green on either file
     alone.  The runner's own fixture clears all three bridges between
     tests; these pin that it still does.

@@ -425,7 +425,7 @@ def test_the_detector_never_raises():
     assert pm.latest_verdict(HOSTILE).motion is pm.Motion.UNKNOWN
 
 
-def test_it_reads_a_serialised_state_the_same_way():
+def test_it_reads_a_serialized_state_the_same_way():
     """A relayed ``to_dict()`` payload must not need its own field rules."""
     pm.observe_progress(
         RELAYED,

@@ -82,10 +82,10 @@ def mark_look(path: str, pieces: list[dict[str, Any]] | None = None) -> bool:
     left out, every color the file declares after its first is.  Returns
     whether the file now says so."""
     if pieces is None:
-        from kiln.ams_routing import _colour_name, read_file_filaments
+        from kiln.ams_routing import _color_name, read_file_filaments
 
         pieces = [
-            {"name": _colour_name(f.hex6) if f.hex6 else "color", "filament": i + 1}
+            {"name": _color_name(f.hex6) if f.hex6 else "color", "filament": i + 1}
             for i, f in enumerate(read_file_filaments(path).filaments)
         ]
     return write_into_3mf(path, make_note([p for p in pieces if p.get("filament") != 1], base=1))

@@ -348,7 +348,7 @@ class _MeshToolsPlugin:
             mm and, where two overlap, the volume they share (they print
             fused).  It is what a print-in-place part (gears in a ring, a
             pin in its knuckles) is designed against.  Bodies are numbered
-            as the fusion findings number them, and each one's centre, box
+            as the fusion findings number them, and each one's center, box
             and volume say which part it is.
 
             :param file_path: Path to a mesh (.stl, .obj, .glb, .3mf) or a CAD
@@ -1245,7 +1245,7 @@ class _MeshToolsPlugin:
             :param file_path: Path to the STL file.
             :param bed_x_mm: Build plate X dimension, in mm.  Give both, or
                 neither.  With a printer on record for this person the part
-                is centred on that printer's bed whatever is given here; a
+                is centered on that printer's bed whatever is given here; a
                 smaller size is kept.  With no printer and nothing given, a
                 256 mm plate is used and the reply says nobody chose it.
             :param bed_y_mm: Build plate Y dimension, in mm.
@@ -1283,7 +1283,7 @@ class _MeshToolsPlugin:
                 response.update(watched.follow(response.get("path") or output_path or file_path))
                 fields = printer_fields(bed)
                 if fields:
-                    # A plate: its two lengths, the bed that was centred on.
+                    # A plate: its two lengths, the bed that was centered on.
                     fields["bed_dims_mm"] = [bed_x_mm, bed_y_mm]
                 response.update(fields)
                 response[REPLY_KEY] = bed.to_dict()

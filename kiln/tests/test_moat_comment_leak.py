@@ -247,7 +247,7 @@ def _pins_in(rel: str, text: str) -> list[str]:
 
 
 def test_catches_research_provenance_in_a_comment() -> None:
-    """A source pin in a code comment is the same leak a catalogue note is
+    """A source pin in a code comment is the same leak a catalog note is
     refused for -- the door 30 pre-existing pins walked through."""
     text = (
         "# Studio's own client sends [] (open-bamboo-networking\n"
@@ -338,7 +338,7 @@ def test_catches_how_a_vendor_sequence_was_captured() -> None:
 
 
 def test_a_sequence_may_say_whose_it_is_and_a_version_may_bound_a_claim() -> None:
-    """The source CLASS, the licence line, a version that bounds a behaviour
+    """The source CLASS, the license line, a version that bounds a behavior
     and a bench measurement are not a capture trail; nor is a path the code
     itself reads."""
     clean = {

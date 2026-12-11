@@ -202,7 +202,7 @@ adapters:
       # OctoPrint's `current` message is documented as a full snapshot,
       # which would make the two clocks identical — but that is not
       # verifiable from the code, and a separate clock is correct under
-      # either behaviour. The HTTP fallback carries no age by design.
+      # either behavior. The HTTP fallback carries no age by design.
       PrinterState.state_age_seconds: provided
       PrinterState.print_error:
         status: not_in_protocol

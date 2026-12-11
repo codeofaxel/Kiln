@@ -1492,7 +1492,7 @@ class TestErrorHandling:
 
 @pytest.mark.skipif(
     not importlib.util.find_spec("kiln_pro"),
-    reason="exercises kiln-pro's licence manager and commands",
+    reason="exercises kiln-pro's license manager and commands",
 )
 class TestLicenseCommands:
     """Tests for kiln upgrade and kiln license-info CLI commands."""
@@ -1629,7 +1629,7 @@ class TestLicenseCommands:
 
 @pytest.mark.skipif(
     not importlib.util.find_spec("kiln_pro"),
-    reason="exercises kiln-pro's licence manager and commands",
+    reason="exercises kiln-pro's license manager and commands",
 )
 class TestFleetCLI:
     """Tests for kiln fleet CLI commands."""
@@ -2055,7 +2055,7 @@ class TestQueueCLI:
 
     @pytest.mark.skipif(
         not importlib.util.find_spec("kiln_pro"),
-        reason="builds kiln-pro's licence manager",
+        reason="builds kiln-pro's license manager",
     )
     def test_queue_submit_available_on_free_tier(self, runner, tmp_path):
         """kiln queue submit is available on Free tier (subject to queue cap)."""
@@ -2278,7 +2278,7 @@ class TestMonitor:
         assert mock_instance.start_monitoring.called, result.output
         # Session must end at or before 30 seconds (well below — the
         # stub completes immediately, but the policy must carry the
-        # cap so the underlying loop honours it in real use).
+        # cap so the underlying loop honors it in real use).
         policy = captured.get("policy")
         assert policy is not None
         assert policy.session_timeout_seconds == 30.0

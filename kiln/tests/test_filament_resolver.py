@@ -100,7 +100,7 @@ class TestResolveFilamentCompat:
 
     def test_a_profile_that_needs_a_hardened_nozzle_warns_on_a_printer_without_one(self):
         """The warning code, with figures that belong to no brand: the real
-        brand's flags are pinned in kiln-pro beside the catalogue."""
+        brand's flags are pinned in kiln-pro beside the catalog."""
         from kiln.design_intelligence import BrandFilamentProfile, _check_filament_printer_compat
 
         profile = BrandFilamentProfile(

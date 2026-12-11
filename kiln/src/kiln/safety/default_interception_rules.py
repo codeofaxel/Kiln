@@ -100,7 +100,7 @@ _Z_MIN_MM: float = -_EPSILON_MM
 # integer part is ≥ ceil(bed_x + epsilon).  This IS expressible as a
 # clean regex because we know the bed size at rule-build time.
 # Example: bed_x=256 → any X value starting with 257+, 300+, etc.
-# We normalise to ``bed + epsilon`` and take the integer ceiling, so
+# We normalize to ``bed + epsilon`` and take the integer ceiling, so
 # the rule rejects ``X256.5001`` but not ``X256.4999``.
 
 
@@ -110,7 +110,7 @@ def _negative_axis_pattern(axis: str) -> str:
 
     Anchors on the command word and scans forward, allowing any
     preceding parameters.  The axis letter is case-sensitive uppercase
-    (slicers emit uppercase; we normalise input before matching in the
+    (slicers emit uppercase; we normalize input before matching in the
     adapter layer if needed).
     """
     # ^G[01]\b  — G0 or G1 at start (word boundary so G10/G11 don't match)

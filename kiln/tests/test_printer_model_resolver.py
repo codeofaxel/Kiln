@@ -60,7 +60,7 @@ printers:
         monkeypatch.setattr("kiln.printer_model_resolver._CONFIG_PATH", cfg)
         assert resolve_printer_model() == "prusa_mk4"
 
-    def test_honours_active_printer(self, tmp_path, monkeypatch):
+    def test_honors_active_printer(self, tmp_path, monkeypatch):
         cfg = tmp_path / "config.yaml"
         _write_yaml(cfg, """\
 active_printer: printer_b

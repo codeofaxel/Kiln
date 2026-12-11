@@ -4,7 +4,7 @@ A Bambu that probes for a nozzle blob drives the toolhead to one corner of
 the bed and taps there.  A part parked in that corner stops the detection
 from working, and printing in spiral vase or by-object skips the probe
 altogether.  Both facts are published by the printer's maker, like a build
-volume, so they live in Kiln's public printer catalogue and the warning
+volume, so they live in Kiln's public printer catalog and the warning
 works offline on any install -- the curated research behind them stays in
 Kiln Pro (https://kiln3d.com).  A warning that exists only inside the paid
 package is never seen by the people it was written for.
@@ -26,7 +26,7 @@ from kiln.nozzle_clumping_detection import (
 from kiln.printers.base import NozzleClumpingDetection, PrinterStatus
 
 #: The session fixture's synthetic enclosed printer states a probe corner
-#: (tests/fixtures/printer_catalogue_test.json); the real printers' corners
+#: (tests/fixtures/printer_catalog_test.json); the real printers' corners
 #: are kiln-pro's and are pinned there.
 PROBED = "kilntest_enclosed"
 A1_AREA = {"x_min": 226.0, "y_min": 0.0, "x_max": 256.0, "y_max": 30.0}
@@ -38,9 +38,9 @@ def _on() -> NozzleClumpingDetection:
     )
 
 
-class TestTheCatalogueCarriesTheFact:
-    def test_a_catalogued_printer_states_its_probe_corner(self) -> None:
-        """Read through the catalogue row (A/B: before the strip this read
+class TestTheCatalogCarriesTheFact:
+    def test_a_cataloged_printer_states_its_probe_corner(self) -> None:
+        """Read through the catalog row (A/B: before the strip this read
         the bundled file, which no longer carries the rectangle)."""
         assert probe_facts_for(PROBED)["detection_area_mm"] == A1_AREA
 

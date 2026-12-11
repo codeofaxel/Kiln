@@ -101,7 +101,7 @@ def test_allows_verb_judges_and_bare_panel() -> None:
     # implementation language, not review attribution.
     for text in (
         "a new print judges its heaters afresh",
-        "the composer re-centres a group it judges off ITS plate",
+        "the composer re-centers a group it judges off ITS plate",
         "the MCP Apps panel renders the mesh inline",
         "``renders`` is what the panel declared, not the geometry verdict",
         "a judge of character",
@@ -132,7 +132,7 @@ def test_allows_neutral_implementation_language() -> None:
 
 
 class TestBundledDataProvenanceDoor:
-    """The commit-time half of kiln.data_note_contract: a catalogue string that
+    """The commit-time half of kiln.data_note_contract: a catalog string that
     carries research provenance is refused at the commit, not at the PR."""
 
     def test_a_leaky_data_string_is_a_finding_and_a_clean_one_is_not(self):

@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 # their leisure instead of hitting "unsupported printer type".  Every door
 # that reads a type from a user (env, config.yaml, the register_printer
 # tool) runs it through _normalize_printer_type; an alias that only some
-# doors honour is the same bug with extra steps.
+# doors honor is the same bug with extra steps.
 _LEGACY_PRINTER_TYPE_ALIASES = {
     "prusaconnect": "prusalink",
     # "serial" named the wire protocol; users and the README call the
@@ -1011,7 +1011,7 @@ def set_printer_model(
     config_path: Path | None = None,
     statement: dict[str, Any] | None = None,
 ) -> Path:
-    """Record which catalogue model the saved printer *name* is.
+    """Record which catalog model the saved printer *name* is.
 
     Changes that one field of that one entry, and its owner's statement
     (:data:`kiln.printer_model_check.STATEMENT_FIELD`): written when

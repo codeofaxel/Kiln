@@ -368,7 +368,7 @@ class TestTheWrap:
             names = zf.namelist()
         assert KILN_QUIET_START_MARKER in names and "Metadata/plate_1.gcode" in names
 
-    def test_a_colour_change_lifts_to_the_floor_goes_to_the_cutter_and_comes_back_before_it_descends(self, tmp_path):
+    def test_a_color_change_lifts_to_the_floor_goes_to_the_cutter_and_comes_back_before_it_descends(self, tmp_path):
         m = _machine()
         mark_occupied(m, JAR)
         body = _body(layers=4, change_at=1)
@@ -1106,7 +1106,7 @@ class TestWhereItFitsIsThePaidHalf:
 # ---------------------------------------------------------------------------
 
 
-_TWO_COLOUR_BODY = ";LAYER_CHANGE\n;Z:0.4\nG1 Z0.4 F24000\nG1 X30 Y20 E1\nT1\nG1 X10 Y20 E1\n"
+_TWO_COLOR_BODY = ";LAYER_CHANGE\n;Z:0.4\nG1 Z0.4 F24000\nG1 X30 Y20 E1\nT1\nG1 X10 Y20 E1\n"
 
 
 class TestTheAmsBlockGoesToThisMachinesChute:
@@ -1114,7 +1114,7 @@ class TestTheAmsBlockGoesToThisMachinesChute:
         from kiln.printers.bambu_3mf import flush_station_for
 
         assert flush_station_for("bambu_a1") == (-48.2, None), "the position that was run and watched"
-        out = _wrap_tool_changes(_TWO_COLOUR_BODY, printer_model="bambu_a1").split("\n")
+        out = _wrap_tool_changes(_TWO_COLOR_BODY, printer_model="bambu_a1").split("\n")
         i = out.index("M620 S1A   ; AMS switch to filament 1")
         j = next(k for k, line in enumerate(out) if line.startswith("M621 S1A"))
         travels = [line.strip() for line in out[i:j] if line.strip().startswith("G1 X")]
@@ -1129,7 +1129,7 @@ class TestTheAmsBlockGoesToThisMachinesChute:
         """X-48.2 is 48 mm past the leftmost point any of these machines'
         own sequences ever command.  Kiln will not write it."""
         with pytest.raises(ValueError) as caught:
-            _wrap_tool_changes(_TWO_COLOUR_BODY, printer_model=printer_model)
+            _wrap_tool_changes(_TWO_COLOR_BODY, printer_model=printer_model)
         said = str(caught.value)
         assert printer_model in said and "no waste chute on record" in said
         assert "bambu_a1" in said, "the refusal names what it CAN do"
@@ -1139,15 +1139,15 @@ class TestTheAmsBlockGoesToThisMachinesChute:
     def test_a_printer_nobody_declared_keeps_the_a1_default_its_other_routines_take(self, printer_model):
         """An undeclared or unknown printer has always been treated as an A1
         -- its warm-up and end sequence are the A1's -- and people print
-        multi-colour on that path.  Only a model Kiln KNOWS is not an A1 is
+        multi-color on that path.  Only a model Kiln KNOWS is not an A1 is
         refused its chute."""
         from kiln.printers.bambu_3mf import flush_station_for
 
         assert flush_station_for(printer_model) == (-48.2, None)
-        out = _wrap_tool_changes(_TWO_COLOUR_BODY, printer_model=printer_model).split("\n")
+        out = _wrap_tool_changes(_TWO_COLOR_BODY, printer_model=printer_model).split("\n")
         assert "    G1 X-48.20 F3000" in out
 
-    def test_a_single_colour_print_is_untouched_on_every_model(self):
+    def test_a_single_color_print_is_untouched_on_every_model(self):
         """The refusal is about the AMS block, not about the machine: a file
         that never changes tool has no chute to go to and builds fine."""
         body = ";LAYER_CHANGE\n;Z:0.4\nG1 X30 Y20 E1\n"

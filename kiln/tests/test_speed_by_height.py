@@ -376,14 +376,14 @@ class TestTheFileTheSlicerIsHanded:
         assert '<range min_z="2" max_z="6">' in ranges
         assert f'<option opt_key="{key}">20</option>' in ranges
         assert '<option opt_key="layer_height">0.2</option>' in ranges
-        # The part stands on the plate, centred where the slicer was told.
+        # The part stands on the plate, centered where the slicer was told.
         xs = [float(x) for x in re.findall(r'<vertex x="([-\d.e]+)"', model)]
         placed = re.search(r'transform="1 0 0 0 1 0 0 0 1 ([-\d.e]+) ([-\d.e]+) ([-\d.e]+)"', model)
         assert (min(xs) + max(xs)) / 2 + float(placed.group(1)) == pytest.approx(100.0)
         assert float(placed.group(3)) == pytest.approx(0.0)
 
     def test_a_3mf_that_has_height_ranges_of_its_own_is_refused(self, tmp_path):
-        plate = sbh.plate_3mf(_stepped_part(tmp_path / "part.stl"), str(tmp_path), bed_centre=(100.0, 100.0))
+        plate = sbh.plate_3mf(_stepped_part(tmp_path / "part.stl"), str(tmp_path), bed_center=(100.0, 100.0))
         with zipfile.ZipFile(plate, "a") as archive:
             archive.writestr("Metadata/layer_config_ranges.xml", "<objects/>")
         (tmp_path / "out").mkdir()

@@ -1364,7 +1364,7 @@ def profile_filament_slots(profile: str | None) -> int:
     return max(1, len([v for v in str(value).split(",") if v.strip()]))
 
 
-def colours_expressed(profile: str | None, counted: tuple[int, int] | None) -> int:
+def colors_expressed(profile: str | None, counted: tuple[int, int] | None) -> int:
     """How many filaments a slice with *profile* can print: the profile's
     own slots (:func:`profile_filament_slots`) or the tools the sliced file
     selects (*counted*, :func:`kiln.gcode.tool_changes`), whichever is more.
@@ -1713,11 +1713,11 @@ def _check_3mf_on_bed(input_abs: str, profile: str | None) -> None:
     )
     fix = (
         # No translation can fit an oversize footprint — say so instead of
-        # sending the user in circles re-centring it.
+        # sending the user in circles re-centering it.
         "The footprint is larger than the bed: rescale the model or "
         "split it into parts that fit."
         if too_big
-        else "Re-export the 3MF centred on the bed, or translate the "
+        else "Re-export the 3MF centered on the bed, or translate the "
         "model so its footprint fits."
     )
     raise SlicerError(
@@ -1725,8 +1725,8 @@ def _check_3mf_on_bed(input_abs: str, profile: str | None) -> None:
         f"X[{bbox['x_min']:.1f}..{bbox['x_max']:.1f}] "
         f"Y[{bbox['y_min']:.1f}..{bbox['y_max']:.1f}] mm, outside the "
         f"profile's bed X[{bed_x_min:g}..{bed_x_max:g}] "
-        f"Y[{bed_y_min:g}..{bed_y_max:g}] mm. Slicers honour a 3MF's "
-        f"placement literally (no auto-centre), so this would slice to "
+        f"Y[{bed_y_min:g}..{bed_y_max:g}] mm. Slicers honor a 3MF's "
+        f"placement literally (no auto-center), so this would slice to "
         f"nothing. {fix}"
     )
 
@@ -2127,11 +2127,11 @@ def _slice_with_orca(
     # the file it was sliced into, so the print door that reads the G-code
     # still knows it (kiln.declared_color).
     try:
-        from kiln.declared_color import carry as _carry_colour
+        from kiln.declared_color import carry as _carry_color
 
-        _carry_colour(part_path or input_abs, out_file)
+        _carry_color(part_path or input_abs, out_file)
     except Exception:  # noqa: BLE001 -- a note never costs a slice
-        logger.debug("colour note not carried to %s", out_file, exc_info=True)
+        logger.debug("color note not carried to %s", out_file, exc_info=True)
     return SliceResult(
         success=True,
         output_path=out_file,
@@ -2433,12 +2433,12 @@ def mixed_size_nozzles(
     servers did not answer, or they said no -- and its ``why`` names which.
     Nothing is sliced on a guess.
     """
-    from kiln import _pro_catalogue_bridge, served_answer
+    from kiln import _pro_catalog_bridge, served_answer
     from kiln.slicer_profiles import _sizes_said, mixed_sizes, profile_origin
 
     used = mixed_sizes(nozzles)
     printer_id = profile_origin(profile).printer_id if profile else None
-    served, miss = _pro_catalogue_bridge.nozzles_for_sizes(
+    served, miss = _pro_catalog_bridge.nozzles_for_sizes(
         printer_id, [n["diameter_mm"] for n in used], filament_map,
     )
     if served is None:
@@ -2893,11 +2893,11 @@ def _slice_file(
         keep_xy = is_3mf or "--dont-arrange" in (extra_args or [])
         bed = None if keep_xy else (_bed_xy_bounds_from_profile(slicer_profile) or _UNSTATED_BED)
         kept_off_scratch = tempfile.mkdtemp(prefix="kiln_kept_off_")
-        centre = None if bed is None else ((bed[0] + bed[2]) / 2.0, (bed[1] + bed[3]) / 2.0)
+        center = None if bed is None else ((bed[0] + bed[2]) / 2.0, (bed[1] + bed[3]) / 2.0)
         unpainted = sliced_input
         under = None
         if supports.under and PAINTED_ONLY_KEY not in profile_origin(slicer_profile).stated:
-            under = asked_under_input(sliced_input, supports, kept_off_scratch, bed_centre=centre)
+            under = asked_under_input(sliced_input, supports, kept_off_scratch, bed_center=center)
         if under is not None:
             sliced_input, faces = under
             only_painted = {PAINTED_ONLY_KEY: "0"}
@@ -2907,7 +2907,7 @@ def _slice_file(
             )
             supports = replace(supports, under_painted=faces, settings={**supports.settings, **only_painted})
         else:
-            painted = kept_off_input(sliced_input, supports, kept_off_scratch, bed_centre=centre)
+            painted = kept_off_input(sliced_input, supports, kept_off_scratch, bed_center=center)
             if painted is not None:
                 sliced_input, faces = painted
                 supports = replace(supports, kept_off_painted=faces)
@@ -2919,7 +2919,7 @@ def _slice_file(
                         prefix=f"{Path(slicer_profile).stem}_" if slicer_profile else None, stated=False,
                     )
                     supports = replace(supports, settings={**supports.settings, **stand_off})
-        supports = placed_for_reading(unpainted, supports, bed_centre=centre)
+        supports = placed_for_reading(unpainted, supports, bed_center=center)
     # A slice that asks for a brim and whose supports Kiln decided is set up
     # so the brim is kept; a support style the caller stated is theirs.  The
     # sliced file is read for the brim either way.
@@ -2956,7 +2956,7 @@ def _slice_file(
                 "Speed ranges need the printer's bed to place the part on, and this slice has no profile that "
                 "states one. Name the printer, or slice without `speed_by_height`."
             )
-        centre = None if bed is None else ((bed[0] + bed[2]) / 2.0, (bed[1] + bed[3]) / 2.0)
+        center = None if bed is None else ((bed[0] + bed[2]) / 2.0, (bed[1] + bed[3]) / 2.0)
 
         def _run(out_path: str, *, prepare: Any, first_layer_speed: float | None = None, record: bool) -> SliceResult:
             with_profile = slicer_profile
@@ -2971,7 +2971,7 @@ def _slice_file(
             try:
                 return _decided(
                     out_path, with_profile=with_profile,
-                    prepare=lambda path, out_dir: prepare(path, out_dir, centre),
+                    prepare=lambda path, out_dir: prepare(path, out_dir, center),
                 )
             finally:
                 _unrecorded.reset(quiet)
@@ -3064,7 +3064,7 @@ def _slice_file(
             )
         return maker_slicer_notes.after_slice(
             result, printer=printer, miss=instead.miss if instead else None, nozzles=would_use,
-            colours=slots_needed, profile=profile,
+            colors=slots_needed, profile=profile,
         )
     finally:
         for scratch in (layer_scratch, kept_off_scratch):
@@ -3646,11 +3646,11 @@ def _slice_with_slic3r(
     # the file it was sliced into, so the print door that reads the G-code
     # still knows it (kiln.declared_color).
     try:
-        from kiln.declared_color import carry as _carry_colour
+        from kiln.declared_color import carry as _carry_color
 
-        _carry_colour(input_path, out_file)
+        _carry_color(input_path, out_file)
     except Exception:  # noqa: BLE001 -- a note never costs a slice
-        logger.debug("colour note not carried to %s", out_file, exc_info=True)
+        logger.debug("color note not carried to %s", out_file, exc_info=True)
     return SliceResult(
         success=True,
         output_path=out_file,
@@ -4046,7 +4046,7 @@ def slice_multicolor_copies(
                 f"Kiln sliced the {count} copies as one plate with {result.slicer or 'the slicer'}, but the file "
                 f"{wrong[0]}, so it is not handed over. OrcaSlicer and Bambu Studio give each copy its own "
                 "filament: slice with one of them (`--slicer`), or leave out `--ams-mapping` to print the "
-                "copies in one colour."
+                "copies in one color."
             )
 
         out_dir = output_dir or kiln_output_dir(_DEFAULT_OUTPUT_NAME)
@@ -4141,7 +4141,7 @@ def merge_multipart_gcode(
 ) -> dict[str, Any]:
     """Merge separately-sliced gcode files into one multi-tool gcode.
 
-    Uses a **batched** strategy that minimises tool changes: parts are
+    Uses a **batched** strategy that minimizes tool changes: parts are
     grouped by Z-height overlap so the printer completes all layers of
     one tool in the overlap zone before switching, then continues with
     whichever tool has layers remaining.
@@ -4158,7 +4158,7 @@ def merge_multipart_gcode(
 
     - ``gcode_path``: Path to the ``.gcode`` file.
     - ``tool_index``: Tool number (T0, T1, ...) for AMS mapping.
-    - ``name``: Human-readable name (e.g. ``"body_grey"``).
+    - ``name``: Human-readable name (e.g. ``"body_gray"``).
 
     :param parts: List of part dicts.
     :param output_path: Output file path.  Defaults to a temp file.
@@ -4296,7 +4296,7 @@ def merge_multipart_gcode(
     if wrong:
         raise ValueError(
             f"Kiln merged the parts, but the merged file {wrong[0]}, so it is not handed over. "
-            "Slice the parts together as one multi-colour plate instead."
+            "Slice the parts together as one multi-color plate instead."
         )
 
     # Each part's own figures, read from the top and the end of its file,

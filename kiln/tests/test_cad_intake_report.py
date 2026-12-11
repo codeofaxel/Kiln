@@ -153,13 +153,13 @@ def test_the_mesh_is_measurably_further_off_than_the_kernel(plate):
 
 
 def test_units_are_mm_whatever_the_file_declares(tmp_path):
-    """An inch-declared STEP reads back in millimetres.
+    """An inch-declared STEP reads back in millimeters.
 
     Kiln's mesh pipeline INFERS units from overall size elsewhere; for CAD
     that guess is unnecessary, and this pins why.  Note what the header says:
     the base unit is still ``SI_UNIT(.MILLI.,.METRE.)`` with the inch layered
     on as a ``CONVERSION_BASED_UNIT``, so a text scan for ``SI_UNIT`` would
-    call this an inch part millimetres.  Nothing reads it that way.
+    call this an inch part millimeters.  Nothing reads it that way.
     """
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
     from OCP.Interface import Interface_Static
@@ -184,7 +184,7 @@ def test_units_are_mm_whatever_the_file_declares(tmp_path):
 
     text = path.read_text(errors="replace")
     assert "CONVERSION_BASED_UNIT('INCH'" in text.replace(" ", "")
-    assert "SI_UNIT(.MILLI.,.METRE.)" in text  # the trap, pinned
+    assert "SI_UNIT(.MILLI.,.METRE.)" in text  # the trap, pinned; spelling-ok: STEP keyword
 
     exact = read_exact_geometry(str(path))
 

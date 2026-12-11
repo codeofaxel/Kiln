@@ -145,10 +145,10 @@ def test_the_library_gear_is_the_reference_involute(tmp_path, teeth, mod, pressu
 def test_a_pair_meshes_at_the_stated_distance_with_the_stated_play(tmp_path, teeth1, teeth2, mod):
     backlash = 0.3
     half_play = _half_play_deg(teeth2, mod, backlash)
-    centred = _volume(tmp_path, _pair("spur_gear", teeth1, teeth2, mod, backlash))
+    centered = _volume(tmp_path, _pair("spur_gear", teeth1, teeth2, mod, backlash))
     inside = _volume(tmp_path, _pair("spur_gear", teeth1, teeth2, mod, backlash, 0.8 * half_play))
     past = _volume(tmp_path, _pair("spur_gear", teeth1, teeth2, mod, backlash, 1.6 * half_play))
-    assert centred < 0.01, f"teeth cut into each other at the stated distance: {centred:.3f} mm3"
+    assert centered < 0.01, f"teeth cut into each other at the stated distance: {centered:.3f} mm3"
     assert inside < 0.01, f"teeth touch inside the stated play: {inside:.3f} mm3"
     assert past > 0.1, "turning one gear past the play met nothing: these teeth do not mesh"
 

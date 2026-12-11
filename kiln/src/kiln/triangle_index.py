@@ -53,7 +53,7 @@ class XYIndex:
 
     A multi-level grid: each triangle is filed once, at the finest level whose
     cells are at least as wide as its box, under the cell that holds its box's
-    centre.  A box that overlaps a query box has its centre within half a cell
+    center.  A box that overlaps a query box has its center within half a cell
     of that query box at its own level, so each level is searched over the
     query box grown by half a cell.
     """
@@ -69,7 +69,7 @@ class XYIndex:
             self._origin = np.zeros(2)
             return
         size = (self.hi - self.lo).max(axis=1)
-        centre = (self.lo + self.hi) / 2.0
+        center = (self.lo + self.hi) / 2.0
         self._origin = self.lo.min(axis=0)
         extent = float((self.hi.max(axis=0) - self._origin).max())
         # The finest cells: about a typical triangle, but never so fine that a
@@ -85,8 +85,8 @@ class XYIndex:
         for lv in np.unique(level):
             ids = np.flatnonzero(level == lv)
             cell = base * 2.0 ** int(lv)
-            cx = np.floor((centre[ids, 0] - self._origin[0]) / cell).astype(np.int64)
-            cy = np.floor((centre[ids, 1] - self._origin[1]) / cell).astype(np.int64)
+            cx = np.floor((center[ids, 0] - self._origin[0]) / cell).astype(np.int64)
+            cy = np.floor((center[ids, 1] - self._origin[1]) / cell).astype(np.int64)
             nx, ny = int(cx.max()) + 1, int(cy.max()) + 1
             key = cx * ny + cy
             order = np.argsort(key, kind="stable")
@@ -152,7 +152,7 @@ class XYIndex:
 
 
 class RayBoxes:
-    """Triangles in runs of :data:`_RUN`, neighbours together (Morton order),
+    """Triangles in runs of :data:`_RUN`, neighbors together (Morton order),
     each run behind one padded box, and the runs in blocks of :data:`_BLOCK`
     behind one box each.  A ray that misses a box misses every triangle
     behind it, so a ray tests the runs of only the blocks it meets."""
@@ -170,10 +170,10 @@ class RayBoxes:
         self._block_hi = np.empty((0, 3))
         if n == 0:
             return
-        centre = (lo + hi) / 2.0
-        span = centre.max(axis=0) - centre.min(axis=0)
+        center = (lo + hi) / 2.0
+        span = center.max(axis=0) - center.min(axis=0)
         span[span == 0.0] = 1.0
-        q = ((centre - centre.min(axis=0)) / span * 1023.0).astype(np.int64)
+        q = ((center - center.min(axis=0)) / span * 1023.0).astype(np.int64)
         order = np.argsort(_morton(q), kind="stable")
         runs = -(-n // _RUN)
         filled = np.concatenate([order, np.full(runs * _RUN - n, order[-1])])

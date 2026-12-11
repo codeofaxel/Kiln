@@ -13,7 +13,7 @@ Three facts, each read where Kiln already keeps it:
   through :func:`kiln.file_metadata.extract_metadata`), from the job's own
   record, a local copy, or the copy Kiln sliced (:mod:`kiln.monitor_twin`).
   A file that names more than one plastic answers nothing here: which slot
-  feeds which part is the multi-colour check's question;
+  feeds which part is the multi-color check's question;
 * **what is loaded**: every slot Kiln has a record for on that printer
   (:class:`kiln.materials.MaterialTracker`), as a person told Kiln or the
   printer reported it;

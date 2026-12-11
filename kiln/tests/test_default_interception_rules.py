@@ -23,7 +23,7 @@ from kiln.safety.default_interception_rules import get_default_bed_safety_rules
 
 
 # ---------------------------------------------------------------------------
-# Tiny inline matcher used by the behavioural tests below.
+# Tiny inline matcher used by the behavioral tests below.
 # ---------------------------------------------------------------------------
 
 
@@ -128,11 +128,11 @@ class TestUnknownPrinter:
 
 
 # ---------------------------------------------------------------------------
-# Behavioural tests — rules actually catch / don't catch the right lines
+# Behavioral tests — rules actually catch / don't catch the right lines
 # ---------------------------------------------------------------------------
 
 
-class TestBambuA1Behaviour:
+class TestBambuA1Behavior:
     """Feed realistic G-code lines through the rule set and confirm
     the actions match our expectations."""
 

@@ -395,7 +395,7 @@ class TestSliceAndPrintEnvelope:
     def test_what_the_gate_did_to_the_mesh_rides_the_result(
         self, slicer_tools, tmp_path,
     ):
-        """The gate may slice a copy -- centred, turned, Kiln's mesh of a
+        """The gate may slice a copy -- centered, turned, Kiln's mesh of a
         STEP turned -- and this door must say so, as ``slice_model`` does,
         never print it silently."""
         turned = {

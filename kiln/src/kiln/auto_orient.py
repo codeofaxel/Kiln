@@ -1056,7 +1056,7 @@ def duplicate_stl_at(
     """One merged STL with a copy of the part at each of *positions*.
 
     Each position is where that copy's footprint minimum corner (smallest
-    X, smallest Y) goes, in bed millimetres; the part stands on the bed
+    X, smallest Y) goes, in bed millimeters; the part stands on the bed
     (lowest Z at 0) and nothing else about it changes.  Nothing is checked
     against the bed or against the other copies: the positions are the
     caller's, already judged.

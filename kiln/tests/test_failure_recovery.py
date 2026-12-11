@@ -67,7 +67,7 @@ class TestRecoveryActionEnum:
 class TestFailureClassificationDataclass:
     """FailureClassification to_dict() and field types."""
 
-    def test_to_dict_serialises_enum(self):
+    def test_to_dict_serializes_enum(self):
         fc = FailureClassification(
             failure_type=FailureType.SPAGHETTI,
             confidence=0.8,
@@ -94,9 +94,9 @@ class TestFailureClassificationDataclass:
 
 
 class TestRecoveryPlanDataclass:
-    """RecoveryPlan to_dict() serialises the action enum."""
+    """RecoveryPlan to_dict() serializes the action enum."""
 
-    def test_to_dict_serialises_action(self):
+    def test_to_dict_serializes_action(self):
         rp = RecoveryPlan(
             action=RecoveryAction.RESTART,
             steps=["step 1"],

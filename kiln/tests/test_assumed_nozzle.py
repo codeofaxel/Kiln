@@ -135,7 +135,7 @@ class TestTheRecordLookup:
     def _record_beside(monkeypatch, lookup):
         """kiln-pro installed beside Kiln, its record door answering with
         *lookup* -- which hands back a recorded nozzle or ``None``, and never
-        a catalogue default: that door reads the record and nothing else."""
+        a catalog default: that door reads the record and nothing else."""
         import sys
         import types
 
@@ -173,7 +173,7 @@ class TestTheRecordLookup:
         assert bridge.consult_recorded_nozzle("shop_a1") == {"diameter_mm": None, "material": None, "answered": True, "positions": None}
 
     def test_the_record_is_asked_for_and_nothing_else(self, monkeypatch):
-        """The lookup that also fetched a catalogue default is not called:
+        """The lookup that also fetched a catalog default is not called:
         a default is nobody's record, and fetching one reads printer data a
         tool that only resolves a nozzle never asked to read."""
         import types
@@ -181,7 +181,7 @@ class TestTheRecordLookup:
         self._record_beside(monkeypatch, lambda pid: types.SimpleNamespace(diameter_mm=0.6))
 
         def summary(_pid):
-            raise AssertionError("the summary lookup fetches a catalogue default")
+            raise AssertionError("the summary lookup fetches a catalog default")
 
         monkeypatch.setattr(bridge, "consult_nozzle_summary", summary)
         assert bridge.consult_recorded_nozzle("shop_a1")["diameter_mm"] == 0.6
@@ -410,7 +410,7 @@ class TestTheOnlyRecordLookup:
         ])
         assert bridge.consult_only_recorded_nozzle()["printer_id"] is None
 
-    def test_a_catalogue_default_is_not_counted(self, monkeypatch):
+    def test_a_catalog_default_is_not_counted(self, monkeypatch):
         self._served(monkeypatch, [
             {"printer_id": "a", "diameter_mm": 0.6, "trusted_for_verdicts": True},
             {"printer_id": "b", "diameter_mm": 0.4, "trusted_for_verdicts": False},

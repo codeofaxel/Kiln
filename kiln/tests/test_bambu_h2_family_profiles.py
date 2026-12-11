@@ -1,10 +1,10 @@
-"""The H2-family Bambu machines are catalogued, on every roster and by
+"""The H2-family Bambu machines are cataloged, on every roster and by
 every identifier.
 
 The H2D, H2D Pro, H2C and X2D are on every roster.  Their build volume is a
-crash guard: a part that does not fit the catalogue figure is refused.  That
+crash guard: a part that does not fit the catalog figure is refused.  That
 figure, the hotend ceilings and the per-material recipes are served per
-printer from Kiln's catalogue and pinned in kiln-pro's tests; what stays
+printer from Kiln's catalog and pinned in kiln-pro's tests; what stays
 here is the four rosters, the serial prefixes, the hint table and the
 BambuStudio model ids.
 """

@@ -856,7 +856,7 @@ class TestASlicedFileIsHeldToTheBedItWasSlicedFor:
     def invented_bed(self, monkeypatch):
         from kiln.printers import bed_fit
 
-        own = bed_fit.PrinterBed((200.0, 200.0, 180.0), "invented_two", bed_fit.BED_FROM_CATALOGUE)
+        own = bed_fit.PrinterBed((200.0, 200.0, 180.0), "invented_two", bed_fit.BED_FROM_CATALOG)
         monkeypatch.setattr(bed_fit, "printer_bed", lambda printer_id: own if printer_id else None)
         monkeypatch.setattr(slicer_profiles, "printer_nozzles", lambda printer_id: _WIDE)
         return bed_fit
@@ -895,7 +895,7 @@ class TestAPlateIsComposedOnTheBedItPrintsOn:
         from kiln import maker_slicer
         from kiln.printers import bed_fit
 
-        own = bed_fit.PrinterBed((200.0, 200.0, 180.0), "invented_two", bed_fit.BED_FROM_CATALOGUE)
+        own = bed_fit.PrinterBed((200.0, 200.0, 180.0), "invented_two", bed_fit.BED_FROM_CATALOG)
         monkeypatch.setattr(bed_fit, "printer_bed", lambda printer_id: own if printer_id else None)
         monkeypatch.setattr(slicer_profiles, "printer_nozzles", lambda printer_id: _WIDE)
         monkeypatch.setattr(maker_slicer, "_find", lambda _slicer_id: _studio())
@@ -1432,7 +1432,7 @@ class TestTheProfileIsWrittenForTheFittedNozzles:
         machines = ["invented_two_left", "invented_two_right"]
         monkeypatch.setattr(assumed_nozzle, "_registered_machines", lambda: machines)
         monkeypatch.setattr(assumed_nozzle, "_model_key_of", lambda name: "invented_two" if name in machines else None)
-        monkeypatch.setattr(slicer_profiles, "_catalogue_here", lambda: False)
+        monkeypatch.setattr(slicer_profiles, "_catalog_here", lambda: False)
         monkeypatch.setattr(slicer_profiles, "_fetch_profile", lambda spelling: None)
         monkeypatch.setattr(
             bridge, "consult_recorded_nozzle",
@@ -2092,7 +2092,7 @@ class TestMultiMaterialPrintHeatsEachNozzleForItsOwn:
         assert handed["filament_map"] is None and handed["soft_nozzle_confirmed"] is False
 
 
-class TestCopiesInSeveralColoursKeepTheOwnersWord:
+class TestCopiesInSeveralColorsKeepTheOwnersWord:
     """Copies sliced as one plate, a filament each: the file handed over is
     the one that prints, so its record keeps the owner's word."""
 

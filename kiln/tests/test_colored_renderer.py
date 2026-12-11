@@ -612,7 +612,7 @@ class TestSilhouetteContourStaysOnTheOutline:
         w, h = img.size
         px = img.load()
 
-        # The fill is red-dominant; the contour is a neutral grey lifted off
+        # The fill is red-dominant; the contour is a neutral gray lifted off
         # the background.  So "object" is hue, not brightness.
         def saturated(x: int, y: int) -> bool:
             r, g, b = px[x, y]
@@ -625,7 +625,7 @@ class TestSilhouetteContourStaysOnTheOutline:
         # can only be something drawn over the body.  The legitimate
         # outline ring never qualifies: it has background on one side.
         # (Judging "object pixels that look wrong" instead would be
-        # circular, since a contour pixel is not object-coloured and so
+        # circular, since a contour pixel is not object-colored and so
         # would never enter the set being judged.)
         strays = []
         for y in range(h):
@@ -647,7 +647,7 @@ class TestSilhouetteContourStaysOnTheOutline:
 
 
 # ---------------------------------------------------------------------------
-# Diagram shading — the render modes an image whose colours are LABELS uses
+# Diagram shading — the render modes an image whose colors are LABELS uses
 # ---------------------------------------------------------------------------
 
 
@@ -704,7 +704,7 @@ class TestMatteShading:
         assert matte_rim == pytest.approx(matte_plain, abs=1e-3)
 
     def test_matte_stays_close_to_the_declared_color(self) -> None:
-        # A legend swatch is drawn in the raw colour; the pixels it names
+        # A legend swatch is drawn in the raw color; the pixels it names
         # are drawn shaded.  If shading can drive a fill far from its own
         # color, the legend stops describing the picture.
         assert colored_renderer._matte_shade((0.0, 0.0, 1.0), (0.0, 0.0, -1.0)) >= 0.7

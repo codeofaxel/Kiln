@@ -63,7 +63,7 @@ def test_no_stand_in_is_registered_for_them() -> None:
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_the_catalogue_marks_each_as_never_served(name: str) -> None:
+def test_the_catalog_marks_each_as_never_served(name: str) -> None:
     manifest = json.loads(
         (Path(server.__file__).parent / "pro_tool_manifest.json").read_text(encoding="utf-8")
     )

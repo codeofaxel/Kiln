@@ -425,7 +425,7 @@ def test_a_limits_nudge_and_the_sign_in_it_led_to_reach_the_dashboard(
     door ends in.  A sign-in with no marker, and one a day late, count
     nothing.
     """
-    from kiln import _pro_catalogue_bridge as bridge
+    from kiln import _pro_catalog_bridge as bridge
     from kiln import printer_intelligence as pi
     from kiln import safety_profiles as sp
     from kiln.cli.auth_commands import _complete_signin
@@ -457,7 +457,7 @@ def test_a_limits_nudge_and_the_sign_in_it_led_to_reach_the_dashboard(
     reset()
     try:
         # Day N: two printers set up on a signed-out install -- one the
-        # catalogue has a record for, one it has no row for.
+        # catalog has a record for, one it has no row for.
         assert sp.warm_profile("kilntest_served")
         assert sp.warm_profile("Acme Zed")
         assert daily_stats.get_daily_stats()["account_nudge"] == {

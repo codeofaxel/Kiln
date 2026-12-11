@@ -69,7 +69,7 @@ class TestOneFusedJointAmongGoodOnes:
             "Check before printing: Two of its pieces may print stuck together: they sit 0.05 mm apart, about "
         ), sentence
         # The middle joint of the third pair stands 132.7 mm from the part's
-        # left side; its neighbours are a joint pitch (41 mm) away.
+        # left side; its neighbors are a joint pitch (41 mm) away.
         assert 125.0 <= _from_left_mm(sentence) <= 137.0, sentence
         assert "Two of its pieces drawn apart sit 0.05 mm apart, closer than a printer keeps apart" in sentence
         assert FINE not in sentence and MOVING not in sentence, sentence

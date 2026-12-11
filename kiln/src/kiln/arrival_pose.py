@@ -12,7 +12,7 @@ This module is the floor every arrival door shares:
 * :func:`measure` reads one part in each of its six axis poses -- as
   written, upside down, and the four turns that put another axis up -- and
   returns what a person could measure with a ruler: how tall it is, how much
-  of it lies flat on the bed, how wide its footing is and whether its centre
+  of it lies flat on the bed, how wide its footing is and whether its center
   sits over that footing;
 * :func:`stand_up` is the door's call.  It measures, asks Kiln's judgement of
   those measurements (:mod:`kiln._pro_arrival_pose_bridge`: in process on
@@ -212,7 +212,7 @@ def measure(mesh: Any) -> dict[str, Any]:
     sides of the tightest rectangle round them), ``footing_mm2`` and
     ``footing_width_mm`` (the polygon of everything resting on the bed and
     its narrowest width) and ``balance_mm`` (how far inside that polygon the
-    part's centre sits; negative when it would tip).  Units are the file's
+    part's center sits; negative when it would tip).  Units are the file's
     own.
     """
     import numpy as np
@@ -223,7 +223,7 @@ def measure(mesh: Any) -> dict[str, Any]:
         raise ValueError("the mesh has no triangles")
     normals = np.asarray(mesh.face_normals, dtype=float)
     areas = np.asarray(mesh.area_faces, dtype=float)
-    centre = np.asarray(mesh.centroid, dtype=float)
+    center = np.asarray(mesh.centroid, dtype=float)
     flat_cos = math.cos(math.radians(_FLAT_DEGREES))
     poses: list[dict[str, Any]] = []
     for up, x_deg, y_deg in AXIS_POSES:
@@ -254,7 +254,7 @@ def measure(mesh: Any) -> dict[str, Any]:
             if foot_hull is not None:
                 footing_mm2 = _hull_area(foot_hull)
                 footing_width = _hull_widths(foot_hull)[0]
-                balance = _balance(foot_hull, (float(centre @ r[0]), float(centre @ r[1])))
+                balance = _balance(foot_hull, (float(center @ r[0]), float(center @ r[1])))
         poses.append({
             "up": up,
             "turn": {"x": x_deg, "y": y_deg, "z": 0.0},

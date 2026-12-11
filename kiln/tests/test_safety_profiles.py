@@ -17,13 +17,13 @@ Covers:
 
 The bundled file is a roster and a real printer's limits are served per
 printer, so the curated printers here are the session
-fixture's SYNTHETIC rows (``tests/fixtures/printer_catalogue_test.json``):
+fixture's SYNTHETIC rows (``tests/fixtures/printer_catalog_test.json``):
 ``kilntest_ptfe`` (260 C / 100 C / 8000 mm/min, PTFE-lined),
 ``kilntest_open`` (300 / 110 / 12000), ``kilntest_enclosed`` (320 / 120 /
 60 C chamber / 30000), ``kilntest_big`` (350 x 350 x 400 mm),
 ``kilntest_variants`` (7500 mm/min).  The real printers' numbers are
 pinned beside the real rows, in kiln-pro's
-``tests/test_printer_catalogue_numbers.py``.
+``tests/test_printer_catalog_numbers.py``.
 """
 
 from __future__ import annotations
@@ -164,9 +164,9 @@ class TestGetProfile:
         assert profile.id == "kilntest_enclosed"
 
     def test_a_roster_printer_whose_record_is_not_held_is_the_floor(self, signed_out_install) -> None:
-        """A catalogue name with no record here (a signed-out install, on
+        """A catalog name with no record here (a signed-out install, on
         purpose) is held to the generic floor, never to a number nobody
-        served.  The served path itself is proved in test_pro_catalogue_bridge."""
+        served.  The served path itself is proved in test_pro_catalog_bridge."""
         profile = get_profile("kilntest_served")
         assert profile.id == "default"
         assert "kilntest_served" in list_profiles()
@@ -185,8 +185,8 @@ class TestGetProfile:
         assert profile.id == "default"
         assert profile.max_hotend_temp == 240.0
         assert profile.max_bed_temp == 80.0
-        # Chamber and speed are the lowest catalogued figures (kiln-pro's
-        # test_printer_catalogue sweeps every ceiling): a floor above the
+        # Chamber and speed are the lowest cataloged figures (kiln-pro's
+        # test_printer_catalog sweeps every ceiling): a floor above the
         # lowest rated chamber lets an M141 past that rating through, signed
         # out, on a printer rated below it.
         assert profile.max_chamber_temp == 55.0
@@ -204,15 +204,15 @@ class TestGetProfile:
         assert profile.id == "kilntest_enclosed"
 
     def test_normalization_hyphens_to_underscores(self) -> None:
-        """'Kilntest-Enclosed' normalises to 'kilntest_enclosed'; a spelling
-        whose normalised form is no key and no prefix of one falls back to
+        """'Kilntest-Enclosed' normalizes to 'kilntest_enclosed'; a spelling
+        whose normalized form is no key and no prefix of one falls back to
         default."""
         profile = get_profile("Kilntest-Enclosed")
         assert profile.id == "kilntest_enclosed"
         assert get_profile("Kiln-Test-Enclosed").id == "default"
 
     def test_normalization_mixed_case_and_hyphens(self) -> None:
-        """'Kilntest-Big' normalises to 'kilntest_big'."""
+        """'Kilntest-Big' normalizes to 'kilntest_big'."""
         profile = get_profile("Kilntest-Big")
         assert profile.id == "kilntest_big"
 

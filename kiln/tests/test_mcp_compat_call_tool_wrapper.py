@@ -12,7 +12,7 @@ that should — and asserts the same three properties either way: the wrapper
 runs, the handler's own return value survives it, and installing twice does
 not stack two layers.
 
-It is behavioural on purpose.  ``install()`` reporting ``token_hook: True``
+It is behavioral on purpose.  ``install()`` reporting ``token_hook: True``
 only says a wrapper was registered; on SDK 2 that flag was False for a
 different reason at every stage of fixing this, and a flag is not a rendered
 panel.

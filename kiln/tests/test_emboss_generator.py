@@ -288,7 +288,7 @@ class TestOpenscadVersionYear:
 
 
 # ---------------------------------------------------------------------------
-# Tests: get_openscad_version — caching behaviour
+# Tests: get_openscad_version — caching behavior
 # ---------------------------------------------------------------------------
 
 class TestGetOpenscadVersionCaching:

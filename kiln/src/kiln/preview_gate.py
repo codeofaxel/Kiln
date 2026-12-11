@@ -12,7 +12,7 @@ printer as a nozzle crash.
 Enforcement model (two-step):
 
     1. Agent calls ``render_preview_for_print(file_path, printer_id)``.
-       This renders multi-angle previews (visualize_model), serialises
+       This renders multi-angle previews (visualize_model), serializes
        them for display, and returns a token like ``pg_<hex>_<ttl>``.
        The user sees the preview in their chat and approves.
 

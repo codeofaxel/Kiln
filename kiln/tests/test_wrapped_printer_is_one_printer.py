@@ -4,7 +4,7 @@ The Creality adapter reaches its machine through a Moonraker link it holds
 inside it.  Below the fleet tier Kiln works with one printer at a time, and
 that count is of machines a person has: the link inside an adapter is never
 a second one.  It must not claim the slot, and a call that passes through it
-must not be refused in favour of the printer it belongs to.
+must not be refused in favor of the printer it belongs to.
 
 The rule itself still holds: a second machine at another address is refused
 while the first is printing.

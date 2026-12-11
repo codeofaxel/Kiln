@@ -1,14 +1,14 @@
 """Manifest of the data files bundled with Kiln, and helpers for scanning them.
 
-The bundled catalogues grew one file at a time, and the consistency checks
+The bundled catalogs grew one file at a time, and the consistency checks
 over them grew the same way -- each test hard-coding the one file it was
 written against.  This module gives the checks a single declaration to read
 instead: every JSON under ``data/`` is listed here, classified either as a
-printer-keyed catalogue or as reference data, with the reason recorded.
+printer-keyed catalog or as reference data, with the reason recorded.
 ``discover_bundled_data_files`` lets a test fail when a new file ships
 unclassified, so additions are a decision rather than a drift.
 
-The helpers split any catalogue entry into prose passages and structured
+The helpers split any catalog entry into prose passages and structured
 figures.  Scanning by structure rather than by key name is deliberate: a
 note added tomorrow under a key nobody predicted is still scanned.
 
@@ -29,10 +29,10 @@ from typing import Any, NamedTuple
 
 DATA_ROOT = Path(__file__).resolve().parent / "data"
 
-#: Catalogues keyed by printer id at the top level.  These carry the
+#: Catalogs keyed by printer id at the top level.  These carry the
 #: per-machine guidance -- including the free-text notes -- and are the
 #: files the per-printer consistency checks walk.  The compatibility file
-#: holds only the generic ``default`` row (a catalogued printer's row is its
+#: holds only the generic ``default`` row (a cataloged printer's row is its
 #: served record's); it stays listed because that row's refusal notes are
 #: prose the per-printer checks read.
 PRINTER_KEYED_FILES: tuple[str, ...] = (
@@ -76,7 +76,7 @@ REFERENCE_DATA_FILES: dict[str, str] = {
     ),
     "design_knowledge/load_tables.json": (
         "load-lookup roster: which limit governs each material; the figures "
-        "are Kiln's catalogue record, served one material at a time"
+        "are Kiln's catalog record, served one material at a time"
     ),
     "design_knowledge/material_troubleshooting.json": (
         "print-defect guidance, keyed by symptom and material"
@@ -104,13 +104,13 @@ PROSE_EXCLUDED_KEYS: frozenset[str] = frozenset(
 
 #: Every key a ROSTER row in ``printer_intelligence.json`` carries.  This
 #: is the POSITIVE half of the sentence below: that one names the fields
-#: reserved OUT of the public catalogue, this one names the ones that are
+#: reserved OUT of the public catalog, this one names the ones that are
 #: in it, so "the schema is fixed" is a claim with a subject.
 #:
 #: The bundled file is a roster: a printer's spec sheet,
 #: its rated ceilings, its per-material recipes and its nozzle-probe
-#: rectangle are served per printer from Kiln's catalogue when the printer
-#: is set up (:mod:`kiln._pro_catalogue_bridge`), so a named row carries
+#: rectangle are served per printer from Kiln's catalog when the printer
+#: is set up (:mod:`kiln._pro_catalog_bridge`), so a named row carries
 #: only what every install needs with no record at all.  The generic
 #: ``default`` row is the one bundled row that carries the full field set,
 #: as the floor; the sweep that pins this constant exempts it by name.
@@ -140,7 +140,7 @@ PUBLIC_PROFILE_FIELDS: frozenset[str] = frozenset(
         # record that stays public, because the print-start bed check, the
         # G-code bounds check and the park planner hold a SIGNED-OUT install
         # to it (without it they switch off for every roster printer).
-        # Written from kiln-pro's catalogue by one script and
+        # Written from kiln-pro's catalog by one script and
         # pinned equal to it there; the measured usable envelope is served.
         "rated_build_volume_mm",
     }
@@ -151,8 +151,8 @@ PUBLIC_PROFILE_FIELDS: frozenset[str] = frozenset(
 #: a signed-out bed check knows not to assume one (kiln.printers.bed_fit.kit_beds).
 PUBLIC_OPTIONAL_PROFILE_FIELDS: frozenset[str] = frozenset({"kit_beds_mm"})
 
-#: Field names reserved out of the bundled catalogues.  The printer
-#: catalogue's schema is fixed, and these markers must not appear anywhere
+#: Field names reserved out of the bundled catalogs.  The printer
+#: catalog's schema is fixed, and these markers must not appear anywhere
 #: in the printer-keyed files -- the test suite sweeps for them.
 RESERVED_FIELD_MARKERS: frozenset[str] = frozenset(
     {
@@ -168,7 +168,7 @@ RESERVED_FIELD_MARKERS: frozenset[str] = frozenset(
     }
 )
 
-#: Schema identifiers reserved out of the bundled catalogues.
+#: Schema identifiers reserved out of the bundled catalogs.
 RESERVED_SCHEMA_MARKERS: frozenset[str] = frozenset(
     {
         "fdm_hardware_capabilities_v1",
@@ -181,7 +181,7 @@ RESERVED_SCHEMA_MARKERS: frozenset[str] = frozenset(
 #: than working around it.
 #:
 #: Deliberately narrow.  ``CRITICAL:`` and ``WARNING:`` are NOT markers:
-#: the slicer catalogue uses ``CRITICAL:`` mid-note for correctness
+#: the slicer catalog uses ``CRITICAL:`` mid-note for correctness
 #: warnings about relative-E gcode, and treating those as hazard passages
 #: would misclassify several hundred characters of ordinary prose per
 #: Bambu machine.  A marker has to mean "this is a hazard", not "this is
@@ -200,7 +200,7 @@ _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
 
 class ProseEntry(NamedTuple):
-    """One free-text passage, and where in the catalogues it came from."""
+    """One free-text passage, and where in the catalogs it came from."""
 
     printer_id: str
     source: str
@@ -301,8 +301,8 @@ def iter_printer_prose(
 ) -> Iterator[ProseEntry]:
     """Every free-text passage in the printer-keyed files, tagged by printer."""
     for relative_path in files:
-        catalogue = load(relative_path, root)
-        for printer_id, entry in catalogue.items():
+        catalog = load(relative_path, root)
+        for printer_id, entry in catalog.items():
             if printer_id.startswith("_"):
                 continue
             prose, _ = scan_entry(entry)
@@ -314,22 +314,22 @@ def printer_published_figures(
     files: tuple[str, ...] = PRINTER_KEYED_FILES,
     root: Path | None = None,
 ) -> dict[str, set[str]]:
-    """Per printer, the figures the catalogues publish as structured data.
+    """Per printer, the figures the catalogs publish as structured data.
 
     Prose is excluded on purpose: the question these figures answer is
-    "do the catalogues state this as data", and a number that appears only
+    "do the catalogs state this as data", and a number that appears only
     inside a note is the thing under inspection, not evidence that it was
     published.
 
-    ``max_feedrate`` is also reported in mm/s.  The safety catalogue
+    ``max_feedrate`` is also reported in mm/s.  The safety catalog
     publishes a feedrate ceiling in mm/min because the safety layer needs
     one, and checks comparing figures across unit systems need both
     spellings.
     """
     published: dict[str, set[str]] = {}
     for relative_path in files:
-        catalogue = load(relative_path, root)
-        for printer_id, entry in catalogue.items():
+        catalog = load(relative_path, root)
+        for printer_id, entry in catalog.items():
             if printer_id.startswith("_"):
                 continue
             _, figures = scan_entry(entry)
@@ -345,7 +345,7 @@ def published_figures(root: Path | None = None) -> set[str]:
     """Every figure the bundled data publishes as structured data.
 
     Deliberately wider than the printer files: a material's required bed
-    temperature lives in the material catalogue, and a note that quotes it
+    temperature lives in the material catalog, and a note that quotes it
     is quoting bundled data.
     """
     base = _root(root)

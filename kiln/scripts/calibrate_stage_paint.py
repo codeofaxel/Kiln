@@ -140,9 +140,9 @@ def _bilinear(img: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
 def _samples(label: str):
     """``(normals, views, x_out, y_out, x_int, y_int)`` for one pose.
 
-    The sphere the painter draws is centred on the orbit target with
+    The sphere the painter draws is centered on the orbit target with
     radius ``_RADIUS`` (``try_paint_stage_views`` subtracts the bounding
-    -sphere centre), so a surface direction *u* is the point ``R*u`` and
+    -sphere center), so a surface direction *u* is the point ``R*u`` and
     its own normal.  Projected through the painter's camera at its
     internal resolution, then scaled to the output still.
     """
@@ -173,7 +173,7 @@ def _samples(label: str):
 
 
 def _tone(path: str, x, y) -> np.ndarray:
-    """Luma at continuous image coordinates (a pixel's centre is at +0.5)."""
+    """Luma at continuous image coordinates (a pixel's center is at +0.5)."""
     rgb = np.asarray(Image.open(path).convert("RGB"), float)
     return _bilinear(rgb, x - 0.5, y - 0.5) @ _LUMA
 
@@ -201,8 +201,8 @@ def _apply(p) -> None:
     base = _TRANSCRIBED
     lights = list(base["lights"])
     for i, scale in enumerate((key, rim, graze, graze)):
-        direction, colour, intensity = lights[i]
-        lights[i] = (direction, colour, intensity * scale)
+        direction, color, intensity = lights[i]
+        lights[i] = (direction, color, intensity * scale)
     sp._LIGHTS = tuple(lights)
     sp._AMBIENT = (base["ambient"][0], base["ambient"][1] * ambient)
     sp._ENV_INTENSITY = base["env"] * env

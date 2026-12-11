@@ -144,24 +144,24 @@ def _inside(np: Any, mesh: Any, points: Any) -> bool:
     return False
 
 
-def _ring(np: Any, centre: Any, axis: Any, radius: float, n: int = 12) -> Any:
+def _ring(np: Any, center: Any, axis: Any, radius: float, n: int = 12) -> Any:
     u = np.cross(axis, [1.0, 0.0, 0.0]) if abs(axis[0]) < 0.9 else np.cross(axis, [0.0, 1.0, 0.0])
     u = u / np.linalg.norm(u)
     w = np.cross(axis, u)
     angles = 2 * np.pi * np.arange(n) / n
-    return centre[None] + radius * (np.cos(angles)[:, None] * u[None] + np.sin(angles)[:, None] * w[None])
+    return center[None] + radius * (np.cos(angles)[:, None] * u[None] + np.sin(angles)[:, None] * w[None])
 
 
 def _cutter(mf: Any, np: Any, original: Any, hole: dict[str, Any], amount: float) -> Any:
     """A cylinder that restores *hole* to its diameter, judged end by end on *original*."""
     axis = np.array(_AXES[hole["axis"]])
     p = hole["position"]
-    centre = np.array([p["x_mm"], p["y_mm"], p["z_mm"]])
+    center = np.array([p["x_mm"], p["y_mm"], p["z_mm"]])
     radius = hole["diameter_mm"] / 2.0
     half = hole["depth_mm"] / 2.0
     ends = []
     for sign in (-1.0, 1.0):
-        end = centre + sign * half * axis
+        end = center + sign * half * axis
         probe = end + sign * 0.2 * axis
         if _inside(np, original, np.vstack([_ring(np, probe, axis, 0.9 * radius, 8), probe[None]])):
             ends.append(end - sign * (amount - 0.01) * axis)  # a floor: it moved in by the amount

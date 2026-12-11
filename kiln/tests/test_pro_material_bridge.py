@@ -243,7 +243,7 @@ class TestUnknown:
         assert not (bridge.KEEP_DIR / "acme_resin.json").exists()
 
     def test_a_family_with_no_row_is_names_only_with_nothing_to_say(self, served):
-        """abs is on the roster and the catalogue has no row for it: the
+        """abs is on the roster and the catalog has no row for it: the
         names, no figures, and no miss to word."""
         profiles = di.list_brand_filament_profiles(parent_material="abs")
         assert profiles and all(not p.has_figures() for p in profiles)
@@ -331,14 +331,14 @@ class TestSignedOut:
 
 class TestLocal:
     def test_a_reader_with_no_file_is_not_available(self, monkeypatch):
-        """A pip-installed kiln-pro has the reader and no catalogue file; the
+        """A pip-installed kiln-pro has the reader and no catalog file; the
         bridge must go to the served door, not hand every material the floor."""
         import importlib.util
         import sys
         import types
 
         reader = types.ModuleType("kiln_pro.material_catalogue")
-        reader.catalogue_present = lambda: False
+        reader.catalogue_present = lambda: False  # spelling-ok: kiln-pro name
         monkeypatch.setitem(sys.modules, "kiln_pro.material_catalogue", reader)
         # The module fixture stubs ``available``; read the real one off a
         # fresh load of the bridge's source.
@@ -346,7 +346,7 @@ class TestLocal:
         fresh = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(fresh)
         assert fresh.available() is False
-        reader.catalogue_present = lambda: True
+        reader.catalogue_present = lambda: True  # spelling-ok: kiln-pro name
         assert fresh.available() is True
 
     def test_the_local_record_is_read_and_never_kept(self, monkeypatch):
@@ -360,7 +360,7 @@ class TestLocal:
         assert bridge.kept_record("pla") is None and bridge.kept_record("petg") is None
 
     def test_with_kiln_pro_here_every_family_is_listed_with_figures(self, monkeypatch):
-        """The unfiltered list reads every family when the catalogue is on
+        """The unfiltered list reads every family when the catalog is on
         this computer: no server is asked, so nothing is spent."""
         monkeypatch.setattr(bridge, "available", lambda: True)
         records = _records()

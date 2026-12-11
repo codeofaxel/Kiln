@@ -77,7 +77,7 @@ def read_log_tail(max_bytes: int = 16 * 1024, log_dir: str | None = None) -> str
     Returns ``None`` immediately when the user has opted out.  The check
     lives HERE, in the one helper every capture path calls (the report
     CLI, the hosted-tool forwarder, and the server-side attach), so the
-    opt-out cannot be honoured on one door and forgotten on another.
+    opt-out cannot be honored on one door and forgotten on another.
     Nothing is read from disk at all in that case.
     """
     if log_tail_opted_out():

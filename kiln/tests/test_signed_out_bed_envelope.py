@@ -92,7 +92,7 @@ class TestTheBedGatesHoldTheRatedEdges:
         assert resolved is not None and resolved.dims == RATED
 
     def test_without_the_rated_bed_the_pipeline_guesses_nothing(self, no_rated_bed):
-        """The floor's cube, labelled as a printer nobody recognised, must
+        """The floor's cube, labelled as a printer nobody recognized, must
         not stand in for a machine the roster names.  The pipeline reads the
         one bed reader every fit door shares, which never guesses: no bed is
         no bed, and the step says the part was not checked."""
@@ -114,7 +114,7 @@ class TestTheBedGatesHoldTheRatedEdges:
         result = validate_gcode_for_printer("G1 X250 Y10 F3000", PRINTER)
         assert result.valid  # bounds are a warning, as they always were
         assert any("rated build volume (X: 0" in w and "200" in w for w in result.warnings), result.warnings
-        assert not any("not recognised" in w for w in result.warnings)
+        assert not any("not recognized" in w for w in result.warnings)
 
     def test_a_printer_the_roster_does_not_list_still_has_no_bed(self):
         assert bed_fit.get_build_volume("a_printer_nobody_makes") is None
@@ -124,13 +124,13 @@ class TestTheBedGatesHoldTheRatedEdges:
 class TestTheFloorIsBelowEveryPrinter:
     def test_a_chamber_above_the_floor_is_refused_on_the_floor(self):
         """``M141 S80`` was accepted on an X1C, rated 60, when its record was
-        not in hand; the floor is now the lowest catalogued chamber."""
+        not in hand; the floor is now the lowest cataloged chamber."""
         from kiln.gcode import validate_gcode_for_printer
 
         assert not validate_gcode_for_printer("M141 S80", PRINTER).valid
         assert validate_gcode_for_printer("M141 S55", PRINTER).valid
 
-    def test_the_floor_speed_is_the_slowest_catalogued(self):
+    def test_the_floor_speed_is_the_slowest_cataloged(self):
         from kiln.gcode import validate_gcode_for_printer
 
         floor = sp.get_profile("default")

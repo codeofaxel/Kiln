@@ -269,7 +269,7 @@ def test_a_failure_elsewhere_does_not_start_the_defaults_cooldown(monkeypatch):
     assert ended == ["ended"]
 
 
-def test_an_event_naming_nobody_keeps_the_old_behaviour(monkeypatch):
+def test_an_event_naming_nobody_keeps_the_old_behavior(monkeypatch):
     """An event with no printer in it is what every publisher sent before
     this handler could read one; it must still mean the default printer."""
     garage, workshop = _two_printers(monkeypatch)

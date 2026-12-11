@@ -32,7 +32,7 @@ allowance, a bare ``_write_store``), and previews that write over a file the
 caller named.
 
 Honest bounds: a call on an object whose class nothing names, a lambda, and a
-callable built at runtime are unseen; a store is recognised by its receiver's
+callable built at runtime are unseen; a store is recognized by its receiver's
 or function's name; files a tool writes to a temporary or preview location of
 its own are allowed (rendering a preview is read-only by
 ``kiln.tool_annotations``' own definition), so only a location the CALLER
@@ -77,7 +77,7 @@ _ADAPTER_READ_NAMES = frozenset({
     # sent to the printer.
     "set_safety_profile", "set_external_camera", "declare_printer_model",
     # Kiln's side only: opening or finding a connection, switching Kiln's own
-    # push listener, reading a colour or a file Kiln already holds, and
+    # push listener, reading a color or a file Kiln already holds, and
     # packing a file on this computer.
     "connect", "discover", "enable_push_monitoring", "disable_push_monitoring",
     "active_filament_color", "filament_count_3mf", "wrap_gcode_as_3mf",

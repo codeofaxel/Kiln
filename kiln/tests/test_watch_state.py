@@ -99,9 +99,9 @@ def test_every_watchdog_rule_word_is_a_phrase_a_status_line_can_say() -> None:
     printer's own countdown, never acted on) is the watchdog's docstring's
     to say, not the line's."""
     dog = watch_state._watcher_words()["watchdog"]
-    for colour in ("red", "yellow"):
-        assert dog[colour], colour
-        for rule, words in dog[colour].items():
+    for color in ("red", "yellow"):
+        assert dog[color], color
+        for rule, words in dog[color].items():
             assert len(words) <= 60, (rule, words)
             assert " -- " not in words and ":" not in words and "(" not in words, (rule, words)
             assert words[0].islower(), (rule, words)

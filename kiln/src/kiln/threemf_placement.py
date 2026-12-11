@@ -17,7 +17,7 @@ _UNIT_ATTR_RE = re.compile(rb"<" + _PREFIX + rb"""model\b[^>]*?\bunit\s*=\s*(["'
 
 
 def _fmt(value: float) -> bytes:
-    """Six decimals of a millimetre (a nanometre), trailing zeros dropped, no ``-0``."""
+    """Six decimals of a millimeter (a nanometre), trailing zeros dropped, no ``-0``."""
     text = f"{value:.6f}".rstrip("0").rstrip(".")
     if text in ("-0", ""):
         text = "0"

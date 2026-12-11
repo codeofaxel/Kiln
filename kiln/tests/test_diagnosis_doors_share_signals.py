@@ -121,7 +121,7 @@ def test_a_retry_hears_an_open_frame_printer(tmp_path, monkeypatch, free_tier, p
     """ABS on an open-frame printer: the diagnosis is the material-environment
     mismatch, and its slicer fix reaches the retry's re-slice.  The printer
     is the session's synthetic open-frame row: whether a real printer has an
-    enclosure is its catalogue record, which public CI does not hold."""
+    enclosure is its catalog record, which public CI does not hold."""
     import kiln.slicer as slicer
     import kiln.slicer_profiles as profiles
     from kiln.printer_intelligence import get_printer_intel

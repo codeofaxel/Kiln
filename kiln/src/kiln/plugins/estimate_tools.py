@@ -187,7 +187,7 @@ class _EstimateToolsPlugin:
             Args:
                 speed_by_height: The person's own speeds for height ranges of the part, only when they ask
                     for them: a list like ``[{"from_mm": 0, "to_mm": 6, "percent": 50}, {"from_mm": 6,
-                    "speed_mm_s": 120}]`` (millimetres up from the plate; ``to_mm`` left out means to the
+                    "speed_mm_s": 120}]`` (millimeters up from the plate; ``to_mm`` left out means to the
                     top; one speed per range), or ``"kiln"`` to have Kiln choose them from the part's shape
                     (Kiln Pro).  ``slice_model`` says what is read back and what is refused.
                 mixed_nozzle_experiment: The person has said yes, for this print, to a slice refused
@@ -225,7 +225,7 @@ class _EstimateToolsPlugin:
                     the job on that machine rather than on the default.
                 placement: Where the part goes when the plate still holds the
                     last print: ``[x, y]`` in mm (the part's footprint
-                    origin), a named region (``"front-left"``, ``"centre"``,
+                    origin), a named region (``"front-left"``, ``"center"``,
                     ``"back-right"``, …), or ``"keep"``.  An estimate never
                     refuses because of the plate: when the plate still holds
                     the last print and no safe spot is named, the estimate is
@@ -360,7 +360,7 @@ class _EstimateToolsPlugin:
                 # the result (``printability_note``), never skipped quietly.
                 from kiln.step_import import is_step_file
 
-                analysed_path = sinfo.get("effective_input") or input_path
+                analyzed_path = sinfo.get("effective_input") or input_path
                 printability_dict: dict[str, Any] | None = None
                 verdict_key: str | None = None
                 verdict_text: str | None = None
@@ -377,7 +377,7 @@ class _EstimateToolsPlugin:
                     # The printer and filament this estimate is FOR, so
                     # the report, its brim decision and the slice agree.
                     report = analyze_printability(
-                        analysed_path,
+                        analyzed_path,
                         material=mat_upper,
                         printer_id=effective_printer_id or printer_id or None,
                     )
@@ -393,7 +393,7 @@ class _EstimateToolsPlugin:
                     # has said the brim decision; it is not said twice.
                     held_down = _footing(report)
                     brim_said = bool(held_down) and held_down in (verdict_text or "")
-                    if is_step_file(analysed_path):
+                    if is_step_file(analyzed_path):
                         printability_note = STEP_PRINTABILITY_NOTE
 
                     # 6. Adhesion: the report's own decision, the one
@@ -624,7 +624,7 @@ class _EstimateToolsPlugin:
                 plates: ask the user which plate, then pass it.
             :param placement: Where the part goes when the plate still holds
                 the last print: ``[x, y]`` in mm, a named region
-                (``"front-left"``, ``"centre"``, …) or ``"keep"``.  An
+                (``"front-left"``, ``"center"``, …) or ``"keep"``.  An
                 estimate never refuses because of the plate: with no safe
                 spot named the estimate is for the part on an empty plate
                 and ``plate_note`` says so.  Not read for a ``.gcode`` input.

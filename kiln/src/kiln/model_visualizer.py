@@ -156,7 +156,7 @@ _CAMERA_ANGLES: list[tuple[str, str]] = [
     # Camera rotation: 7-param format rotX,rotY,rotZ
     # rotX,rotY,rotZ applied to default OpenSCAD view (looking down -Z)
     ("isometric", "3/4 overview showing overall shape"),
-    ("wedge_iso", "Pitched-up 3/4 view — optimised for nameplates and angled-canvas products"),
+    ("wedge_iso", "Pitched-up 3/4 view — optimized for nameplates and angled-canvas products"),
     ("front", "Front face — check symmetry and proportions"),
     ("right", "Right side — check profile and thickness"),
     ("top", "Top-down — check surface features and logo placement"),
@@ -461,7 +461,7 @@ def _make_scad_wrapper(
 
 
 #: The tone a mark is drawn in so it can be read in a picture of a part that
-#: prints in one colour.  A shade, not a second filament's colour.
+#: prints in one color.  A shade, not a second filament's color.
 MARK_HIGHLIGHT = (58, 58, 62)
 #: What the result says when a mark was drawn in that tone.
 MARK_HIGHLIGHT_NOTE = (

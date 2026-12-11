@@ -200,7 +200,7 @@ class StorageBackend(Protocol):
         ...
 
 
-# SQLite serialises writers: under multiple concurrent Kiln sessions
+# SQLite serializes writers: under multiple concurrent Kiln sessions
 # sharing ~/.kiln, a write can outlast ``busy_timeout`` and surface as
 # ``sqlite3.OperationalError: database is locked``.  Dropping the write
 # loses data — e.g. a completed-print outcome or a community contribution.
@@ -330,7 +330,7 @@ class _PgDictCursor:
 
 class _DictRow:
     """Lightweight row that supports both ``row["col"]`` and ``row[0]`` access,
-    plus ``dict(row)`` and iteration — matching ``sqlite3.Row`` behaviour.
+    plus ``dict(row)`` and iteration — matching ``sqlite3.Row`` behavior.
     """
 
     __slots__ = ("_cols", "_values")
@@ -3715,7 +3715,7 @@ class KilnDB:
             ).fetchall()
         ]
         # Judged over every row in the window, taken or not: a row left over
-        # because another entry claimed its neighbour is still a guess.
+        # because another entry claimed its neighbor is still a guess.
         if len(rows) != 1:
             target = _file_stem_token(entry.get("file_name"))
             rows = [r for r in rows if target and _file_stem_token(r.get("file_name")) == target]

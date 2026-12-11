@@ -3,7 +3,7 @@
 ``materials.json`` lists each family's brand profiles by
 name only (``brand`` and ``product_name`` per profile id); a brand's figures
 -- its nozzle and bed ranges and optimum, enclosure, hardened nozzle, AMS --
-are the family's catalogue record in kiln-pro, served one material at a
+are the family's catalog record in kiln-pro, served one material at a
 time through ``kiln._pro_material_bridge`` and merged onto the roster row.
 Public CI holds no real brand figure (kiln-pro's own tests pin those), so
 every test here is a test of CODE against the synthetic record the session

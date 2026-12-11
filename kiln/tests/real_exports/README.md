@@ -11,18 +11,18 @@ the truth. kiln-pro runs its own tools on the same files, read from this
 directory at public Kiln's shipping revision.
 
 All files were made for this corpus and are released with Kiln under its
-licence. They are small on purpose (the largest is 183 KB, about 1 MB in all).
+license. They are small on purpose (the largest is 183 KB, about 1 MB in all).
 
 ## The files
 
 | File | Made by | How | What it is |
 |---|---|---|---|
-| `donut_m.stl` | Blender 5.2.3 | File > Export > STL, default settings | a donut with icing and six sprinkles, 8 pieces, in **metres**, centred on the origin |
-| `donut_mm.stl` | Blender 5.2.3 | the same scene, Scale 1000 | the same file in millimetres |
-| `donut.glb` | Blender 5.2.3 | File > Export > glTF 2.0 (.glb), Apply Modifiers ticked | metres (glTF's own unit), Y up, vertices split at every seam |
-| `donut.obj` + `donut.mtl` | Blender 5.2.3 | File > Export > Wavefront (.obj), default settings | metres, Y up, four materials |
+| `donut_m.stl` | Blender 5.2.3 | File > Export > STL, default settings | a donut with icing and six sprinkles, 8 pieces, in **meters**, centered on the origin |
+| `donut_mm.stl` | Blender 5.2.3 | the same scene, Scale 1000 | the same file in millimeters |
+| `donut.glb` | Blender 5.2.3 | File > Export > glTF 2.0 (.glb), Apply Modifiers ticked | meters (glTF's own unit), Y up, vertices split at every seam |
+| `donut.obj` + `donut.mtl` | Blender 5.2.3 | File > Export > Wavefront (.obj), default settings | meters, Y up, four materials |
 | `donut_parts_mm/*.stl` | Blender 5.2.3 | STL, Scale 1000, Batch | each piece in its own file, in place: the pieces of a multicolour print |
-| `knob_below_bed_mm.stl` | Blender 5.2.3 | STL, Scale 1000 | one closed knob where Blender adds an object: centred on the origin, half below the bed |
+| `knob_below_bed_mm.stl` | Blender 5.2.3 | STL, Scale 1000 | one closed knob where Blender adds an object: centered on the origin, half below the bed |
 | `knob_on_bed_mm.stl` | Blender 5.2.3 | STL, Scale 1000 | the same knob moved up to rest on the bed |
 | `enclosure_v1.step` | Autodesk Fusion | File > Export > STEP | an electronics enclosure, one solid |
 | `enclosure_v2.step` | Autodesk Fusion | File > Export > STEP | the next revision of it, 8 mm taller |
@@ -60,8 +60,8 @@ thickness, an open sheet nobody meant to print.
 
 Each truth records, per file: the piece count and whether each piece is
 closed, the edges that are not manifold, the faces that cross their own
-piece, the size in millimetres in the print frame (Z up), the lowest point
-and whether it rests on the bed, the number of colours the file itself
+piece, the size in millimeters in the print frame (Z up), the lowest point
+and whether it rests on the bed, the number of colors the file itself
 carries as named materials (an STL carries none; the glTF and OBJ carry the
 four Blender materials by name), the unit and up axis it was written in, and
 whether its pieces touch.

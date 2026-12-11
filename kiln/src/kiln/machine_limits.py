@@ -1,6 +1,6 @@
 """The limits a connected printer states about itself, as a proposal for its owner.
 
-A printer Kiln has no catalogue row for is held to the generic floor until a
+A printer Kiln has no catalog row for is held to the generic floor until a
 person confirms limits above it (:func:`kiln.safety_profiles.set_local_printer_override`
 through ``add_safety_profile``).  Finding those numbers is the slow part --
 a spec page, a manual, a guess nobody should make -- and a Klipper machine

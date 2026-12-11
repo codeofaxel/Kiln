@@ -38,7 +38,7 @@ from kiln.print_consent import (
 
 logger = logging.getLogger(__name__)
 
-#: Formats the visualiser can draw.  Everything else is described, not shown.
+#: Formats the visualizer can draw.  Everything else is described, not shown.
 _RENDERABLE = (".stl", ".3mf", ".obj", ".scad")
 
 

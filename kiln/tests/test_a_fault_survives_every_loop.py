@@ -387,7 +387,7 @@ class TestTheBusyQuestion:
 # ---------------------------------------------------------------------------
 
 
-class TestTheSerialisedWord:
+class TestTheSerializedWord:
     """A printer that went silent or faulted mid-job stays in every "this
     machine is working" listing, read from the run state, not the headline.
     """

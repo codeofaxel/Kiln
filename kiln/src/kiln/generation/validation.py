@@ -84,7 +84,7 @@ def convert_to_stl(
             replacing the input extension with ``.stl``.
         facts: When given, filled with what the read decided that the STL
             alone does not show: ``read_scale`` for a GLB, what its numbers
-            were multiplied by to be millimetres
+            were multiplied by to be millimeters
             (:func:`kiln.mesh_frame.gltf_unit_scale`).  Taken from the one
             read the conversion makes, never a second one.
 
@@ -1294,8 +1294,8 @@ def _parse_glb(
 
     Read through :func:`kiln.mesh_frame.load_mesh`, the door every mesh
     read goes through, so each part sits where the file's scene graph
-    places it, the model stands Z-up, and a file saved in metres is in
-    millimetres: the same geometry the 3D stage, the renders and the slicer
+    places it, the model stands Z-up, and a file saved in meters is in
+    millimeters: the same geometry the 3D stage, the renders and the slicer
     get.  *facts*, when given, receives ``read_scale``, the scale that read
     applied.
 
@@ -1376,12 +1376,12 @@ def _parse_3mf(
     Walks every ``<build>`` item, and every ``<component>`` beneath it,
     applying the build-item and component transforms so the triangles
     land where a slicer would place them, and scaling by the model
-    ``unit`` so the result is in millimetres.  An object placed twice on
+    ``unit`` so the result is in millimeters.  An object placed twice on
     the plate contributes its triangles twice — this is the geometry
     that gets printed, not the resource list.  Objects that live in
     other model parts of the archive (``p:path``) are followed.  The walk
     itself is :class:`kiln.threemf_parser._ModelArchive`, shared with the
-    colour parser so both readers see the same plate; colors, paint
+    color parser so both readers see the same plate; colors, paint
     states, and slicer metadata are not read here.
 
     Returns:
@@ -1402,7 +1402,7 @@ def _placed_3mf_meshes(
     *,
     with_ordinals: bool = False,
 ) -> list[tuple[Any, ...]]:
-    """Every mesh the build places, in millimetres, as
+    """Every mesh the build places, in millimeters, as
     ``(placed_object, vertices, triangles)`` — the plate as a slicer sees it.
 
     The 3MF readers in this module (:func:`_parse_3mf`,
@@ -1560,7 +1560,7 @@ def _parse_mesh_file(
 def _measured(value: float) -> float:
     """*value* rounded for a report, never to zero: two decimals at any size
     a printer makes, four significant figures below one.  A scene exported in
-    metres holds a 100,000 mm3 part as 0.0001, which two decimals read as no
+    meters holds a 100,000 mm3 part as 0.0001, which two decimals read as no
     volume at all, and the cost estimate then refused a well-formed file."""
     if value == 0 or abs(value) >= 1:
         return round(value, 2)
@@ -1653,7 +1653,7 @@ def measure_mesh(
     file_path: str, layer_height_mm: float = _DEFAULT_LAYER_HEIGHT_MM,
 ) -> MeshAnalysis:
     """:func:`analyze_mesh`'s measurements alone: size, volume, surface area,
-    centre of mass and overhangs, each the number :func:`analyze_mesh` gives.
+    center of mass and overhangs, each the number :func:`analyze_mesh` gives.
 
     The pieces, the seal, the mesh-check score and its issues are not read,
     so ``printability_issues`` holds only why a file could not be read.  For
@@ -2424,7 +2424,7 @@ class _UnitVerdict:
         from inches; picking one is a guess wearing a measurement's clothes.
     ``oversize``
         Bigger than any machine in the catalog, and a microns reading would
-        land it printable.  Unlike the sub-millimetre side, there are TWO
+        land it printable.  Unlike the sub-millimeter side, there are TWO
         real explanations up here: a microns export, or a model genuinely
         this big that the user means to cut up with split_mesh_to_fit —
         a workflow Kiln ships tools for.  Shrinking would act on a guess
@@ -4042,7 +4042,7 @@ def cad_intake_report(
     # while the shared conversion door goes by EXTENSION.  So a STEP saved as
     # .txt arrives here, reads exactly — the kernel does not care what it is
     # called — and then passes straight through the door as "already a mesh".
-    # Analysing it as one produces a bare "unsupported format", which is the
+    # Analyzing it as one produces a bare "unsupported format", which is the
     # wrong half of the truth: the format is supported, the NAME is not.
     if mesh_path == file_path:
         raise ValueError(
@@ -4386,7 +4386,7 @@ def can_print_now(
         auto_fix: Whether to attempt automatic repairs.
         output_path: Where to write the fixed file (only used with auto_fix).
         printer_bed_mm: The bed to hold the part to, as (x, y, z)
-            millimetres; ``None`` when the caller states none.
+            millimeters; ``None`` when the caller states none.
         printer_id: Optional supported printer model id.  When provided and
             ``printer_bed_mm`` is omitted, printer intelligence supplies the
             build volume.
@@ -5356,7 +5356,7 @@ def extract_model_from_3mf(
     every item and component, following the production extension's
     ``p:path`` into the ``3D/Objects/object_N.model`` parts a BambuStudio /
     OrcaSlicer project keeps its meshes in — and writes the placed
-    geometry as one binary STL, in millimetres.
+    geometry as one binary STL, in millimeters.
 
     Build-item and component transforms and the model ``unit`` ARE
     applied: the STL is the plate as the slicer would place it, so a
@@ -5500,7 +5500,7 @@ def list_plate_objects(
     * **area_mm2** – footprint area on the plate
     * **layer_height_mm** – per-object layer height
 
-    Also returns plate-level metadata: bed type, filament colours,
+    Also returns plate-level metadata: bed type, filament colors,
     nozzle diameter, and whether sequential printing was enabled.
 
     Use this to discover available objects before calling
@@ -6978,7 +6978,7 @@ _SMOOTH_RIM_COS: float = 0.9
 #: many times as deep as the facets it runs into.  A bore with rounded
 #: mouths is far deeper than one facet of its rounds; the row of facets
 #: that happens to stand upright at the throat of a flared opening, or
-#: round the inside of a hollow ball, is as deep as its neighbours.
+#: round the inside of a hollow ball, is as deep as its neighbors.
 _BAND_DEPTH_RATIO: float = 3.0
 
 #: Rejections the printability notices speak of (``printability.py``).
@@ -7422,10 +7422,10 @@ def _validate_cluster_against_axis(
         return None
 
     # Step 7: inward-normal check (rejects outward-facing pillars).  A
-    # centroid at the centre has no radial direction and is left out.
-    off_centre = radii >= 1e-9
-    radial = (du[:, None] * u_v + dv[:, None] * v_v)[off_centre] / radii[off_centre, None]
-    inward_dot_sum = float((tri_normals[filtered][off_centre] * radial).sum())
+    # centroid at the center has no radial direction and is left out.
+    off_center = radii >= 1e-9
+    radial = (du[:, None] * u_v + dv[:, None] * v_v)[off_center] / radii[off_center, None]
+    inward_dot_sum = float((tri_normals[filtered][off_center] * radial).sum())
     if inward_dot_sum >= 0.0:
         if diagnostics is not None:
             diagnostics["pillar_clusters"] = (

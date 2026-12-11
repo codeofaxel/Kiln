@@ -100,7 +100,7 @@ def _model_mask(a: np.ndarray) -> np.ndarray:
     The painter fills its backdrop with exactly ``_BG``, so anything else
     is part; three pixels of erosion drop the anti-aliased rim.  A tone
     threshold cannot do this job on the views that need it most: a part
-    painted too dark sits right on the backdrop's colour and falls out
+    painted too dark sits right on the backdrop's color and falls out
     of its own measurement.
     """
     from PIL import ImageFilter
@@ -134,11 +134,11 @@ def test_opt_out_env_disables_the_painter(
     assert _render(probe, tmp_path) is None
 
 
-def test_a_non_hex_colour_declines(probe: str, tmp_path: Path) -> None:
+def test_a_non_hex_color_declines(probe: str, tmp_path: Path) -> None:
     assert _render(probe, tmp_path, color="tomato") is None
 
 
-def test_a_hex_colour_tints_the_model(probe: str, tmp_path: Path) -> None:
+def test_a_hex_color_tints_the_model(probe: str, tmp_path: Path) -> None:
     views = _render(probe, tmp_path, color="#cc3311")
     a = _img(views)
     # model pixels: bright and warm; the tint must actually arrive
@@ -194,7 +194,7 @@ def test_shares_the_photograph_backends_pose_mapping() -> None:
 
 def test_the_painter_keeps_no_stage_number() -> None:
     """The stage's look lives in the served document and nowhere in this
-    repository: not a colour, not a lamp, not a gradient stop.  The one
+    repository: not a color, not a lamp, not a gradient stop.  The one
     hex the module may spell is pure white, three's own AmbientLight
     default.  A transcribed copy of the recipe drifts behind the stage
     without a test noticing, so none may exist here.
@@ -204,9 +204,9 @@ def test_the_painter_keeps_no_stage_number() -> None:
 
     src = inspect.getsource(stage_paint)
     hexes = {h.lower() for h in re.findall(r"0x[0-9A-Fa-f]{6}\b|#[0-9A-Fa-f]{6}\b", src)}
-    assert hexes <= {"#ffffff"}, f"stage colours spelled in the painter: {sorted(hexes)}"
-    assert not re.search(r"rgba?\(\s*\d", src), "a plate or sky colour is spelled in the painter"
-    for name in ("_LIGHTS", "_ENV_STOPS", "_AMBIENT", "_PLATE_BASE", "_GRID_CENTRE", "_BLOOM_STRENGTH"):
+    assert hexes <= {"#ffffff"}, f"stage colors spelled in the painter: {sorted(hexes)}"
+    assert not re.search(r"rgba?\(\s*\d", src), "a plate or sky color is spelled in the painter"
+    for name in ("_LIGHTS", "_ENV_STOPS", "_AMBIENT", "_PLATE_BASE", "_GRID_CENTER", "_BLOOM_STRENGTH"):
         assert not hasattr(stage_paint, name), f"the painter grew a copy of the recipe: {name}"
 
 
@@ -237,7 +237,7 @@ def test_the_painting_follows_the_document(
     probe: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Change the document, and the painting changes with it: a brighter
-    key lifts the part, a different stage colour is the backdrop painted.
+    key lifts the part, a different stage color is the backdrop painted.
     A painter holding its own numbers paints both documents the same."""
     first = _img(_render(probe, tmp_path / "first"))
     rig = dict(_stage_stub.RIG, key=dict(_stage_stub.RIG["key"], intensity=_stage_stub.RIG["key"]["intensity"] * 2))
@@ -290,8 +290,8 @@ def test_a_flat_environment_convolves_to_itself(
     """The convolution's own arithmetic, with no browser in sight.
 
     Both kernels are normalized weighted averages of the surrounding
-    radiance, so an environment of one constant colour must come back as
-    that colour from every direction — whatever the lobe.  It catches a
+    radiance, so an environment of one constant color must come back as
+    that color from every direction — whatever the lobe.  It catches a
     mis-set measure or a normalization slip, which a tone comparison
     would only ever show as "a bit dark"."""
     stage_paint._deps()
@@ -333,7 +333,7 @@ def test_a_face_turned_to_the_bounce_card_catches_it() -> None:
 def test_a_dark_parts_studio_reflection_follows_its_gloss(view_deg: float) -> None:
     """three's split sum for a dielectric: the reflection's base is 0.04
     times the specular intensity and its grazing value the specular
-    intensity itself.  With no diffuse colour the studio's reflection is
+    intensity itself.  With no diffuse color the studio's reflection is
     proportional to the gloss, seen head-on and at a grazing view alike."""
     look = _studio_only()
     normal = np.array([[0.0, 0.0, 1.0]])
@@ -353,11 +353,11 @@ def test_a_stills_studio_turns_with_its_camera(tmp_path: Path) -> None:
     trimesh.creation.box(extents=(20.0, 20.0, 20.0)).export(cube)
     opening = _look().opening_az
 
-    def paint(az: float, colour: str) -> np.ndarray:
-        out = tmp_path / f"{az:.0f}{colour.strip('#')}"
+    def paint(az: float, color: str) -> np.ndarray:
+        out = tmp_path / f"{az:.0f}{color.strip('#')}"
         views = try_paint_stage_views(
             str(cube), [("v", "v")], {"v": (60.0, 0.0, az)},
-            output_dir=str(out), width=400, height=300, color=colour,
+            output_dir=str(out), width=400, height=300, color=color,
         )
         assert views, "the painter declined"
         return _img(views)
@@ -386,7 +386,7 @@ def test_the_environment_is_brightest_overhead_and_lit_underneath() -> None:
     # Underneath, the environment is the only light there is: it must be
     # worth at least half the flat ambient beside it, which three spreads
     # through the Lambert BRDF's 1/PI.
-    _colour, ambient = look.ambient
+    _color, ambient = look.ambient
     assert look.studio * down > 0.5 * ambient / np.pi
 
 
@@ -397,13 +397,13 @@ def test_hidden_surfaces_resolve_the_notch_stays_visible(
     stay visible as dark model pixels well below the cap tone, inside the
     model silhouette."""
     a = _img(_render(probe, tmp_path))
-    grey = a.mean(axis=2)
-    model = grey > 90
-    cap = float(grey[model].mean())
+    gray = a.mean(axis=2)
+    model = gray > 90
+    cap = float(gray[model].mean())
     ys, xs = np.nonzero(model)
     cy, cx = int(ys.mean()), int(xs.mean())
-    centre = grey[cy - 60 : cy + 60, cx - 90 : cx + 90]
-    assert (centre < cap - 25).any(), "notch side walls lost to mis-ordering"
+    center = gray[cy - 60 : cy + 60, cx - 90 : cx + 90]
+    assert (center < cap - 25).any(), "notch side walls lost to mis-ordering"
 
 
 def test_bottom_view_shows_no_plate(probe: str, tmp_path: Path) -> None:
@@ -413,7 +413,7 @@ def test_bottom_view_shows_no_plate(probe: str, tmp_path: Path) -> None:
         output_dir=str(tmp_path / "o"), width=800, height=600,
     )
     a = _img(views)
-    # The model sits centred; from below, the four corners can hold
+    # The model sits centered; from below, the four corners can hold
     # nothing but page background -- a visible plate would lay grid
     # lines through them.  (Checking corners rather than every
     # non-model pixel keeps the model's anti-aliased halo out of the
@@ -505,7 +505,7 @@ def test_small_parts_keep_the_plate_near_plane_clip(tmp_path: Path) -> None:
     assert int(_orange(a).sum()) > 300, "ember cross missing: plate was culled"
 
 
-def test_plate_texture_centre_cross_uses_js_rounding() -> None:
+def test_plate_texture_center_cross_uses_js_rounding() -> None:
     """The canvas puts the cross at Math.round(25/2)=13; Python's
     banker's round(12.5)=12 shifted it a full cell."""
     stage_paint._deps()
@@ -585,15 +585,15 @@ def test_plate_off_paints_no_bed(probe: str, tmp_path: Path) -> None:
     )
     def off_model_variation(a: np.ndarray) -> float:
         # Everything darker than the model: backdrop + plate region.
-        grey = a.mean(axis=2)
-        region = a[grey < 90]
+        gray = a.mean(axis=2)
+        region = a[gray < 90]
         return float(region.std(axis=0).max())
 
     assert off_model_variation(no_plate) < off_model_variation(with_plate)
     # And absolutely: the bed-less ground is flat backdrop (gradient-free
     # within a couple of counts), which no grid line survives.
-    grey = no_plate.mean(axis=2)
-    ground = no_plate[grey < 90]
+    gray = no_plate.mean(axis=2)
+    ground = no_plate[gray < 90]
     assert ground.std(axis=0).max() < 3.0, "plate chrome leaked into ground"
 
 
@@ -830,13 +830,13 @@ def test_the_prepass_and_the_rasterizer_agree_on_cost(probe: str, tmp_path: Path
 
 
 # ---------------------------------------------------------------------------
-# A painted part is painted in its own colours
+# A painted part is painted in its own colors
 # ---------------------------------------------------------------------------
 #
-# The painter paints the stage's own payload, colours included.  Reading
+# The painter paints the stage's own payload, colors included.  Reading
 # files with trimesh instead would never see a 3MF's paint, so
 # visualize_model would skip it for every painted part and a machine with
-# no usable browser would show people the grey per-face render.
+# no usable browser would show people the gray per-face render.
 
 
 _RED, _BLUE = "#F72323", "#2366F7"
@@ -869,7 +869,7 @@ def _hue_counts(a: np.ndarray) -> tuple[int, int, int]:
     return red, blue, green
 
 
-def test_a_painted_part_is_painted_in_its_own_colours(painted_cube: str, tmp_path: Path) -> None:
+def test_a_painted_part_is_painted_in_its_own_colors(painted_cube: str, tmp_path: Path) -> None:
     red, blue, _green = _hue_counts(_img(_render(painted_cube, tmp_path)))
     assert red > 2000, "the red top never reached the pixels"
     assert blue > 2000, "the blue sides never reached the pixels"
@@ -885,16 +885,16 @@ def test_the_bottom_view_shows_the_paint_underneath(painted_cube: str, tmp_path:
     )
     a = _img(views)
     h, w = a.shape[:2]
-    centre = a[h // 2 - 20: h // 2 + 20, w // 2 - 20: w // 2 + 20].reshape(-1, 3).mean(axis=0)
-    r, g, b = centre
-    assert r > 1.5 * g and r > 1.5 * b, f"the underside reads {centre.round()}, not red"
+    center = a[h // 2 - 20: h // 2 + 20, w // 2 - 20: w // 2 + 20].reshape(-1, 3).mean(axis=0)
+    r, g, b = center
+    assert r > 1.5 * g and r > 1.5 * b, f"the underside reads {center.round()}, not red"
 
 
-def test_the_parts_own_colours_outrank_a_requested_colour(painted_cube: str, tmp_path: Path) -> None:
-    """The stage document's rule: a filament colour the caller assumed
-    yields to the colours the user made."""
+def test_the_parts_own_colors_outrank_a_requested_color(painted_cube: str, tmp_path: Path) -> None:
+    """The stage document's rule: a filament color the caller assumed
+    yields to the colors the user made."""
     red, blue, green = _hue_counts(_img(_render(painted_cube, tmp_path, color="#00ff00")))
-    assert green == 0, "a requested colour painted over the part's own"
+    assert green == 0, "a requested color painted over the part's own"
     assert red > 2000 and blue > 2000
 
 
@@ -942,23 +942,23 @@ def test_front_door_paints_a_painted_part_in_the_stage_look(
     assert red > 1000 and blue > 1000
 
 
-def test_a_painted_part_whose_colours_miss_the_payload_keeps_its_colours(
+def test_a_painted_part_whose_colors_miss_the_payload_keeps_its_colors(
     painted_cube: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """When the paint does not survive into the stage payload, the part in
-    one colour would be the wrong picture: the painter declines and the
-    per-face renderer draws the real colours instead."""
+    one color would be the wrong picture: the painter declines and the
+    per-face renderer draws the real colors instead."""
     from kiln import local_stage, stage_still
     from kiln.model_visualizer import visualize_model
 
     real = local_stage._payload_for_mesh
 
-    def colourless(*a, **k):
+    def colorless(*a, **k):
         payload = real(*a, **k)
         payload.pop("vertex_colors", None)
         return payload
 
-    monkeypatch.setattr(local_stage, "_payload_for_mesh", colourless)
+    monkeypatch.setattr(local_stage, "_payload_for_mesh", colorless)
     monkeypatch.setattr(stage_still, "try_render_stage_views", lambda *a, **k: None)
     r = visualize_model(
         painted_cube, angles=["isometric"], output_dir=str(tmp_path / "o"), share_link=False,
@@ -1024,7 +1024,7 @@ def test_a_60gon_joins_its_seams_and_keeps_its_rims() -> None:
     lying BETWEEN the two facets (each 3 degrees off the radial) -- not
     exactly radial, because the mean is per triangle, as three's is, and
     here one facet brings two triangles to a ring vertex and its
-    neighbour one.  At the rim, where wall meets cap at 90 degrees, the
+    neighbor one.  At the rim, where wall meets cap at 90 degrees, the
     cap keeps a straight up or down normal instead of rounding the edge."""
     stage_paint._deps()
     v, f, n_wall = _prism(60)
@@ -1054,13 +1054,13 @@ def test_a_round_wall_paints_without_facet_steps(tmp_path: Path) -> None:
         str(src), [("front", "f")], {"front": (90.0, 0.0, 0.0)},
         output_dir=str(tmp_path / "o"), width=800, height=600,
     )
-    grey = _img(views).mean(axis=2)
-    wall = grey > 100
+    gray = _img(views).mean(axis=2)
+    wall = gray > 100
     ys, _xs = np.nonzero(wall)
     mid = int(np.median(ys))
     band = slice(mid - 25, mid + 25)
     cols = np.nonzero(wall[band].all(axis=0))[0]
-    profile = grey[band, cols.min() + 10:cols.max() - 10].mean(axis=0)
+    profile = gray[band, cols.min() + 10:cols.max() - 10].mean(axis=0)
     assert np.abs(np.diff(profile)).max() < 2.0
 
 

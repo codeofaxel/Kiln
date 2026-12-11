@@ -41,7 +41,7 @@ class TestTheFill:
 
         # A real printer's profile is its served record;
         # here that is the session's synthetic printers (and every printer,
-        # with kiln-pro's catalogue on this computer).  A roster printer
+        # with kiln-pro's catalog on this computer).  A roster printer
         # with no record slices with the generic profile and DOES get the
         # fill, which is the next test's case.
         for pid in list_slicer_profiles():

@@ -156,7 +156,7 @@ def _box(shape: Any) -> tuple[float, ...]:
 
 
 def _rims_are_sharp(hole: dict[str, Any], edges_to_faces: Any, tangent_deg: float = 2.0) -> bool:
-    """True when every edge of the hole meets its neighbour at an angle (no rounding)."""
+    """True when every edge of the hole meets its neighbor at an angle (no rounding)."""
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Curve
     from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
@@ -204,9 +204,9 @@ def _recut_span(solid: Any, hole: dict[str, Any], amount: float) -> tuple[float,
     w = axis.Crossed(u)
 
     def inside(t: float, r: float) -> bool:
-        centre = origin.Translated(axis.Multiplied(t))
-        ring = [centre] + [
-            centre.Translated(u.Multiplied(r * math.cos(a)) + w.Multiplied(r * math.sin(a)))
+        center = origin.Translated(axis.Multiplied(t))
+        ring = [center] + [
+            center.Translated(u.Multiplied(r * math.cos(a)) + w.Multiplied(r * math.sin(a)))
             for a in (2 * math.pi * k / 12 for k in range(12))
         ]
         return any(BRepClass3d_SolidClassifier(solid, p, 1e-6).State() == TopAbs_IN for p in ring)

@@ -444,7 +444,7 @@ class TestAPlaceholderIsWhatTheModelHolds:
     or nothing — never by the size of its file.  A small real part and a
     project keeping its meshes in sub-parts both have a tiny model entry."""
 
-    def test_the_wrappers_own_placeholder_is_recognised(self, tmp_path):
+    def test_the_wrappers_own_placeholder_is_recognized(self, tmp_path):
         from kiln.printers.bambu_3mf import carries_placeholder_model
 
         assert carries_placeholder_model(_placeholder_archive(tmp_path)) is True

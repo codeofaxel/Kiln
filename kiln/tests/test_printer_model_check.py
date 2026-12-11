@@ -136,7 +136,7 @@ class TestTheComparison:
         [
             (None, "kilntest_small", "no model was declared"),
             ("kilntest_big", None, "the printer reports no model"),
-            ("kilntest_big", "Acme Mark 9", "its report names no catalogue row"),
+            ("kilntest_big", "Acme Mark 9", "its report names no catalog row"),
         ],
     )
     def test_nothing_is_claimed_when_either_side_cannot_say(self, model, reports, why):
@@ -231,13 +231,13 @@ class TestWhatThePersonIsTold:
         assert "does not fit the Kilntest Small 120's bed" in message
         assert "If the printer is the Kilntest Big 350, a human can let this print start once" in message
 
-    def test_a_printer_outside_the_catalogue_is_not_told_which_limits_it_has(self):
+    def test_a_printer_outside_the_catalog_is_not_told_which_limits_it_has(self):
         """It said "held to generic safe limits", untrue for a printer set up
-        with its owner's own bed or limits; only a printer the catalogue knows
+        with its owner's own bed or limits; only a printer the catalog knows
         has limits this module can name."""
         sentence = check_printer_model(_Machine("acme_mark_3", reports="kilntest_small")).sentence()
         assert "generic" not in sentence
-        assert "not in Kiln's catalogue" in sentence
+        assert "not in Kiln's catalog" in sentence
         assert "will not start a part too big for the Kilntest Small 120's bed" in sentence
 
     def test_the_override_says_it_covers_this_block(self):

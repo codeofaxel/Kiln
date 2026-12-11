@@ -292,7 +292,7 @@ def test_a_block_without_a_headline_is_no_block() -> None:
         assert server._coverage_line_for(None) is None
 
 
-def test_the_full_status_read_names_the_catalogue_model() -> None:
+def test_the_full_status_read_names_the_catalog_model() -> None:
     """The hosted monitor door reads the model off this key at either detail
     level — its agent-facing verb only ever polls lite."""
     from unittest.mock import MagicMock

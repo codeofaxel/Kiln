@@ -107,7 +107,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Send a bug report from the terminal.** `kiln doctor --bug-report` copies your checkup, with addresses and keys taken out, and opens Kiln's support page so you can send it.
 
-- **Use your own colours on any pattern, and save colour sets.** Free covers your own colours within the monthly allowance; Pro adds your own image as a pattern and patterns layered over a surface texture.
+- **Use your own colors on any pattern, and save color sets.** Free covers your own colors within the monthly allowance; Pro adds your own image as a pattern and patterns layered over a surface texture.
 
 - **Your print history says how each print ended.** When Kiln can't tell, it asks you once.
 
@@ -143,7 +143,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Clearer answers for moving gears.** Kiln now tells you when gear teeth sit too close to print cleanly, and how to fix it.
 
-- **Colour patterns look better and print cheaper.** Tiger stripe, camo and the rest flow smoothly over rounded shapes, go only where they show, and Kiln tells you the filament changes before you print.
+- **Color patterns look better and print cheaper.** Tiger stripe, camo and the rest flow smoothly over rounded shapes, go only where they show, and Kiln tells you the filament changes before you print.
 
 - **Dark parts read clearly in previews.** Black and navy parts no longer blend into the background.
 
@@ -321,7 +321,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Printer details stay current without updating** while you're signed in.
 
-- **Kiln recognises your printer after its address changes.**
+- **Kiln recognizes your printer after its address changes.**
 
 - **Setup tells you whether the camera answers, without taking a picture.**
 
@@ -335,13 +335,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Check that a hinge opens before you print it.**
 
-- **Texture just one part of a model, and painted models keep their colours.** Different textures on different parts is Pro+. See https://kiln3d.com/pricing.
+- **Texture just one part of a model, and painted models keep their colors.** Different textures on different parts is Pro+. See https://kiln3d.com/pricing.
 
 - **Paint a model by saying which part.** Ask Kiln to make the inside red and the handle blue and it knows which surfaces you mean; when a word could mean more than one, it asks.
 
 - **Approve a print without leaving your chat, or from your phone.** When your AI app can't ask you, Kiln shows a code on your screen to type back; or answer on your phone, where the print waits with a picture you can turn in 3D. Say yes once, or for the next few hours.
 
-- **See what your colour changes cost, and how to cut them (Pro+).** Business+ also prices in the chance of a reprint. See kiln3d.com/pricing.
+- **See what your color changes cost, and how to cut them (Pro+).** Business+ also prices in the chance of a reprint. See kiln3d.com/pricing.
 
 - **Show any file you already have on the 3D stage.** A model or the sliced file about to print — turn it over before you approve it, without remaking or re-slicing anything.
 
@@ -369,7 +369,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
   message to your assistant, and every printer at once is Business+.
 
 - **Kiln counts your filament-cutter blade's cuts and tells you when it's
-  due.** Every print, load and colour change Kiln can see counts against the
+  due.** Every print, load and color change Kiln can see counts against the
   maker's own number, and a print start says so when the blade wants
   attention. *Kiln Pro adds how long blades really last on machines like
   yours, measured across the community.*
@@ -446,7 +446,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
   paths.
 
 - **See what your slicer adds around your part, layer by layer.** The layer view
-  now draws the skirt, brim, supports and prime tower in the same colours the 3D
+  now draws the skirt, brim, supports and prime tower in the same colors the 3D
   stage gives them, with one toggle to show or hide the lot — and paints every
   path in the filament it actually prints in.
 
@@ -478,7 +478,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **Watch your model change, and see what a conversion loses (Pro+).** A
   repair, split, or format change plays out on the object itself — and when
   colors can't survive the new format, you watch them leave instead of
-  quietly getting a grey file back.
+  quietly getting a gray file back.
 
 - **Kiln parks clear of your print.** When a recovery stops a job, the nozzle
   now moves to a spot proven clear of what's on the plate instead of sitting
@@ -580,7 +580,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Designs agents write come out rounder.**
 
-- **Kiln makes multi-colour Bambu files for the A1 only.** Single-colour prints, and multi-colour files you slice in Bambu Studio, work on every Bambu as before.
+- **Kiln makes multi-color Bambu files for the A1 only.** Single-color prints, and multi-color files you slice in Bambu Studio, work on every Bambu as before.
 
 - **When Kiln can't reach its servers, it says so in plain words.** Every feature that leans on them names which of four things happened — this computer is offline, you're signed out, the servers didn't answer, or they said no — and what to do next.
 
@@ -609,7 +609,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **The picture you sign off on is the part on Kiln's stage.** The live 3D panel where your app draws one; otherwise the stage picture and a 30-minute viewer link, together — never a plain render — and the record says which pixels you were shown.
 
-- **Every print file leaves with a preview and a real weight, or not at all.** Your printer's screen or web page shows the part and the filament it will use — Bambu tiles in true colours, Klipper, OctoPrint, PrusaLink and Duet the way each reads it — or Kiln refuses to send it. Printers whose screens show nothing get the weight only.
+- **Every print file leaves with a preview and a real weight, or not at all.** Your printer's screen or web page shows the part and the filament it will use — Bambu tiles in true colors, Klipper, OctoPrint, PrusaLink and Duet the way each reads it — or Kiln refuses to send it. Printers whose screens show nothing get the weight only.
 
 - **The 3D panel never fails silently.** When a panel can't load its part you get the viewer link instead, and a restart tells you which open chats need reconnecting.
 
@@ -632,8 +632,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **Bambu's H2D, H2D Pro, H2C and X2D are now supported.** Paid tiers add
   per-material guidance for each one, plus additional depth.
 
-- **Your colours go to the spools that hold them.** Kiln stops rather than
-  printing a colour you don't have loaded.
+- **Your colors go to the spools that hold them.** Kiln stops rather than
+  printing a color you don't have loaded.
 
 - **Your AI assistant can better say what each tier gets.**
 
@@ -659,7 +659,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- **A coloured logo on a coloured background carves cleanly.**
+- **A colored logo on a colored background carves cleanly.**
 
 - **Food-safe picks on every install.** When something will hold food or touch a mouth, Kiln never suggests a plastic that isn't food safe, on any plan, signed in or not.
 - **Your plan counts in the terminal too.** Kiln on your own computer now reads your Pro or Business plan, so paid limits like assembly part counts lift when you're signed in.
@@ -678,7 +678,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **A GLB model, downloaded or generated, now opens on the 3D stage and slices.** Kiln saves an STL copy beside the original and never overwrites a file the listing came with.
 
-- **A GLB that arrives tiny is read in metres, the unit its format uses.** Kiln tells you the size it would be and how to set it; it never rescales on its own.
+- **A GLB that arrives tiny is read in meters, the unit its format uses.** Kiln tells you the size it would be and how to set it; it never rescales on its own.
 
 - **A MyMiniFactory file download goes to MyMiniFactory.** It used to ask Thingiverse.
 
@@ -712,7 +712,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Fine-pitch jar lids fit as snugly as the rest.**
 
-- **Your painted parts look like themselves in every preview.** On a machine without a browser Kiln can drive, a multi-colour part used to come back as a flat grey picture; it now gets the same 3D stage look as everything else, in its own colours.
+- **Your painted parts look like themselves in every preview.** On a machine without a browser Kiln can drive, a multi-color part used to come back as a flat gray picture; it now gets the same 3D stage look as everything else, in its own colors.
 
 - **Preview pictures look like the 3D stage, even without a browser.** Undersides are lit, highlights shine, and the brightest edges glow the way the stage draws them — painted parts included.
 
@@ -840,13 +840,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **Hosted answers arrived missing the part you paid for.** Magnet and
   coating advice came back as safety notes only.
 
-- **A colour print stops before it starts on a printer that cannot do it.**
-  Multi-object and multi-copy colour prints used to slice, start, and come out
+- **A color print stops before it starts on a printer that cannot do it.**
+  Multi-object and multi-copy color prints used to slice, start, and come out
   entirely in one filament, with the warning arriving after the print began;
   they now refuse up front.
 
-- **The wrong-colour check works on every multi-material printer.** A file
-  asking for a colour nothing loaded can supply is caught the same way
+- **The wrong-color check works on every multi-material printer.** A file
+  asking for a color nothing loaded can supply is caught the same way
   everywhere, instead of only on a Bambu AMS.
 
 - **Kiln stops guessing a material from a spool's name.** A slot labelled with
@@ -874,10 +874,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
   switched off, a wrong access code, or connection slots already taken.
 
 - **3MF files now work everywhere STL does.** Measurements, printability, and
-  part colours come straight from the file.
+  part colors come straight from the file.
 
-- **Ask for a colour and Kiln says whether it's loaded.** Every colouring tool
-  checks your spools as it colours, and a multi-colour print stops rather than
+- **Ask for a color and Kiln says whether it's loaded.** Every coloring tool
+  checks your spools as it colors, and a multi-color print stops rather than
   substitute.
 
 - **Kiln starts on Windows again.** 1.4.1.1 failed on every command before it ran — `serve`, `doctor`, even `--help` — because of a Unix-only signal read at startup. Slicing on Windows had the same fault one step further in; both are fixed. Thanks [@AsteisesDev](https://github.com/AsteisesDev), who reported it on Windows 11 with the cause pinned, and suggested the sweep that turned up the second one.
@@ -1001,7 +1001,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
   an A. Both now fail, and say how to fix it.
 
 - **Multicolor and painted models now land on the print bed — yours.** A model
-  that wasn't already centred produced a 3MF PrusaSlicer quietly refused to
+  that wasn't already centered produced a 3MF PrusaSlicer quietly refused to
   slice. Kiln now places it on your printer's actual plate, and when something
   genuinely doesn't fit, says so plainly instead of failing silently. An
   off-plate 3MF is caught before slicing now, with how far to move it.
@@ -1203,7 +1203,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Split a big model and Kiln remembers the kit (Pro+).** Every piece is kept
   in the design's history with the seam and fastening that hold it to its
-  neighbours — so months later you can reprint just the piece that broke. See
+  neighbors — so months later you can reprint just the piece that broke. See
   https://kiln3d.com/pricing.
 
 - **Save a split kit from the design page (Pro+).** One button puts every piece
@@ -1225,16 +1225,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **Check a file Kiln didn't make (Pro).** Point at a model you already have,
   list the numbers it should hit, get the same plain receipt back. See https://kiln3d.com/pricing.
 
-- **Paint a model by its own surfaces.** Ask Kiln to colour a part of a model —
+- **Paint a model by its own surfaces.** Ask Kiln to color a part of a model —
   the handle, the lid, the base — and it finds the model's natural surfaces,
   shows you which is which, and paints the ones you choose. Out comes a
   printable 3MF your slicer reads natively, with a suggested filament slot per
-  colour. Works on models you made, CAD you brought in, or a mesh you
+  color. Works on models you made, CAD you brought in, or a mesh you
   downloaded.
 
 - **Paint by clicking, right in the browser.** Click a surface on the model,
-  pick a colour — every click paints while a colour's armed. One Keep writes
-  the printable file with the colours built in.
+  pick a color — every click paints while a color's armed. One Keep writes
+  the printable file with the colors built in.
 
 - **Tell Kiln your printer's real hardware.** Upgraded to an all-metal hotend
   or a PT1000? Pick your setup by name and Kiln uses its checked limit for it —
@@ -1291,8 +1291,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
   and choose a quick reading or the full picture.
 
 - **Preview pictures now match the 3D viewer.** Kiln's stills get the same
-  studio lighting as the model viewer instead of the flat grey render — in
-  your chosen filament colour, from the angles Kiln already picks for your
+  studio lighting as the model viewer instead of the flat gray render — in
+  your chosen filament color, from the angles Kiln already picks for your
   model's shape. Nothing to install; where it isn't available, previews look
   exactly as before.
 
@@ -1384,11 +1384,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
   and how each has done with that material before.
 
 - **Your Bambu's screen shows the actual print again.** A recent change to how
-  Kiln handles colours quietly stopped previews reaching the printer, so the
+  Kiln handles colors quietly stopped previews reaching the printer, so the
   touchscreen showed a generic icon instead of your model — the one glance that
   tells you the machine got what you meant. Previews are back, drawn in the
-  colour the file says it will print in. Retried prints now get one too; they
-  never had one before. When the file doesn't name a colour, the preview stays
+  color the file says it will print in. Retried prints now get one too; they
+  never had one before. When the file doesn't name a color, the preview stays
   neutral instead of guessing one.
 
 - **Cold starts no longer stop themselves on OctoPrint and Marlin printers.**
@@ -1494,8 +1494,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
   cache. Renders no longer share a workspace, and every older preview is
   redrawn fresh.
 
-- **Previews now put every colour where it belongs.** On a plate with several
-  parts, one part's colour could bleed across another in the picture. The model
+- **Previews now put every color where it belongs.** On a plate with several
+  parts, one part's color could bleed across another in the picture. The model
   was always correct; the preview wasn't.
 
 - **Printing several copies in different colors now works.** Each copy gets
@@ -1598,7 +1598,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **Drop in CAD files and print them — free for everyone.** Kiln now reads
   STEP, the format every CAD program and machine shop speaks. Hand any Kiln
   tool a `.step` and it becomes a printable model automatically — and a
-  coloured multi-part assembly keeps its colours and part names, ready for
+  colored multi-part assembly keeps its colors and part names, ready for
   multi-material printing. One command sets up the converter:
   `kiln install-step-backend`.
 
@@ -1780,7 +1780,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **Material intelligence now answers for every filament Kiln knows.** Skin
   contact, durability, multi-material bonding and safe-load guidance used to
   go quiet on less common materials — including everyday ones like TPU 95A,
-  wood-fill and matte PLA. They answer across the catalogue now.
+  wood-fill and matte PLA. They answer across the catalog now.
 
 - **Iterating is free — a design is only spent when you keep it.** Try as many
   looks as you like; your free monthly designs are spent only when you download,
@@ -1819,7 +1819,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **Ordinary nozzle temperatures are no longer refused by mistake (free).**
 
 - **Kiln now tells you when it's running on generic safety limits (free).**
-  If Kiln doesn't recognise your printer it can fall back to limits looser
+  If Kiln doesn't recognize your printer it can fall back to limits looser
   than your machine's real ones. That used to be silent; it now says so up
   front instead of looking like full protection.
 

@@ -77,7 +77,7 @@ AGENT_OFFER_HINT = (
 )
 
 #: Tests point this at a file of their own; ``None`` is the person's own
-#: ``~/.kiln``, resolved at call time so a moved HOME is honoured.
+#: ``~/.kiln``, resolved at call time so a moved HOME is honored.
 _LEDGER_PATH: Path | None = None
 _LOCK = threading.Lock()
 

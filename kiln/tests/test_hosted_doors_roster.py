@@ -217,10 +217,10 @@ class TestTheVoice:
 
         seen = set()
         for miss in _misses():
-            for material in ("pla", "a plastic nobody catalogues"):
+            for material in ("pla", "a plastic nobody catalogs"):
                 text = getattr(finishing, which)(miss, material)
                 _lint(text, where=f"finishing/{which}/{miss.cause}")
-                assert "a plastic nobody catalogues" not in text, "the caller's words came back"
+                assert "a plastic nobody catalogs" not in text, "the caller's words came back"
                 seen.add(text)
             assert "PLA" in getattr(finishing, which)(miss, "pla")
         assert len(seen) == 2 * len(_misses())

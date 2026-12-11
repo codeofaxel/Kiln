@@ -90,7 +90,7 @@ _workers: list[threading.Thread] = []
 
 
 def store_path() -> Path:
-    # Resolved at call time so a moved HOME (tests, sandboxes) is honoured.
+    # Resolved at call time so a moved HOME (tests, sandboxes) is honored.
     return Path.home() / ".kiln" / "print_lineage.json"
 
 
@@ -387,7 +387,7 @@ def note_sliced_with(output_path: str | None, sliced_with: dict[str, Any] | None
 def note_one_nozzle(output_path: str | None, one_nozzle: dict[str, Any] | None) -> bool:
     """Keep, on the record of the sliced file at *output_path*, that a print
     Kiln would slice for more than one nozzle was sliced for one, and whether
-    its colours were lost (:mod:`kiln.maker_slicer_notes`): ``one_nozzle`` on
+    its colors were lost (:mod:`kiln.maker_slicer_notes`): ``one_nozzle`` on
     the record and in every answer about a print of that file
     (:func:`resolve`).  ``False`` when the file has no record.  Never
     raises."""

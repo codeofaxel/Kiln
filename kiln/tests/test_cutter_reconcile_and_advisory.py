@@ -57,8 +57,8 @@ class TestReconciliation:
     def test_the_start_holds_what_it_charged(self, bambu, monkeypatch):
         _lean_start(bambu, monkeypatch)
         monkeypatch.setattr("kiln._pro_cutter_bridge.record_print_cuts", lambda name, file, **kw: 9)
-        bambu.start_print("two-colour.gcode.3mf")
-        assert bambu._cutter_print == {"file": "two-colour.gcode.3mf", "planned": 9, "observed": 0}
+        bambu.start_print("two-color.gcode.3mf")
+        assert bambu._cutter_print == {"file": "two-color.gcode.3mf", "planned": 9, "observed": 0}
 
     def test_tray_changes_during_kilns_print_are_counted_not_reported(self, bambu, monkeypatch):
         _engaged(monkeypatch, bambu)

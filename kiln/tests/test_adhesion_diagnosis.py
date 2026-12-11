@@ -104,7 +104,7 @@ class TestIsBedslinger:
         assert is_bedslinger("Bambu_A1") is True
         assert is_bedslinger("ENDER3") is True
 
-    def test_hyphen_normalisation(self):
+    def test_hyphen_normalization(self):
         assert is_bedslinger("bambu-a1") is True
         assert is_bedslinger("ender3-v2") is True
 

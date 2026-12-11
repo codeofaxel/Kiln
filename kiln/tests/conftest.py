@@ -574,7 +574,7 @@ def _printer_profiles_overlay_loaded() -> bool:
     """True when the printer_profiles overlay is merged in AND a real
     printer's record is in hand to merge it onto (kiln-pro here).
 
-    Probed with the catalogue bridge's served door sealed: asking for a
+    Probed with the catalog bridge's served door sealed: asking for a
     printer's design profile fetches its record, and at collection time --
     before the autouse seal below -- that would open the network on a
     signed-in machine and import ``kiln.server`` into every test session,
@@ -582,7 +582,7 @@ def _printer_profiles_overlay_loaded() -> bool:
     their output.
     """
     try:
-        from kiln import _pro_catalogue_bridge as _bridge
+        from kiln import _pro_catalog_bridge as _bridge
         from kiln.design_intelligence import (
             _reset_knowledge_base,
             get_printer_design_profile,
@@ -641,7 +641,7 @@ def _printer_intelligence_overlay_loaded() -> bool:
     """True when the printer_intelligence overlay is merged in."""
     try:
         import kiln.printer_intelligence as _mod
-        from kiln._pro_catalogue_bridge import available as _catalogue_here
+        from kiln._pro_catalog_bridge import available as _catalog_here
         from kiln.printer_intelligence import get_printer_intel
 
         # The overlay rides on a printer's record, which only kiln-pro here
@@ -650,7 +650,7 @@ def _printer_intelligence_overlay_loaded() -> bool:
         # builds the MCP server on import, which configures root logging
         # with a stdout handler before pytest's own are attached -- and
         # every CLI test that parses JSON then reads log lines first.
-        if not _catalogue_here():
+        if not _catalog_here():
             return False
         # Force a fresh load so a previous test that primed the
         # cache without the overlay doesn't poison this probe.
@@ -935,11 +935,11 @@ def _isolate_saved_printers():
 
 
 @pytest.fixture(autouse=True)
-def _unproven_saved_plans_stay_honoured(monkeypatch):
+def _unproven_saved_plans_stay_honored(monkeypatch):
     """Keep a paid plan saved with no proof counting, whatever today's date.
 
     Many tests write a paid plan into a sign-in file without a proof.  The
-    package honours such a plan only until a fixed date, so without this they
+    package honors such a plan only until a fixed date, so without this they
     would all turn red on that day.  Tests of the proof itself set the date
     back themselves (``tests/test_plan_proof.py``).
     """
@@ -947,7 +947,7 @@ def _unproven_saved_plans_stay_honoured(monkeypatch):
         import kiln.plan_proof as _plan_proof
     except ImportError:
         return
-    monkeypatch.setattr(_plan_proof, "UNPROVEN_PLAN_HONOURED_UNTIL", float("inf"))
+    monkeypatch.setattr(_plan_proof, "UNPROVEN_PLAN_HONORED_UNTIL", float("inf"))
 
 
 @pytest.fixture(autouse=True)
@@ -956,7 +956,7 @@ def _bypass_license_tier(monkeypatch, tmp_path):
 
     This prevents tier-gated MCP tools from returning LICENSE_REQUIRED
     errors in existing tests.  Tests that specifically test licensing
-    behaviour can override this by patching ``kiln.licensing._manager``
+    behavior can override this by patching ``kiln.licensing._manager``
     or ``check_tier`` themselves.
     """
     try:
@@ -1003,7 +1003,7 @@ def _bypass_openscad_runnable_probe(request, monkeypatch):
     binaries whose output doesn't contain ``OpenSCAD``.  Test stubs
     that write a bare ``#!/bin/sh\\n`` script would fail that check.
 
-    Tests that specifically exercise the probe's own behaviour
+    Tests that specifically exercise the probe's own behavior
     (mocking subprocess.run to feed it crafted outputs) opt out with:
 
         @pytest.mark.use_real_openscad_probe
@@ -1095,7 +1095,7 @@ def _isolate_decoration_quota(tmp_path_factory, monkeypatch):
     before reaching the check under test — which made the ``face="wall"``
     validation tests fail in a full run while passing in isolation.
 
-    Tests that exercise quota behaviour directly construct
+    Tests that exercise quota behavior directly construct
     ``DecorationQuota(quota_path=...)`` with their own path and are unaffected.
     """
     try:
@@ -1409,7 +1409,7 @@ def _public_fault_readings_only(monkeypatch):
 
     ``kiln.printers.bambu.read_bambu_fault`` asks kiln-pro first, through
     ``kiln._pro_fault_bridge``, and kiln-pro answers by the machine's own
-    licence.  On a laptop with kiln-pro installed beside this checkout that
+    license.  On a laptop with kiln-pro installed beside this checkout that
     made a public test's answer depend on which kiln-pro was on the path and
     whose key was in the keychain -- a licensed machine saw the private
     reading where CI saw the public line, and the same assertion passed on
@@ -1582,12 +1582,12 @@ def _forget_served_misses() -> None:
         ("kiln._pro_melt_bridge", "_last_miss"),
         # Its answers too: a figure one test was served is not the next one's.
         ("kiln._pro_melt_bridge", "_answers"),
-        # The printer catalogue bridge: a record, a settled "no row", a miss
+        # The printer catalog bridge: a record, a settled "no row", a miss
         # and the ask-again clock are all one test's, never the next one's.
-        ("kiln._pro_catalogue_bridge", "_last_miss"),
-        ("kiln._pro_catalogue_bridge", "_answers"),
-        ("kiln._pro_catalogue_bridge", "_retry_after"),
-        # The material catalogue bridge, the same way.
+        ("kiln._pro_catalog_bridge", "_last_miss"),
+        ("kiln._pro_catalog_bridge", "_answers"),
+        ("kiln._pro_catalog_bridge", "_retry_after"),
+        # The material catalog bridge, the same way.
         ("kiln._pro_material_bridge", "_last_miss"),
         ("kiln._pro_material_bridge", "_answers"),
         ("kiln._pro_material_bridge", "_retry_after"),
@@ -1610,7 +1610,7 @@ def _forget_served_misses() -> None:
         if isinstance(record, (dict, set)):
             record.clear()
     for name in (
-        "kiln._pro_melt_bridge", "kiln._pro_catalogue_bridge", "kiln._pro_material_bridge",
+        "kiln._pro_melt_bridge", "kiln._pro_catalog_bridge", "kiln._pro_material_bridge",
         "kiln._pro_nozzle_bridge", "kiln.start_narrative", "kiln._pro_material_limits_bridge",
         # The servers' silence every brief ask shares (served_answer.ask_briefly).
         "kiln.served_answer",
@@ -1631,7 +1631,7 @@ def _no_served_miss_crosses_a_test():
     state, and a reason left behind by one test changes the SENTENCE the
     next test's door produces.  Measured: a test that fakes "no plan"
     directly, and therefore expects the floor's own fallback line, read a
-    neighbour's leftover reason instead and asserted against the wrong
+    neighbor's leftover reason instead and asserted against the wrong
     wording -- green alone, red after a file that had recorded one.
 
     Same species and same place as the routine-thread settle above, and
@@ -1685,25 +1685,25 @@ def kilns_slice_lines(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# The printer catalogue: synthetic rows, and no network
+# The printer catalog: synthetic rows, and no network
 # ---------------------------------------------------------------------------
 #
 # The bundled ``safety_profiles.json``,
 # ``printer_intelligence.json``, ``design_knowledge/printer_profiles.json``
 # and ``slicer_profiles.json`` are a ROSTER (id, display name, the motion
 # block, the generic rows); a real printer's limits, variants, spec sheet,
-# capability profile and slicer profile are kiln-pro's catalogue, served one
-# printer at a time through ``kiln._pro_catalogue_bridge``.  Public CI runs without kiln-pro and
+# capability profile and slicer profile are kiln-pro's catalog, served one
+# printer at a time through ``kiln._pro_catalog_bridge``.  Public CI runs without kiln-pro and
 # without a sign-in, so a test that names a real printer and expects its
 # numbers is a test of data this repo does not hold.  Those live in
-# kiln-pro.  Here, ``tests/fixtures/printer_catalogue_test.json`` adds
+# kiln-pro.  Here, ``tests/fixtures/printer_catalog_test.json`` adds
 # SYNTHETIC printers (``kilntest_*``) to copies of the four files for the
 # whole session, so a test of CODE -- the clamp, the validator, bed fit, the
 # PTFE margin, variants, the slicer invariants, the design brief -- has rows
 # with numbers in them that belong to no machine.  The real roster rows ride along untouched, so every motion and
 # roster test keeps its real ids.
 
-_PRINTER_FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "printer_catalogue_test.json")
+_PRINTER_FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "printer_catalog_test.json")
 
 
 def _install_synthetic_printers() -> dict[str, str]:
@@ -1765,12 +1765,12 @@ def _install_synthetic_printers() -> dict[str, str]:
     target = out_dir / "printer_material_compatibility.json"
     target.write_text(json.dumps(compat, indent=1, ensure_ascii=False), encoding="utf-8")
     written["printer_material_compatibility.json"] = str(target)
-    shutil.copy(_PRINTER_FIXTURE, out_dir / "printer_catalogue_test.json")
+    shutil.copy(_PRINTER_FIXTURE, out_dir / "printer_catalog_test.json")
     return written
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _synthetic_printer_catalogue():
+def _synthetic_printer_catalog():
     """Point the loaders at the copies for the whole session."""
     from pathlib import Path
 
@@ -1826,7 +1826,7 @@ def _reset_printer_loaders() -> None:
 
 
 @pytest.fixture(autouse=True)
-def _catalogue_bridge_never_reaches_the_network(monkeypatch, tmp_path_factory):
+def _catalog_bridge_never_reaches_the_network(monkeypatch, tmp_path_factory):
     """No test asks Kiln's servers for a printer record -- and every roster
     printer's record is in hand, synthetic.
 
@@ -1844,11 +1844,11 @@ def _catalogue_bridge_never_reaches_the_network(monkeypatch, tmp_path_factory):
     generic floor, the sign-in nudge -- is the exceptional one, and a test
     of it says so by requesting :func:`signed_out_install`, so that
     posture is tested on purpose, never by accident.  With kiln-pro's
-    catalogue on this computer the local path still answers first (real
+    catalog on this computer the local path still answers first (real
     records, the hosted posture); a test that must see synthetic records
     whatever is installed requests :func:`served_roster_records`.
     """
-    from kiln import _pro_catalogue_bridge as _bridge
+    from kiln import _pro_catalog_bridge as _bridge
 
     kept = tmp_path_factory.mktemp("kept-records") / "printer_catalogue"
     monkeypatch.setattr(_bridge, "KEEP_DIR", kept)
@@ -1864,7 +1864,7 @@ def _catalogue_bridge_never_reaches_the_network(monkeypatch, tmp_path_factory):
     _sp._pending_nudges.clear()
     # A record one test fetched (kiln-pro here, or a served stub) is not the
     # next test's: drop the fetched rows and keep the bundled ones, so a test
-    # naming a real id cannot pass on the strength of a neighbour's fetch.
+    # naming a real id cannot pass on the strength of a neighbor's fetch.
     _forget_fetched_printer_rows(_sp, _pi)
 
 
@@ -1891,7 +1891,7 @@ def signed_out_install(monkeypatch, tmp_path):
     session default is the install that set its printers up (records in
     hand); a test of the floor requests this so it is never passing on a
     record it did not mean to have."""
-    from kiln import _pro_catalogue_bridge as _bridge
+    from kiln import _pro_catalog_bridge as _bridge
     from kiln import printer_intelligence as _pi, safety_profiles as _sp
     from kiln.served_answer import Miss
 
@@ -1908,7 +1908,7 @@ def signed_out_install(monkeypatch, tmp_path):
 
 
 def synthetic_roster_record(printer_id: str, *, volume: tuple[float, float, float] | None = None) -> dict | None:
-    """A synthetic five-block catalogue record for roster printer *printer_id*,
+    """A synthetic five-block catalog record for roster printer *printer_id*,
     or ``None`` for a printer the roster does not list.
 
     Every number is made up: the bed is a cube of the public motion block's
@@ -1997,7 +1997,7 @@ def synthetic_roster_record(printer_id: str, *, volume: tuple[float, float, floa
 
 
 def serve_synthetic_roster_records(patch, volumes: dict[str, tuple[float, float, float]] | None = None) -> None:
-    """Have the catalogue bridge SERVE :func:`synthetic_roster_record` for
+    """Have the catalog bridge SERVE :func:`synthetic_roster_record` for
     every roster printer, on *patch* (a ``MonkeyPatch``), with no kiln-pro
     here and nothing kept on disk.  *volumes* states a bed per printer id
     for the records that need one (an incident's)."""
@@ -2005,7 +2005,7 @@ def serve_synthetic_roster_records(patch, volumes: dict[str, tuple[float, float,
     import tempfile
     from pathlib import Path
 
-    from kiln import _pro_catalogue_bridge as _bridge
+    from kiln import _pro_catalog_bridge as _bridge
 
     def served(key: str):
         record = synthetic_roster_record(key, volume=(volumes or {}).get(key))
@@ -2020,7 +2020,7 @@ def serve_synthetic_roster_records(patch, volumes: dict[str, tuple[float, float,
 @pytest.fixture
 def served_roster_records(monkeypatch):
     """Every roster printer's record SERVED as a synthetic five-block
-    record -- the session default, but with kiln-pro's local catalogue
+    record -- the session default, but with kiln-pro's local catalog
     hidden too, for a test that must see the synthetic numbers whatever is
     installed on this computer (the install without kiln-pro that set its
     printer up)."""
@@ -2053,9 +2053,9 @@ def _forget_fetched_printer_rows(_sp, _pi) -> None:
         _sp._variant_data.pop(key, None)
         if key not in named:
             _sp._roster.pop(key, None)
-    if _pi._catalogue_rows or _pi._catalogue_records:
-        _pi._catalogue_rows.clear()
-        _pi._catalogue_records.clear()
+    if _pi._catalog_rows or _pi._catalog_records:
+        _pi._catalog_rows.clear()
+        _pi._catalog_records.clear()
         _pi._rows_version += 1
         _pi._full_rows_cache = None
     from kiln import slicer_profiles as _slp
@@ -2073,11 +2073,11 @@ def _forget_fetched_printer_rows(_sp, _pi) -> None:
 
 
 # ---------------------------------------------------------------------------
-# The material catalogue: synthetic brand figures for every roster material
+# The material catalog: synthetic brand figures for every roster material
 # ---------------------------------------------------------------------------
 # ``design_knowledge/materials.json`` carries each family's
 # brand profiles as a ROSTER (names); a brand's figures are kiln-pro's
-# catalogue record, served one material at a time through
+# catalog record, served one material at a time through
 # ``kiln._pro_material_bridge``.  Public CI runs without kiln-pro and without
 # a sign-in, so a test that expects a real brand's temperatures is a test of
 # data this repo does not hold -- those live in kiln-pro.  Here every roster
@@ -2090,7 +2090,7 @@ def _forget_fetched_printer_rows(_sp, _pi) -> None:
 
 
 def synthetic_material_record(material_id: str) -> dict | None:
-    """A synthetic catalogue record for roster material *material_id*, or
+    """A synthetic catalog record for roster material *material_id*, or
     ``None`` for a material the roster does not list.
 
     Every number is made up: a brand's nozzle range is its family's own
@@ -2139,11 +2139,11 @@ def _serve_synthetic_material_record(key: str):
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _synthetic_material_catalogue(tmp_path_factory):
+def _synthetic_material_catalog(tmp_path_factory):
     """Every roster material's figures SERVED as a synthetic record for the
     whole session, kept under a temp dir, so a test never reads a record the
     real install kept and never asks Kiln's servers.  With kiln-pro's
-    catalogue on this computer the local path still answers first (real
+    catalog on this computer the local path still answers first (real
     records); a test that must see synthetic figures whatever is installed
     requests :func:`served_material_records`."""
     from kiln import _pro_material_bridge as _bridge
@@ -2161,7 +2161,7 @@ def _synthetic_material_catalogue(tmp_path_factory):
 @pytest.fixture
 def served_material_records(monkeypatch, tmp_path):
     """Every roster material SERVED as a synthetic record, with kiln-pro's
-    local catalogue hidden too, for a test that must see the synthetic
+    local catalog hidden too, for a test that must see the synthetic
     numbers whatever is installed."""
     from kiln import _pro_material_bridge as _bridge
 

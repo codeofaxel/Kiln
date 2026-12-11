@@ -355,8 +355,8 @@ class TestOnePrintFromStartToEnd:
         assert _one_print_faults(bambu, tools=2) == []
 
     def test_a_file_that_prints_every_copy_in_one_filament_is_caught(self):
-        one_colour = "\n".join(line for line in ONE_PRINT.splitlines() if line not in ("T0", "T1"))
-        assert _one_print_faults(one_colour, tools=2) == ["prints every copy in one filament"]
+        one_color = "\n".join(line for line in ONE_PRINT.splitlines() if line not in ("T0", "T1"))
+        assert _one_print_faults(one_color, tools=2) == ["prints every copy in one filament"]
 
     def test_a_file_with_no_layers_is_caught(self):
         assert _one_print_faults("G28\nM104 S200\n", tools=2) == ["holds no layers Kiln can read"]
@@ -410,9 +410,9 @@ class TestSliceMulticolorCopies:
             assert f.read().startswith(ONE_PRINT)
 
     def test_a_plate_that_came_back_in_one_filament_is_refused_in_plain_words(self, tmp_path):
-        one_colour = "\n".join(line for line in ONE_PRINT.splitlines() if line not in ("T0", "T1"))
+        one_color = "\n".join(line for line in ONE_PRINT.splitlines() if line not in ("T0", "T1"))
         with pytest.raises(SlicerError) as refused:
-            self._sliced(tmp_path, one_colour)
+            self._sliced(tmp_path, one_color)
         said = str(refused.value)
         assert "prints every copy in one filament, so it is not handed over" in said
         assert "OrcaSlicer and Bambu Studio give each copy its own filament" in said
@@ -651,7 +651,7 @@ class TestSlicerCliFamily:
 
         assert slicer_cli_family(self._info("/x/OrcaSlicer", "OrcaSlicer-2.3.2:")) == "bambu"
 
-    def test_bambustudio_is_recognised_by_filename(self):
+    def test_bambustudio_is_recognized_by_filename(self):
         """Its --version is itself an invalid option, so the banner is a log line."""
         from kiln.slicer import slicer_cli_family
 
@@ -754,7 +754,7 @@ class TestRealBinariesClassifyCorrectly:
 class TestTheSliceNamesTheMeshItStaged:
     """Every slice door spreads or nests ``SliceResult.to_dict()``, so the
     one place to say which mesh the stage shows is here: the mesh the
-    slicer was handed, absolute — the centred copy when the bed-fit gate
+    slicer was handed, absolute — the centered copy when the bed-fit gate
     moved it, the painted 3MF when that is what was sliced."""
 
     def test_the_result_carries_stage_mesh_path(self, tmp_path):

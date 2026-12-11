@@ -346,7 +346,7 @@ class TestWithoutFolders:
 
 
 class TestWhatAReviewAskedNext:
-    """The neighbours of the two rules above: a network share, a country
+    """The neighbors of the two rules above: a network share, a country
     code with no plus, other groupings, tagged and nested email addresses, a
     file link -- and the sizes of an object, which must survive all of it."""
 

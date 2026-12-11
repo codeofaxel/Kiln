@@ -220,7 +220,7 @@ def test_unreachable_board_reports_offline_not_raise() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 401 / expiry -- the behaviour that must never reach the user
+# 401 / expiry -- the behavior that must never reach the user
 # ---------------------------------------------------------------------------
 
 
@@ -1083,7 +1083,7 @@ def test_capabilities_are_honest_about_what_is_missing() -> None:
 
     assert caps.can_upload and caps.can_set_temp and caps.can_send_gcode and caps.can_pause
     # RRF has no built-in camera, and no bed-mesh or firmware-update reader is
-    # implemented here -- these must not advertise behaviour that is absent.
+    # implemented here -- these must not advertise behavior that is absent.
     assert not caps.can_snapshot
     assert not caps.can_stream
     assert not caps.can_update_firmware
@@ -1210,7 +1210,7 @@ def test_server_builds_a_duet_adapter_from_a_config_entry() -> None:
 
 
 def test_every_suggested_model_example_actually_exists() -> None:
-    """The setup prompt must never suggest a profile the catalogue lacks.
+    """The setup prompt must never suggest a profile the catalog lacks.
 
     These ids are what a user types to switch on Kiln's safety checks, so a
     stale or invented one sends them to a profile that does not exist. Guards
@@ -1253,7 +1253,7 @@ def test_duet_examples_name_a_reprapfirmware_machine() -> None:
 
 
 def test_a_bound_safety_profile_clamps_the_adapter_ceiling() -> None:
-    """End-to-end: a catalogued Duet machine's limits must bind.
+    """End-to-end: a cataloged Duet machine's limits must bind.
 
     The adapter's own ceiling is the widest the backend class allows; the
     bound profile is what narrows it to this machine.  ``kilntest_hot`` is

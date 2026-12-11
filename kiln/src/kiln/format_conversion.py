@@ -4,7 +4,7 @@ Kiln converts meshes between formats in several places (an AI provider's
 GLB becomes an STL, a decorated OBJ comes back as an STL), and a
 conversion that leaves no record -- the tool result naming the output
 file while the input format vanishes from the story -- gives a user whose
-textured GLB became a grey STL nothing, anywhere, that says so.
+textured GLB became a gray STL nothing, anywhere, that says so.
 
 This module is the writing half, and it deliberately mirrors
 the STEP conversion record's division of labour: the ENGINE records a
@@ -167,7 +167,7 @@ def convert_to_stl_recorded(
     )
     if "read_scale" in facts:
         # What the reader multiplied a glTF's numbers by (1000 for a file
-        # read in metres), so the door can say how the size came about.
+        # read in meters), so the door can say how the size came about.
         record["read_scale"] = facts["read_scale"]
     return stl_path, record
 

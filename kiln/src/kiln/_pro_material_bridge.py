@@ -1,4 +1,4 @@
-"""Public-Kiln → kiln-pro bridge for ONE material's catalogue record.
+"""Public-Kiln → kiln-pro bridge for ONE material's catalog record.
 
 The verified brand filament profiles (a brand's nozzle and bed ranges and
 optimum, enclosure, hardened nozzle, AMS) are kiln-pro's
@@ -36,7 +36,7 @@ A record comes from one of four places, tried in order:
 
 No record is a miss, worded by :func:`why_unanswered` from the four served
 causes (:mod:`kiln.served_answer`), and the loaders fall back to the floor:
-the material's own range, never a brand's.  A material the catalogue has no
+the material's own range, never a brand's.  A material the catalog has no
 row for is a SETTLED answer (``known: false``), remembered for the process
 and never kept on disk, so a row added later is found.
 
@@ -66,17 +66,17 @@ BLOCKS = ("brands",)
 #: Where the same answer is read from when kiln-pro IS installed here
 #: (imported by name in :func:`_local`, never by a string, so a static
 #: reader of the call graph sees the crossing).
-LOCAL_MODULE = "kiln_pro.material_catalogue"
+LOCAL_MODULE = "kiln_pro.material_catalogue"  # spelling-ok: kiln-pro path
 #: A material question is a person waiting; a door on the way to a print
 #: must not wait longer than this for figures it can do without.
 _CONSULT_TIMEOUT_S: float = 4.0
 #: After the service fails to answer, how long it is left alone.
 SERVICE_BACKOFF_S: float = 300.0
-#: How long a kept record is read without asking again.  The catalogue is
+#: How long a kept record is read without asking again.  The catalog is
 #: corrected by a deploy, not by the hour.
 FRESH_FOR_S: float = 7 * 24 * 3600.0
 #: Where a served record is kept on an install without kiln-pro.
-KEEP_DIR = Path.home() / ".kiln" / "material_catalogue"
+KEEP_DIR = Path.home() / ".kiln" / "material_catalogue"  # spelling-ok: stored folder
 
 _service_down_until: float = 0.0
 _service_down_miss: Miss | None = None
@@ -93,7 +93,7 @@ _NOT_ASKED = LOCAL_FAULT_CODE
 
 
 def available() -> bool:
-    """True when kiln-pro is installed here WITH its catalogue file.
+    """True when kiln-pro is installed here WITH its catalog file.
 
     The reader alone is not enough: kiln-pro's wheel leaves the file out,
     so a pip-installed kiln-pro has the reader and nothing to read, and
@@ -101,9 +101,9 @@ def available() -> bool:
     servers.  The Fly deploy and a repo checkout have the file.
     """
     try:
-        from kiln_pro.material_catalogue import catalogue_present
+        from kiln_pro.material_catalogue import catalogue_present as catalog_present  # spelling-ok: kiln-pro name
 
-        return bool(catalogue_present())
+        return bool(catalog_present())
     except Exception:  # noqa: BLE001 -- an older kiln-pro, or none: the served door
         return False
 
@@ -125,10 +125,10 @@ def material_record(material_id: Any) -> dict[str, Any] | None:
     """ONE material's record for *material_id*, or ``None``.
 
     ``{"material_id", "matched_by", "display_name", "brands"}`` --
-    ``material_id`` is the catalogue's own id, which may differ from the
+    ``material_id`` is the catalog's own id, which may differ from the
     spelling asked (``pc`` is answered as ``polycarbonate``; a brand profile
     id is answered as its family).  ``None`` is one of two things, told
-    apart by :func:`why_unanswered`: the catalogue has no row (``""``), or
+    apart by :func:`why_unanswered`: the catalog has no row (``""``), or
     nothing answered (a served cause).  Never raises.
     """
     key = _key(material_id)
@@ -179,7 +179,7 @@ _PRO_REQUIRED = "Kiln Pro has the brand's own tune"
 
 def _local(key: str) -> tuple[dict[str, Any] | None, Miss | None]:
     try:
-        from kiln_pro.material_catalogue import material_record as local_record
+        from kiln_pro.material_catalogue import material_record as local_record  # spelling-ok: kiln-pro path
 
         record = local_record(key)
     except Exception as exc:  # noqa: BLE001 -- a loader never fails for want of it

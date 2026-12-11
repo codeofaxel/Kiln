@@ -1455,7 +1455,7 @@ class TestFastenerFlagsAreWellFormed:
             if pspec.get("fastener")
         ]
 
-    def test_every_flagged_parameter_is_a_millimetre_dimension(self):
+    def test_every_flagged_parameter_is_a_millimeter_dimension(self):
         """A count is not a hole.  ``rail_clamp.mount_holes`` is a count and
         ``switch_panel.mount_holes`` is a diameter — which is exactly why the
         flag is per-parameter data rather than a rule about names."""

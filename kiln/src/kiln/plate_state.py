@@ -687,7 +687,7 @@ def start_refusal(
     saved to ``snapshot_path`` for eyes to judge; see :func:`offer_look`).
     The reason is physical: the file a print starts from carries the
     maker's own start sequence, which drives the head across the plate at
-    a few millimetres, so a part left there is hit before the first layer.  A *resume* is that same job,
+    a few millimeters, so a part left there is hit before the first layer.  A *resume* is that same job,
     still on the plate where it paused, and passes.
 
     A QUIET-START file passes too, when its contract names this plate as
@@ -1067,7 +1067,7 @@ def remember_camera(adapter: Any, source: str | None, how: str = CAMERA_SEEN) ->
     look: a camera that does not answer today is a camera that is not
     answering, not a printer that never had one.  Written once per source;
     a look that only confirms what is known writes nothing, and neither
-    does the printer's own camera on a model whose make or catalogue
+    does the printer's own camera on a model whose make or catalog
     already says it ships with one: there is nothing to learn.  Never
     raises.
     """
@@ -1112,7 +1112,7 @@ def knows_a_camera(adapter: Any) -> str | None:
     backend says every machine it drives leaves the factory with one
     (``camera_fitted_at_factory``), Kiln has had a picture through the
     printer's own connection before, the person said it has one, or
-    Kiln's catalogue says its model ships with one (the word kept on this
+    Kiln's catalog says its model ships with one (the word kept on this
     computer; nothing is asked here, see :mod:`kiln._pro_camera_bridge`).
     ``None`` also for a backend that cannot read a camera at all.
     """
@@ -1127,7 +1127,7 @@ def knows_a_camera(adapter: Any) -> str | None:
 def _fitted_by_make_or_model(adapter: Any) -> bool:
     """True when this machine's own camera is known without anything Kiln
     kept for it: its backend says every machine it drives leaves the
-    factory with one, or the catalogue's word kept for its model is that
+    factory with one, or the catalog's word kept for its model is that
     the model ships with one.  Never raises."""
     try:
         if adapter.camera_fitted_at_factory is True:
@@ -1138,13 +1138,13 @@ def _fitted_by_make_or_model(adapter: Any) -> bool:
         from kiln import _pro_camera_bridge
         from kiln.camera_words import FITTED
 
-        return _pro_camera_bridge.kept_word(adapter.camera_catalogue_model()) == FITTED
+        return _pro_camera_bridge.kept_word(adapter.camera_catalog_model()) == FITTED
     except Exception:  # noqa: BLE001 -- no word kept is no knowledge
         return False
 
 
-def keep_catalogue_word(model: str, word: str) -> None:
-    """Keep the catalogue's word about a printer MODEL on this computer,
+def keep_catalog_word(model: str, word: str) -> None:
+    """Keep the catalog's word about a printer MODEL on this computer,
     with when it was told (:mod:`kiln._pro_camera_bridge` is the one
     writer).  About a model, not a machine, so it is keyed by the model
     as the person spelled it.  Never raises."""
@@ -1156,10 +1156,10 @@ def keep_catalogue_word(model: str, word: str) -> None:
         store.setdefault("camera_words", {})[key] = {"word": str(word), "at": _now_iso()}
         _write_store(store)
     except Exception:  # noqa: BLE001 -- not kept costs one more ask later
-        logger.debug("catalogue camera word not kept", exc_info=True)
+        logger.debug("catalog camera word not kept", exc_info=True)
 
 
-def catalogue_word_on_record(model: str) -> tuple[str, float] | None:
+def catalog_word_on_record(model: str) -> tuple[str, float] | None:
     """``(word, seconds since it was told)`` for *model*, or ``None`` when
     this computer has never been told.  Never raises."""
     key = str(model or "").strip().lower()
@@ -1177,7 +1177,7 @@ def catalogue_word_on_record(model: str) -> tuple[str, float] | None:
 
 def _note_still(adapter: Any) -> None:
     """Count, for Kiln's own learning, that this printer model gave a still
-    picture and through whose camera -- so a model the catalogue has
+    picture and through whose camera -- so a model the catalog has
     wrong, or does not know, shows up.  Once a day; never raises."""
     try:
         from kiln.streaming import note_still
@@ -1857,7 +1857,7 @@ def plan_motion_around_plate(
       no plan, and public Kiln refuses and asks the person as it would have.
 
     *printer_model* is the model the adapter is declared as now, resolved
-    by the door that asks (the catalogue key its own motion facts came
+    by the door that asks (the catalog key its own motion facts came
     from).  It travels to the planner as the station record's
     ``printer_id`` -- a station of its own when the door has none -- so
     the planner plans for the connected machine and refuses when the

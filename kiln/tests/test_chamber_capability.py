@@ -26,8 +26,8 @@ PROFILES_FILE = DATA_DIR / "printer_profiles.json"
 
 def _profiles() -> dict:
     """The capability rows the bundled file holds whole: the generic
-    ``default`` row (every catalogued printer's row is
-    its served record, where kiln-pro's ``tests/test_printer_catalogue.py``
+    ``default`` row (every cataloged printer's row is
+    its served record, where kiln-pro's ``tests/test_printer_catalog.py``
     pins both chamber keys on every record)."""
     raw = json.loads(PROFILES_FILE.read_text(encoding="utf-8"))
     return {k: v for k, v in raw.items() if not k.startswith("_") and "build_volume_mm" in v}

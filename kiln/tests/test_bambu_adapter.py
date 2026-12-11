@@ -54,7 +54,7 @@ def _clock_past_deadline() -> Any:
     Unbounded on purpose: a finite ``side_effect`` list pins the exact NUMBER
     of clock reads on the path under test, so adding one anywhere (the
     idle-release activity stamp did) fails these with a bare
-    ``StopIteration`` that says nothing about the behaviour they assert.
+    ``StopIteration`` that says nothing about the behavior they assert.
 
     ADVANCING, not repeating, and that part is load-bearing.  A clock stuck
     at one value satisfies ``while now() < deadline`` forever whenever the
@@ -107,7 +107,7 @@ def adapter_with_mqtt() -> BambuAdapter:
     # that pre-loads a status is describing what the printer said about
     # THIS print — not a leftover from a previous one.  Without the stamp
     # the default 0.0 makes every pre-loaded status read as stale, which
-    # is the behaviour the guard exists to produce and the opposite of
+    # is the behavior the guard exists to produce and the opposite of
     # what these fixtures mean.  Tests about staleness set their own.
     adapter._last_state_time = float("inf")
     return adapter
@@ -1322,7 +1322,7 @@ class TestBambuAdapterTemperature:
     ) -> None:
         # The rule, on purpose: a printer Kiln has not been told the model of
         # is held to the generic floor (a PTFE-safe ceiling, below every
-        # catalogued printer's), never to the adapter's own hottest net, and
+        # cataloged printer's), never to the adapter's own hottest net, and
         # a limit above it takes the model (set_printer_model) or a person's
         # confirmation.  A green test asserting the opposite is how a
         # decision gets reversed by accident.
@@ -1828,7 +1828,7 @@ class TestBambuAdapterUppercaseState:
         }).encode()
         adapter_with_mqtt._on_message(None, None, msg)
         assert adapter_with_mqtt._last_status.get("gcode_state") == "RUNNING"
-        # get_state() should still normalise to lowercase.
+        # get_state() should still normalize to lowercase.
         state = adapter_with_mqtt.get_state()
         assert state.state == PrinterStatus.PRINTING
 
@@ -1863,7 +1863,7 @@ class TestBambuAdapterPrintConfirmation:
 
         Historically this returned a scary ``success=False, "did not transition"``
         even though the print command had been accepted and the printer was
-        simply still in its preheat / calibration phase.  The honest behaviour
+        simply still in its preheat / calibration phase.  The honest behavior
         is to return success with a clear ``preparing`` hint and tell the
         caller to poll ``printer_status`` to confirm.
         """
@@ -2220,10 +2220,10 @@ class TestBambuAdapterAMSStatus:
         adapter._last_status["tray_now"] = tray_now
         return adapter
 
-    def test_the_active_tray_names_the_colour_that_gets_declared(self) -> None:
+    def test_the_active_tray_names_the_color_that_gets_declared(self) -> None:
         """A red spool must not produce a white preview.
 
-        The wrap declares the colour it prints in, and that declaration
+        The wrap declares the color it prints in, and that declaration
         draws the printer's thumbnail and feeds the AMS mismatch check.
         Left to defaults it said white for everyone, so Kiln drew a white
         preview at a printer holding red and then warned about the
@@ -2254,7 +2254,7 @@ class TestBambuAdapterAMSStatus:
         assert adapter.active_filament_color() == "#1A2B3C"
 
     def test_an_external_spool_declares_nothing(self) -> None:
-        """255 is "no tray" — nothing reports that spool's colour."""
+        """255 is "no tray" — nothing reports that spool's color."""
         adapter = self._adapter_with_tray_now(
             [{"id": 0, "tray": [
                 {"id": 0, "tray_type": "PLA", "tray_color": "FF0000FF"},
@@ -2264,7 +2264,7 @@ class TestBambuAdapterAMSStatus:
         assert adapter.active_filament_color() is None
 
     def test_several_trays_with_no_active_one_refuses_to_guess(self) -> None:
-        """Picking the first would state a colour the machine never did."""
+        """Picking the first would state a color the machine never did."""
         adapter = self._adapter_with_tray_now(
             [{"id": 0, "tray": [
                 {"id": 0, "tray_type": "PLA", "tray_color": "FF0000FF"},
@@ -2274,7 +2274,7 @@ class TestBambuAdapterAMSStatus:
         )
         assert adapter.active_filament_color() is None
 
-    def test_an_unusable_tray_colour_declares_nothing(self) -> None:
+    def test_an_unusable_tray_color_declares_nothing(self) -> None:
         for bad in ("", "zzz", "FF"):
             adapter = self._adapter_with_tray_now(
                 [{"id": 0, "tray": [
@@ -4025,7 +4025,7 @@ class TestBuildPrintUrl:
 
     @pytest.mark.parametrize("declared", ["bambu_p2s", "p2s", "BAMBU_P2S", " bambu_p2s "])
     def test_p2s_gets_the_ftp_form(self, declared: str) -> None:
-        """Declared P2S wins, and the declaration is normalised."""
+        """Declared P2S wins, and the declaration is normalized."""
         adapter = _adapter(printer_model=declared)
         assert adapter._build_print_url("a.3mf") == "ftp://cache/a.3mf"
 
@@ -4094,7 +4094,7 @@ class TestExternalSpoolMapping:
     def test_explicit_empty_mapping_is_preserved(self, adapter_with_mqtt: BambuAdapter) -> None:
         """An explicitly passed [] must not be rewritten.
 
-        Callers already send one — kiln_pro's material routing normalises
+        Callers already send one — kiln_pro's material routing normalizes
         with ``list(mapping or [])`` — so the default branch must leave a
         deliberate empty list alone rather than treating it as absent.
         """
@@ -4274,7 +4274,7 @@ class TestTelemetryVintage:
         # re-asked before being called stale.
         assert f"{state.state_age_seconds:.0f}s old" in note
         assert "PRINTING" in note
-        # And it rides the serialised form every reporting surface reads.
+        # And it rides the serialized form every reporting surface reads.
         assert state.to_dict()["state_age_seconds"] == state.state_age_seconds
 
     def test_partial_push_does_not_refresh_a_stale_state(
@@ -4489,7 +4489,7 @@ class TestPushStatusDeltaMerge:
         assert report["ams_exist_bits"] == "1"
         assert [int(t["slot"]) for t in report["units"][0]["trays"]] == [0, 1, 2, 3]
 
-    def test_a_delta_that_removes_the_unit_is_honoured(
+    def test_a_delta_that_removes_the_unit_is_honored(
         self, adapter_with_mqtt: BambuAdapter
     ) -> None:
         """Merging is not hoarding: a push that SAYS the unit is gone wins."""

@@ -37,8 +37,8 @@ from kiln.slicer_estimate import estimate_sentence, keep_estimate
 _logger = logging.getLogger(__name__)
 
 _COLOR_ALIASES: dict[str, str] = {
-    "grey": "gray",
-    "colour": "color",
+    "grey": "gray",  # spelling-ok: typed word
+    "colour": "color",  # spelling-ok: typed word
 }
 
 

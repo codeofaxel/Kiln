@@ -261,7 +261,7 @@ def read(file_path: str | None) -> DesignedLayer | None:
 
 
 def carry(from_path: str | None, to_path: str | None) -> None:
-    """Give *to_path* the note of *from_path*: a centred, placed or laid-out
+    """Give *to_path* the note of *from_path*: a centered, placed or laid-out
     copy of the part is designed in the same layers as the part."""
     if not from_path or not to_path or os.path.abspath(from_path) == os.path.abspath(to_path):
         return

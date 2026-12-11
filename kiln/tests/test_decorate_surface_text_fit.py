@@ -282,7 +282,7 @@ class TestTextKeepsClearOfOpenings:
     def test_no_legible_clear_part_keeps_the_outline_fit(self, tmp_path):
         # A short tag with the hole in its middle: either side of the hole
         # is too narrow for text at the legibility floor, so the word stays
-        # centred where the outline fit put it, across the hole.
+        # centered where the outline fit put it, across the hole.
         res = _decorate_text(_tag(str(tmp_path), hole_x=0.0, w=24.0), "BELLA")
         assert res.get("success"), res.get("message")
         box = _carve_box(res["output_stl"])

@@ -198,7 +198,7 @@ def _limits_clause(printer_id: str | None) -> str:
     """Why the generic limits judged this file, as a clause."""
     if not printer_id:
         return "Kiln could not tell which printer this file is for"
-    from kiln._pro_catalogue_bridge import why_unanswered
+    from kiln._pro_catalog_bridge import why_unanswered
 
     spelling = str(printer_id).strip()
     cause = why_unanswered(spelling) or why_unanswered(spelling.lower().replace("-", "_"))

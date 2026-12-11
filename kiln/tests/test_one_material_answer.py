@@ -31,7 +31,7 @@ def _grams(length_mm: float, material: str) -> float:
 
 
 def _orca_plate(types: str = "PLA;PETG;PLA", *, grams: bool = True) -> str:
-    """An OrcaSlicer three-colour plate's shape: a short header; a prime
+    """An OrcaSlicer three-color plate's shape: a short header; a prime
     tower whose every tool change notes ``; material : A -> B`` long before
     the settings block; the print; then the totals and settings at the end."""
     lines = [
@@ -640,7 +640,7 @@ class TestTheWrapDoorReadsTheFile:
 #: The per-filament settings a slicer writes as one list per file.
 _SETTING_WORDS = ("filament_type", "filament_colo", "filament_density", "filament_diameter")
 
-#: Readers of the colour, density and diameter lists that predate the one
+#: Readers of the color, density and diameter lists that predate the one
 #: reader.  Each moves into kiln.gcode in its own change; the gate fails
 #: when one is gone from this list's file so the list only ever shrinks,
 #: and fails on any reader not on it.  The file's TYPE has no entry: it is
@@ -725,10 +725,10 @@ class TestTheMaterialCommentDetector:
     def test_a_reader_of_a_files_material_is_caught(self, pattern):
         assert _reads_a_material_comment(pattern)
 
-    def test_words_asking_for_several_colours_are_not_a_reader(self):
-        from kiln.colour_route import _COLOUR_WORDS
+    def test_words_asking_for_several_colors_are_not_a_reader(self):
+        from kiln.color_route import _COLOR_WORDS
 
-        assert not _reads_a_material_comment(_COLOUR_WORDS.pattern)
+        assert not _reads_a_material_comment(_COLOR_WORDS.pattern)
 
 
 class TestTheSettingsBlockHasOneReader:

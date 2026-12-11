@@ -1,7 +1,7 @@
 """Kiln's frame: Z is up, the way a part stands on the printer bed.
 
 STL and OBJ carry no up axis of their own and 3MF names Z, which is already
-Kiln's, so those are read as written (3MF in millimetres, whatever unit the
+Kiln's, so those are read as written (3MF in millimeters, whatever unit the
 file names).  glTF (``.glb`` / ``.gltf``), the
 format AI model generators and most model sites hand back, is different:
 the glTF 2.0 specification defines +Y as up and says the front of an asset
@@ -33,9 +33,9 @@ from kiln.mesh_errors import MeshFileMissing, UnreadableMeshError
 #: File types whose own specification puts up on +Y.
 Y_UP_TYPES = frozenset({"glb", "gltf"})
 
-#: glTF measures in metres (glTF 2.0, "Coordinate System and Units": "The
-#: units for all linear distances are meters"); Kiln measures in millimetres.
-GLTF_METRES_TO_MM = 1000.0
+#: glTF measures in meters (glTF 2.0, "Coordinate System and Units": "The
+#: units for all linear distances are meters"); Kiln measures in millimeters.
+GLTF_METERS_TO_MM = 1000.0
 
 #: What :func:`load_mesh` multiplied a glTF's numbers by, kept on the scene
 #: and the mesh it returns (``metadata[GLTF_SCALE_KEY]``), so a reader that
@@ -504,7 +504,7 @@ def _load_3mf(source: Any, kwargs: dict[str, Any]) -> Any:
     """A 3MF read with Kiln's own reader, in the shape ``trimesh.load``
     returns for one: a Scene (``force="mesh"``: one Trimesh with every
     placement applied), one geometry per object under its name, one node
-    per build item and component, in millimetres.  ``process`` and
+    per build item and component, in millimeters.  ``process`` and
     ``validate`` reach each geometry as they would through trimesh; the
     other loader arguments (a resolver, materials) have nothing to act on
     in a 3MF's geometry.
@@ -561,20 +561,20 @@ def _load_3mf(source: Any, kwargs: dict[str, Any]) -> Any:
 
 
 def gltf_unit_scale(largest_as_written: float) -> float:
-    """What a glTF's numbers are multiplied by to be millimetres: ``1000``
-    when, read in metres as its format says, the file is a printable part,
+    """What a glTF's numbers are multiplied by to be millimeters: ``1000``
+    when, read in meters as its format says, the file is a printable part,
     else ``1``.
 
-    A glTF's numbers are metres by its own specification, so a 50 mm part
+    A glTF's numbers are meters by its own specification, so a 50 mm part
     saved to it arrives as 0.05, and a stage that draws those numbers as
-    millimetres shows a speck.  Read as metres,
+    millimeters shows a speck.  Read as meters,
     such a file is a part between the sizes Kiln prints
     (``_PRINTABLE_MIN_MM`` to ``_PRINTABLE_MAX_MM``, 1 mm to 1000 mm), and
     that is the reading.  A glTF whose numbers already make a printable
-    part as written -- or make a building read as metres -- was saved in
-    millimetres whatever its format says, and is read as written.  The
-    arrival note says when a file was read in metres, and when a small file
-    could have been meant in metres (:mod:`kiln.arrival`).  Pure, so the
+    part as written -- or make a building read as meters -- was saved in
+    millimeters whatever its format says, and is read as written.  The
+    arrival note says when a file was read in meters, and when a small file
+    could have been meant in meters (:mod:`kiln.arrival`).  Pure, so the
     rule is tested on numbers alone; :func:`load_mesh` applies it, except to
     a file whose arrival note says its numbers are no real size (a
     generator asked for a shape, not a size), which has no unit to read it
@@ -582,8 +582,8 @@ def gltf_unit_scale(largest_as_written: float) -> float:
     """
     from kiln.generation.validation import _PRINTABLE_MAX_MM, _PRINTABLE_MIN_MM
 
-    in_mm = largest_as_written * GLTF_METRES_TO_MM
-    return GLTF_METRES_TO_MM if _PRINTABLE_MIN_MM <= in_mm <= _PRINTABLE_MAX_MM else 1.0
+    in_mm = largest_as_written * GLTF_METERS_TO_MM
+    return GLTF_METERS_TO_MM if _PRINTABLE_MIN_MM <= in_mm <= _PRINTABLE_MAX_MM else 1.0
 
 
 def gltf_read_scale(source: Any) -> float:
@@ -606,7 +606,7 @@ def _gltf_scale_for(source: Any, scene: Any) -> float:
     """The scale :func:`load_mesh` reads the glTF *scene* from *source* at:
     :func:`gltf_unit_scale` of its extent as written, or 1 for a file whose
     arrival note says its numbers are no real size (a generator asked for a
-    shape, not a size: such numbers are in no unit, metres included)."""
+    shape, not a size: such numbers are in no unit, meters included)."""
     if isinstance(source, (str, os.PathLike)):
         from kiln.arrival import read
 
@@ -642,7 +642,7 @@ def load_mesh(source: Any, **kwargs: Any) -> Any:
     """``trimesh.load`` in Kiln's frame: same arguments, same return types.
 
     A glTF file comes back with its parts where its scene graph places them,
-    turned Z-up, and in millimetres: its numbers are metres by its format,
+    turned Z-up, and in millimeters: its numbers are meters by its format,
     and are read so when that makes a printable part
     (:func:`gltf_unit_scale`); the scale applied is on the result's
     ``metadata[GLTF_SCALE_KEY]``.  A glTF file whose scene places none of its meshes (some
@@ -659,7 +659,7 @@ def load_mesh(source: Any, **kwargs: Any) -> Any:
     trimesh's, which needs packages a plain install does not have
     (:func:`_load_3mf`): the Scene trimesh would return, each object under
     its name and each build item and component where the file places it,
-    in millimetres whatever unit the file was written in.
+    in millimeters whatever unit the file was written in.
 
     A file declaring more mesh than one read may hold is refused before any
     of that memory is spent (:func:`refuse_an_oversized_mesh`), at the limit
@@ -716,7 +716,7 @@ def stand_up_gltf_frame_obj(path: str) -> None:
                     dst.write(line)
                     continue
                 # (x, y, z) -> (x, -z, y); any trailing values (vertex
-                # colours) ride along unchanged.
+                # colors) ride along unchanged.
                 turned = [parts[0], repr(x).encode(), repr(-z).encode(), repr(y).encode()]
                 dst.write(b" ".join(turned + parts[4:]) + b"\n")
             else:
@@ -834,3 +834,7 @@ def threemf_reads_around_the_door(source: str) -> list[int]:
 #: function of one file's source returning the lines it refuses.  Both
 #: repositories' tests run every one over their trees.
 DOOR_CHECKS = (unrouted_loads, threemf_reads_around_the_door)
+
+
+# Old names, still importable.  spelling-ok: old names
+GLTF_METRES_TO_MM = GLTF_METERS_TO_MM  # spelling-ok: old name

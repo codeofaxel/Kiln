@@ -416,7 +416,7 @@ def _latest_published_version() -> str | None:
     """The newest release on PyPI when we happen to know it, else ``None``.
 
     Cache-backed and non-blocking by construction — :func:`check_for_update`
-    reads the shared 24h cache and warms it in a daemon thread — and honours
+    reads the shared 24h cache and warms it in a daemon thread — and honors
     the ``KILN_NO_UPDATE_CHECK`` / ``KILN_OFFLINE`` opt-out by returning
     nothing.  That opt-out costs the user only this line: the restart-pending
     half needs no network and is reported either way.
@@ -982,7 +982,7 @@ def status() -> None:
         version_lines=version.lines,
         tools_detail=tools_detail,
     )
-    # Default terminal colour for the off/idle states — a fixed "white" is
+    # Default terminal color for the off/idle states — a fixed "white" is
     # invisible on a light-background terminal.
     dot = "green" if connected else ("yellow" if running else None)
     styled = click.style(headline, fg=dot) if dot else headline
@@ -1037,7 +1037,7 @@ def enable() -> None:
 
 def parse_bridge_uri(uri: str) -> str | None:
     """Parse ``kiln://bridge/<action>`` into ``<action>``, or ``None`` if the
-    URI isn't a recognised bridge action. Pure — no OS calls — so the exact
+    URI isn't a recognized bridge action. Pure — no OS calls — so the exact
     strings a browser could hand a running app are fully unit-tested without
     ever registering a real handler.
     """

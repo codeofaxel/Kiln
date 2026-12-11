@@ -66,7 +66,7 @@ The rules, in plain language
    the note contract refuses Python, JSON and INI names too, but in code
    those are almost always Kiln's own files), a vendor or community page
    path or the site named without one, a community account or client
-   name, or a fetch date.  A public catalogue note has never been allowed
+   name, or a fetch date.  A public catalog note has never been allowed
    to carry these (``kiln.data_note_contract``); a code comment is the
    same page with a different door, and it read as a research trail a
    copycat can follow.  Kiln's own hosts (``kiln3d.com``, its GitHub) are
@@ -78,7 +78,7 @@ The rules, in plain language
    build named as the source of a sequence, a path inside a slicer's
    profile bundle, the method a capture was made with, the date research
    was done.  A public file says a sequence is the maker's own and carries
-   the licence line; how it was got is the private half.  These are read
+   the license line; how it was got is the private half.  These are read
    across a wrapped line -- a block's comment markers dropped and its
    lines joined -- because a build number split over two lines is the
    same sentence.

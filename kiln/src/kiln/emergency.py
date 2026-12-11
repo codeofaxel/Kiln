@@ -125,7 +125,7 @@ _FDM_EMERGENCY_ACTIONS: list[str] = [
 class EmergencyReason(str, enum.Enum):
     """Reason codes for emergency stop events.
 
-    Uses string values for JSON serialisation.
+    Uses string values for JSON serialization.
     """
 
     USER_REQUEST = "user_request"
@@ -987,7 +987,7 @@ class EmergencyCoordinator:
         :raises RuntimeError: If the printer is not found in the registry.
         :raises kiln.printers.base.PrinterError: If all delivery methods fail.
         """
-        # Lazy imports — the registry may not be initialised yet at
+        # Lazy imports — the registry may not be initialized yet at
         # module load time.
         from kiln.printers.base import PrinterError
 

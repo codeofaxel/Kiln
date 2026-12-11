@@ -133,7 +133,7 @@ _MODEL_SCREENS: dict[str, str | None] = {
 _PRESET_TAIL = re.compile(r"(?:_(?:hf)?\d+_\d+_nozzle|_\d+t)+$")
 
 
-def _normalise_model(printer_model: str | None) -> str:
+def _normalize_model(printer_model: str | None) -> str:
     hint = str(printer_model or "").strip().lower()
     for ch in ("-", " ", ".", "+", "/"):
         hint = hint.replace(ch, "_")
@@ -142,7 +142,7 @@ def _normalise_model(printer_model: str | None) -> str:
 
 def screen_for_model(printer_model: str | None) -> QoiScreen | None:
     """The screen a declared *printer_model* carries, or ``None``."""
-    hint = _normalise_model(printer_model)
+    hint = _normalize_model(printer_model)
     machine = _PRESET_TAIL.sub("", hint)
     if machine != hint:
         printer_model, hint = machine, machine
@@ -167,14 +167,14 @@ def screen_for_model(printer_model: str | None) -> QoiScreen | None:
 
 
 def _controller_screens(printer_model: str | None) -> tuple[str, ...]:
-    """Screens the declared model's CONTROLLER may carry, from the catalogue."""
+    """Screens the declared model's CONTROLLER may carry, from the catalog."""
     if not printer_model:
         return ()
     try:
         from kiln.motion_facts import motion_facts_for
 
         facts = motion_facts_for(printer_model)
-    except Exception:  # noqa: BLE001 — no catalogue answer is no screen
+    except Exception:  # noqa: BLE001 — no catalog answer is no screen
         return ()
     if facts is not None and getattr(facts, "firmware_family", None) == "reprapfirmware":
         return ("paneldue",)
@@ -669,11 +669,11 @@ def _render_from_gcode(text: str, width: int, height: int) -> bytes | None:
         u2, v2 = project(x2, y2, z2)
         # Higher layers lighter, so the top surface reads as the top.
         shade = 0.35 + 0.65 * ((max(z1, z2) - z_lo) / z_span)
-        colour = (round(70 + 150 * shade), round(90 + 140 * shade), round(120 + 120 * shade), 255)
+        color = (round(70 + 150 * shade), round(90 + 140 * shade), round(120 + 120 * shade), 255)
         draw.line(
             (u1 * scale + off_u, height - (v1 * scale + off_v),
              u2 * scale + off_u, height - (v2 * scale + off_v)),
-            fill=colour, width=stroke,
+            fill=color, width=stroke,
         )
     import io
 
@@ -711,7 +711,7 @@ def _render_preview(
 
 
 def _fit_png(source: bytes, width: int, height: int) -> bytes | None:
-    """*source* scaled to fit inside *width* x *height*, centred, padded."""
+    """*source* scaled to fit inside *width* x *height*, centered, padded."""
     try:
         import io
 
@@ -831,8 +831,8 @@ def _lengths_of(text: str) -> list[float]:
     return stated if sum(stated) > 0 else [float(v) for v in extruded_mm_per_tool(text)]
 
 
-def _asked_colour(path: Path):
-    """The colour noted beside *path* (:mod:`kiln.declared_color`), or ``None``."""
+def _asked_color(path: Path):
+    """The color noted beside *path* (:mod:`kiln.declared_color`), or ``None``."""
     try:
         from kiln.declared_color import read
 
@@ -917,16 +917,16 @@ def complete_gcode_for_printer(
 
     if text == original and dst == src:
         return str(dst)
-    asked_colour = _asked_colour(src)
+    asked_color = _asked_color(src)
     tmp = dst.with_name(dst.name + ".completing")
     tmp.write_text(text, encoding="utf-8")
     os.replace(str(tmp), str(dst))
-    if asked_colour is not None:
-        # The colour the part is to print in is noted against the file's
-        # bytes; the finished bytes keep the same colour.
+    if asked_color is not None:
+        # The color the part is to print in is noted against the file's
+        # bytes; the finished bytes keep the same color.
         from kiln.declared_color import record
 
-        record(str(dst), asked_colour)
+        record(str(dst), asked_color)
     logger.info(
         "Completed %s for %s: %d preview slot(s), %d screen slot(s), weight %s",
         dst.name, surface.family, len(gcode_thumbnails(text)), len(qoi_thumbnails(text)),
@@ -1071,7 +1071,7 @@ def finish_copy(adapter: object, path: str, file_name: str | None = None) -> tup
         # The copy is made from the bytes just read, never from the file again.
         snapshot = Path(tempfile.mkdtemp(dir=folder, prefix=".source-"))
         (snapshot / name).write_bytes(source)
-        shown = _asked_colour(Path(path))
+        shown = _asked_color(Path(path))
         if shown is not None:
             from kiln.declared_color import record
 

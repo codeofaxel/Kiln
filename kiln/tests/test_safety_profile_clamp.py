@@ -5,7 +5,7 @@ nothing comparing the two, would pass: ``validate_safety_profile`` checks
 only a flat absolute range (0-500 C), so an Ender-3 could be handed a 500 C
 hotend ceiling.  The curated 260 C is not a preference — it is what a
 PTFE-lined hotend tolerates before it off-gasses — and ``validate_gcode``
-would then honour the 500.
+would then honor the 500.
 
 The merge is directional, applied where the profile is READ rather
 than where it is written, so the guarantee holds whatever path a value
@@ -13,8 +13,8 @@ arrived by: this tool, a hand-edited file, or any future federation that
 learns to write here.
 
 The curated printer here is ``kilntest_ptfe``, a synthetic PTFE-lined
-machine at 260 C (tests/fixtures/printer_catalogue_test.json): a real
-printer's limits are kiln-pro's catalogue, not public CI's.
+machine at 260 C (tests/fixtures/printer_catalog_test.json): a real
+printer's limits are kiln-pro's catalog, not public CI's.
 """
 
 from __future__ import annotations
@@ -98,7 +98,7 @@ class TestTighteningStillWorks:
     """The file exists so a user can be MORE careful with their own
     machine.  Clamping must not take that away."""
 
-    def test_lowering_the_hotend_ceiling_is_honoured(self, community):
+    def test_lowering_the_hotend_ceiling_is_honored(self, community):
         community({**_BASE, "max_hotend_temp": 200.0})
         assert sp.get_profile(_CURATED).max_hotend_temp == 200.0
 
@@ -163,7 +163,7 @@ class TestTheFuzzyDoorClampsToo:
         assert got <= curated
         assert got == floor
 
-    def test_a_fuzzy_match_still_honours_a_tightening(self, community):
+    def test_a_fuzzy_match_still_honors_a_tightening(self, community):
         community({**_BASE, "max_hotend_temp": 200.0})
         assert sp.get_profile("kilntest_ptfe_custom_build").max_hotend_temp == 200.0
 

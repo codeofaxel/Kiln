@@ -267,7 +267,7 @@ _SERVED_ID = "kilntest_served"  # a roster-only row in the session fixture
 def limits(stats, monkeypatch, tmp_path):
     """A signed-out install without kiln-pro (public CI's posture), with the
     nudge marker under the test's own home.  Returns the marker path."""
-    from kiln import _pro_catalogue_bridge as bridge
+    from kiln import _pro_catalog_bridge as bridge
     from kiln import printer_intelligence as pi
     from kiln import safety_profiles as sp
 
@@ -299,7 +299,7 @@ def limits(stats, monkeypatch, tmp_path):
 class TestTheLimitsNudge:
     """Minted in one place (``safety_profiles.warm_profile``); counted there."""
 
-    def test_a_catalogued_printer_signed_out_is_offered_limits(self, stats, limits):
+    def test_a_cataloged_printer_signed_out_is_offered_limits(self, stats, limits):
         from kiln import safety_profiles as sp
 
         assert sp.warm_profile(_SERVED_ID)
@@ -320,7 +320,7 @@ class TestTheLimitsNudge:
         assert json.loads(limits.read_text())["printer_model"] == "Acme Zed"
 
     def test_an_offline_miss_offers_nothing(self, stats, limits, monkeypatch):
-        from kiln import _pro_catalogue_bridge as bridge
+        from kiln import _pro_catalog_bridge as bridge
         from kiln import safety_profiles as sp
         from kiln.served_answer import Miss
 
@@ -333,7 +333,7 @@ class TestTheLimitsNudge:
     def test_an_unknown_printer_on_a_signed_in_install_offers_nothing(
         self, stats, limits, monkeypatch,
     ):
-        from kiln import _pro_catalogue_bridge as bridge
+        from kiln import _pro_catalog_bridge as bridge
         from kiln import safety_profiles as sp
 
         monkeypatch.setattr(bridge, "_served", lambda key: (None, None))  # a settled "no row"
@@ -404,7 +404,7 @@ class TestTheLimitsNudge:
         """The in-chat door ends in the same process as the printers it will
         now answer for: the bridge forgets its signed-out misses on sign-in,
         so the next ask is not held for the retry wait."""
-        from kiln import _pro_catalogue_bridge as bridge
+        from kiln import _pro_catalog_bridge as bridge
         from kiln import safety_profiles as sp
         from kiln.cli.auth_commands import _complete_signin
 

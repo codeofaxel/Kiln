@@ -3,13 +3,13 @@
 Kiln reads the bed it checks a print against, the temperatures it allows and
 the profile it slices with from the printer's ``printer_model``.  With none
 set, the checks are skipped -- and until this door the only way to set one
-was to edit ``config.yaml`` by hand, in the catalogue's spelling.  Twelve
+was to edit ``config.yaml`` by hand, in the catalog's spelling.  Twelve
 messages told people to do that, and two named a ``set_printer_model`` tool
 that did not exist.
 
-These pin the door: a model named in any spelling the catalogue knows, or
+These pin the door: a model named in any spelling the catalog knows, or
 read out of a project saved from a slicer; one field of one entry written;
-nothing written for a model the catalogue does not hold, one that does not
+nothing written for a model the catalog does not hold, one that does not
 suit the connection, or over a different model unasked.  The fixtures are in
 the shape each slicer writes.
 """
@@ -90,8 +90,8 @@ def _bambu_project(path: Path, **changes) -> str:
 
 def _synthetic_project(path: Path, **changes) -> str:
     """A Bambu-shaped project for the synthetic enclosed printer (a 256 mm
-    cube, tests/fixtures/printer_catalogue_test.json), whose record the
-    session holds.  A real printer's bed is kiln-pro's catalogue, not public
+    cube, tests/fixtures/printer_catalog_test.json), whose record the
+    session holds.  A real printer's bed is kiln-pro's catalog, not public
     CI's, so a test comparing a file's bed with Kiln's uses this one."""
     return _bambu_project(path, **{
         "printer_model": "Kilntest Enclosed 256",
@@ -233,7 +233,7 @@ class TestTheModelIsSet:
         assert out["message"].startswith("garage is now set up as bambu_a1.")
 
     @pytest.mark.parametrize(("said", "key"), [("Bambu Lab A1", "bambu_a1"), ("bambu_a1", "bambu_a1"), ("bambu-a1", "bambu_a1")])
-    def test_by_name_in_any_spelling_the_catalogue_knows(self, config, said, key):
+    def test_by_name_in_any_spelling_the_catalog_knows(self, config, said, key):
         out = set_printer_model(said, config_path=config)
         assert out["applied"] and _saved(config)["garage"]["printer_model"] == key
 
@@ -251,7 +251,7 @@ class TestTheModelIsSet:
 
     def test_the_checks_that_were_skipped_now_have_a_model_to_read(self, config):
         """The point of the door: the resolver the bed-fit and temperature
-        gates ask goes from no answer to the catalogue row, with no restart."""
+        gates ask goes from no answer to the catalog row, with no restart."""
         from kiln.printer_model_resolver import resolve_printer_model, resolve_printer_model_for
         from kiln.printers.bed_fit import get_build_volume
 
@@ -260,7 +260,7 @@ class TestTheModelIsSet:
         assert resolve_printer_model() == "bambu_a1"
         assert resolve_printer_model_for("garage") == "bambu_a1"
         # What the gate then reads is the model's record.  A real printer's
-        # record is kiln-pro's catalogue, not public CI's, so the bed read is
+        # record is kiln-pro's catalog, not public CI's, so the bed read is
         # proved on a synthetic printer set up the same way.
         assert resolve_printer_model_for("shed") is None
         set_printer_model("Kilntest Enclosed 256", printer_name="shed", config_path=config)
@@ -281,7 +281,7 @@ class TestTheModelIsSet:
         os.utime(config, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         assert resolve_printer_model() == "bambu_a1"
 
-    def test_a_saved_value_kiln_does_not_recognise_was_doing_nothing_and_is_replaced(self, config):
+    def test_a_saved_value_kiln_does_not_recognize_was_doing_nothing_and_is_replaced(self, config):
         raw = yaml.safe_load(config.read_text(encoding="utf-8"))
         raw["printers"]["garage"]["printer_model"] = "bambu_a11"
         config.write_text(yaml.safe_dump(raw), encoding="utf-8")
@@ -295,7 +295,7 @@ class TestTheModelIsSet:
         assert (out["success"], out["applied"]) == (True, False)
         assert out["message"].startswith("garage is already set up as bambu_a1.")
 
-    def test_a_loose_spelling_already_saved_is_tidied_to_the_catalogues(self, config):
+    def test_a_loose_spelling_already_saved_is_tidied_to_the_catalogs(self, config):
         raw = yaml.safe_load(config.read_text(encoding="utf-8"))
         raw["printers"]["garage"]["printer_model"] = "Bambu Lab A1"
         config.write_text(yaml.safe_dump(raw), encoding="utf-8")
@@ -308,11 +308,11 @@ class TestNothingIsWrittenWhenItShouldNotBe:
     def _unchanged(self, config: Path, before: str) -> bool:
         return config.read_text(encoding="utf-8") == before
 
-    def test_a_model_the_catalogue_does_not_hold(self, config):
+    def test_a_model_the_catalog_does_not_hold(self, config):
         before = config.read_text(encoding="utf-8")
         out = set_printer_model("Sovol SV08", printer_name="shed", config_path=config)
         assert (out["success"], out["code"]) == (False, "UNKNOWN_MODEL")
-        assert out["close_matches"] and "Closest in the catalogue" in out["error"]
+        assert out["close_matches"] and "Closest in the catalog" in out["error"]
         assert self._unchanged(config, before)
 
     def test_an_unknown_printer_in_a_file_with_no_bed_cannot_be_set_up(self, config, tmp_path):
@@ -398,14 +398,14 @@ class TestNothingIsWrittenWhenItShouldNotBe:
 
 
 # ---------------------------------------------------------------------------
-# A printer outside the catalogue
+# A printer outside the catalog
 # ---------------------------------------------------------------------------
 
 ACME = "custom_acme_printomatic_9"
 
 
 def _acme_project(path: Path, **changes) -> str:
-    """A 300 x 300 x 400 mm printer no catalogue row describes."""
+    """A 300 x 300 x 400 mm printer no catalog row describes."""
     return _bambu_project(path, **{
         "printer_model": "Acme Printomatic 9",
         "printer_settings_id": "Acme Printomatic 9 0.4 nozzle",
@@ -425,13 +425,13 @@ def _reply(out) -> dict:
     return json.loads(blocks[0].text)
 
 
-class TestAPrinterOutsideTheCatalogue:
+class TestAPrinterOutsideTheCatalog:
     def test_its_slicer_file_sets_it_up_on_this_machine(self, config, tmp_path):
         out = set_printer_model(slicer_file=_acme_project(tmp_path / "part.3mf"), printer_name="shed", config_path=config)
         assert (out["success"], out["applied"], out["printer_model"]) == (True, True, ACME)
         assert out["in_catalogue"] is False
         assert _saved(config)["shed"]["printer_model"] == ACME
-        assert "not in Kiln's catalogue" in out["message"] and "300 x 300 x 400 mm bed" in out["message"]
+        assert "not in Kiln's catalog" in out["message"] and "300 x 300 x 400 mm bed" in out["message"]
 
     def test_the_bed_is_the_files_and_every_limit_is_kilns_generic_one(self, config, tmp_path):
         """Nothing in the file raises a limit: a file stating a 320 C
@@ -472,11 +472,11 @@ class TestAPrinterOutsideTheCatalogue:
         assert check_bed_fit(box(280.0), resolved.dims, source="mesh")["ok"] is True
         assert check_bed_fit(box(320.0), resolved.dims, source="mesh")["error_code"] == "EXCEEDS_BED"
 
-    def test_the_motion_planner_still_reads_the_catalogue_alone_and_the_fit_check_reads_the_stated_bed(
+    def test_the_motion_planner_still_reads_the_catalog_alone_and_the_fit_check_reads_the_stated_bed(
         self, config, tmp_path,
     ):
         """A bed somebody's file stated never tells Kiln where a head may
-        travel: the motion planner's reader is the catalogue alone.  The fit
+        travel: the motion planner's reader is the catalog alone.  The fit
         check measures the part against it, with whose bed it is; a fit
         check that measures nothing here lets a part too big for this
         printer start with nothing said."""
@@ -603,7 +603,7 @@ class TestAPrinterOutsideTheCatalogue:
         assert "add the printer with register_printer" in out["message"]
         assert sp.list_local_printer_overrides() == []
 
-    def test_a_bambu_connection_may_be_a_model_the_catalogue_has_not_met(self, config, tmp_path):
+    def test_a_bambu_connection_may_be_a_model_the_catalog_has_not_met(self, config, tmp_path):
         out = set_printer_model(slicer_file=_acme_project(tmp_path / "part.3mf"), config_path=config)
         assert out["applied"] and out["printer"] == "garage"
 
@@ -624,20 +624,20 @@ class TestAPrinterOutsideTheCatalogue:
 
         set_printer_model(slicer_file=_acme_project(tmp_path / "part.3mf"), printer_name="shed", config_path=config)
         local = PrinterAdapter._declare_model_text(SimpleNamespace(declared_printer_model=lambda: ACME))
-        assert "outside Kiln's catalogue" in local and "set-model" not in local
+        assert "outside Kiln's catalog" in local and "set-model" not in local
         typo = PrinterAdapter._declare_model_text(SimpleNamespace(declared_printer_model=lambda: "bambu_a11"))
         assert "set-model" in typo
 
-    def test_a_catalogue_printers_bed_is_never_the_one_somebody_typed(self):
-        """An override filed under a loose spelling of a catalogue printer
+    def test_a_catalog_printers_bed_is_never_the_one_somebody_typed(self):
+        """An override filed under a loose spelling of a catalog printer
         is a tightened limit, not that printer's bed."""
         from kiln.printers.bed_fit import get_build_volume, owner_stated_build_volume
 
-        catalogue = get_build_volume("Bambu Lab A1")
+        catalog = get_build_volume("Bambu Lab A1")
         sp.set_local_printer_override("bambu_lab_a1", {
             "max_hotend_temp": 200.0, "max_bed_temp": 60.0, "max_feedrate": 6000.0, "build_volume": [100.0, 100.0, 100.0],
         }, confirmed=True)
-        assert get_build_volume("Bambu Lab A1") == catalogue
+        assert get_build_volume("Bambu Lab A1") == catalog
         for spelling in ("Bambu Lab A1", "bambu_lab_a1", "bambu_a1"):
             assert owner_stated_build_volume(spelling) is None
 
@@ -682,7 +682,7 @@ class TestAPrinterOutsideTheCatalogue:
 
 
 class TestWhatTheFileSaysBesideWhatKilnHolds:
-    def test_a_bed_unlike_the_catalogues_is_said_and_changes_nothing(self, config, tmp_path):
+    def test_a_bed_unlike_the_catalogs_is_said_and_changes_nothing(self, config, tmp_path):
         project = _synthetic_project(
             tmp_path / "part.3mf", printable_area=["0x0", "300x0", "300x300", "0x300"], printable_height="300",
         )
@@ -753,7 +753,7 @@ class TestEveryDoor:
 
     def test_a_printer_kiln_does_not_list_is_recorded_with_its_maker(self, config):
         # These doors and register_printer follow one rule for a model the
-        # catalogue does not know: it is saved, with its maker.
+        # catalog does not know: it is saved, with its maker.
         from click.testing import CliRunner
 
         from kiln.cli.main import cli
@@ -792,13 +792,13 @@ class TestEveryDoor:
         assert warning is not None and warning["remediation"] == AGENT_REMEDY
 
 
-class TestAPrinterTheCatalogueCameToList:
-    """A printer set up from a slicer file before the catalogue listed it is
+class TestAPrinterTheCatalogCameToList:
+    """A printer set up from a slicer file before the catalog listed it is
     told once that Kiln knows it now, and how to move onto its own record.
 
     An install saved as a custom printer the day its model joins the
-    catalogue would otherwise stay on the generic limits with nothing said.
-    This puts a local setup and a catalogue row for the same printer side
+    catalog would otherwise stay on the generic limits with nothing said.
+    This puts a local setup and a catalog row for the same printer side
     by side.
     """
 
@@ -835,7 +835,7 @@ class TestAPrinterTheCatalogueCameToList:
         assert sp.pending_limits_nudge() == said
         assert sp.warm_profile("custom_coreonel") is None
 
-    def test_a_printer_the_catalogue_still_does_not_list_hears_nothing_of_it(self):
+    def test_a_printer_the_catalog_still_does_not_list_hears_nothing_of_it(self):
         self._saved_from_a_file("custom_acme_x9", "Acme X9")
         assert sp.warm_profile("custom_acme_x9") is None
 

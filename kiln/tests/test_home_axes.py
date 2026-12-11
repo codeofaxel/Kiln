@@ -322,7 +322,7 @@ class TestFirmwareThatReportsHomed:
 
 
 class TestStepMode:
-    """Step mode is the contract every backend honours: plan_only sends
+    """Step mode is the contract every backend honors: plan_only sends
     nothing, step=N sends one described motion, a bad step is refused
     before anything moves.  The served vendor sequences exercise it in
     depth; the public floor pins the shape on the firmware's own routine.
@@ -851,7 +851,7 @@ class TestDoctorWithoutAPlan:
         assert warn is False and "own start-sequence homing" in detail
 
     def test_a_generic_backend_reports_the_firmware_routine_for_both_verbs(self, no_kiln_pro, monkeypatch):
-        """A generic backend's homing line reads the catalogue's motion record for
+        """A generic backend's homing line reads the catalog's motion record for
         the declared model: with none declared it is the declaration door, with a
         model whose Z home lands on the plate it says so and that park leaves Z
         alone, with a model whose Z home cannot touch the plate the full home."""

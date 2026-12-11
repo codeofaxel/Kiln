@@ -52,7 +52,7 @@ TEACHABLE = ("pause", "cancel", "end", "head")
 _BLOCK_VERBS = {"pause": "pauses", "cancel": "cancels a print", "end": "finishes a print"}
 #: The four ways an observation is made.
 HOWS = ("position_log", "camera", "owner_zone", "owner_measure")
-#: What each lift word means as a lower bound in millimetres.
+#: What each lift word means as a lower bound in millimeters.
 LIFT_WORDS_MM = {"barely": 0.5, "finger": 10.0, "hand": 100.0}
 #: Zones on the plate (a 3 x 3 grid, 1-9) and the ring around it (10-25).
 PLATE_ZONES = 9
@@ -114,7 +114,7 @@ __all__ = [
 
 
 def zone_rect(zone: int, bed_mm: tuple[float, float]) -> tuple[float, float, float, float]:
-    """The rectangle zone *zone* covers, in bed millimetres.
+    """The rectangle zone *zone* covers, in bed millimeters.
 
     Zones 1-9 tile the plate three by three, numbered like a keypad seen
     from the printer's front: 1 is back-left, 3 back-right, 7 front-left,
@@ -165,7 +165,7 @@ def parse_zone(answer: Any) -> int | None:
 
 def parse_lift(answer: Any) -> float | None:
     """How high the head lifted, from a word or a number in the answer, as
-    a LOWER bound in millimetres; ``None`` when the answer says nothing."""
+    a LOWER bound in millimeters; ``None`` when the answer says nothing."""
     import re
 
     text = str(answer or "").strip().lower()
@@ -193,7 +193,7 @@ def parse_lift(answer: Any) -> float | None:
 
 
 def bench_dir() -> Path:
-    """``~/.kiln/bench`` (``KILN_HOME`` honoured).  Named, not created."""
+    """``~/.kiln/bench`` (``KILN_HOME`` honored).  Named, not created."""
     from kiln.startup_failure import kiln_home
 
     return kiln_home() / "bench"
@@ -232,7 +232,7 @@ def firmware_of(adapter: Any) -> str | None:
 
 
 def bed_of(printer_id: str | None) -> tuple[float, float] | None:
-    """The catalogue's plate size for *printer_id*, or ``None``."""
+    """The catalog's plate size for *printer_id*, or ``None``."""
     if not printer_id:
         return None
     try:
@@ -415,7 +415,7 @@ def session_request(adapter: Any, printer_id: str | None) -> dict[str, Any]:
     on a clear plate, with this unit's own settings and observations riding it."""
     from kiln import _pro_placement_bridge as bridge
 
-    part = {"size_mm": [20.0, 20.0, 2.0], "layer_height_mm": 0.2, "tower_mm": None, "colour_changes_at_mm": [],
+    part = {"size_mm": [20.0, 20.0, 2.0], "layer_height_mm": 0.2, "tower_mm": None, "colour_changes_at_mm": [],  # spelling-ok: wire key
             "skirt_mm": 2.0}
     request = bridge.request_for(adapter, printer_id, placement="auto", part=part)
     request["plate"] = {"status": "clear", "job": None, "jobs": [], "fingerprint": "", "since": None}
@@ -603,7 +603,7 @@ def offer(unit: str | None, gaps: Any, door: str, *, model_name: str,
 
 
 def offer_for(adapter: Any, gaps: Any, door: str, *, printer_name: str | None = None) -> dict[str, Any] | None:
-    """:func:`offer` for the printer behind *adapter*, named the catalogue's way.
+    """:func:`offer` for the printer behind *adapter*, named the catalog's way.
     A walk is offered only for a move Kiln's servers have one on offer for,
     for this printer (:func:`kiln.printers.motion_walk.walk_offer`)."""
     try:
@@ -996,7 +996,7 @@ def draw_zones(bed_mm: tuple[float, float], *, size_px: int = 720) -> bytes | No
     draw.text((ax, ay - 24), "back", fill=(110, 110, 110), font=small)
     draw.text((8, (ay + by2) / 2), "L", fill=(110, 110, 110), font=small)
     draw.text((width - 22, (ay + by2) / 2), "R", fill=(110, 110, 110), font=small)
-    draw.text((ox, height - 26), f"blue = the plate ({bx:.0f} x {by:.0f} mm); grey = off the plate", fill=(90, 90, 90), font=small)
+    draw.text((ox, height - 26), f"blue = the plate ({bx:.0f} x {by:.0f} mm); gray = off the plate", fill=(90, 90, 90), font=small)
     import io
 
     out = io.BytesIO()
@@ -1019,16 +1019,16 @@ def draw_head_sketch(*, size_px: int = 640) -> bytes | None:
         font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 18)
     except Exception:  # noqa: BLE001
         font = ImageFont.load_default()
-    grey, blue, red = (120, 120, 120), (40, 80, 140), (190, 60, 50)
+    gray, blue, red = (120, 120, 120), (40, 80, 140), (190, 60, 50)
     # the bar (gantry rod), the head body hanging from it, the nozzle
     bar_y = int(h * 0.22)
-    d.rectangle([int(w * 0.08), bar_y - 10, int(w * 0.92), bar_y + 10], fill=(200, 200, 200), outline=grey)
+    d.rectangle([int(w * 0.08), bar_y - 10, int(w * 0.92), bar_y + 10], fill=(200, 200, 200), outline=gray)
     body = [int(w * 0.34), bar_y + 10, int(w * 0.66), int(h * 0.62)]
     d.rectangle(body, fill=(225, 236, 246), outline=blue, width=3)
     d.polygon([(int(w * 0.47), body[3]), (int(w * 0.53), body[3]), (int(w * 0.5), int(h * 0.70))], fill=blue)
     tip = (int(w * 0.5), int(h * 0.70))
-    d.line([(int(w * 0.08), int(h * 0.80)), (int(w * 0.92), int(h * 0.80))], fill=grey, width=3)
-    d.text((int(w * 0.08), int(h * 0.82)), "plate", fill=grey, font=font)
+    d.line([(int(w * 0.08), int(h * 0.80)), (int(w * 0.92), int(h * 0.80))], fill=gray, width=3)
+    d.text((int(w * 0.08), int(h * 0.82)), "plate", fill=gray, font=font)
     # width arrow
     ay = body[1] + 24
     d.line([(body[0], ay), (body[2], ay)], fill=red, width=3)

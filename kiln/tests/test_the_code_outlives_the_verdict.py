@@ -129,7 +129,7 @@ def test_a_cancelled_row_carries_the_code_it_tripped(monkeypatch):
 def test_a_spontaneous_fault_keeps_both(monkeypatch):
     """No cancel behind it — the diagnosis survives untouched.
 
-    Keeping the code was never licence to weaken the verdict on an ending
+    Keeping the code was never license to weaken the verdict on an ending
     that really was a machine failure.
     """
     adapter = _bambu(monkeypatch)

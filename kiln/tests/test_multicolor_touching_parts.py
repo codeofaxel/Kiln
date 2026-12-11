@@ -1,4 +1,4 @@
-"""Coloured parts that touch are ONE print.
+"""Colored parts that touch are ONE print.
 
 The contract this pins: ``compose_multicolor_3mf`` writes parts that touch
 as one build object of several parts, so the slicer receives one print, and
@@ -8,7 +8,7 @@ Covered here, against the real slicers where they are installed: touching
 parts become one object of several parts and separate ones stay separate;
 in an overlap the smaller part is printed; PrusaSlicer's slice gets the
 parts as one object; the purge matrix parses and is the one purged; and the
-message counts colours, not parts.
+message counts colors, not parts.
 """
 
 from __future__ import annotations
@@ -180,8 +180,8 @@ def _donut_like(tmp_path: Path, with_materials: bool = True) -> list[ColorPart]:
     return parts
 
 
-class TestTheMessageCountsColours:
-    def test_colours_and_slots_in_the_persons_terms(self, tmp_path):
+class TestTheMessageCountsColors:
+    def test_colors_and_slots_in_the_persons_terms(self, tmp_path):
         result = compose_multicolor_3mf(
             _donut_like(tmp_path), output_path=str(tmp_path / "donut.3mf"),
         )
@@ -192,7 +192,7 @@ class TestTheMessageCountsColours:
             "Sprinkle blue (3 pieces) in slot 3, Sprinkle yellow (3 pieces) in slot 4"
         )
         assert result["extruder_map"] == summary
-        assert result["message"].startswith(f"Created a 4-colour 3MF (96 triangles): {summary}.")
+        assert result["message"].startswith(f"Created a 4-color 3MF (96 triangles): {summary}.")
         assert "8 parts touch, so they print as one object" in result["message"]
         assert "Sprinkle.03" not in result["message"]
 

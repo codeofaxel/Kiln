@@ -2,7 +2,7 @@
 
 Kiln keeps a spool list on the person's computer (``add_spool``) and tells
 them "you have red PLA but it isn't loaded" from it
-(:mod:`kiln.colour_availability`).  That sentence is only as true as each
+(:mod:`kiln.color_availability`).  That sentence is only as true as each
 spool's remaining figure, so this module is what moves the figure:
 
 * a print Kiln STARTS takes what the sliced file says each filament uses
@@ -24,10 +24,10 @@ gate uses, :func:`kiln.ams_routing.plan_ams_mapping`), then the recorded
 spool in that tray: the one linked to it (``set_material(..., spool_id=...,
 tool_index=<tray id>)``) unless the tray plainly holds something else, else
 the one paired with it by color and material, by the same pairing
-:mod:`kiln.colour_availability` uses.  Two recorded spools that fit a tray
+:mod:`kiln.color_availability` uses.  Two recorded spools that fit a tray
 equally: one is chosen by a fixed rule, the same every time.  A printer with no
 multi-material unit has one feed per tool, and only a linked spool is
-charged there: nothing says what colour is in it.
+charged there: nothing says what color is in it.
 
 What is never done is a guess.  A file whose grams cannot be read, grams
 that cannot be told apart per filament, a unit that could not be read, a
@@ -367,14 +367,14 @@ class _Held:
 def _spools_in_trays(trays: list[Any], labels: list[str], tracker: Any) -> dict[int, _Held]:
     """``{tray id: the recorded spool in it}`` for the trays one can be named for."""
     from kiln.ams_routing import MATCH_DELTA_E
-    from kiln.colour_availability import _clearly_differs, _distance, _pair_best_first, _resolve_colour
+    from kiln.color_availability import _clearly_differs, _distance, _pair_best_first, _resolve_color
 
     spools = tracker.list_spools()
     by_id = {spool.id: spool for spool in spools}
-    colour_of = {spool.id: (_resolve_colour(spool.color) or (None,))[0] for spool in spools}
+    color_of = {spool.id: (_resolve_color(spool.color) or (None,))[0] for spool in spools}
 
     def fits(tray: Any, spool: Any) -> bool:
-        code = colour_of.get(spool.id)
+        code = color_of.get(spool.id)
         return (
             tray.hex6 is not None
             and code is not None
@@ -392,7 +392,7 @@ def _spools_in_trays(trays: list[Any], labels: list[str], tracker: Any) -> dict[
             spool = by_id.get(loaded.spool_id) if loaded is not None and loaded.spool_id else None
             if spool is None or any(h.spool.id == spool.id for h in held.values()):
                 continue
-            code = colour_of.get(spool.id)
+            code = color_of.get(spool.id)
             contradicted = _clearly_differs(tray.material, spool.material_type) or (
                 tray.hex6 is not None and code is not None and _distance(tray.hex6, code) > MATCH_DELTA_E
             )
@@ -402,12 +402,12 @@ def _spools_in_trays(trays: list[Any], labels: list[str], tracker: Any) -> dict[
 
     taken_ids = {h.spool.id for h in held.values()} | _linked_elsewhere(labels)
     shelf = sorted(
-        (s for s in spools if s.id not in taken_ids and colour_of.get(s.id) is not None),
+        (s for s in spools if s.id not in taken_ids and color_of.get(s.id) is not None),
         # Ties between equally fitting spools resolve in a fixed, repeatable order.
         key=lambda s: (float(s.remaining_grams or 0.0), float(s.purchase_date or 0.0), s.id),
     )
     unlinked = [t for t in trays if t.tray_id not in held and t.hex6 is not None]
-    live = [(s, colour_of[s.id]) for s in shelf if float(s.remaining_grams or 0.0) > 0]
+    live = [(s, color_of[s.id]) for s in shelf if float(s.remaining_grams or 0.0) > 0]
     paired = _pair_best_first([t.hex6 for t in unlinked], live, set(), fits=lambda i, spool: fits(unlinked[i], spool))
     for i, tray in enumerate(unlinked):
         candidates = [s for s, _code in live if fits(tray, s)]

@@ -120,7 +120,7 @@ class TestWhoIsOffered:
 
 @pytest.fixture
 def printer(stats, monkeypatch, tmp_path):
-    from kiln import _pro_catalogue_bridge as bridge
+    from kiln import _pro_catalog_bridge as bridge
     from kiln import printer_intelligence as pi
     from kiln import safety_profiles as sp
 
@@ -175,7 +175,7 @@ class TestThePrinterOffer:
             sp._UNKNOWN_PRINTER_MAX_HOTEND_C, sp._UNKNOWN_PRINTER_MAX_BED_C,
         )
 
-    def test_an_off_catalogue_printer_is_not_called_a_klipper_machine(self, stats, printer):
+    def test_an_off_catalog_printer_is_not_called_a_klipper_machine(self, stats, printer):
         """The generic-limits sentence must not tell every owner of a printer
         Kiln has no row for that their machine is "a Klipper machine", an
         OctoPrint or Marlin owner included.  Reading limits off the printer

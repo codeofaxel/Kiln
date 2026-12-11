@@ -258,7 +258,7 @@ def _sent_nothing(printer: _Printer) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 1. No hardware: today's behaviour, exactly
+# 1. No hardware: today's behavior, exactly
 # ---------------------------------------------------------------------------
 
 
@@ -578,7 +578,7 @@ def test_when_nothing_needs_a_pause_the_original_prints_and_the_steps_ride_along
 
 
 def test_the_planner_gets_the_mesh_that_was_sliced_not_the_callers_path(slicer_tools, tmp_path, monkeypatch):
-    """A part the bed-fit gate turned or centred is sliced from a copy, and the
+    """A part the bed-fit gate turned or centered is sliced from a copy, and the
     planner refuses a part that is not the one in the file."""
     turned = tmp_path / "input_turned.stl"
     turned.write_bytes(b"\x00" * 84)
@@ -590,7 +590,7 @@ def test_the_planner_gets_the_mesh_that_was_sliced_not_the_callers_path(slicer_t
     assert call["model_path"] != str(tmp_path / "input.stl")
 
 
-def test_the_printer_is_the_profile_id_when_there_is_one_else_the_catalogue_model_else_blank(
+def test_the_printer_is_the_profile_id_when_there_is_one_else_the_catalog_model_else_blank(
     slicer_tools, tmp_path, monkeypatch,
 ):
     seen = []

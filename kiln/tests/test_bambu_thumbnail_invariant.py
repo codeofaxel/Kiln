@@ -155,11 +155,11 @@ class TestArchiveProblems:
 
     def test_a_full_set_without_a_witness_is_named(self, tmp_path):
         """All seven slots present, but nobody vouches that the picture was
-        drawn in the plate's colours: neither the slicer's no-light slot
-        nor Kiln's own marker.  Grey-jar case."""
+        drawn in the plate's colors: neither the slicer's no-light slot
+        nor Kiln's own marker.  Gray-jar case."""
         slots = {n: _png(*s) for n, s in bambu_3mf._BAMBU_THUMBNAIL_SPECS.items()}
-        problems = bambu_3mf.bambu_archive_problems(_archive(tmp_path, "grey.gcode.3mf", slots))
-        assert any("colours" in p for p in problems), problems
+        problems = bambu_3mf.bambu_archive_problems(_archive(tmp_path, "gray.gcode.3mf", slots))
+        assert any("colors" in p for p in problems), problems
 
     def test_a_wrong_sized_slot_is_named(self, tmp_path):
         slots = {n: _png(*s) for n, s in bambu_3mf._BAMBU_THUMBNAIL_SPECS.items()}
@@ -175,7 +175,7 @@ class TestArchiveProblems:
 
 
 # ---------------------------------------------------------------------------
-# Completion: the family, in the archive's own colours, G-code untouched
+# Completion: the family, in the archive's own colors, G-code untouched
 # ---------------------------------------------------------------------------
 
 
@@ -192,7 +192,7 @@ class TestCompletion:
             assert _png_size(after[name]) == size, name
         assert bambu_3mf.bambu_archive_problems(path) == []
 
-    def test_the_picture_carries_the_declared_colours(self, tmp_path):
+    def test_the_picture_carries_the_declared_colors(self, tmp_path):
         from PIL import Image
 
         path = orca_like(tmp_path)
@@ -417,7 +417,7 @@ class TestPaintedPreviewReachesTheStage:
         self, tmp_path, monkeypatch,
     ):
         """No browser to photograph with: the software stage painter draws
-        the plate, in its paint.  The grey per-face renderer, which no
+        the plate, in its paint.  The gray per-face renderer, which no
         person is meant to be shown, draws only a part whose paint misses
         the payload.
 

@@ -32,11 +32,11 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "PROOF_FIELD",
     "PUBLIC_KEYS",
-    "UNPROVEN_PLAN_HONOURED_UNTIL",
+    "UNPROVEN_PLAN_HONORED_UNTIL",
     "plan_is_proven",
     "proof_fields",
     "proof_present",
-    "unproven_plan_still_honoured",
+    "unproven_plan_still_honored",
 ]
 
 PROOF_FIELD = "plan_proof"
@@ -52,7 +52,7 @@ PUBLIC_KEYS: tuple[str, ...] = (
 #: The moment (unix seconds, UTC) before which a paid plan saved with no proof
 #: counts.  Zero: no such plan counts.  A fixed moment, never an age read from
 #: the file: the file's own stamps are the person's to edit.
-UNPROVEN_PLAN_HONOURED_UNTIL = 0.0
+UNPROVEN_PLAN_HONORED_UNTIL = 0.0
 
 #: A proof may be dated this far ahead of this computer's clock.
 _CLOCK_SLACK_S = 24 * 3600.0
@@ -70,9 +70,9 @@ def proof_fields(answer: object) -> dict:
     return {PROOF_FIELD: proof} if isinstance(proof, dict) and proof else {}
 
 
-def unproven_plan_still_honoured(now: float) -> bool:
+def unproven_plan_still_honored(now: float) -> bool:
     """Whether a plan saved with no proof still counts at *now*."""
-    return now < UNPROVEN_PLAN_HONOURED_UNTIL
+    return now < UNPROVEN_PLAN_HONORED_UNTIL
 
 
 def _account_of(stored: dict) -> str:

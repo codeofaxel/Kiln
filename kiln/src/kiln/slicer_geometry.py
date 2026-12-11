@@ -60,13 +60,13 @@ for this model".
 
 FRAMES
 ------
-``"mesh"`` is the canonical frame: z-up millimetres in the MODEL FILE's
+``"mesh"`` is the canonical frame: z-up millimeters in the MODEL FILE's
 coordinates (the mesh bbox the block was aligned to).  The hosted /view
 page loads the mesh file itself, so this is the frame it needs.  ``"viewer"`` is the same geometry rotated the way
 :mod:`kiln.mesh_payload` rotates positions — ``(x, y, z)_mesh → (x, z,
 -y)_viewer`` — which is what the inline panel reads.
 :func:`to_viewer_frame` is the one converter; :func:`shift_block` moves a
-block by the plate-centring offset.
+block by the plate-centering offset.
 
 BUDGET
 ------
@@ -173,7 +173,7 @@ _WORD_RE = re.compile(r"([A-Za-z])\s*(-?\d*\.?\d+(?:[eE][-+]?\d+)?)")
 #: PrusaSlicer / SuperSlicer, one entry per tool, in the config block at the
 #: END of the file (so the whole file is scanned, not just the header).
 #: ``extruder_colour`` is the same list keyed by extruder on older presets.
-_FILAMENT_COLOUR_RE = re.compile(
+_FILAMENT_COLOR_RE = re.compile(
     r"^\s*;\s*(?:filament_colour|filament_color|extruder_colour|extruder_color)\s*=\s*(.+?)\s*$",
     re.IGNORECASE,
 )
@@ -665,9 +665,9 @@ def parse_slicer_features(
                     except ValueError:
                         pass
                     continue
-                m = _FILAMENT_COLOUR_RE.match(line)
+                m = _FILAMENT_COLOR_RE.match(line)
                 if m and not filament_colors:
-                    # One entry per tool; anything that is not a hex colour
+                    # One entry per tool; anything that is not a hex color
                     # (an empty slot, a name) leaves the list unusable and
                     # is dropped whole — a wrong colour is worse than none.
                     parts = [c.strip().upper() for c in m.group(1).split(";")]
@@ -1058,7 +1058,7 @@ def align_pose(
             rotation = best
         # "Resolved" means the printed first layer actually looks like the
         # mesh's floor turned that way — not merely that one guess scored
-        # above another.  A floor the comparison could not recognise leaves
+        # above another.  A floor the comparison could not recognize leaves
         # the turn a guess, and the pose says so.
         resolved = scores.get(rotation, 0.0) >= _RESOLVED_FLOOR_MATCH
     elif upright:
@@ -1078,7 +1078,7 @@ def align_to_mesh(
     frame, or ``(None, reason)`` when the slice provably is not of this
     model — :func:`align_pose` without the turn.  The offset is the same
     whichever way the slicer turned the part, because a turn about the
-    bbox centre leaves that centre where it was."""
+    bbox center leaves that center where it was."""
     pose, reason = align_pose(parsed, mesh_min, mesh_max)
     if pose is None:
         return None, reason
@@ -1351,7 +1351,7 @@ def to_viewer_frame(block: dict[str, Any]) -> dict[str, Any]:
 
 
 def shift_block(block: dict[str, Any], dx: float, dy: float) -> dict[str, Any]:
-    """Move a block by a plate-centring offset given in MESH x/y, in place.
+    """Move a block by a plate-centering offset given in MESH x/y, in place.
 
     In the mesh frame that is ``x += dx, y += dy``; in the viewer frame
     mesh +y is viewer −z, so ``x += dx, z -= dy`` — the same rule
@@ -1536,7 +1536,7 @@ def payload_mesh_frame(payload: dict[str, Any]) -> tuple[Any, Any] | None:
 
 def apply_pose_to_payload(payload: dict[str, Any], rotation_deg: int) -> dict[str, Any]:
     """Turn the payload's part *rotation_deg* about Z (mesh up) around its
-    own bbox centre, in place — positions, normals and bbox together, so
+    own bbox center, in place — positions, normals and bbox together, so
     the payload can never describe the part somewhere its vertices are
     not — and record it as ``payload["pose"]``.
 
@@ -1610,10 +1610,10 @@ def attach_block_to_payload(
 
     The hosted door's route: the slice never reaches the server, only the
     block the owner's install built from it, aligned to the mesh FILE's
-    bbox.  The payload has since been centred on the plate, so the block
-    is slid by the same distance — the payload's bbox centre against the
-    block's own ``model_footprint`` centre, which by construction IS the
-    file bbox's centre — then rotated into the viewer frame.  An
+    bbox.  The payload has since been centered on the plate, so the block
+    is slid by the same distance — the payload's bbox center against the
+    block's own ``model_footprint`` center, which by construction IS the
+    file bbox's center — then rotated into the viewer frame.  An
     unavailable block rides as it is; ``None`` attaches nothing.  Never
     raises.
     """
@@ -1661,7 +1661,7 @@ def attach_to_payload(
 ) -> dict[str, Any] | None:
     """Stamp the viewer-frame block onto a ``kiln.mesh.v1`` *payload*.
 
-    Aligned to the payload's OWN ``bbox`` — whatever centring the plate
+    Aligned to the payload's OWN ``bbox`` — whatever centering the plate
     door already applied is therefore baked in.  When the slice says the
     slicer turned the part, the payload is turned the same way first
     (:func:`apply_pose_to_payload`), so the stage shows the part as it
@@ -1692,3 +1692,7 @@ def attach_to_payload(
     except Exception:  # noqa: BLE001 — extras never break the stage
         logger.debug("slicer geometry not attached", exc_info=True)
     return payload
+
+
+# Old names, still importable.  spelling-ok: old names
+_FILAMENT_COLOUR_RE = _FILAMENT_COLOR_RE  # spelling-ok: old name

@@ -858,7 +858,7 @@ class TestMeshValidation:
         # unusable — the declared size against the real one — not that it
         # spells it with any particular word.  Asserting the literal string
         # "truncated" pinned one phrasing, so rewording the message broke a
-        # test while the behaviour it guards stayed correct.
+        # test while the behavior it guards stayed correct.
         joined = " ".join(result.errors)
         assert "100" in joined, f"error should name the declared count: {joined}"
         assert "84" in joined, f"error should name the actual file size: {joined}"

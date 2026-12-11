@@ -34,14 +34,14 @@ UNGATED_METHODS: dict[str, str] = {
     "read_machine_limits": "setup: the limits a printer states for itself, for a person to confirm",
     # Setup: asked once by every door that saves a printer
     "camera_handshake": "setup: whether the camera answers, no frame read",
-    # Facts about the model, from the catalogue.  No machine is asked.
+    # Facts about the model, from the catalog.  No machine is asked.
     "declared_printer_model": "the model the person told Kiln, not a reading",
-    "motion_facts": "catalogue facts about the model",
-    "camera_catalogue_model": "catalogue facts about the model",
+    "motion_facts": "catalog facts about the model",
+    "camera_catalog_model": "catalog facts about the model",
     "stream_capability": "what the camera can carry, from the model",
     "camera_needs_addon": "whether the camera needs Kiln's camera add-on, from the model",
     "homed_axes_field": "a field name, not a reading",
-    "purge_station": "where the model purges, from the catalogue",
+    "purge_station": "where the model purges, from the catalog",
     # Kiln's own plumbing: connections, credentials, local settings and files.
     "connect": "Kiln's own connection",
     "disconnect": "Kiln's own connection",
@@ -51,7 +51,7 @@ UNGATED_METHODS: dict[str, str] = {
     "set_external_camera": "a local setting",
     "enable_push_monitoring": "Kiln's own connection",
     "disable_push_monitoring": "Kiln's own connection",
-    "wrap_gcode_as_3mf": "a file on this computer; the colour it asks the machine for is gated",
+    "wrap_gcode_as_3mf": "a file on this computer; the color it asks the machine for is gated",
     # Only through gated methods.
     "async_start_print": "calls start_print",
     "get_status": "calls get_state and get_job",
@@ -490,7 +490,7 @@ def _returns_used(store: dict[str, Any], machine: str) -> int:
 
 
 def _label_for(adapter: Any) -> str:
-    """The name a user would recognise for *adapter*, best effort."""
+    """The name a user would recognize for *adapter*, best effort."""
     try:
         from kiln.registry import get_registry, machine_fingerprint
 

@@ -360,7 +360,7 @@ class _MachineFlow(NamedTuple):
     mm3s: float | None
     #: How it was established: ``"maker"`` or ``"slicer_presets"``.
     basis: str
-    #: The printer as the catalogue names it.
+    #: The printer as the catalog names it.
     printer: str
     #: The sentence saying why no figure came; empty when the table has none.
     missing: str
@@ -368,7 +368,7 @@ class _MachineFlow(NamedTuple):
 
 def _printer_melt(printer_id: str, nozzle_mm: float | None, material_id: str) -> _MachineFlow | None:
     """The printer's own melt rate for the material at the nozzle; ``None``
-    for a printer the catalogue does not know."""
+    for a printer the catalog does not know."""
     from kiln import _pro_melt_bridge as melt
     from kiln.printer_intelligence import get_printer_intel
 

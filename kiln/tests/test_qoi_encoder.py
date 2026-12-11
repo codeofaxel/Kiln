@@ -55,7 +55,7 @@ REFERENCE_VECTORS: dict[str, tuple[bytes, int, int, int, str]] = {
         "716f696600000001000000010400" "5a" "0000000000000001",
     ),
     # Too far for DIFF or LUMA: QOI_OP_RGB, and a 3-channel header.
-    "grey_1x1_rgb": (
+    "gray_1x1_rgb": (
         bytes([128, 128, 128]), 1, 1, 3,
         "716f696600000001000000010300" "fe808080" "0000000000000001",
     ),
@@ -78,7 +78,7 @@ REFERENCE_VECTORS: dict[str, tuple[bytes, int, int, int, str]] = {
         bytes([7, 8, 9]) * 70, 70, 1, 3,
         "716f696600000046000000010300" "a879fd" "c6" "0000000000000001",
     ),
-    # Two colours alternating: RGB RGB then index hits at slots 9 and 31.
+    # Two colors alternating: RGB RGB then index hits at slots 9 and 31.
     "index_abab_6x1_rgb": (
         _flat([_A, _B, _A, _B, _A, _B]), 6, 1, 3,
         "716f696600000006000000010300" "fe0a141e" "fec86432" "091f091f" "0000000000000001",
@@ -218,11 +218,11 @@ def _random_image(seed: int, width: int, height: int, channels: int, flat: bool)
         rows = []
         for _y in range(height):
             row = []
-            colour = rng.choice(palette)
+            color = rng.choice(palette)
             for _x in range(width):
                 if rng.random() < 0.05:
-                    colour = rng.choice(palette)
-                row.extend(colour)
+                    color = rng.choice(palette)
+                row.extend(color)
             rows.append(bytes(row))
         return b"".join(rows)
     return bytes(rng.randrange(256) for _ in range(width * height * channels))

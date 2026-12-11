@@ -455,7 +455,7 @@ class TestWithKilnPro:
 class TestThePlanCommands:
     """``kiln upgrade`` and ``kiln license-info`` on an
     install without kiln-pro.  They must not end in a traceback there: the
-    licence manager they ask for is kiln-pro's."""
+    license manager they ask for is kiln-pro's."""
 
     @pytest.fixture
     def cli(self, monkeypatch, plain_install):

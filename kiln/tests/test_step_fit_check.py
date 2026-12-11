@@ -24,9 +24,9 @@ from kiln.printers import bed_fit
 
 pytest.importorskip("OCP", reason="a real STEP file needs the CAD kernel to write and measure")
 
-#: The beds the checks are measured against.  A printer's bed is its catalogue
+#: The beds the checks are measured against.  A printer's bed is its catalog
 #: record, which public CI does not hold, so: a synthetic printer the session
-#: holds with a 256 mm cube bed (tests/fixtures/printer_catalogue_test.json),
+#: holds with a 256 mm cube bed (tests/fixtures/printer_catalog_test.json),
 #: and the MK4 case below with its bed stated where every bed read starts
 #: (bed_fit's own table of stated volumes) -- the MK4's bundled slicer profile
 #: is still the one its slices use.

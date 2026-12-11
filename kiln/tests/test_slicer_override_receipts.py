@@ -72,12 +72,12 @@ needs_bambustudio = _needs(_BAMBUSTUDIO, "Bambu Studio")
 
 @pytest.fixture
 def generic_profile(monkeypatch):
-    """A plain install that cannot reach Kiln's printer catalogue: a printer
+    """A plain install that cannot reach Kiln's printer catalog: a printer
     named by its id slices with the generic profile standing in for it."""
     import kiln.slicer_profiles as profiles
 
     monkeypatch.setattr(profiles, "_fetch_profile", lambda spelling: None)
-    monkeypatch.setattr(profiles, "_catalogue_here", lambda: False)
+    monkeypatch.setattr(profiles, "_catalog_here", lambda: False)
     profiles._load()
     monkeypatch.delitem(profiles._cache, "prusa_mk4", raising=False)
     monkeypatch.setattr(profiles, "_temp_cache", {})
@@ -202,7 +202,7 @@ def test_a_switch_alone_says_the_slicers_own_default_applies(tmp_path) -> None:
 
 
 def test_a_value_written_per_filament_is_read_slot_by_slot(tmp_path) -> None:
-    """A two-colour Orca slice writes ``0.9,0.9``: a comma in a produced file
+    """A two-color Orca slice writes ``0.9,0.9``: a comma in a produced file
     is a slot separator (a slicer writes a decimal point whatever the
     locale), and every slot is compared with the one value stated."""
     from kiln.slicer_receipt import overrides_in_file

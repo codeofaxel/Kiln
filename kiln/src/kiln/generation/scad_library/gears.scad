@@ -5,14 +5,14 @@
 // Modules:
 //   spur_gear(teeth=20, mod=2, pressure_angle=20, thickness=5, bore=0,
 //             backlash=0.3, profile_shift=undef)
-//     Involute spur gear, flat on the bed, centred on the Z axis, with a
+//     Involute spur gear, flat on the bed, centered on the Z axis, with a
 //     tooth pointing along +X.
 //     - teeth          : number of teeth (6 or more; a pair needs 14 or
 //                        more between the two gears)
 //     - mod            : module, tooth size in mm (pitch diameter = teeth * mod)
 //     - pressure_angle : pressure angle in degrees (both gears of a pair match)
 //     - thickness      : axial thickness (mm)
-//     - bore           : centre bore diameter (mm), 0 = no bore; it must
+//     - bore           : center bore diameter (mm), 0 = no bore; it must
 //                        leave a ring under the teeth
 //     - backlash       : play designed into a PAIR of these gears, measured
 //                        along the pitch circle (mm).  Each gear's teeth are
@@ -60,7 +60,7 @@
 //   gear_rack_distance(teeth, mod=2, pressure_angle=20, profile_shift=undef)
 //     Height of a gear's axis above a rack's pitch line (mm).
 //   gear_rack_tooth_x(length, mod=2, k=0)
-//     X of the k-th tooth's centre along rack_gear(length, mod).
+//     X of the k-th tooth's center along rack_gear(length, mod).
 //   gear_profile_shift(teeth, pressure_angle=20)
 //     The automatic profile shift for a tooth count, in modules.
 //
@@ -69,7 +69,7 @@
 // Teeth print cleanly when the tip is at least two nozzle line widths wide:
 // about mod 1.5 on a 0.4 mm nozzle at 17-20 teeth, 2 at 12 teeth (a
 // profile-shifted tip is narrower), 0.7 on a 0.2 mm nozzle.
-// Backlash is set by thinning the teeth; centre distances stay nominal.
+// Backlash is set by thinning the teeth; center distances stay nominal.
 // All dimensions in mm, all angles in degrees.
 // ============================================================================
 
@@ -120,7 +120,7 @@ function gear_center_distance(teeth1, teeth2, mod=2, pressure_angle=20,
                   pressure_angle))
     nominal * cos(pressure_angle) / cos(working);
 
-// X of the k-th tooth's centre on rack_gear(length, mod); k counts from 0.
+// X of the k-th tooth's center on rack_gear(length, mod); k counts from 0.
 // The middle of the gap after it is half a pitch (PI * mod / 2) further on.
 function gear_rack_tooth_x(length, mod=2, k=0) =
     let(pitch = mod * PI, count = floor(length / pitch))
@@ -148,22 +148,22 @@ function _gear_outline(teeth, mod, pressure_angle, backlash, profile_shift, step
         root_half = _gear_half_angle(flank_start, pitch_r, base_r, pitch_thickness, pressure_angle),
         tooth_angle = 360 / teeth)
     [for (t = [0 : teeth - 1])
-        let(centre = t * tooth_angle)
-        let(gap_mid = centre - tooth_angle / 2)
+        let(center = t * tooth_angle)
+        let(gap_mid = center - tooth_angle / 2)
         each concat(
             // Root circle from the middle of the gap before this tooth to
             // the foot of its first flank.
             [for (i = [0 : 3])
-                let(a = gap_mid + (centre - root_half - gap_mid) * i / 4)
+                let(a = gap_mid + (center - root_half - gap_mid) * i / 4)
                 [root_r * cos(a), root_r * sin(a)]],
-            [[root_r * cos(centre - root_half), root_r * sin(centre - root_half)]],
-            [for (p = flank) [p[0] * cos(centre - p[1]), p[0] * sin(centre - p[1])]],
+            [[root_r * cos(center - root_half), root_r * sin(center - root_half)]],
+            [for (p = flank) [p[0] * cos(center - p[1]), p[0] * sin(center - p[1])]],
             [for (i = [len(flank) - 1 : -1 : 0])
-                [flank[i][0] * cos(centre + flank[i][1]), flank[i][0] * sin(centre + flank[i][1])]],
-            [[root_r * cos(centre + root_half), root_r * sin(centre + root_half)]],
+                [flank[i][0] * cos(center + flank[i][1]), flank[i][0] * sin(center + flank[i][1])]],
+            [[root_r * cos(center + root_half), root_r * sin(center + root_half)]],
             // ... and on to the middle of the gap after it.
             [for (i = [1 : 3])
-                let(a = centre + root_half + (gap_mid + tooth_angle - centre - root_half) * i / 4)
+                let(a = center + root_half + (gap_mid + tooth_angle - center - root_half) * i / 4)
                 [root_r * cos(a), root_r * sin(a)]]
         )];
 
@@ -242,7 +242,7 @@ module rack_gear(length=50, mod=2, height=10, thickness=5, pressure_angle=20, ba
     half_tip_w = half_pitch_w - mod * tan(pressure_angle);
     half_root_w = half_pitch_w + 1.25 * mod * tan(pressure_angle);
     count = floor(length / pitch);
-    first = (length - (count - 1) * pitch) / 2;         // teeth centred along the length
+    first = (length - (count - 1) * pitch) / 2;         // teeth centered along the length
 
     translate([0, thickness, 0])
     rotate([90, 0, 0])

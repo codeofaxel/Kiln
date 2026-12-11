@@ -6,7 +6,7 @@ brim, prime tower and supports are laid around the part too.  Three things
 have to hold or the extras lie:
 
 * they land in the SAME coordinate frame as the part — built against the
-  centred bbox and moved by the same centring offset, so a skirt can never
+  centered bbox and moved by the same centering offset, so a skirt can never
   wrap empty plate beside the model it was sliced around;
 * the slice belongs to THIS mesh — joined through the machine's own slice
   ledger by exact path, never by stem, never on the hosted server whose
@@ -91,9 +91,9 @@ def no_printer(monkeypatch):
 
 
 class TestSameFrameAsThePart:
-    def test_extras_are_laid_around_the_centred_part(self, tmp_path, no_printer):
+    def test_extras_are_laid_around_the_centered_part(self, tmp_path, no_printer):
         """The part arrives corner-at-origin, the slice put it at the bed
-        centre; after the door, both are centred on the stage and the
+        center; after the door, both are centered on the stage and the
         skirt wraps the part, the tower stands 20 mm to its right."""
         from kiln.mesh_payload import mesh_to_viewer_payload
 
@@ -102,7 +102,7 @@ class TestSameFrameAsThePart:
         payload = stage_plate.attach_stage_plate(
             mesh_to_viewer_payload(mesh), gcode_path=gcode,
         )
-        # The part is centred on the plate (mesh x -20..20, y -15..15).
+        # The part is centered on the plate (mesh x -20..20, y -15..15).
         assert payload["bbox"]["min"][:2] == pytest.approx([-20.0, -15.0])
         assert payload["bbox"]["max"][:2] == pytest.approx([20.0, 15.0])
         block = payload["slicer"]
@@ -125,8 +125,8 @@ class TestSameFrameAsThePart:
         assert pos[:, 0].max() == pytest.approx(20.0, abs=1e-3)
         assert by_class["skirt"]["bounds"]["min"][0] == pytest.approx(-22.0, abs=1e-3)
 
-    def test_a_late_centring_moves_the_extras_with_the_part(self, tmp_path):
-        """A block attached to an off-centre payload rides the same slide
+    def test_a_late_centering_moves_the_extras_with_the_part(self, tmp_path):
+        """A block attached to an off-center payload rides the same slide
         stand_on_plate gives the vertices — pinned by comparing deltas."""
         from kiln.mesh_payload import mesh_to_viewer_payload
 
@@ -305,7 +305,7 @@ class TestEveryDoor:
         raw = sg.sidecar_for_mesh(mesh)
         block = sg.load_sidecar(raw)
         assert block["available"] and block["frame"] == "mesh"
-        # Aligned to the FILE's bbox (corner at the origin), not a centred one.
+        # Aligned to the FILE's bbox (corner at the origin), not a centered one.
         assert block["model_footprint"] == {"min": [0.0, 0.0], "max": [40.0, 30.0]}
         skirt = next(f for f in block["features"] if f["class"] == "skirt")
         assert skirt["bounds"]["min"][:2] == pytest.approx([-2.0, -2.0])
@@ -418,7 +418,7 @@ def test_attach_never_raises_on_a_broken_payload(tmp_path):
 class TestSidecarOnTheHostedDoor:
     """The hosted server never sees the slice, only the MESH-frame block
     the owner's install built from it.  Stamped onto a payload that has
-    since been centred, it must land exactly where the G-code route
+    since been centered, it must land exactly where the G-code route
     would have put it."""
 
     def test_a_mesh_frame_sidecar_lands_where_the_gcode_would(self, tmp_path, no_printer):
@@ -429,7 +429,7 @@ class TestSidecarOnTheHostedDoor:
         # The G-code route: the truth to match.
         direct = stage_plate.attach_stage_plate(mesh_to_viewer_payload(mesh), gcode_path=gcode)
         # The hosted route: a sidecar built against the FILE bbox, attached
-        # to a payload the plate door already centred.
+        # to a payload the plate door already centered.
         block = sg.load_sidecar(sg.sidecar_for_mesh(mesh, gcode))
         hosted = stage_plate.attach_stage_plate(mesh_to_viewer_payload(mesh))
         sg.attach_block_to_payload(hosted, block)
@@ -671,8 +671,8 @@ def _l_prism_stl(path):
 
 
 def _gcode_for_turned_l(path, deg):
-    """The L sliced after the slicer turned it *deg* about its centre and put
-    that centre at bed (128, 128); a 10 mm prime tower at x 165..175."""
+    """The L sliced after the slicer turned it *deg* about its center and put
+    that center at bed (128, 128); a 10 mm prime tower at x 165..175."""
     import math
 
     cx, cy = 20.0, 25.0
@@ -713,7 +713,7 @@ class TestTheSlicerTurnedThePart:
         assert block["available"] is True, block.get("reason")
         assert block["pose"] == {"rotation_deg": 90, "resolved": True}
         assert payload["pose"]["rotation_deg"] == 90
-        # The part on the stage is the TURNED part: 50 wide, 40 deep, centred.
+        # The part on the stage is the TURNED part: 50 wide, 40 deep, centered.
         assert payload["bbox"]["size"] == pytest.approx([50.0, 40.0, 10.0], abs=1e-3)
         assert payload["bbox"]["min"][:2] == pytest.approx([-25.0, -20.0], abs=1e-3)
         pos = _positions(payload)
@@ -722,7 +722,7 @@ class TestTheSlicerTurnedThePart:
         assert mesh_x.min() == pytest.approx(-25.0, abs=1e-3)
         assert mesh_y.max() == pytest.approx(20.0, abs=1e-3)
         assert mesh_y[mesh_x < -20.0].max() == pytest.approx(0.0, abs=1e-3)
-        # The tower stands where the G-code put it: 37..47 mm right of the centre.
+        # The tower stands where the G-code put it: 37..47 mm right of the center.
         tower = _segments({f["class"]: f for f in block["features"]}["prime_tower"])
         assert tower[:, [0, 3]].min() == pytest.approx(37.0, abs=1e-3)
         assert tower[:, [0, 3]].max() == pytest.approx(47.0, abs=1e-3)

@@ -426,7 +426,7 @@ def _analyze_normals(mesh: Any) -> NormalsReport:
                 adj = mesh.face_adjacency
                 adj_edges = mesh.face_adjacency_edges
                 # A face with no area has no side to face, so its winding
-                # says nothing about its neighbour's: counted here, every
+                # says nothing about its neighbor's: counted here, every
                 # zero-area sliver of a bevel reads as an inverted normal
                 # too, one defect said twice.  The degenerate count says them.
                 flat = _flat_faces(mesh)

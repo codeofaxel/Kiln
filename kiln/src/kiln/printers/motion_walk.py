@@ -149,7 +149,7 @@ class WalkRefused(PrinterError):
 
 
 def _machine_reports(adapter: Any) -> str:
-    """The catalogue model the printer's own report names, when every way it
+    """The catalog model the printer's own report names, when every way it
     reports itself agrees with the model it is set up as; else refuse."""
     from kiln.printer_model_check import _row, check_printer_model, move_refusal
 
@@ -173,7 +173,7 @@ def _machine_reports(adapter: Any) -> str:
 
 
 def _who_it_is(adapter: Any, *, for_offer: bool = False) -> tuple[str, dict[str, Any] | None]:
-    """``(model, proof)``: the catalogue model and, when the machine cannot
+    """``(model, proof)``: the catalog model and, when the machine cannot
     prove it, the owner's-word proof the request carries (``None`` for the
     machine's own report).  Refuses when neither is there; *for_offer*
     accepts a printer whose owner has not been asked yet, since an offer

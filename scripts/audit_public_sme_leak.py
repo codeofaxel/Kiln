@@ -21,7 +21,7 @@ chamber, per-material recipes, variants, notes) FAILS unless
                         the generic rows that stay whole)
     safety_floor        a free floor every install needs offline (names the
                         fields it may carry, enforced the same way)
-    standard_reference  published standard / catalogue facts anyone can look
+    standard_reference  published standard / catalog facts anyone can look
                         up (names its fields, enforced the same way)
     pending_move        a per-model dataset that moves to kiln-pro; needs
                         ``why`` and an ISO ``by`` date, FAILS once past it
@@ -54,7 +54,7 @@ own id fields; and a string or list naming ``_MATERIAL_TABLE_MIN`` materials
 is judged as a per-material recipe, without the field count.
 
 Python source is also read by SHAPE: any mapping literal, at any depth of
-any public module, whose keys name at least three catalogued printer ids
+any public module, whose keys name at least three cataloged printer ids
 (the public roster) from at least two makers, with numbers in at least two
 of those rows, is a per-printer table and FAILS unless
 ``_PY_TABLE_ALLOWLIST`` names it with a reason.  Bounds: a table built at
@@ -222,7 +222,7 @@ def _is_leak(finding: dict) -> bool:
 # ---------------------------------------------------------------------------
 
 #: A mapping in public source is a per-printer table when its keys name at
-#: least this many catalogued printers, from at least ``_PY_MAKERS_MIN``
+#: least this many cataloged printers, from at least ``_PY_MAKERS_MIN``
 #: makers, and at least ``_PY_NUMBER_ROWS_MIN`` of those printers' rows
 #: carry a number.  Read from the syntax tree, whatever the mapping and its
 #: fields are called and whether or not the module also loads an overlay.
@@ -236,7 +236,7 @@ _PY_NUMBER_ROWS_MIN = 2
 _PY_TABLE_ALLOWLIST: dict[str, str] = {}
 
 
-def _catalogue_roster(data: Path) -> dict[str, dict]:
+def _catalog_roster(data: Path) -> dict[str, dict]:
     """The public roster rows (id -> row), the generic row left out."""
     try:
         doc = json.loads((data / "printer_intelligence.json").read_text(encoding="utf-8"))
@@ -284,10 +284,10 @@ def _mapping_name(tree: ast.Module, target: ast.Dict) -> str:
 
 def scan_python_tables(src: Path = _SRC, data: Path | None = None) -> list[dict]:
     """Every mapping literal in public Python, at any depth, that is a
-    per-printer table of numbers: keyed by several catalogued printer ids
+    per-printer table of numbers: keyed by several cataloged printer ids
     from more than one maker, with numbers in their rows.  One record each,
     ``allowlisted`` set when ``_PY_TABLE_ALLOWLIST`` names it."""
-    roster = _catalogue_roster(data if data is not None else src / "data")
+    roster = _catalog_roster(data if data is not None else src / "data")
     if not roster:
         return []
     findings: list[dict] = []
@@ -426,7 +426,7 @@ _NOTE_PER_PRINTER = "<a note per printer>"
 #: THE SECOND SHAPE.  Everything above fires on PROSE and on PRINTER MAKERS.
 #: Verified data with neither passes it: a per-material table of derived
 #: figures, a set of brand filament profiles (nozzle and bed ranges, flags,
-#: per product) or a brand catalogue can sit in public with no vendor named
+#: per product) or a brand catalog can sit in public with no vendor named
 #: in a key and no note in a row, and every prose gate says clean.  A
 #: compiled table of verified numbers is the year's work whether or not a
 #: sentence rides beside it.  So a table is ALSO judged when
@@ -602,7 +602,7 @@ def _limit_label(field: str) -> str | None:
 
 #: A parameter schema describes a knob a person turns (default, min, max,
 #: a unit), not a thing Kiln measured.  A mapping holding one is skipped
-#: whole, so a template or library catalogue is not read as a datasheet.
+#: whole, so a template or library catalog is not read as a datasheet.
 _SCHEMA_KEYS = frozenset({"default", "min", "max", "unit", "type", "description"})
 
 
@@ -1374,7 +1374,7 @@ def _print_python_tables(tables: list[dict]) -> None:
     for t in leaks:
         print(f"  {t['file']}:{t['line']}  {t['name']}")
         print(
-            f"      {t['printers']} catalogued printers from {len(t['makers'])} makers "
+            f"      {t['printers']} cataloged printers from {len(t['makers'])} makers "
             f"({', '.join(t['makers'])}); {t['rows_with_numbers']} rows carry numbers"
         )
     print(

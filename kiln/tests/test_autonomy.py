@@ -2,8 +2,8 @@
 
 Coverage areas:
 - AutonomyLevel enum values and names
-- AutonomyConstraints dataclass defaults and serialisation
-- AutonomyConfig dataclass defaults and serialisation
+- AutonomyConstraints dataclass defaults and serialization
+- AutonomyConfig dataclass defaults and serialization
 - load_autonomy_config from env var, config file, and defaults
 - check_autonomy at all levels with all safety classifications
 - Level 1 constraint checking (materials, time, temps, tool lists)
@@ -80,7 +80,7 @@ class TestAutonomyLevel:
 
 
 class TestConstraints:
-    """AutonomyConstraints dataclass defaults and serialisation."""
+    """AutonomyConstraints dataclass defaults and serialization."""
 
     def test_defaults_all_none(self):
         c = AutonomyConstraints()
@@ -136,7 +136,7 @@ class TestConstraints:
 
 
 class TestAutonomyConfig:
-    """AutonomyConfig dataclass and serialisation."""
+    """AutonomyConfig dataclass and serialization."""
 
     def test_default_level_is_confirm_all(self):
         cfg = AutonomyConfig()

@@ -181,7 +181,7 @@ class TestOnByDefault:
         assert "stage_smoke_test" not in mcp._tool_manager._tools
 
     def test_the_payload_verb_is_marked_app_only(self):
-        """Standing, but not for the model: hosts that honour the MCP Apps
+        """Standing, but not for the model: hosts that honor the MCP Apps
         visibility hint hide it, so the cost of standing is one row on
         the wire and nothing in anyone's prompt."""
         _cache_the_stage()
@@ -447,7 +447,7 @@ class TestOnlyAnAppsHostGetsTheGeometry:
 
         The load-bearing fact in one line: an Apps host is
         exactly the host that also feeds structuredContent to the model, so
-        "it renders the panel" is not a licence to spend the agent's
+        "it renders the panel" is not a license to spend the agent's
         context and truncate the tool's own output.
         """
         sc = _run_hook(_Host(_Caps(extensions={self.UI: {}})), _real_cube(tmp_path / "c.stl"))
@@ -576,8 +576,8 @@ class TestTokenMinting:
         Bailing out on a hosted token would be the bug, not the guard.  The
         viewer presents whatever token the payload carries to this door,
         which knows only tokens this machine minted, so returning None here
-        is what leaves the stage grey (a paint that minted a cloud artifact).
-        A green test asserting the opposite of the shipped behaviour is how
+        is what leaves the stage gray (a paint that minted a cloud artifact).
+        A green test asserting the opposite of the shipped behavior is how
         this quietly comes back.
         """
         r = _Result({"success": True, "stl_path": _stl(tmp_path / "a.stl")},
@@ -935,12 +935,12 @@ class TestTokensResolveAcrossProcesses:
 
 
 class TestAHostedTokenReachesTheLocalMesh:
-    """A cloud-stored result must still show the part, not a grey stage.
+    """A cloud-stored result must still show the part, not a gray stage.
 
     A kiln-pro tool that stores its output in the cloud returns a HOSTED
     artifact token.  The viewer presents that token to this door's payload
     verb, which knows only tokens this machine minted, so the fetch was
-    refused and the stage came up grey.  The token is now bound to the local
+    refused and the stage came up gray.  The token is now bound to the local
     mesh, through the same ledger a minted token uses.
     """
 
@@ -1040,7 +1040,7 @@ def _wire_link_door(monkeypatch, token="bearer-abc"):
 
 class TestASliceShowsItself:
     """The slice doors open the stage.  A slice decides a prime tower, a
-    placement and a colour mapping, and with the lean result the stage
+    placement and a color mapping, and with the lean result the stage
     costs nothing to show, so a slice left off the roster is a decision
     never shown to anyone."""
 
@@ -1208,7 +1208,7 @@ class TestTheLinkRidesUntilAPanelProves:
         assert text["shown"]["door"] == "link"
 
     def test_a_prose_text_block_is_left_alone(self, tmp_path, monkeypatch):
-        """Only a text block that IS the serialised result is rewritten."""
+        """Only a text block that IS the serialized result is rewritten."""
         _wire_link_door(monkeypatch, token="")
         mesh = _real_cube(tmp_path / "c.stl")
         import anyio

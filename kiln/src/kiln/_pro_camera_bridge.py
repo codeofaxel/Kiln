@@ -1,8 +1,8 @@
 """Public-Kiln → kiln-pro bridge for one fact: does this printer MODEL
 leave its maker with a camera of its own?
 
-Kiln's catalogue knows the answer for the models it lists, as one of the
-four words in :mod:`kiln.camera_words`.  The catalogue is served, never
+Kiln's catalog knows the answer for the models it lists, as one of the
+four words in :mod:`kiln.camera_words`.  The catalog is served, never
 shipped: this module asks for the word about ONE model -- the one a person
 is turning always allow on for -- and keeps the answer on this computer,
 so the next ask needs no network and an offline computer still knows what
@@ -16,7 +16,7 @@ plugged in.  The word settles it for a known model without asking the
 person something Kiln already knows.
 
 Free on every tier, and a miss is never an error: with no answer --
-offline, signed out, the service silent -- :func:`catalogue_word` returns
+offline, signed out, the service silent -- :func:`catalog_word` returns
 what this computer was last told, or ``None``, and the caller falls back
 to what it can see and, last, to asking the person.  :func:`why_unanswered`
 says which of the four served causes it was (:mod:`kiln.served_answer`),
@@ -52,7 +52,7 @@ _service_down_miss: Any = None
 _last_miss: dict[str, Any] = {}
 
 #: How long a word kept on this computer is used without asking again.  A
-#: settled word changes only when the catalogue is corrected; ``unknown``
+#: settled word changes only when the catalog is corrected; ``unknown``
 #: is the one a correction is most likely to replace, so it is asked about
 #: again sooner.
 FRESH_FOR_S: float = 7 * 24 * 3600.0
@@ -63,17 +63,17 @@ __all__ = [
     "LOCAL_MODULE",
     "UNKNOWN_FRESH_FOR_S",
     "WIRE_TOOL",
-    "catalogue_word",
+    "catalog_word",
     "kept_word",
     "why_unanswered",
 ]
 
 
 def _model_key(model: object) -> str:
-    """The model as it is sent and kept: the catalogue's own id for what
+    """The model as it is sent and kept: the catalog's own id for what
     the person declared, found the way every other door finds it (the id
     itself with a vendor prefix tolerated, then the shared hint table), so
-    ``creality_k1`` asks about ``k1``.  A spelling the catalogue does not
+    ``creality_k1`` asks about ``k1``.  A spelling the catalog does not
     list is sent as written, lowercased -- the answer to that is
     ``unknown``, which is true.  ``""`` for no model."""
     raw = str(model or "").strip().lower() if isinstance(model, str) else ""
@@ -82,17 +82,17 @@ def _model_key(model: object) -> str:
     try:
         from kiln.printers.bed_fit import _load_printer_intelligence, _printer_id_candidates
 
-        catalogue = _load_printer_intelligence() or {}
+        catalog = _load_printer_intelligence() or {}
         for candidate in _printer_id_candidates(raw):
-            if candidate in catalogue and not candidate.startswith("_"):
+            if candidate in catalog and not candidate.startswith("_"):
                 return candidate
         from kiln.printer_profile_ids import map_printer_hint_to_profile_id
 
         mapped = map_printer_hint_to_profile_id(raw)
-        if mapped and mapped in catalogue:
+        if mapped and mapped in catalog:
             return mapped
-    except Exception:  # noqa: BLE001 -- an unreadable catalogue resolves nothing
-        logger.debug("declared model not resolved to a catalogue id", exc_info=True)
+    except Exception:  # noqa: BLE001 -- an unreadable catalog resolves nothing
+        logger.debug("declared model not resolved to a catalog id", exc_info=True)
     return raw
 
 
@@ -105,14 +105,14 @@ def kept_word(model: object) -> str | None:
     try:
         from kiln import plate_state
 
-        kept = plate_state.catalogue_word_on_record(key)
+        kept = plate_state.catalog_word_on_record(key)
     except Exception:  # noqa: BLE001 -- an unreadable record knows nothing
         return None
     return kept[0] if kept else None
 
 
-def catalogue_word(model: object) -> str | None:
-    """The catalogue's word for *model*: from kiln-pro when it is installed
+def catalog_word(model: object) -> str | None:
+    """The catalog's word for *model*: from kiln-pro when it is installed
     here; else the word kept on this computer while it is fresh; else the
     served answer, which is then kept; else the kept word however old.
     ``None`` when nothing has ever answered (and :func:`why_unanswered`
@@ -136,7 +136,7 @@ def catalogue_word(model: object) -> str | None:
     try:
         from kiln import plate_state
 
-        kept = plate_state.catalogue_word_on_record(key)
+        kept = plate_state.catalog_word_on_record(key)
     except Exception:  # noqa: BLE001
         kept = None
     if kept is not None:
@@ -149,7 +149,7 @@ def catalogue_word(model: object) -> str | None:
         try:
             from kiln import plate_state
 
-            plate_state.keep_catalogue_word(key, served)
+            plate_state.keep_catalog_word(key, served)
         except Exception:  # noqa: BLE001 -- not kept costs one more ask later
             logger.debug("camera word not kept", exc_info=True)
         return served
@@ -204,3 +204,7 @@ def _reset_for_tests() -> None:
     _service_down_until = 0.0
     _service_down_miss = None
     _last_miss.clear()
+
+
+# Old names, still importable.  spelling-ok: old names
+catalogue_word = catalog_word  # spelling-ok: old name

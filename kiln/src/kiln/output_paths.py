@@ -397,7 +397,7 @@ def install(mcp: Any) -> bool:
     """Guard every tool on *mcp*, now and as later ones register.
 
     Idempotent.  Returns False when *mcp* has no tool registry this module
-    recognises (the guard is then not in place, and the caller should know).
+    recognizes (the guard is then not in place, and the caller should know).
     """
     manager = getattr(mcp, "_tool_manager", None)
     tools = getattr(manager, "_tools", None)

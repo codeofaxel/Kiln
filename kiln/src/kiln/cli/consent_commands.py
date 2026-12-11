@@ -178,7 +178,7 @@ def _has_camera(name: str) -> bool:
         return known == consent_windows.CAMERA_YES
     if consent_windows.signing_in_would_tell(name):
         click.echo(
-            "Kiln's catalogue knows which printers ship with a camera. Sign in (free) with "
+            "Kiln's catalog knows which printers ship with a camera. Sign in (free) with "
             "`kiln signin` and Kiln can look yours up instead of asking."
         )
     if not click.confirm(

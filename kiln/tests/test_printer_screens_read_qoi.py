@@ -289,9 +289,9 @@ class TestEachPrusaModelsSizes:
         complete(path, None, "prusa_mini")
         assert qoi_sizes(text_of(path)) == MINI
 
-    def test_the_slice_door_serves_a_duet_machines_paneldue_from_the_catalogue(self, tmp_path):
+    def test_the_slice_door_serves_a_duet_machines_paneldue_from_the_catalog(self, tmp_path):
         """A Duet-driven machine may carry a PanelDue whatever adapter is in
-        front of it; the catalogue says which machines those are."""
+        front of it; the catalog says which machines those are."""
         path = raw_gcode(tmp_path)
         complete(path, None, "visionminer_22idex_v4")
         assert qoi_sizes(text_of(path)) == PANELDUE

@@ -4,9 +4,9 @@
 Kiln's servers (kiln-pro, https://kiln3d.com) add four things to the same
 tool: a depth too shallow to show is raised, for everyone; a decoration on
 the face that sits on the bed is put in a shallow recess (Kiln Pro); a QR
-code is put on the part as one print file in two colours (raised on top:
+code is put on the part as one print file in two colors (raised on top:
 Kiln Pro); and a mark is set flush into the face that sits on the bed, in
-its own colour (``mode="inlay"``, on every plan, counted as a decoration).
+its own color (``mode="inlay"``, on every plan, counted as a decoration).
 When a call names no style, the servers pick one for the part
 (:func:`style_for`), on every plan, and say which colors the mark prints in
 for how the part will really be printed, from what the person's own printers
@@ -56,7 +56,7 @@ __all__ = [
     "qr_on_part",
     "sketch_face",
     "style_for",
-    "this_printers_two_colour",
+    "this_printers_two_color",
 ]
 
 
@@ -92,7 +92,7 @@ def qr_on_part(**asked: Any) -> dict[str, Any] | None:
 
 def finish_inlay(**asked: Any) -> dict[str, Any] | None:
     """The carved part and the piece that fills its carve, as one print file
-    in two colours, or ``None`` on an install where that part is not here
+    in two colors, or ``None`` on an install where that part is not here
     (the caller asked the servers before carving, :func:`on_servers`)."""
     try:
         from kiln_pro.decoration.one_door import finish_inlay as finish
@@ -135,7 +135,7 @@ def printers_colors(colors: list[str] | None = None, material: str | None = None
     """The printers this call is about, each as read: what multi-material
     unit it has and the color in each loaded slot, and for *colors*
     whether each is loaded there, a spool on record, or neither
-    (:func:`kiln.colour_availability.colour_availability`).
+    (:func:`kiln.color_availability.color_availability`).
 
     On Kiln's servers these are what the caller's own install read and
     sent with the call (:mod:`kiln.callers_printers`); anywhere else this
@@ -159,11 +159,11 @@ def printers_colors(colors: list[str] | None = None, material: str | None = None
                 return None
             from kiln import served_steps
 
-            asked = {"colours": list(colors or []), "material": material}
+            asked = {"colours": list(colors or []), "material": material}  # spelling-ok: wire key
             read, refusal = served_steps.read_first(
                 WIRE_TOOL,
                 [{"kind": "printer_facts", "want": ["every_loaded_spools"],
-                  "colours_from": "colours", "material_from": "material"}],
+                  "colours_from": "colours", "material_from": "material"}],  # spelling-ok: wire key
                 printer_name="",
                 call=asked,
             )
@@ -191,7 +191,7 @@ def _printer_colors(fact: dict[str, Any]) -> dict[str, Any] | None:
             "color": f"#{slot.hex6}" if slot.hex6 else None,
             "material": None if slot.material in ("", "UNKNOWN") else slot.material,
         })
-    availability = fact.get("colour_availability")
+    availability = fact.get("colour_availability")  # spelling-ok: wire key
     return {
         "name": str(fact.get("name") or ""),
         "model": str(fact.get("model") or ""),
@@ -204,7 +204,7 @@ def _printer_colors(fact: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def this_printers_two_colour() -> str:
+def this_printers_two_color() -> str:
     """Whether the printer this call is about prints two colors in one
     print, from what is loaded on it: ``"yes"`` with two different colors
     loaded, ``"no"`` with no unit or fewer than two, ``"unknown"`` when it
@@ -232,7 +232,7 @@ def distinct_colors(codes: list[str]) -> list[str]:
     (:data:`kiln.ams_routing.MATCH_DELTA_E` apart or closer) kept once, in
     order."""
     from kiln.ams_routing import MATCH_DELTA_E
-    from kiln.colour_distance import delta_e_76, hex_to_lab, normalize_hex
+    from kiln.color_distance import delta_e_76, hex_to_lab, normalize_hex
 
     kept: list[str] = []
     for raw in codes:
@@ -292,7 +292,7 @@ def qr_missed(miss: Any, model_name: str, *, face: str = "top") -> dict[str, Any
 
 
 def inlay_missed(miss: Any, model_name: str) -> dict[str, Any]:
-    """The answer for a flush colour inlay the servers did not make, in words."""
+    """The answer for a flush color inlay the servers did not make, in words."""
     return _missed(
         miss, model_name,
         on_the_line="Kiln sets a mark flush into a part, in its own color, on its servers",

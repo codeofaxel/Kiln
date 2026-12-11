@@ -632,7 +632,7 @@ class TestAFleetStopNeverLiesAboutWhatItStopped:
         assert record.gcode_sent == []
 
     def test_a_real_delivery_failure_still_latches(self):
-        """The safe behaviour for the indeterminate case is unchanged."""
+        """The safe behavior for the indeterminate case is unchanged."""
         coord = self._coordinator()
 
         def _send(printer_id):

@@ -282,14 +282,14 @@ def _model_slug(text: str | None) -> str:
 
 
 def _model_id(text: str | None) -> str | None:
-    """The catalogue's id for a model name, else the name as a slug."""
+    """The catalog's id for a model name, else the name as a slug."""
     if not text:
         return None
     try:
-        from kiln.printers.bed_fit import catalogue_printer_id
+        from kiln.printers.bed_fit import catalog_printer_id
 
-        listed = catalogue_printer_id(str(text))
-    except Exception:  # noqa: BLE001 -- an unreadable catalogue still compares names
+        listed = catalog_printer_id(str(text))
+    except Exception:  # noqa: BLE001 -- an unreadable catalog still compares names
         listed = None
     return listed or (_model_slug(text) or None)
 
@@ -501,7 +501,7 @@ def sending() -> bool:
 
 def kept_printer_name() -> str | None:
     """The name of the printer whose routines a print file last left on this
-    computer (the catalogue's name for it, else the slicer's), or ``None``."""
+    computer (the catalog's name for it, else the slicer's), or ``None``."""
     try:
         folder = _store_dir()
         stores = [_load(p.stem) for p in folder.glob("*.json")] if folder.is_dir() else []

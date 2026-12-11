@@ -386,7 +386,7 @@ def witnessed(decision: SliceSupports, gcode_path: str | None) -> SliceSupports:
 
 #: How far the sliced file's footprint of the part may differ from the box
 #: the part was placed in, on each side, and still be the same part where
-#: it stands: half a line width of shrink is the toolpath's centreline, and
+#: it stands: half a line width of shrink is the toolpath's centerline, and
 #: a slicer's own first-layer squeeze is smaller than this.
 _FOOTPRINT_SLACK_MM = 1.5
 
@@ -695,7 +695,7 @@ def kept_off_input(
     decision: SliceSupports,
     out_dir: str,
     *,
-    bed_centre: tuple[float, float] | None,
+    bed_center: tuple[float, float] | None,
 ) -> tuple[str, int] | None:
     """*input_path* as a 3MF with the faces *decision* keeps supports off
     painted as support blockers, ``(path, faces painted)``; ``None`` when
@@ -707,12 +707,12 @@ def kept_off_input(
     the caller's own part; a facet is painted when the verdict's mesh holds
     it among the kept-off faces.  The paint is written in both families'
     spellings, PrusaSlicer's ``slic3rpe:custom_supports`` and Bambu Studio's
-    and OrcaSlicer's ``paint_supports``, as the colour paint is
+    and OrcaSlicer's ``paint_supports``, as the color paint is
     (:func:`kiln.multicolor_3mf.painted_state_string`).
 
     A slicer arranges a loose mesh and takes a 3MF where it stands, so the
-    part is placed where the mesh would have gone: centred on
-    *bed_centre*, or where the file has it when that is ``None`` (the
+    part is placed where the mesh would have gone: centered on
+    *bed_center*, or where the file has it when that is ``None`` (the
     caller asked the slicer not to arrange), and on the plate either way.
 
     The faces in the joints between parts that print in place apart
@@ -721,7 +721,7 @@ def kept_off_input(
     faces = tuple(sorted(set(decision.kept_off) | set(decision.in_joints or ())))
     if not (decision.enabled and faces):
         return None
-    return _painted_input(input_path, faces, _BLOCKER_STATE, out_dir, bed_centre=bed_centre, every=False)
+    return _painted_input(input_path, faces, _BLOCKER_STATE, out_dir, bed_center=bed_center, every=False)
 
 
 def asked_under_input(
@@ -729,7 +729,7 @@ def asked_under_input(
     decision: SliceSupports,
     out_dir: str,
     *,
-    bed_centre: tuple[float, float] | None,
+    bed_center: tuple[float, float] | None,
 ) -> tuple[str, int] | None:
     """*input_path* as a 3MF with the faces *decision* asks for supports
     under painted to be supported, ``(path, faces painted)``, for a slice
@@ -743,11 +743,11 @@ def asked_under_input(
     """
     if not (decision.enabled and decision.under):
         return None
-    return _painted_input(input_path, decision.under, _ENFORCER_STATE, out_dir, bed_centre=bed_centre, every=True)
+    return _painted_input(input_path, decision.under, _ENFORCER_STATE, out_dir, bed_center=bed_center, every=True)
 
 
 def placed_for_reading(
-    input_path: str, decision: SliceSupports, *, bed_centre: tuple[float, float] | None,
+    input_path: str, decision: SliceSupports, *, bed_center: tuple[float, float] | None,
 ) -> SliceSupports:
     """*decision* with the faces the sliced file is read against placed as
     :func:`kept_off_input` places the part, for a slicer handed the painted
@@ -775,7 +775,7 @@ def placed_for_reading(
         return decision
     tx = ty = tz = 0.0
     if suffix != ".3mf":
-        tx, ty, tz = _placement({tuple(v) for tri in facets for v in tri}, bed_centre)
+        tx, ty, tz = _placement({tuple(v) for tri in facets for v in tri}, bed_center)
 
     def placed(faces: tuple[int, ...]) -> tuple:
         return tuple(
@@ -794,12 +794,12 @@ def placed_for_reading(
     )
 
 
-def _placement(corners: Any, bed_centre: tuple[float, float] | None) -> tuple[float, float, float]:
+def _placement(corners: Any, bed_center: tuple[float, float] | None) -> tuple[float, float, float]:
     """The move that stands a mesh with these *corners* on the plate,
-    centred on *bed_centre* (or where it is, with none)."""
+    centered on *bed_center* (or where it is, with none)."""
     xs, ys, zs = zip(*corners, strict=True)
-    tx = 0.0 if bed_centre is None else bed_centre[0] - (min(xs) + max(xs)) / 2.0
-    ty = 0.0 if bed_centre is None else bed_centre[1] - (min(ys) + max(ys)) / 2.0
+    tx = 0.0 if bed_center is None else bed_center[0] - (min(xs) + max(xs)) / 2.0
+    ty = 0.0 if bed_center is None else bed_center[1] - (min(ys) + max(ys)) / 2.0
     return tx, ty, -min(zs)
 
 
@@ -809,7 +809,7 @@ def _painted_input(
     state: int,
     out_dir: str,
     *,
-    bed_centre: tuple[float, float] | None,
+    bed_center: tuple[float, float] | None,
     every: bool,
 ) -> tuple[str, int] | None:
     """*input_path* as a 3MF with *faces* (indices into the triangles the
@@ -851,7 +851,7 @@ def _painted_input(
             rows.append(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>')
     if not painted or (every and len(found) < len(kept)):
         return None
-    tx, ty, tz = _placement(corner_ids, bed_centre)
+    tx, ty, tz = _placement(corner_ids, bed_center)
     model = "".join([
         '<?xml version="1.0" encoding="UTF-8"?>\n',
         '<model unit="millimeter" xml:lang="en-US" ',
@@ -897,7 +897,7 @@ def _kept_off_3mf(
     ``(path, triangles painted)``; ``None`` when none can be.
 
     The copy is the caller's own file: every member, every object, every
-    placement and every attribute as it was (colour paint included), with
+    placement and every attribute as it was (color paint included), with
     the two support attributes added to the triangles of the kept faces.  A
     triangle that already carries support paint is the person's own and is
     left as it is.  An object the build places more than once is painted
@@ -1031,7 +1031,7 @@ def faces_in_joints(input_path: str, judged: Any) -> tuple[int, ...] | None:
 
     A face is in a joint when it faces down, does not rest on the plate,
     and lies within :data:`_JOINT_REACH_MM` of another part at each corner,
-    the middle of each edge and its centre: the relief at the foot of a pin
+    the middle of each edge and its center: the relief at the foot of a pin
     and its bore, the waist of a captive pin, the roof of a slot over the
     part that slides in it.  A face the verdict says needs supports under it
     is never one of them: it keeps its supports.  A support under any of the
@@ -1227,7 +1227,7 @@ def ensure_profile_supports(
     """Return a profile path whose supports are DECIDED, and the decision.
 
     A caller's statement is read off the profile (:class:`ProfileOrigin`)
-    and honoured; otherwise :func:`decide_supports` reads the part and the
+    and honored; otherwise :func:`decide_supports` reads the part and the
     keys it chose are written through
     :func:`kiln.slicer_profiles.profile_with_overrides` -- the door every
     Kiln-written ``.ini`` passes through.  *stated* ``True`` records them as

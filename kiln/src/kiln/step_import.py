@@ -597,9 +597,9 @@ class StepImportResult:
     """
 
     part_colors: list[str | None] = field(default_factory=list)
-    """Per-part ``#RRGGBB`` colours (or ``None``), same order as names.
+    """Per-part ``#RRGGBB`` colors (or ``None``), same order as names.
 
-    Only the OCCT kernel reads a STEP's colours; on FreeCAD, gmsh or
+    Only the OCCT kernel reads a STEP's colors; on FreeCAD, gmsh or
     cadquery every entry is ``None``.
     """
 
@@ -741,7 +741,7 @@ def _test_run_cache_dir() -> Path:
 _STEP_MESH_STAMP = b"Created by Kiln from STEP | kiln3d.com"
 
 #: The provenance line :func:`_write_3mf` puts in every model it writes, which
-#: is how the same check recognises a 3MF of its own.
+#: is how the same check recognizes a 3MF of its own.
 _3MF_CREATED_BY = ' <metadata name="CreatedBy">Kiln — kiln3d.com</metadata>\n'
 
 
@@ -840,7 +840,7 @@ def step_converted_from(mesh_path: str) -> str | None:
         try:
             converted, _note = ensure_mesh_path(str(candidate))
             # Both in Kiln's frame, or a glTF beside its STEP compares
-            # sideways and is never recognised as the same part.
+            # sideways and is never recognized as the same part.
             theirs = load_mesh(converted, force="mesh").extents
             ours = load_mesh(mesh_path, force="mesh").extents
         except Exception:  # noqa: BLE001 -- an unreadable candidate is no source
@@ -1103,7 +1103,7 @@ def _convert_via_freecad(
     Names come from FreeCAD's assembly-aware importer, which labels each part
     as the file names it (a repeat placement gets FreeCAD's own ``001``
     suffix); on a build without that importer every part is named after the
-    file.  FreeCAD reports no colours and no topology here.
+    file.  FreeCAD reports no colors and no topology here.
     """
     if isinstance(freecad_cmd, str):
         # A str is a Sequence[str], so splatting one would spell the command
@@ -1244,7 +1244,7 @@ _GMSH_BOUND = TessellationBound(
 # Colors nested below the per-part level fall back to the part's own color,
 # then to the nearest enclosing assembly's.
 #
-# Colours are looked up per shape.
+# Colors are looked up per shape.
 _OCP_PARTS_SCRIPT_TEMPLATE = r'''
 import json, os, sys
 
@@ -1387,7 +1387,7 @@ outputs, names, colors, solid = [], [], [], []
 
 
 def visit(label, location, fallback_name, instance_color, inherited_color):
-    # An instance's own colour wins over its part's, and that over the
+    # An instance's own color wins over its part's, and that over the
     # enclosing assembly's.
     color = instance_color or label_color(label) or inherited_color
     if shape_tool.IsAssembly_s(label):
@@ -1440,9 +1440,9 @@ def _convert_via_ocp(
 ) -> _BackendParts:
     """Use the OCCT kernel to convert STEP → one STL per part, in a child interpreter.
 
-    The one kernel reader behind both the plain door and the colour-aware
+    The one kernel reader behind both the plain door and the color-aware
     one: it walks the assembly tree, so it hands back each part with its
-    name, colour and placement (:data:`_OCP_PARTS_SCRIPT_TEMPLATE`).
+    name, color and placement (:data:`_OCP_PARTS_SCRIPT_TEMPLATE`).
 
     The same kernel cadquery wraps, called without the wrapper.  Preferred
     over :func:`_convert_via_cadquery` when both are present: it skips
@@ -1614,7 +1614,7 @@ def _parts_from_result(
 ) -> _BackendParts:
     """A child script's KILN_RESULT, as the parts every backend hands back.
 
-    Names and colours are blank where a script did not send them: naming an
+    Names and colors are blank where a script did not send them: naming an
     unnamed part happens in ONE place
     (:func:`~kiln.threemf_parser.unique_object_names`), so every door reports
     the same "Part 1" instead of each growing its own fallback.
@@ -1653,21 +1653,21 @@ def _write_3mf(
     parts: list[dict[str, Any]],
     out_path: str,
 ) -> list[str]:
-    """Write parts as a core-spec 3MF with per-object colour and name.
+    """Write parts as a core-spec 3MF with per-object color and name.
 
     ``parts``: dicts with ``stl_path`` (binary STL), ``name``, and ``color``
-    (``#RRGGBB`` or ``None``).  Colour rides the core spec's
+    (``#RRGGBB`` or ``None``).  Color rides the core spec's
     ``<basematerials>`` + ``displaycolor``, referenced object-level via
     ``pid``/``pindex`` — the one encoding Kiln's own
     :mod:`kiln.threemf_parser`, BambuStudio, and PrusaSlicer all read.  A
-    part without a colour gets no ``pid`` and renders in each viewer's
+    part without a color gets no ``pid`` and renders in each viewer's
     default, which is honest: the STEP didn't say.
 
     Names are made unique before they are written
-    (:func:`~kiln.threemf_parser.unique_object_names`) — colour is addressed
+    (:func:`~kiln.threemf_parser.unique_object_names`) — color is addressed
     per object by name downstream, and a STEP whose bodies share one (two
     instances of the same part, or unnamed bodies that both degrade to their
-    shape type) would otherwise cost the file every colour it carries.
+    shape type) would otherwise cost the file every color it carries.
     Returns the names as written, in part order, so the caller can report
     what is actually in the file.
 
@@ -1708,7 +1708,7 @@ def _write_3mf(
     for obj_index, part in enumerate(parts):
         obj_id = obj_index + 2  # id 1 is the basematerials group
         # The same cleanup every published STL gets (_publish_outputs): a
-        # coloured part's rounded corner is closed too.
+        # colored part's rounded corner is closed too.
         from kiln.cad_kernel import drop_collapsed_facets
 
         drop_collapsed_facets(part["stl_path"])
@@ -2606,8 +2606,8 @@ def _finish_conversion(
     The ONE write plan, whatever backend ran and whatever door called:
 
     - ``merge`` → every part fused into one STL;
-    - ``"3mf"``, or ``"auto"`` with more than one part or any colour → one
-      3MF, an object per part with its name, colour and position;
+    - ``"3mf"``, or ``"auto"`` with more than one part or any color → one
+      3MF, an object per part with its name, color and position;
     - otherwise → one STL per part (one STL for a single part).
 
     Each part is judged on its OWN mesh before anything is fused: parts that
@@ -2672,8 +2672,8 @@ def _finish_conversion(
 
     stem = validated_path.stem
     if merge:
-        # Asked for one STL, so one STL -- even of a single coloured part,
-        # which "auto" would otherwise write as a 3MF to keep its colour.
+        # Asked for one STL, so one STL -- even of a single colored part,
+        # which "auto" would otherwise write as a 3MF to keep its color.
         if len(paths) > 1:
             fused = Path(paths[0]).parent.parent / "fused.stl"
             _fuse_stls(paths, fused)
@@ -2726,16 +2726,16 @@ def convert_step(
 ) -> StepImportResult:
     """Convert a STEP file, choosing the output format by what it CARRIES.
 
-    STL by format cannot hold colour or part identity.  When the STEP has
-    either — a coloured part, or an assembly of several parts — flattening
+    STL by format cannot hold color or part identity.  When the STEP has
+    either — a colored part, or an assembly of several parts — flattening
     to one STL silently throws away information the engineer put there.  So:
 
-    - ``"auto"`` (default): colour or several parts present → one 3MF with
-      an object per part, carrying its name, position and colour (readable
+    - ``"auto"`` (default): color or several parts present → one 3MF with
+      an object per part, carrying its name, position and color (readable
       by Kiln's own preview, BambuStudio, and PrusaSlicer); a plain single
       solid → STL, exactly as before.  Every backend splits a file into its
-      parts; only the OCCT kernel also reads colours, so on a FreeCAD/gmsh
-      install the 3MF arrives with names and positions and no colours.
+      parts; only the OCCT kernel also reads colors, so on a FreeCAD/gmsh
+      install the 3MF arrives with names and positions and no colors.
     - ``"stl"``: :func:`convert_step_to_stl`.
     - ``"3mf"``: force 3MF even for a plain part.
 
@@ -2780,7 +2780,7 @@ def convert_step(
         warnings: list[str] = []
         if _ocp_available():
             # The kernel first here, whatever outranks it for plain STL:
-            # it is the one backend that reads a STEP's colours.
+            # it is the one backend that reads a STEP's colors.
             parts = _convert_via_ocp(validated_path, scratch)
             conversion = MeshConversion(
                 backend="occt-xcaf", bound=_KERNEL_BOUND, source=parts.topology

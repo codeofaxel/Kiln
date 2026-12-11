@@ -1,14 +1,14 @@
-"""Whether a colouring's colours are on the printer, said only when it matters.
+"""Whether a coloring's colors are on the printer, said only when it matters.
 
 Coverage, through the registered tools against a stand-in printer and the
-real spool inventory: a loaded colour says nothing; a colour on a spool the
+real spool inventory: a loaded color says nothing; a color on a spool the
 person recorded but has not loaded says to load it, with no buying talk; a
-colour with nothing on record gets one offer of help and no brand names;
-a printer Kiln cannot read (none, no unit, colours not read, the hosted
+color with nothing on record gets one offer of help and no brand names;
+a printer Kiln cannot read (none, no unit, colors not read, the hosted
 server) leaves the field out.  The print material counts against a spool
 of a clearly different material.  The print gate's refusal and the approval
-dialog word an unsupplied colour the same way, with the gate's decision
-unchanged.  And package-wide: no colouring reply carries a list of
+dialog word an unsupplied color the same way, with the gate's decision
+unchanged.  And package-wide: no coloring reply carries a list of
 filaments to buy.
 """
 
@@ -38,15 +38,15 @@ _RED = "#F72323"
 _WHITE = "#FFFFFF"
 
 
-def _ams(*colours: str) -> dict[str, Any]:
-    """A one-unit AMS reading with these colours loaded as PLA, slot A1 up."""
+def _ams(*colors: str) -> dict[str, Any]:
+    """A one-unit AMS reading with these colors loaded as PLA, slot A1 up."""
     return {
         "units": [
             {
                 "unit_id": "0",
                 "trays": [
                     {"slot": str(i), "tray_type": "PLA", "tray_color": f"{c.lstrip('#')}FF"}
-                    for i, c in enumerate(colours)
+                    for i, c in enumerate(colors)
                 ],
             }
         ],
@@ -54,7 +54,7 @@ def _ams(*colours: str) -> dict[str, Any]:
 
 
 class _Printer:
-    """A Bambu as the colour reader sees one: it reports its AMS."""
+    """A Bambu as the color reader sees one: it reports its AMS."""
 
     name = "bambu"
 
@@ -131,7 +131,7 @@ def _carved(tmp_path: Path) -> str:
     return decorated
 
 
-def _colour_red(tmp_path: Path) -> dict[str, Any]:
+def _color_red(tmp_path: Path) -> dict[str, Any]:
     result = _tools()["auto_color_by_height"](input_path=_stl(tmp_path), num_colors=1, color_palette=[_RED])
     assert result["success"] is True, result.get("error")
     return result
@@ -146,14 +146,14 @@ def _assert_no_buying_talk(result: dict[str, Any]) -> None:
 
 
 # ---------------------------------------------------------------------------
-# The four answers, through a colouring tool
+# The four answers, through a coloring tool
 # ---------------------------------------------------------------------------
 
 
-class TestWhatAColouringSays:
-    def test_a_loaded_colour_says_nothing_about_filament(self, printer, tmp_path):
+class TestWhatAColoringSays:
+    def test_a_loaded_color_says_nothing_about_filament(self, printer, tmp_path):
         printer(_Printer(_ams(_WHITE, _RED)))
-        result = _colour_red(tmp_path)
+        result = _color_red(tmp_path)
         assert result["colour_availability"] == {
             "printer": "workshop",
             "colours": [{"colour": _RED, "state": "loaded", "slot": "slot A2"}],
@@ -163,7 +163,7 @@ class TestWhatAColouringSays:
 
     def test_a_spool_on_record_but_not_loaded_is_named_with_no_buying_talk(self, printer, shelf, tmp_path):
         shelf("PLA", "Red", brand="Polymaker")
-        result = _colour_red(tmp_path)
+        result = _color_red(tmp_path)
         availability = result["colour_availability"]
         assert availability["colours"] == [{"colour": _RED, "state": "owned", "spool": "Polymaker Red PLA"}]
         assert availability["say"] == (
@@ -173,7 +173,7 @@ class TestWhatAColouringSays:
         assert "closest_filaments" not in result
 
     def test_nothing_on_record_gets_one_offer_and_no_names(self, printer, tmp_path):
-        result = _colour_red(tmp_path)
+        result = _color_red(tmp_path)
         availability = result["colour_availability"]
         assert availability["colours"] == [{"colour": _RED, "state": "missing"}]
         assert availability["say"] == (
@@ -183,7 +183,7 @@ class TestWhatAColouringSays:
 
     def test_the_prints_material_rules_out_a_spool_of_another_plastic(self, printer, shelf, tmp_path):
         """A red PLA spool is not "one to load" for a PETG print; with the
-        material unsaid, the colouring cannot know and names it."""
+        material unsaid, the coloring cannot know and names it."""
         shelf("PLA", "red", brand="Polymaker")
         tool = _tools()["auto_color_by_height"]
         unsaid = tool(input_path=_stl(tmp_path), num_colors=1, color_palette=[_RED])
@@ -201,7 +201,7 @@ class TestWhatAColouringSays:
         )
         say = result["colour_availability"]["say"]
         assert say == (
-            "I don't see black or grey loaded on workshop. Want help finding filaments that suit this print?"
+            "I don't see black or gray loaded on workshop. Want help finding filaments that suit this print?"
         )
         assert "#" not in say
 
@@ -215,7 +215,7 @@ class TestWhatAColouringSays:
     )
     def test_a_printer_kiln_cannot_read_leaves_the_field_out(self, printer, tmp_path, reading):
         printer(reading)
-        result = _colour_red(tmp_path)
+        result = _color_red(tmp_path)
         assert "colour_availability" not in result
         _assert_no_buying_talk(result)
 
@@ -224,7 +224,7 @@ class TestWhatAColouringSays:
         # A printer reading and a spool on record both exist here, so only
         # the hosted posture can be what keeps the reply quiet.
         monkeypatch.setenv("KILN_HOSTED_MULTITENANT", "1")
-        result = _colour_red(tmp_path)
+        result = _color_red(tmp_path)
         assert "colour_availability" not in result
         _assert_no_buying_talk(result)
 
@@ -241,7 +241,7 @@ class TestWhatAColouringSays:
         states = [c["state"] for c in result["colour_availability"]["colours"]]
         assert states == ["loaded", "missing"]
 
-    def test_several_colours_make_at_most_two_sentences(self, printer, shelf, tmp_path):
+    def test_several_colors_make_at_most_two_sentences(self, printer, shelf, tmp_path):
         shelf("PLA", "red", brand="Polymaker")
         shelf("PLA", "black", brand="Sunlu")
         result = _tools()["auto_color_by_height"](
@@ -257,17 +257,17 @@ class TestWhatAColouringSays:
             "printing. I don't see blue loaded there either; want help finding a filament that suits "
             "this print?"
         )
-        # Several spools are named by colour and material, never as a list of brands.
+        # Several spools are named by color and material, never as a list of brands.
         assert "Polymaker" not in say and "Sunlu" not in say
 
 
 # ---------------------------------------------------------------------------
-# Every colouring door, and the material a print names
+# Every coloring door, and the material a print names
 # ---------------------------------------------------------------------------
 
 
-class TestEveryColouringDoor:
-    def test_colour_by_region(self, printer, tmp_path):
+class TestEveryColoringDoor:
+    def test_color_by_region(self, printer, tmp_path):
         result = _tools()["auto_color_by_region"](
             input_path=_stl(tmp_path),
             num_colors=2,
@@ -333,7 +333,7 @@ class TestEveryColouringDoor:
         assert "closest_filaments" not in result and "ams_advisory" not in result
 
 
-class TestNoColouringReplyCarriesABuyingList:
+class TestNoColoringReplyCarriesABuyingList:
     def test_no_module_writes_a_closest_filaments_field(self):
         """Package-wide: no code under ``kiln`` names the field a buying list rode in."""
         writers: list[str] = []
@@ -349,7 +349,7 @@ class TestNoColouringReplyCarriesABuyingList:
                     writers.append(f"{path.relative_to(_PACKAGE)}:{node.lineno}")
         assert writers == [], writers
 
-    def test_every_colouring_tool_tells_the_agent_to_relay_and_not_to_sell(self):
+    def test_every_coloring_tool_tells_the_agent_to_relay_and_not_to_sell(self):
         docs = {name: fn.__doc__ or "" for name, fn in _tools().items()}
         docs["wrap_gcode_as_3mf"] = server.wrap_gcode_as_3mf.__doc__ or ""
         docs["compose_multicolor_3mf"] = server.compose_multicolor_3mf.__doc__ or ""
@@ -361,11 +361,11 @@ class TestNoColouringReplyCarriesABuyingList:
 
 
 # ---------------------------------------------------------------------------
-# The print doors word an unsupplied colour the same way
+# The print doors word an unsupplied color the same way
 # ---------------------------------------------------------------------------
 
 
-def _two_colour_gcode(tmp_path: Path) -> str:
+def _two_color_gcode(tmp_path: Path) -> str:
     path = tmp_path / "jar.gcode"
     path.write_text("G28\n; filament_colour = #FFFFFF;#F72323\n; filament_type = PLA;PLA\n")
     return str(path)
@@ -374,14 +374,14 @@ def _two_colour_gcode(tmp_path: Path) -> str:
 class TestThePrintDoorsSayTheSame:
     def test_the_gate_names_the_spool_to_load_and_still_refuses(self, printer, shelf, tmp_path):
         shelf("PLA", "red", brand="Polymaker")
-        got = server._resolve_use_ams("auto", None, _Printer(_ams(_WHITE)), file_path=_two_colour_gcode(tmp_path))
+        got = server._resolve_use_ams("auto", None, _Printer(_ams(_WHITE)), file_path=_two_color_gcode(tmp_path))
         assert got["blocked"] is True and got["ams_mapping"] is None
         assert "The red part needs red PLA, and there's none loaded." in got["warnings"][0]
         assert "Load your Polymaker red PLA " in got["warnings"][0]
         assert got["options"][0]["on_record"] == "Polymaker red PLA"
 
-    def test_the_gate_names_the_colour_when_nothing_is_on_record(self, printer, tmp_path):
-        got = server._resolve_use_ams("auto", None, _Printer(_ams(_WHITE)), file_path=_two_colour_gcode(tmp_path))
+    def test_the_gate_names_the_color_when_nothing_is_on_record(self, printer, tmp_path):
+        got = server._resolve_use_ams("auto", None, _Printer(_ams(_WHITE)), file_path=_two_color_gcode(tmp_path))
         assert got["blocked"] is True and got["ams_mapping"] is None
         refusal = got["warnings"][0]
         assert "The red part needs red PLA, and there's none loaded. Load red " in refusal
@@ -391,7 +391,7 @@ class TestThePrintDoorsSayTheSame:
 
     def test_the_approval_dialog_says_what_to_load_without_a_question(self, printer, shelf, tmp_path):
         shelf("PLA", "red", brand="Polymaker")
-        line = server._consent_filament_line("slice_and_print", _two_colour_gcode(tmp_path), "workshop")
-        assert line.startswith("MISSING COLOUR")
+        line = server._consent_filament_line("slice_and_print", _two_color_gcode(tmp_path), "workshop")
+        assert line.startswith("MISSING COLOR")
         assert "You have Polymaker red PLA but it isn't loaded on workshop. Load it before printing." in line
         assert "?" not in line

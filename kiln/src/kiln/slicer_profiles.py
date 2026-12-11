@@ -2,9 +2,9 @@
 
 The bundled ``slicer_profiles.json`` is a ROSTER: each
 printer's row carries its name, and the tuned PrusaSlicer/OrcaSlicer
-settings a printer slices with are its catalogue record's ``slicer`` block
+settings a printer slices with are its catalog record's ``slicer`` block
 (kiln-pro's, https://kiln3d.com), fetched ONE printer at a time through
-:mod:`kiln._pro_catalogue_bridge` the first time a door asks and parsed into
+:mod:`kiln._pro_catalog_bridge` the first time a door asks and parsed into
 this module's cache -- the same way :mod:`kiln.safety_profiles` takes a
 printer's limits.  The generic ``default`` profile and the multi-material
 add-on table stay bundled whole.  The settings are written to a temporary
@@ -297,7 +297,7 @@ def refuse_unreadable_numbers(settings: Mapping[str, Any]) -> None:
     override door (:func:`one_spelling`), after an Orca spelling has been
     moved under its PrusaSlicer name, so the check reads the keys the
     checks read.  A value is judged by its own key, as written -- never
-    trimmed or otherwise normalised, so a key that is not a setting name
+    trimmed or otherwise normalized, so a key that is not a setting name
     is refused by :func:`refuse_unsafe_settings` and never slips past
     here as the name it resembles: a setting Kiln does not check is
     passed to the slicer as written."""
@@ -535,29 +535,29 @@ def _reset() -> None:
     _loaded = False
 
 
-def _catalogue_here() -> bool:
+def _catalog_here() -> bool:
     try:
-        from kiln.printer_intelligence import catalogue_here
+        from kiln.printer_intelligence import catalog_here
 
-        return catalogue_here()
+        return catalog_here()
     except Exception:  # noqa: BLE001
         return False
 
 
 def _fetch_profile(spelling: str) -> SlicerProfile | None:
-    """The catalogue's profile for *spelling*, parsed into ``_cache``, or
-    ``None`` when the catalogue has no row for it or nothing answered.
+    """The catalog's profile for *spelling*, parsed into ``_cache``, or
+    ``None`` when the catalog has no row for it or nothing answered.
 
     One resolver for every per-printer block
-    (:func:`kiln.printer_intelligence.catalogue_block`): the slicer profile
+    (:func:`kiln.printer_intelligence.catalog_block`): the slicer profile
     lands under the same id the spec sheet and the ceilings did.
     """
     if not spelling or spelling == "default":
         return None
     try:
-        from kiln.printer_intelligence import catalogue_block
+        from kiln.printer_intelligence import catalog_block
 
-        found = catalogue_block(spelling, "slicer")
+        found = catalog_block(spelling, "slicer")
     except Exception:  # noqa: BLE001 -- the bridge never raises; a lookup never fails for it
         logger.debug("slicer profile not fetched", exc_info=True)
         return None
@@ -805,7 +805,7 @@ def _ensure_flow_ceiling(settings: dict[str, str], profile_id: str) -> None:
 
     Read through :func:`kiln.safety_profiles.get_profile`, the one door for
     printer limits, so a declared hotend variant or an owner's tightened
-    ceiling is honoured here as everywhere else.  A value the settings state
+    ceiling is honored here as everywhere else.  A value the settings state
     -- a caller's override -- is theirs; a printer with no stated ceiling is
     left without one.
     """
@@ -926,7 +926,7 @@ def _ensure_bed(settings: dict[str, str], profile_id: str, printer_id: str) -> N
     bed whatever the machine's is.  The generic profile is given the bed
     every other door reads for *printer_id* -- a roster printer's rated bed
     on a signed-out install, or the bed its owner stated for a printer the
-    roster does not list -- so the part is centred on the machine's own
+    roster does not list -- so the part is centered on the machine's own
     plate and the print-start gate judges the same edges the slicer drew
     for (a part sliced for the slicer's default bed can be refused at the
     gate for hanging off the real, smaller one).  A tuned
@@ -1643,33 +1643,33 @@ def _apply_profile_invariants(settings: dict[str, str]) -> None:
 def get_slicer_profile(printer_id: str) -> SlicerProfile:
     """Return the slicer profile for *printer_id*.
 
-    Exact among the profiles held, else the catalogue's record (fetched once
-    per printer and held), else -- with no catalogue on this computer to
+    Exact among the profiles held, else the catalog's record (fetched once
+    per printer and held), else -- with no catalog on this computer to
     give a final answer -- the prefix rule over the profiles held, else
     ``"default"``: the generic profile, which is what a roster printer with
     no record in hand slices with.
 
     Args:
-        printer_id: Short identifier (case-insensitive, hyphens normalised).
+        printer_id: Short identifier (case-insensitive, hyphens normalized).
     """
     _load()
-    normalised = printer_id.lower().replace("-", "_").strip()
-    candidates = [normalised]
-    if normalised.startswith("creality_"):
-        candidates.append(normalised.removeprefix("creality_"))
+    normalized = printer_id.lower().replace("-", "_").strip()
+    candidates = [normalized]
+    if normalized.startswith("creality_"):
+        candidates.append(normalized.removeprefix("creality_"))
     for candidate in candidates:
         profile = _cache.get(candidate)
         if profile is not None:
             return profile
 
-    # Not held here: the catalogue's answer, by the roster id when a
+    # Not held here: the catalog's answer, by the roster id when a
     # spelling names one outright (one ask, never one per spelling), else by
     # the spelling itself.
     listed = next((c for c in candidates if c in _roster), None)
     fetched = _fetch_profile(listed or (candidates[0] if candidates else ""))
     if fetched is not None:
         return fetched
-    if not _catalogue_here():
+    if not _catalog_here():
         # No answer (offline, signed out, the service silent): the prefix
         # rule over whatever this process already holds, as before.  With
         # kiln-pro here its "no row" is final (see
@@ -1726,13 +1726,13 @@ def roster_entries() -> list[dict[str, Any]]:
     """One entry per roster printer -- ``id``, ``display_name``, ``tier`` and
     ``slicer`` -- for a listing door.  ``slicer`` (which backend the profile
     is tuned for) is read off the profile where it is in hand and is
-    ``None`` otherwise.  With kiln-pro's catalogue on this computer every
+    ``None`` otherwise.  With kiln-pro's catalog on this computer every
     profile is a dict read away and all are resolved; on an install whose
     records are served, a listing never asks the servers for the whole
     roster -- that is the harvest the per-printer wire exists to prevent.
     """
     _load()
-    resolve_all = _catalogue_here()
+    resolve_all = _catalog_here()
     entries: list[dict[str, Any]] = []
     for key in list_slicer_profiles():
         profile = _cache.get(key)
@@ -1984,7 +1984,7 @@ def start_gcode_override_from_printer(
 
 
 def slicer_profile_to_dict(profile: SlicerProfile) -> dict[str, Any]:
-    """Serialise a :class:`SlicerProfile` to a plain dict for MCP responses.
+    """Serialize a :class:`SlicerProfile` to a plain dict for MCP responses.
 
     The ``expanded_profile`` pointer names the plan and its page only to a
     caller who would buy it, and carries the plan check's own words to one

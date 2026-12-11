@@ -140,7 +140,7 @@ def test_check_my_tier_says_a_lapsed_plan_comes_back_on_sign_in(lapsed_session, 
 def test_check_my_tier_still_leads_with_the_lapse_while_a_plan_is_granted(
     lapsed_session, monkeypatch
 ):
-    """An older licence manager still grants the cached plan; the lapse
+    """An older license manager still grants the cached plan; the lapse
     leads the answer all the same."""
     from kiln.plugins.tier_diagnostic_tools import _walk_resolution_chain
 

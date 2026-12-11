@@ -55,7 +55,7 @@ def _nothing_said_yet():
 
 
 class TestTheTable:
-    def test_every_row_names_a_catalogue_printer_and_a_known_state(self):
+    def test_every_row_names_a_catalog_printer_and_a_known_state(self):
         roster = {k for k in json.loads((_DATA / "printer_intelligence.json").read_text()) if not k.startswith("_")}
         rows = json.loads((_DATA / "printer_support.json").read_text())["printers"]
         assert rows and set(rows) <= roster, sorted(set(rows) - roster)

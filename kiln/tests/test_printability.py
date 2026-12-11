@@ -97,7 +97,7 @@ def _make_slope_wedge_triangles(
 
     Returns 12 triangles forming a manifold solid suitable for
     ``_analyze_overhangs`` plus the winding normalizer (the bbox
-    centre is offset from each face's centroid, so the mesh-centre
+    center is offset from each face's centroid, so the mesh-center
     heuristic produces stable orientation).  Used by the tests around
     the 45° threshold and the material-aware threshold.
     """

@@ -1780,7 +1780,7 @@ class TestTemperatureRuleScoping:
         assert _check_temp_exceeds(bed_rule, "M104 S210", None) is False
         assert _check_temp_exceeds(bed_rule, "M140 S210", None) is True
 
-    def test_unscoped_rule_keeps_legacy_behaviour(self):
+    def test_unscoped_rule_keeps_legacy_behavior(self):
         rule = _make_rule(
             trigger=InterceptionTrigger.TEMP_EXCEEDS,
             action=InterceptionAction.BLOCK,
@@ -1813,7 +1813,7 @@ class TestSafetyCoverageReporting:
         assert bed_rules, "a known model must get bed-fit rules"
         assert session.coverage_warnings == []
 
-    def test_coverage_warnings_are_serialised(self, interceptor):
+    def test_coverage_warnings_are_serialized(self, interceptor):
         session = interceptor.create_session("Some Unregistered Printer")
         payload = session.to_dict()
         assert payload["coverage_warnings"] == session.coverage_warnings

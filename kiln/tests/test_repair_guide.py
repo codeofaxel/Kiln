@@ -433,8 +433,8 @@ class TestPublicOnly:
 
         import kiln
 
-        catalogue = json.loads((Path(kiln.__file__).parent / "data" / "printer_intelligence.json").read_text())
-        for printer_id in catalogue:
+        catalog = json.loads((Path(kiln.__file__).parent / "data" / "printer_intelligence.json").read_text())
+        for printer_id in catalog:
             if printer_id.startswith("_") or printer_id == "default":
                 continue
             maker, url = rg.maker_index(printer_id)

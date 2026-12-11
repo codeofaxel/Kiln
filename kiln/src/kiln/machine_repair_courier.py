@@ -188,7 +188,7 @@ def _take_kit_sizes(machines: dict[str, Any], by_code: dict[str, dict[str, Any]]
     """Keep the account's size for each printer here that has none read off
     the printer itself (an answer given on the web, or read by another
     computer).  How many were taken."""
-    from kiln.printers.bed_fit import catalogue_printer_id, kit_bed_named
+    from kiln.printers.bed_fit import catalog_printer_id, kit_bed_named
     from kiln.printers.kit_bed import remember
     from kiln.safety_profiles import BED_FROM_OWNER, BED_FROM_PRINTER
 
@@ -199,7 +199,7 @@ def _take_kit_sizes(machines: dict[str, Any], by_code: dict[str, dict[str, Any]]
         if not announced or not isinstance(kept, dict):
             continue
         entry = _saved_entry(announced["name"])
-        row = catalogue_printer_id(str(entry.get("printer_model") or ""), typos=False)
+        row = catalog_printer_id(str(entry.get("printer_model") or ""), typos=False)
         # Only one of the maker's sizes, and only ever as the owner's word: what
         # the account says is never taken as read off this printer.
         bed = kit_bed_named(row, kept.get("bed_mm")) if row else None

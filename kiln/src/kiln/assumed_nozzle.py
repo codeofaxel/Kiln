@@ -176,7 +176,7 @@ def _profile_id_of(printer_id: str) -> str | None:
 
 def _model_key_of(printer_name: str) -> str | None:
     """The model the saved printer *printer_name* is set up as, as a key, or
-    ``None`` when it has none.  A catalogue model or one set up on this
+    ``None`` when it has none.  A catalog model or one set up on this
     machine alike: it is what a slice for that printer is asked for by."""
     try:
         from kiln.printer_model_resolver import resolve_printer_model_for

@@ -313,7 +313,7 @@ def test_troubleshoot_door_suggests_the_nearest_ids():
 def test_compat_report_says_when_the_generic_profile_answered():
     from kiln import design_intelligence as di
 
-    # A synthetic catalogue printer: a real printer's verdicts are not in this package.
+    # A synthetic catalog printer: a real printer's verdicts are not in this package.
     exact = di.check_printer_material_compatibility("kilntest_enclosed", "ASA")
     assert (exact.printer_id, exact.resolved_from) == ("kilntest_enclosed", "exact")
     generic = di.check_printer_material_compatibility("no_such_printer", "pla")
@@ -334,11 +334,11 @@ def test_check_printer_material_support_flags_a_default_answer():
 
 
 def test_safety_profile_accepts_the_vendor_spelling(monkeypatch):
-    """The vendor spelling and the catalogue id resolve to one profile, and
-    a record is only ever asked for under the catalogue's id -- so the
+    """The vendor spelling and the catalog id resolve to one profile, and
+    a record is only ever asked for under the catalog's id -- so the
     answer is the same whether the record is bundled, on this computer, or
     (as in public CI) not held at all."""
-    from kiln import _pro_catalogue_bridge as bridge
+    from kiln import _pro_catalog_bridge as bridge
     from kiln import safety_profiles
 
     asked: list[str] = []

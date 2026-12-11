@@ -114,7 +114,7 @@ class TestTheZones:
     def test_nine_on_the_plate_like_a_keypad_and_sixteen_around_clockwise(self):
         c = BED[0] / 3
         assert bench.zone_rect(1, BED) == pytest.approx((0.0, 2 * c, c, 3 * c))          # back-left
-        assert bench.zone_rect(5, BED) == pytest.approx((c, c, 2 * c, 2 * c))             # centre
+        assert bench.zone_rect(5, BED) == pytest.approx((c, c, 2 * c, 2 * c))             # center
         assert bench.zone_rect(9, BED) == pytest.approx((2 * c, 0.0, 3 * c, c))          # front-right
         assert bench.zone_rect(10, BED) == pytest.approx((-c, 3 * c, 0.0, 4 * c))         # back-left corner, off both edges
         assert bench.zone_rect(16, BED) == pytest.approx((3 * c, c, 4 * c, 2 * c))        # right of the plate, middle
@@ -281,8 +281,8 @@ class TestWhatTheRecordLacks:
         assert bench.refusal_blanks(_verdict(ok=False, code="PLACEMENT_UNKNOWN_PRINTER")) == ["pause", "cancel", "end", "head"]
         assert bench.refusal_blanks(None) == [] and bench.refusal_blanks(_verdict(ok=True)) == []
         # A refusal that rests on a block no session can teach offers nothing.
-        colour = "the print head would hit jar during a filament change (this printer's own filament change motion is not on record, so the worst case is assumed)"
-        assert bench.refusal_blanks(_verdict(ok=False, sentences=[colour], blanks=["filament_change"])) == []
+        color = "the print head would hit jar during a filament change (this printer's own filament change motion is not on record, so the worst case is assumed)"
+        assert bench.refusal_blanks(_verdict(ok=False, sentences=[color], blanks=["filament_change"])) == []
 
     def test_the_offer_names_only_what_is_missing_and_what_it_buys_on_each_plan(self):
         free = bench.gain_sentence("motion", ["pause", "cancel"], "Bambu Lab A1", pro=False)
@@ -329,7 +329,7 @@ class TestWhatTheRecordLacks:
         # one is on offer (tests/test_bench_walk.py).
         for gap in ("home", "park"):
             assert bench.lesson_for([gap]) == "walk"
-        # A wipe or a purge is a sequence for the printer to run; a colour
+        # A wipe or a purge is a sequence for the printer to run; a color
         # change is never triggered; no lesson teaches them.
         for gap in ("wipe", "purge", "load", "unload", "filament_change", "quiet_start"):
             assert bench.lesson_for([gap]) is None, gap
@@ -642,7 +642,7 @@ class TestTheConversation:
         left = server.tool._load_session(bench.unit_of(m))
         assert left["lesson"] == "limits" and left["step"] == "limits_intro"
 
-    def test_later_and_no_end_the_session_and_are_honoured(self, server):
+    def test_later_and_no_end_the_session_and_are_honored(self, server):
         _step(server)
         out = _step(server, "later")
         assert out["step"] == "later" and "won't bring it up again" in out["message"]

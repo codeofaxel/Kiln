@@ -5,7 +5,7 @@ configuration, control, and monitoring.  Every subcommand supports a
 ``--json`` flag for machine-parseable output suitable for agent consumption.
 
 The ``kiln serve`` subcommand starts the MCP server (original ``kiln``
-behaviour).
+behavior).
 """
 
 from __future__ import annotations
@@ -106,7 +106,7 @@ from kiln.cli.output import (
 from kiln.cli.spend_caps_commands import register_spend_caps_cli
 from kiln.machine_repairs import KINDS as _REPAIR_KINDS
 from kiln.machine_repairs import STATUSES as _REPAIR_STATUSES
-from kiln.materials import normalise_material_type
+from kiln.materials import normalize_material_type
 from kiln.printer_names import (
     default_printer_name,
     discovered_name,
@@ -122,13 +122,13 @@ from kiln.routing_candidates import (
 logger = logging.getLogger(__name__)
 
 _MATERIAL_CHOICES: tuple[str, ...] = ("PLA", "PETG", "ABS", "TPU", "ASA", "Nylon", "PC")
-# Name normalisation moved to kiln.materials, and candidate building to
+# Name normalization moved to kiln.materials, and candidate building to
 # kiln.routing_candidates, so the route_print_job tool can reach the same
 # code without importing the CLI.  Aliased back under their original
 # private names: this module's call sites and the tests that patch them are
 # unchanged.  A material's slicer temperatures are the slice's own
 # (kiln.slicer_material), never this module's.
-_normalise_material_type = normalise_material_type
+_normalize_material_type = normalize_material_type
 _adapter_supports_extension = adapter_supports_extension
 _collect_routing_candidates = collect_routing_candidates
 _SUPPORT_MODE_CHOICES: tuple[str, ...] = ("off", "auto", "minimal", "aggressive")
@@ -157,7 +157,7 @@ def _infer_default_material_with_source(ctx: click.Context) -> tuple[str, str, s
         printer_name = (ctx.obj or {}).get("printer") or "default"
         tracker = MaterialTracker(db=get_db())
         loaded = tracker.get_material(printer_name, tool_index=0)
-        loaded_type = _normalise_material_type(getattr(loaded, "material_type", None))
+        loaded_type = _normalize_material_type(getattr(loaded, "material_type", None))
         if loaded_type:
             determined_by = str(getattr(loaded, "determined_by", None) or DECLARED)
             return loaded_type, _MATERIAL_TRACKED, determined_by
@@ -165,7 +165,7 @@ def _infer_default_material_with_source(ctx: click.Context) -> tuple[str, str, s
         logger.debug("Material tracker lookup failed: %s", exc)
 
     for env_name in ("KILN_MATERIAL", "KILN_DEFAULT_MATERIAL", "KILN_FILAMENT"):
-        env_val = _normalise_material_type(os.environ.get(env_name))
+        env_val = _normalize_material_type(os.environ.get(env_name))
         if env_val:
             return env_val, _MATERIAL_ENV, None
 
@@ -187,7 +187,7 @@ def _resolve_material_for_slice_with_source(
 ) -> tuple[str, bool, str, str | None]:
     """The effective material, whether it was explicit, where it came from,
     and -- for a tracked spool -- who decided its type."""
-    explicit = _normalise_material_type(material)
+    explicit = _normalize_material_type(material)
     if explicit:
         return explicit, True, _MATERIAL_EXPLICIT, None
     inferred, source, determined_by = _infer_default_material_with_source(ctx)
@@ -441,7 +441,7 @@ def _cli_placed_slice(
     sentence the tools use, JSON and rich alike, and exits non-zero.
     Returns ``(result, placement_info)``.  No configured printer means no
     plate record, and the slice proceeds as it always did.  *slicer* lets
-    the multi-colour path slice its copies through the same gate.
+    the multi-color path slice its copies through the same gate.
     """
     from kiln.plugins.slicer_tools import _placed_slice
 
@@ -601,7 +601,7 @@ class _PrinterTypeChoice(click.Choice):
     ``click.Choice`` rejects a value before any of our code sees it, so a
     plain Choice would break every script still passing ``--type serial``
     even though config.yaml and the env var both accept it.  Normalizing
-    first means the alias table is honoured at the parse layer too, while
+    first means the alias table is honored at the parse layer too, while
     ``--help`` lists only the canonical names.
     """
 
@@ -683,7 +683,7 @@ def _make_bare_adapter(cfg: dict[str, Any]):
         PrusaLinkAdapter,
     )
 
-    # Callers hand us anything from a hand-written config.yaml, so honour
+    # Callers hand us anything from a hand-written config.yaml, so honor
     # the legacy aliases here too rather than trusting every caller to.
     ptype = _normalize_printer_type(cfg.get("type", "octoprint"))
     host = cfg.get("host", "")
@@ -750,7 +750,7 @@ def _make_bare_adapter(cfg: dict[str, Any]):
 
 
 def _ams_flags_unsupported_message(adapter: Any) -> str:
-    """Why ``--use-ams`` / ``--ams-mapping`` cannot be honoured at *adapter*.
+    """Why ``--use-ams`` / ``--ams-mapping`` cannot be honored at *adapter*.
 
     Names what the printer DOES have — a Klipper MMU Kiln can see but not
     drive, or nothing — so the refusal is a fact about the machine, not a
@@ -860,7 +860,7 @@ def _drop_print_records() -> None:
     any door added later.
 
     Both records are ContextVars whose stated life is one call.  The MCP
-    wrapper honours that by resetting its token in a ``finally``; the CLI
+    wrapper honors that by resetting its token in a ``finally``; the CLI
     could not, because the yes is taken in one helper and has to stand for
     the rest of the command, so it leaned on the process exiting instead.
     A process that runs two commands then hands the first one's answer to
@@ -1201,7 +1201,7 @@ def _scan_ingest_directory(watch_dir: Path, seen: dict[str, float]) -> list[Path
     return discovered
 
 
-def _normalise_ingest_seen(raw_seen: Any) -> dict[str, float]:
+def _normalize_ingest_seen(raw_seen: Any) -> dict[str, float]:
     """Normalize persisted seen-map payload into {path: mtime}."""
     if not isinstance(raw_seen, dict):
         return {}
@@ -1219,7 +1219,7 @@ def _normalise_ingest_seen(raw_seen: Any) -> dict[str, float]:
 def _load_ingest_seen_state(state_path: Path) -> dict[str, float]:
     """Load persisted ingest seen-state from disk."""
     payload = _read_json_file(state_path, default={})
-    return _normalise_ingest_seen(payload.get("seen"))
+    return _normalize_ingest_seen(payload.get("seen"))
 
 
 def _save_ingest_seen_state(state_path: Path, watch_dir: Path, seen: dict[str, float]) -> None:
@@ -2078,7 +2078,7 @@ def accept_terms(yes: bool, if_needed: bool) -> None:
 
 
 def _ensure_utf8_streams() -> None:
-    """Normalise stdout/stderr to UTF-8 when they report another encoding.
+    """Normalize stdout/stderr to UTF-8 when they report another encoding.
 
     The CLI prints non-ASCII status glyphs and box-drawing characters in
     both its help text and command output.  Windows consoles default to a
@@ -3870,7 +3870,7 @@ def print_cmd(
             # These flags are Bambu AMS instructions.  Dropped quietly, `kiln
             # print --ams-mapping 0,1` at a Klipper MMU would "succeed" and
             # print from whatever the MMU's own tool map said.  A flag Kiln
-            # cannot honour is an error, said before anything is uploaded,
+            # cannot honor is an error, said before anything is uploaded,
             # and the message names what the printer does have.
             click.echo(
                 format_error(
@@ -4789,7 +4789,7 @@ def park_cmd(wait_seconds, step, plan_only, plate_clear, printer_name, json_mode
     Runs the same tool the MCP server exposes (park_head): raise, home X,
     travel to the model's own off-plate spot; the firmware's own X/Y home
     where Kiln has no vendor spot (Z is left alone on every machine whose
-    Z home presses onto the plate). Needs a printer_model the catalogue
+    Z home presses onto the plate). Needs a printer_model the catalog
     knows. Use --plan first, then --step 1, 2, ... with someone beside the
     machine.
     """
@@ -5209,7 +5209,7 @@ def set_model(
     project saved from your slicer.  Kiln checks prints against that
     model's bed and temperature limits; with no model set, it cannot.
 
-    A printer outside Kiln's catalogue is recorded with its --make under
+    A printer outside Kiln's catalog is recorded with its --make under
     Kiln's generic limits; from its slicer file Kiln also saves its bed,
     and --bed with --bed-source records the bed its maker publishes.
     """
@@ -5387,7 +5387,7 @@ def rename_printer_cmd(name: str, new_name: str, account_only: bool, json_mode: 
     default=None,
     help=(
         "Where the part goes when the plate still holds the last print: '[x, y]' in mm, "
-        "a region such as front-left or centre, or 'keep'. Omitted, an occupied plate refuses "
+        "a region such as front-left or center, or 'keep'. Omitted, an occupied plate refuses "
         "and lists the spots that would work."
     ),
 )
@@ -5556,7 +5556,7 @@ def slice(
         if multicolor_mode and speed_by_height:
             click.echo(
                 format_error(
-                    "--speed-by-height is not put into a plate of copies in different colours. "
+                    "--speed-by-height is not put into a plate of copies in different colors. "
                     "Slice it without --ams-mapping, or without --speed-by-height.",
                     code="SPEED_BY_HEIGHT_REFUSED",
                     json_mode=json_mode,
@@ -6653,7 +6653,7 @@ def _order_words(service: Any, message: str, *args: Any) -> list[str]:
 
 
 def _echo_words(lines: list[str]) -> None:
-    """Print worded lines ahead of the details they summarise."""
+    """Print worded lines ahead of the details they summarize."""
     if lines:
         click.echo("\n".join(lines))
         click.echo()
@@ -7892,7 +7892,7 @@ def ingest_watch_cmd(
         )
         sys.exit(1)
 
-    material_type = _normalise_material_type(material) or "PLA"
+    material_type = _normalize_material_type(material) or "PLA"
     state_path: Path | None = None
     if state_file:
         state_path = Path(state_file).expanduser().resolve()
@@ -7990,7 +7990,7 @@ def ingest_watch_cmd(
 
             # The plate, before anything is sent.  A dropped file starts with
             # the maker's own start sequence, which drives the head across the
-            # plate at a few millimetres, so a part the last print left there
+            # plate at a few millimeters, so a part the last print left there
             # is hit.  The file keeps its place and is asked about again every
             # cycle; the wait is said once per plate.
             held = plate_state.start_hold(adapter, file_name=local_path.name, local_path=str(local_path))
@@ -8301,7 +8301,7 @@ def ingest_service_install_cmd(
     state_path = Path(state_file).expanduser().resolve() if state_file else (cfg_dir / "watch_state.json").resolve()
     pid_path = (cfg_dir / "service.pid").resolve()
     log_path = (cfg_dir / "service.log").resolve()
-    material_type = _normalise_material_type(material) or "PLA"
+    material_type = _normalize_material_type(material) or "PLA"
 
     payload: dict[str, Any] = {
         "watch_dir": str(watch_path),
@@ -8412,7 +8412,7 @@ def ingest_service_start_cmd(config_path: str | None, json_mode: bool) -> None:
 
     auto_queue = _coerce_bool(cfg.get("auto_queue", False))
     printer = str(cfg.get("printer", "")).strip()
-    material = _normalise_material_type(str(cfg.get("material", "PLA"))) or "PLA"
+    material = _normalize_material_type(str(cfg.get("material", "PLA"))) or "PLA"
     pid_path, log_path, state_path = _resolve_service_sidecar_paths(cfg_path, cfg)
 
     existing_pid = _read_pid_file(pid_path)
@@ -10747,7 +10747,7 @@ def _database_check() -> dict[str, Any]:
     be looking for an answer.
 
     This opens the real :class:`~kiln.persistence.KilnDB`, exactly as the
-    server does — which also means it honours ``KILN_DB_PATH`` instead of
+    server does — which also means it honors ``KILN_DB_PATH`` instead of
     assuming ``~/.kiln/kiln.db`` and inspecting a file the server never
     touches.
     """
@@ -11395,7 +11395,7 @@ def generate_download(
     default=None,
     help=(
         "Where the part goes when the plate still holds the last print: '[x, y]' in mm, "
-        "a region such as front-left or centre, or 'keep'. Omitted, an occupied plate refuses."
+        "a region such as front-left or center, or 'keep'. Omitted, an occupied plate refuses."
     ),
 )
 @click.option(
@@ -12573,7 +12573,7 @@ def _doctor_homing_how(adapter: Any) -> tuple[str, bool]:
         return f"home_axes (kiln home) and park_head (kiln park): not available on this backend — {jog}", True
     if type(adapter)._home_axes_impl is PrinterAdapter._home_axes_impl:
         # No vendor sequence on this backend: the firmware's own routine,
-        # gated by the catalogue's motion record for the declared model.
+        # gated by the catalog's motion record for the declared model.
         confirms = (
             " and confirms it from the firmware's homed flags"
             if type(adapter)._read_homed_axes is not PrinterAdapter._read_homed_axes
@@ -12590,7 +12590,7 @@ def _doctor_homing_how(adapter: Any) -> tuple[str, bool]:
                 (f"home_axes (kiln home) and park_head (kiln park): no motion record for printer_model "
                  f"{declared!r}" if declared
                  else "home_axes (kiln home) and park_head (kiln park): no printer_model is declared for this printer")
-                + " -- home Z and park refuse until one names a catalogue row (run `kiln setup`, or set "
+                + " -- home Z and park refuse until one names a catalog row (run `kiln setup`, or set "
                 "printer_model in config.yaml); home X/Y works"
             ), True
         read = motion.machine_read_fields
@@ -12604,18 +12604,18 @@ def _doctor_homing_how(adapter: Any) -> tuple[str, bool]:
             # for this backend's firmware (OctoPrint's REST API relays commands
             # one way; Prusa Link and the Elegoo protocol carry no reply
             # channel; RepRapFirmware's object model is not read yet).
-            no_channel = ("; the record's blanks stay the catalogue's -- Kiln has no reader for this "
+            no_channel = ("; the record's blanks stay the catalog's -- Kiln has no reader for this "
                           "backend's own firmware reports")
         if motion.z_home_descends_onto_plate:
             return (
                 f"home_axes (kiln home): hands the job to the firmware's own homing routine{confirms}; "
-                f"the catalogue record for {motion.printer_id}{machine} says Z homes by {motion.describe_z_home()}, "
+                f"the catalog record for {motion.printer_id}{machine} says Z homes by {motion.describe_z_home()}, "
                 "so home Z asks for plate_clear first (kiln home --plate-clear) and park_head (kiln park) "
                 f"homes X and Y only, Z untouched{no_channel}"
             ), False
         return (
             f"home_axes (kiln home): hands the job to the firmware's own homing routine{confirms}; "
-            f"the catalogue record for {motion.printer_id}{machine} says Z homes by {motion.describe_z_home()}, "
+            f"the catalog record for {motion.printer_id}{machine} says Z homes by {motion.describe_z_home()}, "
             f"so home Z runs unasked and park_head (kiln park) is the firmware's own full home{no_channel}"
         ), False
     station, verdicts = _station_verdicts(adapter)
@@ -14111,7 +14111,7 @@ def step_group() -> None:
     type=click.Choice(["auto", "stl", "3mf"]),
     default="auto",
     show_default=True,
-    help="auto: one 3MF keeping each part's name, position and colour when the file has several parts or colour; else STL.",
+    help="auto: one 3MF keeping each part's name, position and color when the file has several parts or color; else STL.",
 )
 @click.option(
     "--merge/--no-merge",
@@ -15161,3 +15161,7 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# Old names, still importable.  spelling-ok: old names
+_normalise_material_type = _normalize_material_type  # spelling-ok: old name

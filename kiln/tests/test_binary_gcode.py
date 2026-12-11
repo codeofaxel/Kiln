@@ -43,7 +43,7 @@ REAL_TWIN_BBOX = {"x_min": 83.688, "x_max": 116.312, "y_min": 83.688, "y_max": 1
 REAL_TWIN_CODE_LINES = 4564
 REAL_TWIN_CODE_SHA256 = "a9021699667da172e23ecec2d6189a79186000b01083f21e2fb4fd45dd15aeeb"
 
-#: A synthetic printer from the test catalogue: 120 x 120 x 120 mm.
+#: A synthetic printer from the test catalog: 120 x 120 x 120 mm.
 SMALL = "kilntest_small"
 
 

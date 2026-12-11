@@ -110,7 +110,7 @@ class _Look:
             (tuple(float(c) for c in rig[name]["at"]), _hex_bytes(rig[name]["color"]), float(rig[name]["intensity"]))
             for name in ("key", "rim", "graze", "counter")
         )
-        self.sky_stops = tuple((float(stop), _rgba(colour)) for stop, colour in rig["sky"])
+        self.sky_stops = tuple((float(stop), _rgba(color)) for stop, color in rig["sky"])
         b = rig["bounce"]
         self.bounce = (float(b["u"]), float(b["v"]), float(b["radius"]), float(b["core"]), _rgba(b["color"]))
         self.studio = float(rig["studio"])
@@ -136,7 +136,7 @@ class _Look:
         self.cell_mm = int(plate["cellMm"])
         self.plate_base = _rgba(plate["wash"])
         self.grid_minor = _rgba(plate["grid"])
-        self.grid_centre = _rgba(plate["centre"])
+        self.grid_center = _rgba(plate["centre"])  # spelling-ok: wire key
         self.rim = _rgba(plate["border"])
         self.stamp = _rgba(plate["stamp"])
         self.blob_stops = tuple((float(at), float(alpha)) for at, alpha in recipe["blob"])
@@ -144,7 +144,7 @@ class _Look:
         self.env_tables = None  # built on first use, per look
 
     # The dark-part rule, as the stage applies it (stage_lift.js): a part
-    # whose lightest colour stands under the contrast floor against the
+    # whose lightest color stands under the contrast floor against the
     # stage sees more of the studio and reads glossier.
     def lift_luminance(self) -> float:
         return self.lift_contrast * (_relative_luminance(self.bg) + 0.05) - 0.05
@@ -163,7 +163,7 @@ class _Look:
 
 
 def _relative_luminance(rgb255) -> float:
-    """WCAG relative luminance of an sRGB colour given as three 0-255 values."""
+    """WCAG relative luminance of an sRGB color given as three 0-255 values."""
     lin = []
     for c in rgb255:
         c = float(c) / 255.0
@@ -250,7 +250,7 @@ def _linear_to_srgb(c: np.ndarray) -> np.ndarray:  # noqa: F821
 
 
 def _bytes_linear(rgb255):
-    """A colour as three holds it: sRGB bytes, decoded to linear."""
+    """A color as three holds it: sRGB bytes, decoded to linear."""
     return _srgb_to_linear(_np.asarray(rgb255[:3], dtype=_np.float64) / 255.0)
 
 
@@ -296,7 +296,7 @@ def _env_radiance(look, dirs):
     np = _np
     y = np.clip(dirs[:, 1], -1.0, 1.0)
     srgb = _env_gradient_srgb(look, np.arccos(-y) / math.pi)
-    bu, bv, br, core, colour = look.bounce
+    bu, bv, br, core, color = look.bounce
     width = float(look.canvas_w)
     height = width / 2.0
     # three's equirectUv: u = atan(z, x) / 2PI + 0.5, v = asin(y) / PI + 0.5;
@@ -308,7 +308,7 @@ def _env_radiance(look, dirs):
     dy = ((1.0 - v) - (1.0 - bv)) * height
     d = np.sqrt(dx * dx + dy * dy) / max(br * width, 1e-9)
     alpha = np.clip((1.0 - d) / max(1.0 - core, 1e-9), 0.0, 1.0)
-    card = np.asarray(colour[:3], dtype=np.float64) / 255.0
+    card = np.asarray(color[:3], dtype=np.float64) / 255.0
     srgb = srgb * (1.0 - alpha)[:, None] + card[None, :] * alpha[:, None]
     return _srgb_to_linear(srgb)
 
@@ -485,7 +485,7 @@ def _deps():
 
 
 def _load_viewer_frame_mesh(file_path: str):
-    """``(vertices, faces, colours, normals)`` in the stage's y-up frame, or ``None``.
+    """``(vertices, faces, colors, normals)`` in the stage's y-up frame, or ``None``.
 
     Read from the stage's own payload door (:func:`kiln.local_stage.
     _payload_for_mesh`), the one the live panel and the photograph draw
@@ -521,21 +521,21 @@ def _load_viewer_frame_mesh(file_path: str):
     f = f.astype(_np.int64).reshape(-1, 3)
     if len(f) == 0:
         return None
-    colours = None
+    colors = None
     if payload.get("vertex_colors"):
         rgba = _np.frombuffer(base64.b64decode(payload["vertex_colors"]), dtype=_np.uint8)
         if len(rgba) == len(v) * 4:
-            colours = rgba.reshape(-1, 4)
+            colors = rgba.reshape(-1, 4)
     normals = None
     if payload.get("normals"):
         nrm = _np.frombuffer(base64.b64decode(payload["normals"]), dtype="<f4")
         if len(nrm) == len(v) * 3:
             normals = nrm.reshape(-1, 3)
-    return v, f, colours, normals
+    return v, f, colors, normals
 
 
 def _bounding_sphere(v):
-    """three.js ``computeBoundingSphere``: bbox centre, max vertex distance."""
+    """three.js ``computeBoundingSphere``: bbox center, max vertex distance."""
     lo, hi = v.min(axis=0), v.max(axis=0)
     c = (lo + hi) / 2.0
     r = float(_np.sqrt(((v - c) ** 2).sum(axis=1).max()))
@@ -559,7 +559,7 @@ def _creased_normals(look, v, f):
     normals of the faces around its vertex -- a face counted once per
     corner it has there -- that meet its own face within the recipe's
     crease angle, normalized.  *v* must be the payload's positions as
-    sent: the stage welds before it centres, so a centred mesh would
+    sent: the stage welds before it centers, so a centered mesh would
     bin its corners differently.
 
     Grouping is a value sort, not a byte-wise ``unique``: ``-0.0`` and
@@ -683,14 +683,14 @@ def _shade(look, albedo_lin, normals, view, geometry_roughness=None, *,
     finishes the frame the way the composer does.
 
     The direct SPECULAR is added after the diffuse, never multiplied by
-    the part's colour: ``directSpecular += irradiance * BRDF_GGX`` beside
+    the part's color: ``directSpecular += irradiance * BRDF_GGX`` beside
     ``directDiffuse += irradiance * diffuseColor / PI``, so a highlight on
-    a painted part keeps the light's colour and its full strength.  The
+    a painted part keeps the light's color and its full strength.  The
     environment's two convolutions (:func:`_env_tables`) vary, the diffuse
     half with the normal and the specular half with the REFLECTION.
 
     *albedo_lin* is one linear RGB for the whole part, or one per pixel
-    ``(N, 3)`` for a part carrying its own colours; the Fresnel base
+    ``(N, 3)`` for a part carrying its own colors; the Fresnel base
     follows it per channel, as ``material.specularColor`` does.
     *geometry_roughness* is three's per-pixel ``geometryRoughness``
     (:func:`_geometry_roughness`), added to the material's roughness as
@@ -731,7 +731,7 @@ def _shade(look, albedo_lin, normals, view, geometry_roughness=None, *,
 
     irradiance = np.zeros((len(normals), 3))
     specular = np.zeros((len(normals), 3))
-    for direction, colour, intensity in look.lights:
+    for direction, color, intensity in look.lights:
         ldir = np.asarray(direction, dtype=np.float64)
         ldir = ldir / np.linalg.norm(ldir)
         ndl = np.clip(normals @ ldir, 0.0, 1.0)
@@ -745,11 +745,11 @@ def _shade(look, albedo_lin, normals, view, geometry_roughness=None, *,
         gl = nv * np.sqrt(a2 + (1.0 - a2) * ndl * ndl)
         vis = 0.5 / np.maximum(gv + gl, 1e-6)
         dist = a2 / (math.pi * (ndh * ndh * (a2 - 1.0) + 1.0) ** 2)
-        light = ndl[:, None] * (_bytes_linear(colour) * intensity)[None, :]
+        light = ndl[:, None] * (_bytes_linear(color) * intensity)[None, :]
         irradiance += light
         specular += light * f * (vis * dist)[:, None]
-    ambient_colour, ambient_intensity = look.ambient
-    irradiance += _bytes_linear(ambient_colour) * ambient_intensity
+    ambient_color, ambient_intensity = look.ambient
+    irradiance += _bytes_linear(ambient_color) * ambient_intensity
     sky, ground, hemi_intensity = look.hemisphere
     hemi_weight = (0.5 * normals[:, 1] + 0.5)[:, None]
     irradiance += (_bytes_linear(ground)[None, :] * (1.0 - hemi_weight)
@@ -834,7 +834,7 @@ def _sample_axis(img, axis: int, n_out: int, offset: float = 0.0):
     """Sample *img* along one axis the way a GPU texture fetch does.
 
     ``LinearFilter`` with ``ClampToEdgeWrapping`` (three's render-target
-    default), at the centres of an *n_out*-texel target shifted by
+    default), at the centers of an *n_out*-texel target shifted by
     *offset* of ITS texels -- which is how the blur passes step, in
     units of the target they draw into, whatever the size they read.
     Bilinear sampling is separable, so two calls make one 2-D fetch.
@@ -853,7 +853,7 @@ def _sample_axis(img, axis: int, n_out: int, offset: float = 0.0):
 
 
 def _sample(img, rows: int, cols: int):
-    """A bilinear fetch of *img* at every centre of a rows x cols target."""
+    """A bilinear fetch of *img* at every center of a rows x cols target."""
     return _sample_axis(_sample_axis(img, 0, rows), 1, cols)
 
 
@@ -970,7 +970,7 @@ def _plate_texture(look, footprint):
     plus the contact blob composited in texture space.
 
     *footprint* is ``(cx, cz, dx, dz)`` of the model in plate coordinates
-    (mm, origin at plate centre), or ``None`` for no blob.
+    (mm, origin at plate center), or ``None`` for no blob.
     """
     from PIL import Image, ImageDraw, ImageFilter
 
@@ -989,11 +989,11 @@ def _plate_texture(look, footprint):
     lines = int(look.plate_mm // look.cell_mm)
     # JS Math.round half-rounds UP, where Python's round() half-rounds to
     # even; the center cross follows the stage's rounding.
-    centre = math.floor(lines / 2 + 0.5)
+    center = math.floor(lines / 2 + 0.5)
     for i in range(lines + 1):
         p = i * cell_px
-        is_c = i == centre
-        colr = look.grid_centre if is_c else look.grid_minor
+        is_c = i == center
+        colr = look.grid_center if is_c else look.grid_minor
         wdt = (2 if is_c else 0.6) * ov
         draw.line([(p, 0), (p, big)], fill=colr, width=int(round(wdt)))
         draw.line([(0, p), (big, p)], fill=colr, width=int(round(wdt)))
@@ -1111,7 +1111,7 @@ def _rasterize(look, tris_px, tris_py, tris_invz, attrs, tex_np, albedo_lin, eye
     1/z (model triangles — shaded per pixel after visibility, three's
     smooth shading) or a texture u/z, v/z pair padded with a leading -2
     sentinel (plate triangles — sampled from ``tex_np``).  A part that
-    carries its own colours adds a linear RGB/z in channels 6-8, which
+    carries its own colors adds a linear RGB/z in channels 6-8, which
     replaces ``albedo_lin`` pixel by pixel.  Vectorized in
     BOUNDED SLICES: candidate (pixel, triangle) pairs are laid out flat at
     most ``_PAIR_SLICE`` at a time and reduced into a persistent per-pixel
@@ -1351,7 +1351,7 @@ def _paint_view(look, v, f, az_deg, el_deg, *, width, height, albedo_lin,
         all_iz.append(iz)
         # channels 0-2: normal/z; channels 3-5: position/z (for the
         # per-pixel view vector the specular needs); 6-8: the part's own
-        # colour/z, when it carries one
+        # color/z, when it carries one
         channels = [tn * iz[:, :, None], tri * iz[:, :, None]]
         if vertex_albedo is not None:
             channels.append(vertex_albedo[f2] * iz[:, :, None])
@@ -1379,7 +1379,7 @@ def _paint_view(look, v, f, az_deg, el_deg, *, width, height, albedo_lin,
             pts, uvs = poly
             pxc, pyc, pzc = project(np.asarray(pts))
             izc = 1.0 / pzc
-            # The plate's rows are as wide as the part's, colour or not.
+            # The plate's rows are as wide as the part's, color or not.
             pad = [0, 0, 0] if vertex_albedo is not None else []
             for k in range(1, len(pts) - 1):
                 a, b, c = 0, k, k + 1
@@ -1438,9 +1438,9 @@ def try_paint_stage_views(
     "run the next backend"; the caller's angle machinery rides through
     unchanged; a non-hex *color* declines rather than guessing.
 
-    A part that carries its own colours (a painted or multicolour 3MF,
+    A part that carries its own colors (a painted or multicolour 3MF,
     whose payload has ``vertex_colors``) is painted in them, by the stage
-    document's rule: the colours sit on a white base, untinted, and a
+    document's rule: the colors sit on a white base, untinted, and a
     *color* the caller asked for yields to them.  ``require_colors=True``
     declines when the payload carries none, for a caller that knows the
     part is painted.
@@ -1478,7 +1478,7 @@ def try_paint_stage_views(
         albedo_hex = look.model_color
         if color:
             if not hex_re.match(color.strip()):
-                logger.debug("stage paint: colour %r is not hex — declining", color)
+                logger.debug("stage paint: color %r is not hex — declining", color)
                 return None
             albedo_hex = color.strip()
 
@@ -1487,18 +1487,18 @@ def try_paint_stage_views(
         loaded = _load_viewer_frame_mesh(file_path)
         if loaded is None:
             return None
-        v, f, colours, normals = loaded
+        v, f, colors, normals = loaded
         # The stage decodes a part's own colors from sRGB bytes to linear
         # before three shades with them (the document's stageVertexColors),
         # on a white base.  The same decode here.
         vertex_albedo = None
-        if colours is not None:
-            vertex_albedo = _srgb_to_linear(colours[:, :3].astype(_np.float64) / 255.0)
+        if colors is not None:
+            vertex_albedo = _srgb_to_linear(colors[:, :3].astype(_np.float64) / 255.0)
         elif require_colors:
-            logger.debug("stage paint: %s carries no colours to paint — declining", file_path)
+            logger.debug("stage paint: %s carries no colors to paint — declining", file_path)
             return None
 
-        # Shading normals before centring: the stage welds corners on the
+        # Shading normals before centering: the stage welds corners on the
         # payload's positions as sent, and a shifted mesh bins differently.
         corner_normals = normals[f] if normals is not None else _creased_normals(look, v, f)
         if corner_normals is None:
@@ -1506,7 +1506,7 @@ def try_paint_stage_views(
             return None
 
         c, radius, lo, hi = _bounding_sphere(v)
-        v = v - c  # centre the bounding sphere at the orbit target
+        v = v - c  # center the bounding sphere at the orbit target
         lo, hi = lo - c, hi - c
         floor_y = float(lo[1])
         fit_size = float(max(hi - lo))
@@ -1521,13 +1521,13 @@ def try_paint_stage_views(
         albedo_lin = _srgb_to_linear(
             _np.array([int(h[i:i + 2], 16) for i in (0, 2, 4)]) / 255.0
         )
-        # The dark-part rule, judged on the colours the part is drawn in: its
-        # own colours when it carries them (the lightest), else the colour it
+        # The dark-part rule, judged on the colors the part is drawn in: its
+        # own colors when it carries them (the lightest), else the color it
         # is painted in -- the stage's liftPart, for the part and for a still
         # that asked for black alike.
-        if colours is not None:
+        if colors is not None:
             lightest = max(_relative_luminance(rgb) for rgb in
-                           _np.unique(colours[:, :3], axis=0).tolist())
+                           _np.unique(colors[:, :3], axis=0).tolist())
         else:
             lightest = _relative_luminance(_hex_bytes(albedo_hex))
         studio, gloss = look.studio_for(lightest), look.gloss_for(lightest)

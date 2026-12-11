@@ -2,7 +2,7 @@
 
 The kiln setup CLI asks for the printer_model field.  This module
 centralises the prompt so setup, quickstart, and status all share
-consistent behaviour.
+consistent behavior.
 """
 from __future__ import annotations
 

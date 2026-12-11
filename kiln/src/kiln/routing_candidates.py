@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from kiln.materials import normalise_material_type
+from kiln.materials import normalize_material_type
 
 logger = logging.getLogger(__name__)
 
@@ -217,7 +217,7 @@ def collect_routing_candidates(
             from kiln.loaded_plastic import loaded_plastics
 
             for kind in loaded_plastics(name, db=tracker_db):
-                canonical = normalise_material_type(kind)
+                canonical = normalize_material_type(kind)
                 if canonical and canonical not in supported_materials:
                     supported_materials.append(canonical)
 

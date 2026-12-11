@@ -82,12 +82,12 @@ def test_all_three_endings_are_mutually_distinguishable():
         "failed": _bambu_state("failed", print_error=84033543),
         "never_started": _bambu_state("IDLE"),
     }
-    serialised = {name: st.to_dict() for name, st in endings.items()}
+    serialized = {name: st.to_dict() for name, st in endings.items()}
     distinct = {
-        (d.get("state"), d.get("last_job_result")) for d in serialised.values()
+        (d.get("state"), d.get("last_job_result")) for d in serialized.values()
     }
     assert len(distinct) == len(endings), (
-        f"endings collapsed onto each other: {serialised}"
+        f"endings collapsed onto each other: {serialized}"
     )
 
 

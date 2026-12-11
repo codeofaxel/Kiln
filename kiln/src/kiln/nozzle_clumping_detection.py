@@ -16,7 +16,7 @@ _TOWER_CAUTION = (
     "Each probe leaks a little filament, and the printer maker says to slice "
     "with a purge (prime) tower or that ooze can leave marks on the model. "
     "Kiln's slicers add no prime tower to a single-filament file, so for a "
-    "single-colour print either accept the marks, slice with a prime tower in "
+    "single-color print either accept the marks, slice with a prime tower in "
     "the printer maker's own slicer, or turn the setting off in the printer's "
     "own settings."
 )

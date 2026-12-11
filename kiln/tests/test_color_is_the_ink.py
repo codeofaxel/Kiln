@@ -53,7 +53,7 @@ def _heightmap(path: str, work, style: str = "stencil"):
 
 
 def test_red_on_green_carves_exactly_as_black_on_white(tmp_path):
-    """The whole point, as one assertion: colour-blind to WHICH colours."""
+    """The whole point, as one assertion: color-blind to WHICH colors."""
     red_green = _logo(tmp_path / "rg.png", GREEN, RED)
     black_white = _logo(tmp_path / "bw.png", WHITE, BLACK)
     (tmp_path / "a").mkdir()
@@ -71,18 +71,18 @@ def test_red_on_green_carves_exactly_as_black_on_white(tmp_path):
 
 def test_the_mark_is_the_figure_not_the_ground(tmp_path):
     """The red shapes are carved; the green field stays flush.  Checked at
-    the centre of the diamond (mark) and in a corner (ground)."""
+    the center of the diamond (mark) and in a corner (ground)."""
     path = _logo(tmp_path / "rg.png", GREEN, RED)
     (tmp_path / "w").mkdir()
     _info, rows = _heightmap(path, tmp_path / "w")
     h, w = len(rows), len(rows[0])
-    centre, corner = rows[h // 2][w // 2], rows[2][2]
-    assert centre != corner
+    center, corner = rows[h // 2][w // 2], rows[2][2]
+    assert center != corner
     assert corner == 0.0, "the field must be flush with the part"
 
 
 @pytest.mark.parametrize("style", ["lithophane", "stencil", "coin", "auto", "default"])
-def test_every_style_reads_the_coloured_logo_as_a_mark(tmp_path, style):
+def test_every_style_reads_the_colored_logo_as_a_mark(tmp_path, style):
     """Decided on the source before any style, so no style can lose it."""
     path = _logo(tmp_path / "rg.png", GREEN, RED)
     (tmp_path / "w").mkdir()
@@ -95,10 +95,10 @@ def test_the_result_says_what_it_read(tmp_path):
     (tmp_path / "w").mkdir()
     info, _rows = _heightmap(path, tmp_path / "w")
     said = info["read_as"]
-    assert said and "2-colour mark" in said and "background" in said
+    assert said and "2-color mark" in said and "background" in said
 
 
-def test_a_logo_that_is_mostly_mark_keeps_the_border_colour_as_ground(tmp_path):
+def test_a_logo_that_is_mostly_mark_keeps_the_border_color_as_ground(tmp_path):
     """A big red disc on a thin green border: the green border is the
     ground and the red disc is the mark.
     """
@@ -106,11 +106,11 @@ def test_a_logo_that_is_mostly_mark_keeps_the_border_colour_as_ground(tmp_path):
     ImageDraw.Draw(img).ellipse((10, 10, 290, 290), fill=RED)
     path = tmp_path / "disc.png"
     img.save(path)
-    decided = its._colour_decision(img)
+    decided = its._color_decision(img)
     assert decided is not None
     ink = decided[0]
     assert ink.getpixel((150, 150)) == 0, "the disc is the mark"
-    assert ink.getpixel((2, 2)) == 255, "the border colour is the ground"
+    assert ink.getpixel((2, 2)) == 255, "the border color is the ground"
 
 
 # ---------------------------------------------------------------------------
@@ -123,7 +123,7 @@ def test_a_photograph_is_left_to_the_brightness_path():
     small = Image.new("RGB", (48, 48))
     small.putdata([(rng.randrange(256), rng.randrange(256), rng.randrange(256)) for _ in range(48 * 48)])
     photo = small.resize((400, 400), Image.LANCZOS)
-    assert its._colour_decision(photo) is None
+    assert its._color_decision(photo) is None
 
 
 def test_a_shaded_product_on_white_is_not_a_logo():
@@ -139,20 +139,20 @@ def test_a_shaded_product_on_white_is_not_a_logo():
             if d2 <= r * r:
                 shade = int(255 * (1 - (d2 / (r * r)) ** 0.5) * 0.9)
                 px[x, y] = (shade, int(shade * 0.3), int(shade * 0.2))
-    assert its._colour_decision(img) is None
+    assert its._color_decision(img) is None
 
 
-def test_two_shades_of_one_colour_are_not_told_apart(tmp_path):
+def test_two_shades_of_one_color_are_not_told_apart(tmp_path):
     """Stated bound: a mark only slightly lighter than its ground is not a
-    colour difference a carve could honour either."""
+    color difference a carve could honor either."""
     img = Image.new("RGB", (300, 300), (0, 124, 0))
     ImageDraw.Draw(img).ellipse((60, 60, 240, 240), fill=(0, 150, 0))
-    assert its._colour_decision(img) is None
+    assert its._color_decision(img) is None
 
 
 def test_a_truly_blank_picture_is_still_refused(tmp_path):
     """The refusal is kept for what it was written for: one tone end to
-    end, in colour AND brightness."""
+    end, in color AND brightness."""
     path = tmp_path / "blank.png"
     Image.new("RGB", (200, 200), GREEN).save(path)
     (tmp_path / "w").mkdir()
@@ -165,13 +165,13 @@ def test_a_truly_blank_picture_is_still_refused(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_without_the_colour_rule_the_old_refusal_returns(tmp_path, monkeypatch):
+def test_without_the_color_rule_the_old_refusal_returns(tmp_path, monkeypatch):
     """Mutation pin: take the rule away and the visible logo is called
     blank again.
     """
     path = _logo(tmp_path / "rg.png", GREEN, RED)
     (tmp_path / "w").mkdir()
-    monkeypatch.setattr(its, "_colour_decision", lambda img: None)
+    monkeypatch.setattr(its, "_color_decision", lambda img: None)
     with pytest.raises(ValueError, match="no visible content"):
         its.prepare_image_for_emboss(path, str(tmp_path / "w"), max_resolution=100, style="lithophane")
 
@@ -182,7 +182,7 @@ def test_without_the_colour_rule_the_old_refusal_returns(tmp_path, monkeypatch):
 #
 # decorate_surface traces a logo's ink into polygons
 # (mark_geometry.trace_image_to_mark), and the tracer opens the image
-# itself, so the colour rule must hold there too.  These tests go through
+# itself, so the color rule must hold there too.  These tests go through
 # the tracer.
 
 
@@ -205,7 +205,7 @@ def test_the_tracer_reads_red_on_green_as_it_reads_black_on_white(tmp_path):
     assert rg.content_bounds_info() == bw.content_bounds_info()
 
 
-def test_the_tool_door_reads_the_coloured_logo_as_a_mark(tmp_path):
+def test_the_tool_door_reads_the_colored_logo_as_a_mark(tmp_path):
     """prepare_logo_image_for_emboss: the function decorate_surface
     imports.  Before the fix it raised "No traceable mark found", or traced
     noise."""
@@ -216,9 +216,9 @@ def test_the_tool_door_reads_the_coloured_logo_as_a_mark(tmp_path):
     assert info["width"] > 0 and info["height"] > 0
 
 
-def test_auto_style_routes_the_coloured_logo_to_the_mark_path(tmp_path):
+def test_auto_style_routes_the_colored_logo_to_the_mark_path(tmp_path):
     """``image_style="auto"`` asks is_bilevel_image, which reads through the
-    same loader -- so a coloured logo is now bilevel and goes where a logo
+    same loader -- so a colored logo is now bilevel and goes where a logo
     goes."""
     from kiln.mark_geometry import is_bilevel_image
 

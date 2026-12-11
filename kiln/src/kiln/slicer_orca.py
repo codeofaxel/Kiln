@@ -1035,7 +1035,7 @@ def settings_to_orca_presets(
             maker = slot_makers[i - 1] if i <= len(slot_makers) else None
             slot.update({k: v for k, v in plate_temperatures(settings, maker).items() if k not in served_filament})
         slot["name"] = f"{name}_filament_{i}"
-        slot["filament_colour"] = [str(color)]
+        slot["filament_colour"] = [str(color)]  # spelling-ok: slicer key
         slot["filament_is_support"] = ["0"]
         filaments.append(slot)
     return OrcaPresets(

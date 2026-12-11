@@ -76,7 +76,7 @@ class _MaterialInventoryToolsPlugin:
 
             Returns a per-material-type summary of total stock in grams,
             spool counts, which printers have it loaded, and available
-            colours.  With one printer set up, or with ``printer_name``, the
+            colors.  With one printer set up, or with ``printer_name``, the
             answer is that printer's (what it has loaded, and the shelf) on
             every plan.  With several printers and none named, every
             printer at once is Kiln Business; a plan without it gets the
@@ -293,12 +293,12 @@ class _MaterialInventoryToolsPlugin:
             """Find printers that have a specific material loaded.
 
             Returns printers with the matching material, sorted by
-            remaining stock (most first).  Optionally filter by colour
+            remaining stock (most first).  Optionally filter by color
             and minimum remaining grams.
 
             Args:
                 material_type: Material type to find (e.g. ``"PLA"``).
-                color: Optional colour filter.
+                color: Optional color filter.
                 min_grams: Minimum remaining grams (default 0).
             """
             import kiln.server as _srv

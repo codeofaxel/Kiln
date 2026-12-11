@@ -339,9 +339,9 @@ def _get_klipper_printer_ids(profiles: dict[str, Any]) -> set[str]:
             klipper_ids.add(pid)
     # Every catalog row whose motion block names a Klipper firmware
     # family, generic row included.
-    from kiln.motion_facts import KLIPPER_FAMILIES, catalogue_ids_where
+    from kiln.motion_facts import KLIPPER_FAMILIES, catalog_ids_where
 
-    klipper_ids.update(catalogue_ids_where(lambda facts: facts.firmware_family in KLIPPER_FAMILIES))
+    klipper_ids.update(catalog_ids_where(lambda facts: facts.firmware_family in KLIPPER_FAMILIES))
     return klipper_ids
 
 

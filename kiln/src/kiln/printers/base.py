@@ -266,7 +266,7 @@ _UNREAD = object()
 
 
 class ModelDeclarationRequired(PrinterError):
-    """Raised when a motion needs the catalogue and no printer_model names the row."""
+    """Raised when a motion needs the catalog and no printer_model names the row."""
 
 
 class PrinterModelDisagrees(PrinterError):
@@ -327,7 +327,7 @@ INDETERMINATE_STATES: frozenset[PrinterStatus] = frozenset(
 
 
 def as_status(value: Any) -> PrinterStatus | None:
-    """A :class:`PrinterStatus` from a member or its serialised word."""
+    """A :class:`PrinterStatus` from a member or its serialized word."""
     if isinstance(value, PrinterStatus):
         return value
     try:
@@ -355,7 +355,7 @@ def _state_attr(reading: Any, name: str) -> Any:
 
 
 def row_run_state(row: Any) -> str | None:
-    """The run-state WORD from a serialised reading, seen through a headline."""
+    """The run-state WORD from a serialized reading, seen through a headline."""
     if not isinstance(row, dict):
         return None
     last = row.get("last_known_state")
@@ -568,7 +568,7 @@ _FAULT_STOPPED_STATES: frozenset[str] = frozenset({"paused", "error"})
 
 
 def _reading_field(reading: Any, name: str) -> Any:
-    """Attribute-or-key read off a state object or its serialised dict."""
+    """Attribute-or-key read off a state object or its serialized dict."""
     if reading is None:
         return None
     if isinstance(reading, dict):
@@ -1019,7 +1019,7 @@ def stuck_job_note(state: PrinterState, job: JobProgress) -> str | None:
     return (
         f"The printer is still holding a job it already finished"
         f"{ended} and has sent no update for {aged}. On the "
-        f"machine itself this is what greys out Load and Unload, so filament "
+        f"machine itself this is what grays out Load and Unload, so filament "
         f"cannot be changed by hand. Power-cycle the printer — switch it off, "
         f"wait about ten seconds, switch it on — and the held job clears. "
         f"Clearing the error code from here does not release it."
@@ -3376,7 +3376,7 @@ class PrinterAdapter(ABC):
             if action == "purge" and not 1.0 <= length_mm <= MAX_PURGE_LENGTH_MM:
                 raise PrinterError(
                     f"Purge length {length_mm:g} mm is outside 1–{MAX_PURGE_LENGTH_MM:g} mm. "
-                    "A clog test needs tens of millimetres; a longer extrude is a "
+                    "A clog test needs tens of millimeters; a longer extrude is a "
                     "runaway, not a purge."
                 )
             if action != "purge" and not 1.0 <= length_mm <= 1000.0:
@@ -3704,7 +3704,7 @@ class PrinterAdapter(ABC):
         return str(getattr(self, "_safety_profile_id", "") or "").strip()
 
     def motion_facts(self) -> Any:
-        """The catalogue's motion block for the declared model, or ``None``."""
+        """The catalog's motion block for the declared model, or ``None``."""
         declared = self.declared_printer_model()
         if not declared:
             return None
@@ -3784,13 +3784,13 @@ class PrinterAdapter(ABC):
 
             if owner_stated_build_volume(model) is not None:
                 return (
-                    f"{model!r} is a printer outside Kiln's catalogue, set up on this machine. Kiln has no "
+                    f"{model!r} is a printer outside Kiln's catalog, set up on this machine. Kiln has no "
                     "motion record for it, and does not move a head it has no record for."
                 )
             return (
-                f"Kiln has no motion record for {model!r} -- not a catalogue key it knows. "
+                f"Kiln has no motion record for {model!r} -- not a catalog key it knows. "
                 f"Set it with `{kiln_command('set-model')}` or the `set_printer_model` tool, which accept the printer's "
-                "name or a project saved from your slicer and write the catalogue's own key "
+                "name or a project saved from your slicer and write the catalog's own key "
                 "(KILN_PRINTER_MODEL for the env door)."
             )
         return (
@@ -4000,7 +4000,7 @@ class PrinterAdapter(ABC):
         if motion is None:
             parts.append("Kiln has no motion record for this model, so it assumes the Z home descends onto the plate and that the head may travel sideways before Z is known")
             return "; ".join(parts)
-        parts.append(f"the catalogue record for {motion.printer_id} says")
+        parts.append(f"the catalog record for {motion.printer_id} says")
         read = motion.machine_read_fields
         if read:
             parts.append("read off this machine itself: " + ", ".join(read))
@@ -4580,8 +4580,8 @@ class PrinterAdapter(ABC):
 
     camera_fitted_at_factory: bool | None = None
 
-    def camera_catalogue_model(self) -> str:
-        """The model Kiln's catalogue may be asked about for THIS machine's camera: the declared model."""
+    def camera_catalog_model(self) -> str:
+        """The model Kiln's catalog may be asked about for THIS machine's camera: the declared model."""
         return self.declared_printer_model()
 
     @property

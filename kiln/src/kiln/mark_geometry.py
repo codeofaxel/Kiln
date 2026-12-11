@@ -866,7 +866,7 @@ def _stroke_segments_to_rings(
             rings.append(ring)
 
     if not closed and linecap in ("round", "square"):
-        # Outward direction at each end: away from the neighbouring point.
+        # Outward direction at each end: away from the neighboring point.
         for end, out in ((pts[0], (-dirs[0][0], -dirs[0][1])), (pts[-1], dirs[-1])):
             nx, ny = -out[1] * hw, out[0] * hw
             if linecap == "round":
@@ -1130,7 +1130,7 @@ def _load_flattened_grayscale(image_path: str, max_dim: int):
     (:func:`kiln.image_to_surface._open_grayscale`), so the trace door
     and the heightmap door cannot drift apart.  A private ``Image.open``
     beside the shared alpha resolver drifts the day the shared door learns
-    something new -- that a logo's COLOURS can be the ink where its
+    something new -- that a logo's COLORS can be the ink where its
     brightness is not (a red mark on an equal-brightness green would carve
     as noise here), or that an image's size is read from its header before
     it is decoded.  A second ``open`` is a second door, however much of

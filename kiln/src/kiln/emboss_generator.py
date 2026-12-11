@@ -341,7 +341,7 @@ _FOOTPRINT_MAX_SAMPLES_PER_AXIS = 15
 
 
 def _footprint_samples(extent: float) -> list[float]:
-    """Sample positions across one axis of a footprint, centred on 0."""
+    """Sample positions across one axis of a footprint, centered on 0."""
     inner = extent - 2 * _FOOTPRINT_EDGE_EPS_MM
     n = int(math.ceil(inner / _FOOTPRINT_SAMPLE_PITCH_MM)) + 1
     n = max(3, min(_FOOTPRINT_MAX_SAMPLES_PER_AXIS, n))
@@ -1395,11 +1395,11 @@ def ellipse_fit_scale(
 ) -> float:
     """Largest ``k`` in [0, 1] keeping a content rect inside an ellipse.
 
-    The rect is axis-aligned, ``2*half_w*k`` by ``2*half_h*k``, centred at
+    The rect is axis-aligned, ``2*half_w*k`` by ``2*half_h*k``, centered at
     ``(off_u, off_v)`` in the ellipse's frame.  An axis-aligned rect sits
     inside an ellipse iff its worst corner does, so this solves the corner
     quadratic ``((|off_u| + k*half_w)/a)^2 + ((|off_v| + k*half_h)/b)^2 = 1``
-    for the positive root.  Returns 0.0 when the centre itself is outside
+    for the positive root.  Returns 0.0 when the center itself is outside
     (no size fits there) and never returns more than 1.0 (fitting only
     shrinks — growing is the caller's decision).
     """
@@ -1504,7 +1504,7 @@ def generate_emboss_scad(
     output_dir:
         Directory in which to write the generated ``.scad`` file.
     depth_mm:
-        Depth of the emboss/deboss in millimetres (positive = into surface).
+        Depth of the emboss/deboss in millimeters (positive = into surface).
     mode:
         ``"deboss"`` (cut into surface) or ``"emboss"`` (raised above).
     scale:
@@ -1525,7 +1525,7 @@ def generate_emboss_scad(
         never a stylist: it must not fire for layout layers that size
         with the same measured metrics.
     absolute_size_mm:
-        Exact width of the decoration in millimetres.  When > 0, overrides
+        Exact width of the decoration in millimeters.  When > 0, overrides
         *scale* so the decoration is always this width regardless of the
         product size.  Use for brand specs that require a fixed logo size
         across different products.  Clamped to 95% of face width if too
@@ -1791,7 +1791,7 @@ def generate_emboss_scad(
     else:
         boolean_op = "union"
 
-    # Outer translate always goes to the bare face centre; placement
+    # Outer translate always goes to the bare face center; placement
     # offsets are applied after the rotation (see above).
     tx = cx
     ty = cy
@@ -1980,7 +1980,7 @@ def generate_emboss_scad(
 
         # Openings: the fit above reads the face's OUTLINE, which cannot
         # see a hole inside it (a tag's lanyard hole, a keychain's ring).
-        # When an auto-sized run at the face's centre lands over one, it
+        # When an auto-sized run at the face's center lands over one, it
         # is re-fitted into the largest part of the face clear of every
         # opening, keeping the same margin from an opening's edge as from
         # the outer edge.  It only moves and shrinks: never larger than
@@ -2181,7 +2181,7 @@ def generate_emboss_scad(
     # only the standard rotation runs.
     pre_text_clause = additional_pre_text_transform
     if pre_text_clause and not pre_text_clause.endswith(("\n", "\n        ")):
-        # Normalise indentation so the injected clause aligns with
+        # Normalize indentation so the injected clause aligns with
         # rotation_clause / inner_translate_line.
         pre_text_clause = pre_text_clause.rstrip() + "\n            "
 

@@ -286,7 +286,7 @@ class _BuildVolume(NamedTuple):
 
 def _resolve_build_volume(printer_id: str) -> _BuildVolume | None:
     """The bed :func:`kiln.printers.bed_fit.printer_bed` gives every fit
-    door, with a note saying whose it is when it is not the catalogue's.
+    door, with a note saying whose it is when it is not the catalog's.
 
     A printer Kiln does not know is not checked against a generic bed;
     with no bed this returns ``None`` and the step says the part was not
@@ -295,7 +295,7 @@ def _resolve_build_volume(printer_id: str) -> _BuildVolume | None:
     """
     try:
         from kiln import safety_profiles as sp
-        from kiln.printers.bed_fit import BED_FROM_CATALOGUE, printer_bed
+        from kiln.printers.bed_fit import BED_FROM_CATALOG, printer_bed
 
         bed = printer_bed(printer_id)
     except Exception:
@@ -303,7 +303,7 @@ def _resolve_build_volume(printer_id: str) -> _BuildVolume | None:
         return None
     if bed is None:
         return None
-    if bed.source == BED_FROM_CATALOGUE:
+    if bed.source == BED_FROM_CATALOG:
         return _BuildVolume(bed.volume, "")
     if bed.source == sp.BED_FROM_OWNER:
         return _BuildVolume(bed.volume, " (owner-set limit, not Kiln-verified)")
@@ -564,7 +564,7 @@ def _run_material_check(
 
     Checks are bounding-box heuristics — no mesh traversal required.
 
-    :param material: Normalised lowercase material name.
+    :param material: Normalized lowercase material name.
     :param model_info: ``report.model_info`` dict, may contain
         ``dimensions_mm`` with keys x/y/z or width_mm/depth_mm/height_mm.
     """
@@ -1379,7 +1379,7 @@ def _step_material_check(report: _PipelineReport, material: str) -> None:
             report.checks.append(_CheckResult(
                 name="material_check",
                 passed=True,
-                details=f"Material '{material}' not recognised — check skipped",
+                details=f"Material '{material}' not recognized — check skipped",
                 severity="warning",
             ))
 

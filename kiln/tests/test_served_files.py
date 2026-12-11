@@ -204,8 +204,8 @@ class TestSend:
         assert kwargs["file_tokens"] == {"before_mesh_path": {"token": token}}
 
     def test_an_obj_takes_its_materials_and_its_picture_with_it(self, wire, tmp_path):
-        """An OBJ's colours are in the files it names; sent alone it is a
-        grey shape, and a tool that reads its texture has nothing to read."""
+        """An OBJ's colors are in the files it names; sent alone it is a
+        gray shape, and a tool that reads its texture has nothing to read."""
         uploads, _ = wire
         _file(tmp_path, "model/skin.png", PNG)
         _file(tmp_path, "model/part.mtl", b"newmtl skin\nmap_Kd skin.png\n")

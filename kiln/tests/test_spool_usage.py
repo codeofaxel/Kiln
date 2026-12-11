@@ -8,7 +8,7 @@ Coverage:
   - a start takes each filament's own grams from the spool that prints it;
   - nothing is taken when the file's grams cannot be read, cannot be told
     apart per filament, or no recorded spool fits;
-  - a linked spool wins over a colour pairing, unless the tray plainly holds
+  - a linked spool wins over a color pairing, unless the tray plainly holds
     something else; two spools that fit equally resolve to the opened one;
   - a printer with no multi-material unit charges only a linked spool;
   - a cancel Kiln sends gives back the unprinted share, and nothing when the
@@ -32,12 +32,12 @@ import pytest
 import responses
 
 from kiln import server, spool_usage
-from kiln.colour_availability import MISSING, OWNED, colour_availability
+from kiln.color_availability import MISSING, OWNED, color_availability
 from kiln.materials import MaterialTracker
 from kiln.persistence import KilnDB, get_db
 from kiln.printers.base import JobProgress, PrintResult
-from tests.test_colour_availability import _ams as _plain_ams
-from tests.test_colour_availability import _Printer, printer, shelf  # noqa: F401
+from tests.test_color_availability import _ams as _plain_ams
+from tests.test_color_availability import _Printer, printer, shelf  # noqa: F401
 
 from .test_filament_handling import _all_adapter_classes, bambu  # noqa: F401
 
@@ -48,12 +48,12 @@ _WHITE = "#FFFFFF"
 _BLUE = "#1E3FD0"
 
 
-def _tray(slot: int, colour: str, *, material: str = "PLA", remain: int | None = None) -> dict[str, Any]:
+def _tray(slot: int, color: str, *, material: str = "PLA", remain: int | None = None) -> dict[str, Any]:
     """One loaded tray.  ``remain`` is a reading only when the printer measures the spool."""
     return {
         "slot": str(slot),
         "tray_type": material,
-        "tray_color": f"{colour.lstrip('#')}FF",
+        "tray_color": f"{color.lstrip('#')}FF",
         "remain": 0 if remain is None else remain,
         "remaining_known": remain is not None,
     }
@@ -67,13 +67,13 @@ _NO_UNIT = {"units": [], "ams_exist_bits": "0", "tray_exist_bits": "0"}
 
 
 def _sliced(tmp_path, *, name: str = "part.gcode", grams: str | None = "12.5, 3.5",
-            colours: str | None = "#F72323;#FFFFFF", types: str = "PLA;PLA") -> str:
+            colors: str | None = "#F72323;#FFFFFF", types: str = "PLA;PLA") -> str:
     """A sliced file as a slicer leaves one: its totals and its filaments in the footer."""
     body = "G28\n" * 20
     if grams is not None:
         body += f"; filament used [g] = {grams}\n"
-    if colours is not None:
-        body += f"; filament_colour = {colours}\n; filament_type = {types}\n"
+    if colors is not None:
+        body += f"; filament_colour = {colors}\n; filament_type = {types}\n"
     path = tmp_path / name
     if name.endswith(".3mf"):
         # A sliced 3MF carries its plate's G-code inside the package.
@@ -130,7 +130,7 @@ def _printing(machine, monkeypatch, *, completion: float | None, file_name: str 
 
 
 class TestAStartCountsTheSpoolsDown:
-    def test_a_two_colour_file_takes_each_colours_own_grams(self, machine, tmp_path):
+    def test_a_two_color_file_takes_each_colors_own_grams(self, machine, tmp_path):
         red, white = _add("PLA", "red"), _add("PLA", "white")
         _start(machine, _sliced(tmp_path))
         assert _left(red) == 987.5
@@ -148,10 +148,10 @@ class TestAStartCountsTheSpoolsDown:
         # Three filaments declared, two figures: which two is not in the totals.
         red, white = _add("PLA", "red"), _add("PLA", "white")
         machine.load(_unit(_tray(0, _RED), _tray(1, _WHITE), _tray(2, _BLUE)))
-        _start(machine, _sliced(tmp_path, colours="#F72323;#FFFFFF;#1E3FD0", types="PLA;PLA;PLA"))
+        _start(machine, _sliced(tmp_path, colors="#F72323;#FFFFFF;#1E3FD0", types="PLA;PLA;PLA"))
         assert (_left(red), _left(white)) == (1000.0, 1000.0)
 
-    def test_a_colour_no_recorded_spool_fits_takes_nothing(self, machine, tmp_path):
+    def test_a_color_no_recorded_spool_fits_takes_nothing(self, machine, tmp_path):
         blue = _add("PLA", "blue")
         _start(machine, _sliced(tmp_path))
         assert _left(blue) == 1000.0
@@ -165,14 +165,14 @@ class TestAStartCountsTheSpoolsDown:
         # The file's red is closest to tray 0; the start says tray 1 prints it.
         bright, dark = _add("PLA", "red"), _add("PLA", "firebrick")
         machine.load(_unit(_tray(0, "#FF0000"), _tray(1, "#B22222")))
-        _start(machine, _sliced(tmp_path, grams="20.0", colours="#FF0000", types="PLA"), use_ams=True, ams_mapping=[1])
+        _start(machine, _sliced(tmp_path, grams="20.0", colors="#FF0000", types="PLA"), use_ams=True, ams_mapping=[1])
         assert (_left(bright), _left(dark)) == (1000.0, 980.0)
 
     def test_two_spools_that_fit_equally_resolve_to_the_opened_one(self, machine, tmp_path):
         full = _add("PLA", "red")
         opened = _add("PLA", "red", remaining_grams=400.0)
         machine.load(_unit(_tray(0, _RED)))
-        _start(machine, _sliced(tmp_path, grams="12.5", colours="#F72323", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="12.5", colors="#F72323", types="PLA"))
         assert (_left(opened), _left(full)) == (387.5, 1000.0)
 
     def test_a_linked_spool_wins_over_the_pairing(self, machine, tmp_path):
@@ -180,7 +180,7 @@ class TestAStartCountsTheSpoolsDown:
         linked = _add("PLA", "red")
         assert server.set_material("workshop", "PLA", color="red", spool_id=linked, tool_index=0)["success"]
         machine.load(_unit(_tray(0, _RED)))
-        _start(machine, _sliced(tmp_path, grams="12.5", colours="#F72323", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="12.5", colors="#F72323", types="PLA"))
         assert (_left(linked), _left(opened)) == (987.5, 400.0)
 
     def test_a_link_the_tray_contradicts_is_not_charged(self, machine, tmp_path):
@@ -188,14 +188,14 @@ class TestAStartCountsTheSpoolsDown:
         blue, red = _add("PLA", "blue"), _add("PLA", "red")
         assert server.set_material("workshop", "PLA", color="blue", spool_id=blue, tool_index=0)["success"]
         machine.load(_unit(_tray(0, _RED)))
-        _start(machine, _sliced(tmp_path, grams="12.5", colours="#F72323", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="12.5", colors="#F72323", types="PLA"))
         assert (_left(blue), _left(red)) == (1000.0, 987.5)
 
     def test_a_spool_loaded_on_another_printer_is_not_charged(self, machine, tmp_path):
         elsewhere = _add("PLA", "red")
         assert server.set_material("garage", "PLA", color="red", spool_id=elsewhere)["success"]
         machine.load(_unit(_tray(0, _RED)))
-        _start(machine, _sliced(tmp_path, grams="12.5", colours="#F72323", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="12.5", colors="#F72323", types="PLA"))
         assert _left(elsewhere) == 1000.0
 
     def test_a_sliced_3mf_is_read_through_its_package(self, machine, tmp_path):
@@ -205,7 +205,7 @@ class TestAStartCountsTheSpoolsDown:
 
     def test_a_resume_file_is_not_a_second_print(self, machine, tmp_path):
         red = _add("PLA", "red")
-        _start(machine, _sliced(tmp_path, name="transformed_resume_ab12.3mf", grams="12.5", colours="#F72323", types="PLA"))
+        _start(machine, _sliced(tmp_path, name="transformed_resume_ab12.3mf", grams="12.5", colors="#F72323", types="PLA"))
         assert _left(red) == 1000.0
 
     def test_the_hosted_server_counts_nothing(self, machine, tmp_path, monkeypatch):
@@ -220,7 +220,7 @@ class TestAPrinterWithOneFeed:
         red = _add("PLA", "red")
         assert server.set_material("workshop", "PLA", color="red", spool_id=red)["success"]
         machine.load(_NO_UNIT)
-        _start(machine, _sliced(tmp_path, grams="16.0", colours="#F72323", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="16.0", colors="#F72323", types="PLA"))
         assert _left(red) == 984.0
 
     def test_two_tools_whose_figures_cannot_be_told_apart_take_nothing(self, machine, tmp_path):
@@ -230,7 +230,7 @@ class TestAPrinterWithOneFeed:
         assert server.set_material("workshop", "PLA", spool_id=first, tool_index=0)["success"]
         assert server.set_material("workshop", "PLA", spool_id=second, tool_index=1)["success"]
         machine.load(_NO_UNIT)
-        _start(machine, _sliced(tmp_path, colours="#F72323;#FFFFFF;#1E3FD0", types="PLA;PLA;PLA"))
+        _start(machine, _sliced(tmp_path, colors="#F72323;#FFFFFF;#1E3FD0", types="PLA;PLA;PLA"))
         assert (_left(first), _left(second)) == (1000.0, 1000.0)
 
     def test_each_tool_takes_its_own_figure(self, machine, tmp_path):
@@ -245,7 +245,7 @@ class TestAPrinterWithOneFeed:
         # A red spool on record and a red file, but nothing says what is in the feed.
         red = _add("PLA", "red")
         machine.load(_NO_UNIT)
-        _start(machine, _sliced(tmp_path, grams="16.0", colours="#F72323", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="16.0", colors="#F72323", types="PLA"))
         assert _left(red) == 1000.0
 
     def test_a_link_counts_down_though_the_loaded_record_carries_no_figure(self, tmp_path):
@@ -314,7 +314,7 @@ class TestACancelGivesBackWhatWasNotPrinted:
     ):
         red = _add("PLA", "red", remaining_grams=5.0)
         machine.load(_unit(_tray(0, _RED)))
-        _start(machine, _sliced(tmp_path, grams="12.5", colours="#F72323", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="12.5", colors="#F72323", types="PLA"))
         assert _left(red) == 0.0
         _printing(machine, monkeypatch, completion=20.0)  # 2.5 g printed of the 5 g it held
         machine.cancel_print()
@@ -381,7 +381,7 @@ class TestACancelGivesBackWhatWasNotPrinted:
     def test_a_resume_file_takes_back_what_the_cancel_returned(self, machine, tmp_path, monkeypatch):
         red = _add("PLA", "red")
         machine.load(_unit(_tray(0, _RED)))
-        _start(machine, _sliced(tmp_path, grams="12.5", colours="#F72323", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="12.5", colors="#F72323", types="PLA"))
         _printing(machine, monkeypatch, completion=40.0)
         machine.cancel_print()
         assert _left(red) == 995.0
@@ -394,7 +394,7 @@ class TestACancelGivesBackWhatWasNotPrinted:
         red = _add("PLA", "red")
         assert server.set_material("workshop", "PLA", color="red", spool_id=red)["success"]
         machine.load(_NO_UNIT)
-        _start(machine, _sliced(tmp_path, grams="16.0", colours="#F72323", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="16.0", colors="#F72323", types="PLA"))
         _printing(machine, monkeypatch, completion=75.0)
         machine.cancel_print()
         assert _left(red) == 988.0
@@ -436,20 +436,20 @@ class TestThePrintersOwnReading:
         red = _add("PLA", "red", remaining_grams=300.0)
         machine.load(_unit(_tray(0, _RED, remain=80), _tray(1, _WHITE)))
         # The print uses white only, so the red figure is the reading alone.
-        _start(machine, _sliced(tmp_path, grams="3.5", colours="#FFFFFF", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="3.5", colors="#FFFFFF", types="PLA"))
         assert _left(red) == 800.0
         assert _spool(red)["remaining_determined_by"] == "observed"
 
     def test_the_reading_is_taken_before_this_prints_grams(self, machine, tmp_path):
         red = _add("PLA", "red", remaining_grams=300.0)
         machine.load(_unit(_tray(0, _RED, remain=80)))
-        _start(machine, _sliced(tmp_path, grams="12.5", colours="#F72323", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="12.5", colors="#F72323", types="PLA"))
         assert _left(red) == 787.5
 
     def test_a_tray_the_printer_cannot_measure_writes_nothing(self, machine, tmp_path):
         red = _add("PLA", "red", remaining_grams=300.0)
         machine.load(_unit(_tray(0, _RED), _tray(1, _WHITE)))
-        _start(machine, _sliced(tmp_path, grams="3.5", colours="#FFFFFF", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="3.5", colors="#FFFFFF", types="PLA"))
         assert _left(red) == 300.0
 
     def test_an_ambiguous_pairing_writes_nothing(self, machine, tmp_path):
@@ -458,19 +458,19 @@ class TestThePrintersOwnReading:
         one = _add("PLA", "red", remaining_grams=300.0)
         other = _add("PLA", "red", remaining_grams=600.0)
         machine.load(_unit(_tray(0, _RED, remain=80), _tray(1, _WHITE)))
-        _start(machine, _sliced(tmp_path, grams="3.5", colours="#FFFFFF", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="3.5", colors="#FFFFFF", types="PLA"))
         assert (_left(one), _left(other)) == (300.0, 600.0)
 
     def test_one_spool_that_fits_two_trays_is_not_written(self, machine, tmp_path):
         red = _add("PLA", "red", remaining_grams=300.0)
         machine.load(_unit(_tray(0, _RED, remain=80), _tray(1, "#F02020", remain=20), _tray(2, _WHITE)))
-        _start(machine, _sliced(tmp_path, grams="3.5", colours="#FFFFFF", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="3.5", colors="#FFFFFF", types="PLA"))
         assert _left(red) == 300.0
 
     def test_a_spool_the_count_emptied_is_restored_by_its_trays_reading(self, machine, tmp_path):
         red = _add("PLA", "red", remaining_grams=0.0)
         machine.load(_unit(_tray(0, _RED, remain=25), _tray(1, _WHITE)))
-        _start(machine, _sliced(tmp_path, grams="3.5", colours="#FFFFFF", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="3.5", colors="#FFFFFF", types="PLA"))
         assert _left(red) == 250.0
 
 
@@ -492,7 +492,7 @@ class TestNothingHereBreaksAPrint:
             raise RuntimeError("not connected")
 
         machine.get_ams_status = _boom
-        _start(machine, _sliced(tmp_path, grams="12.5", colours="#F72323", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="12.5", colors="#F72323", types="PLA"))
         assert _left(red) == 1000.0
 
     def test_a_cancel_survives_a_broken_inventory(self, machine, monkeypatch):
@@ -586,26 +586,26 @@ class TestAnEmptySpoolIsNotOffered:
     ):
         red = _add("PLA", "red", brand="Polymaker", weight_grams=12.5)
         printer(_Printer(_plain_ams(_WHITE)))  # white is loaded; red is on the shelf
-        before = colour_availability([_RED])
+        before = color_availability([_RED])
         assert before["colours"][0]["state"] == OWNED
         assert "Load it before printing" in before["say"]
 
         # The red goes in and one print uses the whole spool.
         machine.load(_unit(_tray(0, _RED)))
-        _start(machine, _sliced(tmp_path, grams="12.5", colours="#F72323", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="12.5", colors="#F72323", types="PLA"))
         assert _left(red) == 0.0
 
         # White is loaded again.  The red on record is used up.
-        after = colour_availability([_RED])
+        after = color_availability([_RED])
         assert after["colours"][0]["state"] == MISSING
         assert "You have" not in after["say"]
 
     def test_a_spool_the_person_says_is_used_up_is_no_longer_one_to_load(self, machine, printer, shelf):
         red = _add("PLA", "red", brand="Polymaker")
         printer(_Printer(_plain_ams(_WHITE)))
-        assert colour_availability([_RED])["colours"][0]["state"] == OWNED
+        assert color_availability([_RED])["colours"][0]["state"] == OWNED
         assert server.add_spool(spool_id=red, remaining_grams=0)["success"] is True
-        assert colour_availability([_RED])["colours"][0]["state"] == MISSING
+        assert color_availability([_RED])["colours"][0]["state"] == MISSING
 
     def test_the_charge_is_kept_in_the_one_database(self, machine, tmp_path):
         _add("PLA", "red")
@@ -684,13 +684,13 @@ class TestThePrintsRowNamesTheSpoolThatFedIt:
         red = _add("PLA", "red")
         assert server.set_material("workshop", "PLA", color="red", spool_id=red)["success"]
         machine.load(_NO_UNIT)
-        _start(machine, _sliced(tmp_path, grams="16.0", colours="#F72323", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="16.0", colors="#F72323", types="PLA"))
         assert _row_spool() == red
 
-    def test_a_spool_paired_to_a_tray_by_colour_is_not_named(self, machine, tmp_path):
+    def test_a_spool_paired_to_a_tray_by_color_is_not_named(self, machine, tmp_path):
         red = _add("PLA", "red")
-        _start(machine, _sliced(tmp_path, grams="16.0", colours="#F72323", types="PLA"))
-        assert _left(red) == 984.0  # counted, by colour
+        _start(machine, _sliced(tmp_path, grams="16.0", colors="#F72323", types="PLA"))
+        assert _left(red) == 984.0  # counted, by color
         assert _row_spool() is None
 
     def test_a_print_fed_by_two_spools_names_neither(self, machine, tmp_path):
@@ -704,5 +704,5 @@ class TestThePrintsRowNamesTheSpoolThatFedIt:
 
     def test_no_spool_on_record_names_nothing(self, machine, tmp_path):
         machine.load(_NO_UNIT)
-        _start(machine, _sliced(tmp_path, grams="16.0", colours="#F72323", types="PLA"))
+        _start(machine, _sliced(tmp_path, grams="16.0", colors="#F72323", types="PLA"))
         assert _row_spool() is None

@@ -79,7 +79,7 @@ _MODEL_FLUSH_STATION: dict[str, tuple[float | None, float | None]] = {
     "bambu_a1": (-48.2, None),
 }
 
-KILN_COLOUR_CHANGE_NOTE = "; AMS switch to filament"
+KILN_COLOR_CHANGE_NOTE = "; AMS switch to filament"
 
 
 _MODEL_END_GCODE_FILES: dict[str, str] = {
@@ -398,7 +398,7 @@ def _start_gcode_choice(
         _fallback_warned.add(("start", model, nozzle))
         logger.warning(
             "No start gcode for %s at a %s nozzle (no start sequence is captured for %s) — "
-            "using the Bambu A1 sequence, which is flavoured for the A1: its bed coordinates, "
+            "using the Bambu A1 sequence, which is flavored for the A1: its bed coordinates, "
             "purge and calibration moves, including moves to negative X with the soft "
             "endstops disabled.  The print will be wrapped and can start, but the startup "
             "sequence is not this model's own.",
@@ -502,7 +502,7 @@ def bambu_filament_type(word: str | None) -> str:
         return _FALLBACK_FILAMENT_TYPE
     if text in BAMBU_FILAMENT_TYPES:
         return text
-    # A fibre-filled filament named in words keeps its fill when Bambu has a
+    # A fiber-filled filament named in words keeps its fill when Bambu has a
     # type for it ("Carbon Fiber Nylon" is PA-CF, "Nylon CF" too).
     fill = "CF" if re.search(r"\bCARBON\b|\bCF\b", text) else "GF" if re.search(r"\bGLASS\b|\bGF\b", text) else ""
     if fill:
@@ -821,7 +821,7 @@ _KILN_SPIRAL_MODE = False
 _KILN_PRINT_SEQUENCE = "by layer"
 
 def _bed_center(printer_model: str) -> tuple[float, float] | None:
-    """Bed centre ``(x, y)`` in mm for a DECLARED model, or ``None`` if unknown."""
+    """Bed center ``(x, y)`` in mm for a DECLARED model, or ``None`` if unknown."""
     from kiln.printers.bed_fit import build_volume_exact
 
     volume = build_volume_exact(_normalize_model(printer_model))
@@ -831,18 +831,18 @@ def _bed_center(printer_model: str) -> tuple[float, float] | None:
 
 
 def _no_bed_on_record(printer_model: str | None) -> str:
-    """Why this model has no bed centre, as a sentence that names the fix."""
+    """Why this model has no bed center, as a sentence that names the fix."""
     model = _normalize_model(printer_model) if printer_model else ""
-    from kiln.printers.bed_fit import catalogue_printer_id, no_bed_reason
+    from kiln.printers.bed_fit import catalog_printer_id, no_bed_reason
 
-    listed = catalogue_printer_id(model) if model else None
+    listed = catalog_printer_id(model) if model else None
     if listed is None:
         return (
-            f"Kiln's catalogue has no row for {model or 'this printer'!r}, so it has no bed "
-            "centre to build the file's end sequence around and will not guess one."
+            f"Kiln's catalog has no row for {model or 'this printer'!r}, so it has no bed "
+            "center to build the file's end sequence around and will not guess one."
         )
     # The same sentence every bed door says, with what this door needs it for.
-    return no_bed_reason(listed, instead=None, needed_for="take the centre of, for the file's end sequence")
+    return no_bed_reason(listed, instead=None, needed_for="take the center of, for the file's end sequence")
 
 
 def _format_template_number(value: float) -> str:
@@ -1030,14 +1030,14 @@ def _expand_end_template(template: str, variables: dict[str, Any]) -> str:
 
 
 def _machine_top_mm(printer_model: str | None) -> float | None:
-    """How high this machine's Z goes, from the public catalogue: the firmware's own travel limit where it is on record, else the build volume's height."""
+    """How high this machine's Z goes, from the public catalog: the firmware's own travel limit where it is on record, else the build volume's height."""
     if not printer_model:
         return None
     from kiln.printers.bed_fit import _load_printer_intelligence, _printer_id_candidates, get_build_volume
 
-    catalogue = _load_printer_intelligence()
+    catalog = _load_printer_intelligence()
     for candidate in _printer_id_candidates(_normalize_model(printer_model)):
-        entry = catalogue.get(candidate)
+        entry = catalog.get(candidate)
         if not isinstance(entry, dict):
             continue
         motion = entry.get("motion")
@@ -1130,8 +1130,8 @@ def _count_layers(gcode_body: str) -> int:
 
 _GCODE_TOOL_SELECT_RE = re.compile(r"^T(\d+)\b", re.MULTILINE)
 
-_GCODE_FILAMENT_COLOUR_RE = re.compile(
-    r"^;\s*filament_colour\s*=\s*(.+)$", re.MULTILINE,
+_GCODE_FILAMENT_COLOR_RE = re.compile(
+    r"^;\s*filament_colour\s*=\s*(.+)$", re.MULTILINE,  # spelling-ok: slicer key
 )
 
 _GCODE_FILAMENT_DENSITY_RE = re.compile(
@@ -1339,7 +1339,7 @@ def _declared_filaments_in_gcode(
             return []
         return (values + [filler] * count)[:count]
 
-    colors = _fit(_declared(_GCODE_FILAMENT_COLOUR_RE), "#FFFFFF")
+    colors = _fit(_declared(_GCODE_FILAMENT_COLOR_RE), "#FFFFFF")
     types = _fit([t or "PLA" for t in slicer_filament_types(gcode_body)], "PLA")
     return count, colors, types
 
@@ -1486,7 +1486,7 @@ def _wrap_tool_changes(
                 if lift_floor_mm is not None and here_z is not None:
                     lifted = max(float(lift_floor_mm), here_z + 3.0)
                     result.append(f"G1 Z{lifted:.2f} F600  ; Kiln: lift clear of everything on the plate before the cutter")
-                result.append(f"M620 S{n}A   {KILN_COLOUR_CHANGE_NOTE} {n}")
+                result.append(f"M620 S{n}A   {KILN_COLOR_CHANGE_NOTE} {n}")
                 result.append("    M1002 gcode_claim_action : 4")
                 result.append("    M400")
                 result.append("    M1002 set_filament_type:UNKNOWN")
@@ -1498,7 +1498,7 @@ def _wrap_tool_changes(
                         f"this print changes filament and Kiln has no waste chute on record for "
                         f"{_normalize_model(printer_model)}, so it will not write the file: the AMS block has "
                         "to purge somewhere off the plate, and sending the head to another model's chute is "
-                        "how a head meets a frame. Slice this one in a single colour, or print it on a model "
+                        "how a head meets a frame. Slice this one in a single color, or print it on a model "
                         f"whose chute has been run and watched ({', '.join(sorted(_MODEL_FLUSH_STATION))}).",
                     )
                 result.append(f"    T{n}")
@@ -1597,11 +1597,11 @@ def _build_slice_info(
     for i in range(num_filaments):
         ftype = types[i] if i < len(types) else filament_type
         fcolor = colors[i] if i < len(colors) else filament_color
-        metres = (used_mm[i] if i < len(used_mm) else 0.0) / 1000.0
+        meters = (used_mm[i] if i < len(used_mm) else 0.0) / 1000.0
         grams = used_g[i] if i < len(used_g) else 0.0
         filament_entries.append(
             f'    <filament id="{i + 1}" tray_info_idx="GFL99" type="{ftype}" '
-            f'color="{fcolor}" used_m="{metres:.2f}" used_g="{grams:.2f}" '
+            f'color="{fcolor}" used_m="{meters:.2f}" used_g="{grams:.2f}" '
             f'used_for_object="true" used_for_support="false" group_id="0" '
             f'nozzle_diameter="{nozzle_diameter:.2f}" volume_type="Standard"/>'
         )
@@ -1956,7 +1956,7 @@ def _declared_plate_colors(zf: zipfile.ZipFile) -> list[str]:
 
 
 def _archive_is_painted(zf: zipfile.ZipFile) -> bool:
-    """Whether the model itself carries colour: a palette or a paint channel."""
+    """Whether the model itself carries color: a palette or a paint channel."""
     try:
         from kiln.threemf_parser import _scan_color_constructs
 
@@ -2009,7 +2009,7 @@ def bambu_archive_problems(path: str | os.PathLike[str], *, name: str | None = N
                 witnessed = False
         if not witnessed:
             problems.append(
-                "the preview is not on record as drawn in the plate's declared colours "
+                "the preview is not on record as drawn in the plate's declared colors "
                 f"({', '.join(colors) or 'none declared'})"
             )
         # The tile also shows the print's weight
@@ -2032,13 +2032,13 @@ def bambu_archive_problems(path: str | os.PathLike[str], *, name: str | None = N
 
 
 def _archive_triangles(path: str, colors: list[str]) -> list[Any]:
-    """The archive's own model, coloured as the archive declares."""
+    """The archive's own model, colored as the archive declares."""
     from kiln.threemf_parser import parse_colored_3mf
 
     mesh = parse_colored_3mf(path)
     triangles = list(mesh.triangles)
     if not mesh.colors_found and colors:
-        # One declared colour and an unpainted model: the whole plate is it.
+        # One declared color and an unpainted model: the whole plate is it.
         h = colors[0].lstrip("#")
         rgb = tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
         triangles = [dataclasses.replace(t, color=rgb) for t in triangles]

@@ -188,7 +188,7 @@ def _mention_words(value: str) -> list[str]:
 
 def _printer_vocabulary(name: str, adapter: Any) -> set[str]:
     """Every word that names this registered printer: its registered name,
-    its declared model, the catalogue names and aliases of that model, and
+    its declared model, the catalog names and aliases of that model, and
     its maker.  Read, never guessed: a printer with no declared model is
     known by its name alone."""
     words: set[str] = {_mention_key(name)}
@@ -203,10 +203,10 @@ def _printer_vocabulary(name: str, adapter: Any) -> set[str]:
     try:
         from kiln.catalog_keys import resolve_printer_key
         from kiln.design_intelligence import _derive_manufacturer
-        from kiln.motion_facts import catalogue_keys
+        from kiln.motion_facts import catalog_keys
         from kiln.printers.bed_fit import _load_printer_intelligence
 
-        key = resolve_printer_key(declared, catalogue_keys())
+        key = resolve_printer_key(declared, catalog_keys())
         row = (_load_printer_intelligence() or {}).get(key) if key else None
         if key and isinstance(row, dict):
             from kiln.catalog_keys import listed_names
@@ -219,10 +219,10 @@ def _printer_vocabulary(name: str, adapter: Any) -> set[str]:
             words.add(_mention_key(_derive_manufacturer(key, str(row.get("display_name") or ""))))
             words.add(_mention_key(_derive_manufacturer(key, "").split()[0]))
         else:
-            # A printer outside the catalogue, recorded as <make>_<model>:
+            # A printer outside the catalog, recorded as <make>_<model>:
             # its maker is the first word of that label.
             words.add(_mention_key(declared).split()[0])
-    except Exception:  # noqa: BLE001 -- no catalogue to read: the declared model still names it
+    except Exception:  # noqa: BLE001 -- no catalog to read: the declared model still names it
         pass
     return {w for w in words if w}
 
@@ -271,7 +271,7 @@ def resolve_saved_printer_mention(name: str, saved: dict[str, dict[str, Any]]) -
 class PrinterRegistry:
     """Thread-safe registry of named printer adapters.
 
-    All access is serialised via a lock so the registry can be safely
+    All access is serialized via a lock so the registry can be safely
     queried from MCP tool handlers running on different threads.
     """
 
@@ -378,7 +378,7 @@ class PrinterRegistry:
         the person's own printers resolves to it, because Kiln already knows
         their machines: the name with spacing, case and a leading "my" / "the"
         ignored ("my_bambu" -> "bambu"), else the ONE printer whose declared
-        model, that model's catalogue names or its maker carries the word
+        model, that model's catalog names or its maker carries the word
         ("my a1" -> the printer set up as ``bambu_a1``; "the bambu" -> the one
         Bambu Lab printer).  Two printers it could mean is a question, never
         a pick; a printer the person did not set up is never an answer.  A
@@ -796,7 +796,7 @@ _registry_singleton_lock = threading.Lock()
 
 
 def get_printer_registry() -> PrinterRegistry:
-    """Return the lazily-initialised module-level :class:`PrinterRegistry`.
+    """Return the lazily-initialized module-level :class:`PrinterRegistry`.
 
     Modules outside ``kiln.server`` (notably ``print_health_monitor``,
     ``heartbeat``) reach for

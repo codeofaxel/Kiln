@@ -1175,7 +1175,7 @@ def _names_a_path(text: str) -> bool:
 
 
 def _beside_an_obj(obj: Path) -> list[Path]:
-    """The files an OBJ needs next to it to carry its colours: the material
+    """The files an OBJ needs next to it to carry its colors: the material
     libraries it names, and the pictures those name.  Only plain names in
     the OBJ's own folder; an OBJ with none is sent alone."""
     found: list[Path] = []

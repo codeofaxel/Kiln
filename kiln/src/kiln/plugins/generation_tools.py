@@ -170,7 +170,7 @@ class _GenerationToolsPlugin:
                     # Which way up it arrived, stood on its base when Kiln is
                     # sure (kiln.arrival_pose), then where it came from and
                     # what its size means (the provider's own scale, or
-                    # millimetres).
+                    # millimeters).
                     from kiln.arrival import announce, extent
                     from kiln.arrival_pose import stand_up
 
@@ -449,7 +449,7 @@ class _GenerationToolsPlugin:
                         auto_scale=auto_scale,
                         # Forwarded even though the bed is usually resolved
                         # above: the pipeline's placement check falls back to
-                        # its own catalogue lookup for ids this door could
+                        # its own catalog lookup for ids this door could
                         # not resolve, so the tuned axis stays reachable here.
                         printer_id=printer_id or None,
                     )

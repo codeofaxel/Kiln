@@ -1,4 +1,4 @@
-"""Copies of a part, each in its own colour, come back as one print.
+"""Copies of a part, each in its own color, come back as one print.
 
 Read from the file each installed slicer writes: the head is sent home, the
 heater switched off and the motors released no more than once each, every
@@ -52,7 +52,7 @@ def _count(text: str, pattern: str) -> int:
 
 @pytest.mark.skipif(not _INSTALLED, reason="neither OrcaSlicer nor Bambu Studio is installed")
 @pytest.mark.parametrize("slicer", list(_INSTALLED) or ["none installed"])
-def test_two_copies_in_two_colours_are_one_print(tmp_path, _cube, slicer):
+def test_two_copies_in_two_colors_are_one_print(tmp_path, _cube, slicer):
     result = slice_multicolor_copies(
         _cube, 2, printer_id="bambu_a1", profile=resolve_slicer_profile("bambu_a1"),
         slicer_path=_INSTALLED[slicer], output_dir=str(tmp_path / "out"),

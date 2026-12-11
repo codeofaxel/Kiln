@@ -250,13 +250,13 @@ def _hosted_call(monkeypatch, tmp_path, tier_name: str) -> dict:
         BUSINESS = "business"
         ENTERPRISE = "enterprise"
 
-    def _no_process_licence():
-        raise AssertionError("a hosted caller's plan must not come from the server's own licence")
+    def _no_process_license():
+        raise AssertionError("a hosted caller's plan must not come from the server's own license")
 
     override: contextvars.ContextVar = contextvars.ContextVar("hosted_tier_override", default=None)
     licensing = types.ModuleType("kiln_pro.enterprise.licensing")
     licensing._caller_tier_override = override
-    licensing.get_license_manager = _no_process_licence
+    licensing.get_license_manager = _no_process_license
     monkeypatch.setitem(sys.modules, "kiln_pro.enterprise.licensing", licensing)
 
     # The server's own home holds no sign-in: the shape that would leak the

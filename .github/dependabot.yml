@@ -25,7 +25,7 @@ updates:
       #
       # Majors are deliberately excluded and keep arriving one per PR. A major
       # is the bump that needs to be read on its own -- trimesh 4 -> 5 (#125)
-      # dropped two Python versions and changed two behaviours; that does not
+      # dropped two Python versions and changed two behaviors; that does not
       # belong in a batch whose whole premise is "these are boring".
       lockfile-minor-patch:
         patterns:

@@ -20,7 +20,7 @@ server's ETag.
 DESIGN NOTES
 ------------
 * **Never raises, never blocks the server.**  Every failure path ends in
-  "no stage this session," which is exactly the behaviour of every install
+  "no stage this session," which is exactly the behavior of every install
   before the stage existed.  A cold cache with no network is not an error
   worth a traceback.
 

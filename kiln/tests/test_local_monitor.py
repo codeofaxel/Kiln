@@ -809,7 +809,7 @@ class TestThePollVerbStandsFromInstall:
         assert "kiln_monitor_snapshot" in mcp._tool_manager._tools
 
     def test_the_verb_is_marked_app_only(self):
-        """Standing, but not for the model: hosts that honour the MCP Apps
+        """Standing, but not for the model: hosts that honor the MCP Apps
         visibility hint hide it, so the cost is one row on the wire."""
         _cache_the_monitor()
         mcp = _fastmcp()

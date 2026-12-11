@@ -549,7 +549,7 @@ def check_prompt_sanity(
     :param min_token_overlap: Minimum fraction of original tokens that
         must appear in the improved prompt's intent prefix.  Defaults to
         0.70.
-    :returns: A :class:`SanityResult` summarising the verdict.
+    :returns: A :class:`SanityResult` summarizing the verdict.
     """
     failures: list[SanityFailure] = []
 
@@ -1222,7 +1222,7 @@ def resolve_printer_generation_context(
     # name (e.g. offline tests, fresh install) we still want the downstream
     # outcome-history and community-intelligence blend to run, so we carry
     # on with ``adapter = None`` instead of bailing out.  Resolved through
-    # the shared door, which initialises the registry and falls back to
+    # the shared door, which initializes the registry and falls back to
     # config.yaml.
     adapter: Any = None
     try:
@@ -1474,7 +1474,7 @@ def enhance_prompt_with_design_intelligence(
             **plastic_limits.design_limits(),
         }
     elif material:
-        # A name the catalogue cannot place: the plastic's own limits where
+        # A name the catalog cannot place: the plastic's own limits where
         # Kiln's design limits place it (the brief read them already).
         plastic_limits = limits_for(material, nozzle_mm=nozzle_mm, layer_height_mm=layer_height_mm)
         if plastic_limits.known:

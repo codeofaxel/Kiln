@@ -94,7 +94,7 @@ class TestBottleThread:
                 "bottle_thread(outer_diameter=30, height=10, pitch=3, wall=2);",
                 td,
             )
-            # The ridge is centred ON the shell's inner face (r=15) and
+            # The ridge is centered ON the shell's inner face (r=15) and
             # protrudes INWARD, so isolating it means keeping what lies
             # inside that face — subtracting the core the way the external
             # test does would leave the whole shell attached and the count

@@ -98,7 +98,7 @@ PROJECT_REFUSED_SAID = (
 )
 
 #: How far the printed parts may sit from where the plate placed them before
-#: the plate counts as moved, in mm.  Extrusion centrelines run half a line
+#: the plate counts as moved, in mm.  Extrusion centerlines run half a line
 #: inside a part's outline, so the drawn footprint is about one line width
 #: smaller than the mesh's; this is well above that.
 PLACEMENT_TOLERANCE_MM = 1.5
@@ -466,7 +466,7 @@ def build_object_count(path: str) -> int | None:
     return len(_BUILD_ITEM.findall(build[1])) if len(build) == 2 else None
 
 
-#: An acceleration command, in each form a G-code flavour takes.
+#: An acceleration command, in each form a G-code flavor takes.
 _ACCELERATION_LINE = re.compile(r"^(?:M204\b[^;\n]*\b[SPT](?P<m204>[\d.]+)|SET_VELOCITY_LIMIT\b[^;\n]*\bACCEL=(?P<klipper>[\d.]+))")
 _FIRST_FEATURE = ";TYPE:"
 _SETTING = re.compile(r"^; (?P<key>gcode_flavor|default_acceleration|initial_layer_acceleration) = (?P<value>.*)$", re.M)
@@ -488,7 +488,7 @@ def settle_accelerations(gcode_path: str) -> dict[str, int]:
     every command setting one is taken out.  When the file sets no
     acceleration at all while its settings state a first-layer one, that
     value is written once before the first printed line, in the form the
-    file's G-code flavour takes.  Returns ``{"zero_taken", "first_layer_written"}``.
+    file's G-code flavor takes.  Returns ``{"zero_taken", "first_layer_written"}``.
     """
     with open(gcode_path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
         text = fh.read()

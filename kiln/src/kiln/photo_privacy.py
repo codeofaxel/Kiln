@@ -12,7 +12,7 @@ except those: the picture itself is byte for byte what the person took, no
 quality is lost, and a file of any size costs one pass over its bytes and
 nothing more, so a hostile file cannot make this step spend memory.
 
-What stays: the image data, the colour profile (so colours look the same),
+What stays: the image data, the color profile (so colors look the same),
 and which way up the photo is (a phone often stores a photo sideways with
 "turn it" among its details; that one detail is written back on its own).
 Anything after the end of the image is dropped too: phones put second
@@ -143,8 +143,8 @@ _EXIF_HEAD = b"Exif\x00\x00"
 
 def _jpeg_keeps(marker: int, payload: bytes) -> bool:
     """Whether a JPEG keeps a labelled section: only the JFIF header, the
-    colour profile, and the Adobe colour-transform note a decoder needs to
-    show the colours right."""
+    color profile, and the Adobe color-transform note a decoder needs to
+    show the colors right."""
     if marker == 0xE0:
         return payload[:5] == b"JFIF\x00"
     if marker == 0xE2:
@@ -226,7 +226,7 @@ def _jpeg(data: bytes) -> bytes | None:
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 #: Sections a PNG keeps: the image, its palette and transparency, its
-#: colour description, its physical size, and the frames of an animation.
+#: color description, its physical size, and the frames of an animation.
 _PNG_KEEPS = frozenset({
     b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"cHRM", b"gAMA", b"iCCP",
     b"sBIT", b"sRGB", b"cICP", b"mDCv", b"cLLi", b"bKGD", b"hIST", b"pHYs",
@@ -272,7 +272,7 @@ def _png(data: bytes) -> bytes | None:
 
 # --- WebP ------------------------------------------------------------------------
 
-#: Sections a WebP keeps: the header, the colour profile, the image, its
+#: Sections a WebP keeps: the header, the color profile, the image, its
 #: transparency, and the frames of an animation.
 _WEBP_KEEPS = frozenset({b"VP8X", b"ICCP", b"ANIM", b"ANMF", b"ALPH", b"VP8 ", b"VP8L"})
 _WEBP_EXIF_FLAG, _WEBP_XMP_FLAG = 0x08, 0x04

@@ -3,7 +3,7 @@
 The bundle manifest maps optional form fields into the environment.  A host
 that passes a blank field's template text through must not leave Kiln
 treating that text as a printer host, a printer type, an API key or a model.
-The behavioural case launches a fresh interpreter with the manifest's own
+The behavioral case launches a fresh interpreter with the manifest's own
 environment block, every field left blank, because the rule runs at the
 import of ``kiln``.
 """

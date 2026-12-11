@@ -38,7 +38,7 @@ def plain_install(monkeypatch):
     monkeypatch.setattr(bridge, "qr_on_part", lambda **_: None)
     monkeypatch.setattr(bridge, "sketch_face", lambda *_: None)
     monkeypatch.setattr(bridge, "style_for", lambda **_: None)
-    monkeypatch.setattr(bridge, "this_printers_two_colour", lambda: "unknown")
+    monkeypatch.setattr(bridge, "this_printers_two_color", lambda: "unknown")
     monkeypatch.setattr(bridge, "on_servers", on_servers)
     monkeypatch.setattr(bridge, "plan_includes_recess", lambda: False)
     monkeypatch.setattr(allowance, "check_decoration_quota", lambda *a, **k: (True, None))
@@ -94,7 +94,7 @@ class TestAQrCodeIsTheServers:
 
 @needs_openscad
 class TestAFlushInlayIsTheServers:
-    """A mark set flush into the face on the bed, in its own colour, is made
+    """A mark set flush into the face on the bed, in its own color, is made
     on Kiln's servers: nothing is written here on a miss, and no plan is named."""
 
     def test_signed_out_it_writes_nothing_and_says_why(self, plain_install, plate):
@@ -185,8 +185,8 @@ class TestTheStyleIsTheServers:
     def test_the_servers_are_asked_with_the_call_as_made(self, plain_install, plate, monkeypatch):
         """What the printer has loaded goes with the call as this computer's
         own reading (the manifest's spool read, through the outbound
-        guard), never as ``two_colour``, which is the person's word."""
-        monkeypatch.setattr(bridge, "this_printers_two_colour", lambda: "yes")
+        guard), never as ``two_color``, which is the person's word."""
+        monkeypatch.setattr(bridge, "this_printers_two_color", lambda: "yes")
         theirs = {"success": True, "output_3mf": "/x/flush.3mf", "style_picked": "The mark is set flush."}
         plain_install["reply"] = (theirs, None)
         answer = _decorate(model_path=plate, content="text:KILN", face="bottom")
@@ -196,13 +196,13 @@ class TestTheStyleIsTheServers:
 
     def test_the_printer_is_never_read_here_for_the_servers(self, plain_install, plate, monkeypatch):
         read: list[int] = []
-        monkeypatch.setattr(bridge, "this_printers_two_colour", lambda: read.append(1) or "yes")
+        monkeypatch.setattr(bridge, "this_printers_two_color", lambda: read.append(1) or "yes")
         monkeypatch.setattr(bridge, "printers_colors", lambda *a, **k: read.append(2) or [])
         _decorate(model_path=plate, content="text:KILN", face="top")
         assert read == [] and plain_install["asked"][0]["two_colour"] == "auto"
 
     def test_what_the_person_said_of_their_printer_is_sent_as_said(self, plain_install, plate):
-        _decorate(model_path=plate, content="text:KILN", face="bottom", two_colour="no")
+        _decorate(model_path=plate, content="text:KILN", face="bottom", two_color="no")
         assert plain_install["asked"][0]["two_colour"] == "no"
 
     def test_a_miss_cuts_the_mark_in_here_and_says_why_once(self, plain_install, plate):

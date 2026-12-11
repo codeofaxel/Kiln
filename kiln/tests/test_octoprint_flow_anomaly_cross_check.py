@@ -223,7 +223,7 @@ class TestClassifierContracts:
 
 
 # ---------------------------------------------------------------------------
-# Adapter-side wire — fire/skip behaviour
+# Adapter-side wire — fire/skip behavior
 # ---------------------------------------------------------------------------
 
 

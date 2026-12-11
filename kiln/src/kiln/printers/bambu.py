@@ -891,7 +891,7 @@ _BAMBU_MODEL_FAMILIES: dict[str, str] = {
 
 
 def model_of_serial(serial: object) -> str | None:
-    """The catalogue model a Bambu Lab serial number names, or ``None`` when its prefix is not one Kiln knows."""
+    """The catalog model a Bambu Lab serial number names, or ``None`` when its prefix is not one Kiln knows."""
     family = _BAMBU_MODEL_FAMILIES.get(str(serial or "").strip()[:3].upper())
     return f"bambu_{family}" if family else None
 
@@ -1396,20 +1396,20 @@ def _first_real_job_id(*candidates: Any) -> str | None:
 
 
 def _declared_model_id(printer_model: str | None) -> str:
-    """The catalogue id a declared model spells ("Bambu Lab P2S" is ``bambu_p2s``).
+    """The catalog id a declared model spells ("Bambu Lab P2S" is ``bambu_p2s``).
 
-    The camera, storage folder and AMS choices compare catalogue ids.  A
+    The camera, storage folder and AMS choices compare catalog ids.  A
     spelling Kiln cannot place stays as written, lower-cased, never guessed.
     """
     written = (printer_model or "").strip().lower()
     if not written:
         return ""
     try:
-        from kiln.printers.bed_fit import catalogue_printer_id
+        from kiln.printers.bed_fit import catalog_printer_id
 
-        return catalogue_printer_id(written, typos=False) or written
-    except Exception:  # noqa: BLE001 -- an unreadable catalogue leaves the model as written
-        logger.debug("Bambu: catalogue unreadable while reading printer_model %r", written, exc_info=True)
+        return catalog_printer_id(written, typos=False) or written
+    except Exception:  # noqa: BLE001 -- an unreadable catalog leaves the model as written
+        logger.debug("Bambu: catalog unreadable while reading printer_model %r", written, exc_info=True)
         return written
 
 
@@ -1430,7 +1430,7 @@ class BambuAdapter(PrinterAdapter):
             return None
         return True
 
-    def camera_catalogue_model(self) -> str:
+    def camera_catalog_model(self) -> str:
         """The declared model -- except for a machine that could be the X1 (see :attr:`camera_fitted_at_factory`)."""
         if self.camera_fitted_at_factory is None:
             return ""
@@ -1678,7 +1678,7 @@ class BambuAdapter(PrinterAdapter):
         return None, ""
 
     def _chamber_lookup_model(self) -> str | None:
-        """The catalogue id the chamber-sensor fact is looked up by."""
+        """The catalog id the chamber-sensor fact is looked up by."""
         declared = getattr(self, "_printer_model", "")
         if declared:
             return declared
@@ -2925,7 +2925,7 @@ class BambuAdapter(PrinterAdapter):
                 enabled=None,
                 unverified_reason=(
                     "the printer reported a nozzle clumping detection value "
-                    "Kiln does not recognise"
+                    "Kiln does not recognize"
                 ),
                 **stamps,
             )
@@ -4718,7 +4718,7 @@ class BambuAdapter(PrinterAdapter):
             with self._state_lock:
                 status = dict(self._last_status or {})
         except Exception:  # noqa: BLE001 — telemetry never blocks a wrap
-            logger.debug("AMS colour unavailable", exc_info=True)
+            logger.debug("AMS color unavailable", exc_info=True)
             return None
         if not status:
             return None
@@ -5826,7 +5826,7 @@ class BambuAdapter(PrinterAdapter):
     def _camera_family(self) -> str:
         """The model the camera transport falls back to: declared, else what the printer says it is.
 
-        A declaration names a model only when it is a catalogue id; one Kiln
+        A declaration names a model only when it is a catalog id; one Kiln
         cannot place gives way to the printer's own serial and report.
         """
         declared = self._family() if self._printer_model.startswith("bambu_") else ""

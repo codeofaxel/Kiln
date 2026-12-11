@@ -253,7 +253,7 @@ class AgentConfig:
     timeout: int = 120
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialise to a plain dict (redacts the API key)."""
+        """Serialize to a plain dict (redacts the API key)."""
         data = asdict(self)
         data["api_key"] = data["api_key"][:8] + "..." if data["api_key"] else ""
         return data
@@ -278,7 +278,7 @@ class AgentMessage:
     name: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialise to the OpenAI message format, omitting ``None`` fields."""
+        """Serialize to the OpenAI message format, omitting ``None`` fields."""
         d: dict[str, Any] = {"role": self.role}
         if self.content is not None:
             d["content"] = self.content

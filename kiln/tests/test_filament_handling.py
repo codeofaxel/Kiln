@@ -329,7 +329,7 @@ def no_kiln_pro(monkeypatch):
 
     The developer machine has kiln-pro installed and its overlay on disk,
     so a test of the public floor must say so explicitly or it measures
-    the served behaviour instead.  The printer-intel merge caches the
+    the served behavior instead.  The printer-intel merge caches the
     overlay object per process; it is dropped here so the floor is
     re-read.
     """
@@ -383,7 +383,7 @@ class TestSharedGate:
             stub.load_filament(temperature=260)
 
     def test_a_bound_safety_profile_tightens_the_ceiling(self):
-        # A synthetic lined printer (tests/fixtures/printer_catalogue_test.json):
+        # A synthetic lined printer (tests/fixtures/printer_catalog_test.json):
         # its ceiling sits under the adapter's own default.
         stub = _Stub()
         stub.set_safety_profile("kilntest_ptfe")
@@ -454,7 +454,7 @@ class TestSharedGate:
         assert plan.options == {"wait_seconds": 7}
         assert plan.length_mm == 60.0  # the generic default feed
 
-    def test_plan_and_result_serialise(self):
+    def test_plan_and_result_serialize(self):
         plan = FilamentOpPlan(action="purge", temperature=200.0, temperature_source="caller", material_window=(180.0, 220.0, "t"))
         assert plan.to_dict()["material_window"] == [180.0, 220.0, "t"]
         result = FilamentOpResult(success=False, action="purge", message="m", extrusion_verified=None)
@@ -586,7 +586,7 @@ class TestEveryPurgeSaysWhereItWent:
         """The record is read for the CONFIG-DECLARED model only: with two
         machines registered, the global resolver answers for the default
         printer, and that is how the second would be driven to the first
-        one's chute.  The served catalogue is faked here; the public file
+        one's chute.  The served catalog is faked here; the public file
         carries no station block."""
         import kiln.printer_intelligence as pi
         from kiln import printer_model_resolver as resolver
@@ -1480,7 +1480,7 @@ class TestWaitBudget:
         assert "wait_ceiling_seconds" not in door.plans[0].options
         assert door.plans[0].wait_seconds(120) == 180
 
-    def test_the_bambu_watch_honours_the_ceiling_over_its_own_default(self, bambu, monkeypatch):
+    def test_the_bambu_watch_honors_the_ceiling_over_its_own_default(self, bambu, monkeypatch):
         _status_after_sleep(bambu, monkeypatch)  # nothing ever changes
         result = bambu.load_filament(slot=0, wait_ceiling_seconds=5)
         assert result.verification_source == "timeout_no_signal"
@@ -1709,11 +1709,11 @@ class TestBambuWithoutAPlan:
     The head is raised, parked over its chute, wiped and homed by a plan
     this install is handed one at a time; without one it never invents a
     coordinate.  A purge runs where the head is and says so; the wipe
-    refuses by name and says what to use instead; the public catalogue
+    refuses by name and says what to use instead; the public catalog
     carries no station block to read.
     """
 
-    def test_the_public_catalogue_carries_no_station_block(self, no_kiln_pro):
+    def test_the_public_catalog_carries_no_station_block(self, no_kiln_pro):
         import json
         from pathlib import Path
 

@@ -620,7 +620,7 @@ def _send_heartbeat(also_model: str = "") -> bool:
                 # the closed vocabulary in kiln.multi_material.KINDS.
                 # The only instrument for "how many Klipper installs
                 # have an MMU"; nothing server-side can see it.  Kind
-                # names only — never a gate map, a colour, or a spool.
+                # names only — never a gate map, a color, or a spool.
                 "multi_material_seen": stats.get("multi_material_seen", {}),
                 # Whether live video from a printer's camera worked —
                 # {"<model>|<channel>|<source>|<event>": count_today} over
@@ -636,7 +636,7 @@ def _send_heartbeat(also_model: str = "") -> bool:
                 # Why a home or park was refused today --
                 # {"<model>|<code>|<reason>": count_today}.  The only
                 # evidence that a machine people own is missing from the
-                # catalogue (reason undeclared / unknown_key) or that a
+                # catalog (reason undeclared / unknown_key) or that a
                 # blank motion cell is what stopped them (unknown_method);
                 # on_plate and plate_occupied are the gate working.  Tokens only
                 # (daily_stats._MOTION_KEY_RE): no host, path or URL fits.
@@ -744,7 +744,7 @@ def _send_heartbeat(also_model: str = "") -> bool:
             from kiln.printer_motion_report import send_after_heartbeat
 
             send_after_heartbeat(_SUPABASE_URL, _SUPABASE_ANON_KEY)
-            # The beds found for printers outside the catalogue
+            # The beds found for printers outside the catalog
             # (kiln.printer_bed_report): model, size, where it came from.
             from kiln.printer_bed_report import send_after_heartbeat as _send_beds
 

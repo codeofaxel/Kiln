@@ -56,7 +56,7 @@ FALLBACK_LOOP = "compile_scad"
 #: whose success births geometry that was not there before -- from code, a
 #: template, a prompt, a photo, a provider, an imported file or a
 #: marketplace download.  Tools that EDIT a mesh they were handed (repair,
-#: texture, split, colour) are not here: the mesh already belongs to a
+#: texture, split, color) are not here: the mesh already belongs to a
 #: session by the time they see it.
 MAKE_DOOR_TOOLS: frozenset[str] = frozenset(
     {
@@ -119,7 +119,7 @@ NOT_A_MAKE_DOOR: dict[str, str] = {
     "cherry_pick_modification": "moves a change between versions of a design that exists",
     "compose_assembly_parts": "arranges parts that were already made into an assembly",
     "compose_models": "merges meshes that already exist",
-    "compose_multicolor_3mf": "packs meshes that already exist into one multi-colour print file",
+    "compose_multicolor_3mf": "packs meshes that already exist into one multi-color print file",
     "merge_decoration_preset_branches": "merges versions of a preset that exists",
     "merge_design_branches": "merges versions of a design that exists",
     "merge_feature_branches": "merges versions of a feature that exists",

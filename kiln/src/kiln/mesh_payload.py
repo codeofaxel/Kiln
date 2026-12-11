@@ -46,14 +46,14 @@ present when a sliced G-code of THIS mesh exists on the machine building the
 payload.  It carries what the printer prints that the model never
 contained: skirt, brim, prime tower, supports, raft, each as the real
 extrusion segments from the slice, classified, in the SAME viewer-space
-frame as ``positions`` and moved by the same plate-centring offset
+frame as ``positions`` and moved by the same plate-centering offset
 (:func:`kiln.stage_plate.stand_on_plate` shifts both).  A stage draws them
 only behind a toggle that is off by default, so the model-only view is
 unchanged; a stage that predates the block ignores an unknown key.  The
 block is ``kiln.slicer_features.v1`` — shape, frames and budget are
 documented on that module.  When the slice shows the slicer TURNED the
 part (a quarter turn under auto-arrange), the payload's part is turned the
-same way about its own centre before the block is laid around it
+same way about its own center before the block is laid around it
 (:func:`kiln.slicer_geometry.apply_pose_to_payload`), so ``positions``,
 ``normals`` and ``bbox`` already describe the part as it will print, and
 ``pose`` records the turn; an unturned part carries no ``pose`` key.
@@ -236,7 +236,7 @@ def _to_viewer_space(xyz: Any) -> Any:
 
 
 #: The neutral part color for Scene parts that claim nothing — Kiln's
-#: canonical model grey (#AAAAAA), only ever shipped when SOME part in the
+#: canonical model gray (#AAAAAA), only ever shipped when SOME part in the
 #: scene carries a real color (the buffer is all-or-nothing per payload).
 _NEUTRAL_RGBA = (170, 170, 170, 255)
 
@@ -246,7 +246,7 @@ def _part_rgba(part: Any, sidecar_rgb: tuple[int, int, int] | None) -> tuple[Any
 
     Strongest claim first: colors the part's own visual carries (vertex or
     face kind), then the 3MF sidecar color for this part, then a material's
-    stated color.  A part claiming nothing gets the neutral grey and
+    stated color.  A part claiming nothing gets the neutral gray and
     ``explicit=False`` — never a guess dressed as a color.
     """
     import numpy as np
@@ -261,7 +261,7 @@ def _part_rgba(part: Any, sidecar_rgb: tuple[int, int, int] | None) -> tuple[Any
         r, g, b = sidecar_rgb
         return np.tile(np.array([[r, g, b, 255]], np.uint8), (n, 1)), True
     # A material's main_color, unless it is trimesh's own default — that
-    # grey means "nobody said", not "somebody chose grey".  An
+    # gray means "nobody said", not "somebody chose gray".  An
     # image-textured material is skipped outright: its main_color is the
     # tint FACTOR (usually pure white), and painting the whole part with
     # it would claim a color the file never stated.
@@ -399,7 +399,7 @@ def _painted_3mf_mesh(
       guard suffices — triangle count must agree and the bounding boxes
       must differ by at most a uniform TRANSLATION
       (``parse_colored_3mf`` ignores build-item transforms, and a pure
-      translation — e.g. the bed-centring transform
+      translation — e.g. the bed-centering transform
       ``compose_painted_3mf`` bakes into every off-plate paint — is
       provably recoverable by shifting the soup; a rotated or scaled
       item still fails the check and keeps the honest uncolored mesh).
@@ -716,7 +716,7 @@ def _load_3mf_stdlib(path: Path, *, process: bool = True, validate: bool = False
                 mesh = _mesh(entry[1]) if entry is not None else None
                 key = None
                 if mesh is not None:
-                    # Named the way Kiln's colour readers key an object reached
+                    # Named the way Kiln's color readers key an object reached
                     # through p:path — after the object holding the component,
                     # else its own name, else its id — so a painted part's
                     # colors find their geometry.

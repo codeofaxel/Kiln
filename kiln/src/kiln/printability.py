@@ -858,17 +858,17 @@ _HIGH_WARP_MATERIALS: frozenset[str] = frozenset({
 })
 
 def _bedslinger_printers() -> frozenset[str]:
-    """Catalogue printers whose bed moves in Y, where that motion worsens
+    """Catalog printers whose bed moves in Y, where that motion worsens
     adhesion: read from each row's motion layout
     (:data:`kiln.motion_facts.BED_IN_Y_LAYOUTS`), never a hand-kept list."""
-    from kiln.motion_facts import BED_IN_Y_LAYOUTS, catalogue_ids_where
+    from kiln.motion_facts import BED_IN_Y_LAYOUTS, catalog_ids_where
 
-    return catalogue_ids_where(lambda facts: facts.xy_layout in BED_IN_Y_LAYOUTS)
+    return catalog_ids_where(lambda facts: facts.xy_layout in BED_IN_Y_LAYOUTS)
 
 
 def __getattr__(name: str) -> Any:
     # ``_BEDSLINGER_PRINTERS`` is derived on read, so a reader importing the
-    # name gets the catalogue's answer.
+    # name gets the catalog's answer.
     if name == "_BEDSLINGER_PRINTERS":
         return _bedslinger_printers()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -1690,10 +1690,10 @@ def _drop_membrane_pairs(
                 probes = []
                 for key_root in unsure:
                     face = np.asarray(triangles[twins[members[key_root][0]][0]], dtype=np.float64)
-                    centre = face.mean(axis=0)
+                    center = face.mean(axis=0)
                     normal = np.asarray(_normalize(_triangle_normal(*face.tolist())), dtype=np.float64)
-                    probes.append(centre + 0.05 * normal)
-                    probes.append(centre - 0.05 * normal)
+                    probes.append(center + 0.05 * normal)
+                    probes.append(center - 0.05 * normal)
                 verdicts = np.concatenate([
                     _points_inside_mesh(np.asarray(probes[k:k + 128]), solid)
                     for k in range(0, len(probes), 128)
@@ -1710,7 +1710,7 @@ def _drop_membrane_pairs(
                 continue
             # A surface written twice: keep one side, wound as one.  flip[i]
             # True keeps the turned copy.  Walk the sheet from its first
-            # face: neighbours across an edge must run it opposite ways.
+            # face: neighbors across an edge must run it opposite ways.
             # Each edge's twins are settled the first time it is reached.
             flip: dict[int, bool] = {group[0]: False}
             queue = [group[0]]
@@ -1728,7 +1728,7 @@ def _drop_membrane_pairs(
                         same_way = edge in directed[j]  # both first copies run it alike
                         flip[j] = flip[i] if not same_way else not flip[i]
                         queue.append(j)
-            # The vote: a kept face agrees with an untwinned neighbour when
+            # The vote: a kept face agrees with an untwinned neighbor when
             # they run their shared edge opposite ways.
             agree = disagree = 0
             for i in group:
@@ -2158,7 +2158,7 @@ def _faces_at_a_start_in_mid_air(tris: np.ndarray, first_cut_z: float) -> np.nda
     that the first layer does not reach: ``(T,)`` booleans.
 
     A lowest point is a corner, or a level patch of corners, with no
-    neighbouring corner below it.  Above *first_cut_z*, the height the
+    neighboring corner below it.  Above *first_cut_z*, the height the
     first layer is cut at, nothing of the part is under it or beside it to
     grow from, so whatever prints there starts in mid-air: the tip of a
     nub, the heel of a foot that stands on its toe.  A thread's flank, a
@@ -2208,7 +2208,7 @@ _MOST_FOOT_CORNERS = 64
 #: times those crossings, held whole, is the size of the mesh many times over.
 _MOST_PAIRS_AT_ONCE = 2_000_000
 #: How near the layer below may be, sideways, for a piece to grow out of it
-#: rather than start on nothing: past this a line has no neighbour to hold
+#: rather than start on nothing: past this a line has no neighbor to hold
 #: to.  A wall that leans, however far, keeps the layer below within it.
 _START_REACH_MM = 1.0
 
@@ -2278,7 +2278,7 @@ def _starts_on_nothing(tris: np.ndarray, z_min: float, layer_height: float) -> t
     corner of the piece's foot and nothing within :data:`_START_REACH_MM`
     beside one: a ledge that touches a wall grows out of the wall.  That sets
     aside what a mesh draws as a lowest point and a printer never meets as
-    one: a corner a hair below its neighbours on a leaning wall, the floor
+    one: a corner a hair below its neighbors on a leaning wall, the floor
     of a hollow box whose inner skin is drawn facing out, a body resting on
     or sunk into the one below it.
     """
@@ -2437,7 +2437,7 @@ _CAVITY_CRACK_FLOOR_MM: float = 0.1
 # tapers toward; a wall or groove of real width holds everywhere.  Set
 # close to the corners so the wide end of a wedge cannot pass on its
 # centroid alone, but strictly inside the face so a probe never sits on
-# an edge shared with a differently-oriented neighbour.
+# an edge shared with a differently-oriented neighbor.
 _CHORD_SUPPORT_FRACTION: float = 0.9
 
 # How far outside a triangle's own edges, as a fraction of the triangle, a
@@ -2460,7 +2460,7 @@ _CORNER_THINNING: float = 0.9
 # every corner's walk; the rest are found by where they start.
 _CORNER_WIDE_QUANTILE: float = 0.99
 # A corner's walk reads crossings this many chords either side of its run
-# (and never fewer millimetres than the second): far enough to see the run
+# (and never fewer millimeters than the second): far enough to see the run
 # end to end, near enough to keep the triangles it reads few.  A point with
 # no crossing that near is read against the whole part.
 _CORNER_WINDOW_CHORDS: float = 4.0
@@ -2753,7 +2753,7 @@ def _cast_within_components(
     components touched by the rays: a single-body mesh is one iteration
     (a plain global cast); a lattice of N struts casts each strut's rays
     only against that strut's triangles, so a joint overlap with a
-    neighbour never reads as a wall or a cavity.
+    neighbor never reads as a wall or a cavity.
 
     A component of at least :data:`_RAY_INDEX_MIN_TARGETS` triangles is
     cast through :class:`kiln.triangle_index.RayBoxes`, which finds the
@@ -3143,7 +3143,7 @@ def _supported_chord_mask(
     return keep, corner_mask
 
 
-# Thin samples within this many millimetres of a band's thinnest sample
+# Thin samples within this many millimeters of a band's thinnest sample
 # are the same wall: CAD walls come in discrete thicknesses, and a band
 # kept this narrow still separates a 1.4 mm standoff from a 1.5 mm boss.
 _THIN_FEATURE_BAND_MM: float = 0.05
@@ -3178,7 +3178,7 @@ _DETAIL_HEIGHT_MAX_MM: float = 2.5
 #: over a half turn (each axis is read both ways): 15 degrees apart.
 _DETAIL_AXES: int = 12
 #: How far the detail probes look.  Every answer they need lies within a
-#: few millimetres; past this a run is "long" either way.
+#: few millimeters; past this a run is "long" either way.
 _DETAIL_WINDOW_MM: float = 50.0
 
 # What Kiln's slicer does with a thin reading that is not tip detail
@@ -3215,7 +3215,7 @@ _CRACK_STEP_MM: float = 1e-4
 #: The reads that judge what the slicer does with a thin reading (crack
 #: sealing, the probes across a layer, the walk along a pin) share one budget,
 #: this share of the corner budget, apart from the corners and gaps; every
-#: read it takes is a few millimetres long.
+#: read it takes is a few millimeters long.
 _SLICE_FATE_SHARE: int = 4
 #: The thinnest readings from the nozzle up to the pin line that are read
 #: for pins: a pin that stops the print shows in its thinnest few.
@@ -3282,8 +3282,8 @@ def _surface_detail_mask(
     printable solid, not a wall.
 
     A photo carved into a pen cup's floor is not "a wall of 0.31 mm": one
-    ray between two pits of the relief measures a ridge a millimetre tall
-    on two millimetres of floor, not the part.  The slicer drops a feature
+    ray between two pits of the relief measures a ridge a millimeter tall
+    on two millimeters of floor, not the part.  The slicer drops a feature
     finer than its nozzle either way; what
     decides a stop is whether the part depends on it.  From the chord's
     midpoint, casts along :data:`_DETAIL_AXES` axes across it find how far
@@ -3325,10 +3325,10 @@ def _surface_detail_mask(
     # A crumb: a speck small enough across every way that Kiln's slicer drops it.
     out |= np.all(span <= 2.0 * nozzle, axis=1)
 
-    def stands_on_solid(axis: np.ndarray, chosen: np.ndarray, centre: np.ndarray | None = None) -> None:
+    def stands_on_solid(axis: np.ndarray, chosen: np.ndarray, center: np.ndarray | None = None) -> None:
         """Detail where the feature ends within the height limit one way
         along *axis* and a step the other way finds solid the nozzle lays down.
-        With *centre*, the step is first brought to the middle of the solid
+        With *center*, the step is first brought to the middle of the solid
         along that axis: a strand's root read off its middle reads thin."""
         a, b = ahead[rows, axis], behind[rows, axis]
         end, base = np.minimum(a, b), np.maximum(a, b)
@@ -3338,8 +3338,8 @@ def _surface_detail_mask(
         toward = np.where(a[idx] < b[idx], -1.0, 1.0)  # the base's side of the axis
         step = np.minimum(_DETAIL_HEIGHT_MAX_MM, base[idx] * 0.5)
         probe = mid[idx] + axes[idx, axis[idx]] * (toward * step)[:, None]
-        if centre is not None:
-            side = axes[idx, centre[idx]]
+        if center is not None:
+            side = axes[idx, center[idx]]
             fore, aft = runs(probe, side, comps[idx])
             shift = np.where(np.isfinite(fore) & np.isfinite(aft), 0.5 * (fore - aft), 0.0)
             probe = probe + side * shift[:, None]
@@ -3356,7 +3356,7 @@ def _surface_detail_mask(
     stands_on_solid(np.argmin(np.minimum(ahead, behind), axis=1), np.ones(n, dtype=bool))
     longest = np.argmax(span, axis=1)
     across = (longest + _DETAIL_AXES // 2) % _DETAIL_AXES
-    stands_on_solid(longest, span[rows, across] <= _DETAIL_HEIGHT_MAX_MM, centre=across)
+    stands_on_solid(longest, span[rows, across] <= _DETAIL_HEIGHT_MAX_MM, center=across)
     return out
 
 
@@ -3783,7 +3783,7 @@ def _measure_thin_walls(
     Known limitation: helical features (threaded rods, springs) form a
     single component, so per-component scoping does not help — rays
     cast from helical faces near the rod's end caps can hit the cap
-    from very close, returning sub-millimetre tessellation artifacts
+    from very close, returning sub-millimeter tessellation artifacts
     on a structurally-thick part.  Cylindrical hole-bore tessellation
     artifacts on round holes are similarly out-of-scope.  Engraved-
     groove widths are measured separately by
@@ -3871,7 +3871,7 @@ def _measure_thin_walls(
 
     # Component labelling: identify which connected piece of the mesh
     # each triangle belongs to.  Single-body meshes return all-zeros and
-    # behaviour reduces to the prior global ray-cast.
+    # behavior reduces to the prior global ray-cast.
     if comp_ids is None:
         comp_ids = _label_mesh_components(tris)  # (T,)
     # A void sealed inside the part is measured with the body around it.
@@ -4136,7 +4136,7 @@ def _analyze_cavity_widths(
     Per-component scoping matters for the same reason it does for
     walls: in a multi-body soup (lattice/scaffold), outward rays from
     one strut's surface can otherwise graze the surface of a
-    neighbouring strut at the joint overlap, producing a phantom
+    neighboring strut at the joint overlap, producing a phantom
     "cavity" reading equal to the strut-half-thickness.  Real cavities
     are by construction inside a single body, so component-scoping
     drops the artifact without affecting any legitimate cavity
@@ -4426,7 +4426,7 @@ class _DownwardRegion:
     patch with none -- a steep slope, such as every flank of a screw
     thread -- is judged at its faces and at the corners of its free
     edges, because a slope's farthest point from what holds it is on its
-    free edge: a thread flank closes from its root within a millimetre,
+    free edge: a thread flank closes from its root within a millimeter,
     a 60-degree shelf 20 mm deep does not.
 
     ``span_mm`` is the reported worst effective span: per point the
@@ -4486,10 +4486,10 @@ _BRIDGE_SPAN_SAMPLE_CAP: int = 200
 # in the gap.
 _BED_PROXIMATE_CEILING_MM: float = 0.61
 
-# A boundary edge counts as supported when the neighbouring
+# A boundary edge counts as supported when the neighboring
 # non-region triangle extends below the edge by more than this (mm) —
 # i.e. there is a wall descending from the bridge deck for the
-# filament to land on.  Neighbours that only rise (the side face of
+# filament to land on.  Neighbors that only rise (the side face of
 # the very slab whose underside we are measuring, the continuation of
 # a dome) are free edges: bridging toward them has nothing to anchor
 # on.
@@ -4555,7 +4555,7 @@ def _downward_region_members(
     region that can clear it) and facing down at or past the region limit.
     A face that leans up out of the plate band is a member: the thread
     start at the foot of a rod is an overhang, and a region must hold it
-    (a centre inside the band is not a face resting on the plate).
+    (a center inside the band is not a face resting on the plate).
 
     Read from whole arrays (:func:`_face_leans`), which agree with the
     per-triangle helpers to the bit; one face at a time for a mesh those
@@ -4733,7 +4733,7 @@ def _grid_points(faces: np.ndarray) -> np.ndarray | None:
     """Points across *faces* ``(F, 3, 3)`` as ``(P, 3)``: each face read on
     a grid no coarser than the lateral reach
     (:data:`_MAX_LATERAL_REACH_MM`), corners and edges included, so a large
-    face is read across its whole area and not at its centre alone.
+    face is read across its whole area and not at its center alone.
     ``None`` past :data:`_GRID_POINT_CAP` points, and for faces with a
     corner that is not a finite number: the count is taken before any grid
     is laid, so a face of any size costs nothing to refuse."""
@@ -4974,7 +4974,7 @@ def _analyze_downward_regions(
     asked = {e for edge_count, _ in boundary.values() for e, count in edge_count.items() if count == 1}
 
     # Full-mesh edge map so boundary edges can be classified by their
-    # non-region neighbour (supported wall below vs free rise above):
+    # non-region neighbor (supported wall below vs free rise above):
     # every triangle on each asked edge, in index order.
     mesh_edges = _mesh_edges_among(triangles, asked, tris, _ekey)
 
@@ -5020,7 +5020,7 @@ def _analyze_downward_regions(
 
         # Boundary edges of the region: edges owned by exactly one
         # region triangle.  Each carries a supported flag from its
-        # non-region neighbours.
+        # non-region neighbors.
         edge_count, edge_verts = boundary[root]
 
         seg_a: list[tuple[float, float]] = []
@@ -5073,8 +5073,8 @@ def _analyze_downward_regions(
             """How far (x, y) is from the nearest supported boundary segment."""
             return float(_distances_to_segments(np.array([[x, y]]), sup_a, sup_d, sup_len_sq)[0])
 
-        # Deck points: the flat faces' centres; on a steep slope, every
-        # face's centre and the corners of its free edges.
+        # Deck points: the flat faces' centers; on a steep slope, every
+        # face's center and the corners of its free edges.
         points = [
             _triangle_centroid(*triangles[gi])
             for gi in _stride_sample(flat_indices or tri_indices)
@@ -5148,9 +5148,9 @@ def _analyze_downward_regions(
         sticks_out = 0.0
         if region_needs_supports and flat_indices and free_corners and len(sup_a):
             # How far the deck's free edge gets from what holds it, measured
-            # at that edge's corners: a face's centre stops short of the
+            # at that edge's corners: a face's center stops short of the
             # edge by a third of the face, and a shelf in a corner has its
-            # centres between the two walls and its far corner off both.
+            # centers between the two walls and its far corner off both.
             reach = max(_to_held(c[0], c[1]) for c in _stride_sample(sorted(set(free_corners))))
             # Across a bridge no point of a free edge is farther from a hold
             # than half the span, so twice the reach never passes the chord;
@@ -5389,16 +5389,16 @@ class _ContactUnion:
             return 0.0
         pts = np.stack([self.lo[0] + (xs + 0.5) * self.cell, self.lo[1] + (ys + 0.5) * self.cell], axis=1)
         each = self.cell * self.cell
-        centre = pts.mean(axis=0)
-        q = pts - centre
-        own = each * each / 12.0  # a cell's moment about its own centre
+        center = pts.mean(axis=0)
+        q = pts - center
+        own = each * each / 12.0  # a cell's moment about its own center
         ixx = float(each * (q[:, 0] * q[:, 0]).sum() + len(xs) * own)
         iyy = float(each * (q[:, 1] * q[:, 1]).sum() + len(xs) * own)
         ixy = float(each * (q[:, 0] * q[:, 1]).sum())
         corners = _outline_corners(pts)
         angles = np.radians(np.arange(0.0, 180.0, 5.0))
         c, s = np.cos(angles), np.sin(angles)
-        reach = np.abs((corners - centre) @ np.vstack([c, s])).max(axis=0)
+        reach = np.abs((corners - center) @ np.vstack([c, s])).max(axis=0)
         second = c * c * ixx + 2 * c * s * ixy + s * s * iyy
         held = reach > 0.0
         return float((second[held] / reach[held]).min()) if held.any() else 0.0
@@ -5429,10 +5429,10 @@ class _BedContact:
 def _contact_union_area(xy: np.ndarray) -> _ContactUnion | None:
     """The union of the ``(T, 3, 2)`` triangles *xy* (:class:`_ContactUnion`),
     measured on a grid of :data:`_CONTACT_RASTER_CELLS` across the longer
-    side (a cell counts where its centre lies in a triangle).  ``None``
+    side (a cell counts where its center lies in a triangle).  ``None``
     when the measurement would spend more than :data:`_CONTACT_RASTER_PAIRS`
     (triangle, row) pairs.  Whole-array work: each triangle's rows are cut
-    into the span its edges cross at the row's centre, and the spans are
+    into the span its edges cross at the row's center, and the spans are
     summed into a coverage count by a difference array, so a triangle
     costs its rows and not its bounding box."""
     flat = xy.reshape(-1, 2)
@@ -5665,8 +5665,8 @@ def _patch_hold(patch: np.ndarray, corners: np.ndarray) -> tuple[float, float]:
     area = float(areas.sum())
     if area <= 0.0:
         return 0.0, 0.0
-    centre = ((p0 + p1 + p2) / 3.0 * areas[:, None]).sum(axis=0) / area
-    q0, q1, q2 = p0 - centre, p1 - centre, p2 - centre
+    center = ((p0 + p1 + p2) / 3.0 * areas[:, None]).sum(axis=0) / area
+    q0, q1, q2 = p0 - center, p1 - center, p2 - center
     x0, x1, x2, y0, y1, y2 = q0[:, 0], q1[:, 0], q2[:, 0], q0[:, 1], q1[:, 1], q2[:, 1]
     ixx = float((areas / 6.0 * (x0 * x0 + x1 * x1 + x2 * x2 + x0 * x1 + x1 * x2 + x2 * x0)).sum())
     iyy = float((areas / 6.0 * (y0 * y0 + y1 * y1 + y2 * y2 + y0 * y1 + y1 * y2 + y2 * y0)).sum())
@@ -5675,7 +5675,7 @@ def _patch_hold(patch: np.ndarray, corners: np.ndarray) -> tuple[float, float]:
     )).sum())
     angles = np.radians(np.arange(0.0, 180.0, 5.0))
     c, s = np.cos(angles), np.sin(angles)
-    reach = np.abs((corners - centre) @ np.vstack([c, s])).max(axis=0)
+    reach = np.abs((corners - center) @ np.vstack([c, s])).max(axis=0)
     second = c * c * ixx + 2 * c * s * ixy + s * s * iyy
     held = reach > 0.0
     return area, float((second[held] / reach[held]).min()) if held.any() else 0.0
@@ -5876,9 +5876,9 @@ def _likely_bridge_substituted(
     Geometric test: probe a grid of points one probe-depth below the
     overhang underside and classify each inside/outside the solid via
     even-odd ray casting.  Per axis, the overhang bridges when solid
-    fills the band straddling BOTH footprint edges and the centre band
-    is open — the open centre is the gap the slicer bridges.  A central
-    post fills the centre, not the edges; a one-sided arm reaches one
+    fills the band straddling BOTH footprint edges and the center band
+    is open — the open center is the gap the slicer bridges.  A central
+    post fills the center, not the edges; a one-sided arm reaches one
     edge only; a solid base fills everything (no gap); each fails.  An
     axis whose span exceeds the reliable bridging length also fails — a
     gap that wide sags even when it is truly two-sided.
@@ -5932,7 +5932,7 @@ def _likely_bridge_substituted(
         cross_span = cross_hi - cross_lo
         # ~1mm steps along the bridged axis; the cross axis is inset so
         # every sample sits strictly inside the footprint, yet dense
-        # enough to catch an off-centre anchor (a corner leg).
+        # enough to catch an off-center anchor (a corner leg).
         n_main = max(9, min(80, int(span + 2 * margin) + 1))
         n_cross = max(3, min(20, int(cross_span) + 1))
         main = np.linspace(lo - margin, hi + margin, n_main)
@@ -5946,12 +5946,12 @@ def _likely_bridge_substituted(
         pts[:, 2] = probe_z
         inside = _points_inside_mesh(pts, tris).reshape(mg.shape)
         # A footprint edge is anchored if ANY cross-axis sample in its
-        # band is solid; the centre is open if NO sample there is.
+        # band is solid; the center is open if NO sample there is.
         col_solid = inside.any(axis=1)
-        centre = lo + span / 2.0
+        center = lo + span / 2.0
         left_anchored = bool(col_solid[np.abs(main - lo) <= margin].any())
         right_anchored = bool(col_solid[np.abs(main - hi) <= margin].any())
-        mid_band = np.abs(main - centre) <= span / 6.0
+        mid_band = np.abs(main - center) <= span / 6.0
         mid_open = mid_band.any() and not bool(col_solid[mid_band].any())
         return left_anchored and right_anchored and mid_open
 
@@ -6118,7 +6118,7 @@ def _get_material_warping_tendency(material: str) -> str:
         return "moderate"
     thermal = mat_entry.get("thermal", {})
     tendency = thermal.get("warping_tendency", "moderate")
-    # Normalise "none" to "low" since our risk model uses low/moderate/high/very_high
+    # Normalize "none" to "low" since our risk model uses low/moderate/high/very_high
     if tendency == "none":
         tendency = "low"
     return tendency
@@ -7075,9 +7075,9 @@ def _held_stretch_modulus(pts: np.ndarray, height: float, budget: int) -> tuple[
             if patches > 1:
                 lo = np.minimum(lo, np.delete(reach_lo, i).min())
                 hi = np.maximum(hi, np.delete(reach_hi, i).max())
-            centre = first_ / area_
-            inertia = np.maximum(second_ - area_ * centre * centre, 0.0)
-            reach = np.maximum(hi - centre, centre - lo)
+            center = first_ / area_
+            inertia = np.maximum(second_ - area_ * center * center, 0.0)
+            reach = np.maximum(hi - center, center - lo)
             weakest = min(weakest, float((inertia / reach).min()))
     return weakest, work
 
@@ -7857,7 +7857,7 @@ def _resolve_placement_volume(
     already chose through :func:`kiln.assumed_bed.assumed_bed`, so a size a
     caller typed has already given way to the printer on record.  A door
     that hands a caller's typed size here without that step skips the rule.
-    Failing that the printer catalogue is consulted, which answers ``None`` for a machine it does
+    Failing that the printer catalog is consulted, which answers ``None`` for a machine it does
     not know.  A bed that cannot be resolved skips the fit check rather
     than raising — the same "unknown, don't block" contract
     :func:`kiln.printers.bed_fit.get_build_volume` documents.
@@ -7869,12 +7869,12 @@ def _resolve_placement_volume(
             from kiln.printers.bed_fit import printer_bed_volume
 
             # A model id, else a printer by the name its owner gave it:
-            # the bed every fit door reads (the catalogue's, else the one
+            # the bed every fit door reads (the catalog's, else the one
             # recorded for it on this machine).  A NAMED printer with none
             # is unchecked and says so (:func:`_apply_placement_check`);
             # another machine's plate is never its bed.
             return printer_bed_volume(printer_id)
-        except Exception:  # pragma: no cover - catalogue unavailable
+        except Exception:  # pragma: no cover - catalog unavailable
             return None
     # No printer named: fall back to the bed THIS INSTALL is configured
     # for, resolved through the same helper the 3D stage draws its plate
@@ -8497,7 +8497,7 @@ def analyze_printability(
     """Run a full printability analysis on a mesh file.
 
     :param file_path: Path to a mesh (STL, OBJ, GLB, 3MF) or a STEP file,
-        which is analysed as Kiln's mesh of it.
+        which is analyzed as Kiln's mesh of it.
     :param nozzle_diameter: Printer nozzle diameter in mm.  Left unsaid,
         the size is the one :func:`kiln.assumed_nozzle.assumed_nozzle`
         picks for *printer_id* -- the nozzle on record, else the printer's
@@ -8553,7 +8553,7 @@ def analyze_printability(
         :class:`kiln.step_import.StepImportError` (a
         :class:`~kiln.step_import.NoBackendError` carries ``remedy``).
         Raised, never swallowed: a CAD file nobody could read must not come
-        back looking analysed.
+        back looking analyzed.
 
     Where it runs: with kiln-pro installed, the analysis goes through
     kiln-pro's ``run_mesh_analysis``, which may run it outside the calling
@@ -8826,19 +8826,19 @@ def _summarize_regions(
         total = float(weights.sum())
         if total <= 0:
             continue
-        centre = (centroids[idx] * weights[:, None]).sum(axis=0) / total
+        center = (centroids[idx] * weights[:, None]).sum(axis=0) / total
         angles = np.degrees(np.arccos(np.clip(-unit_nz[idx], -1.0, 1.0)))
         max_angle = float(np.max(np.maximum(0.0, 90.0 - angles)))
         height = max(0.0, float(centroids[idx][:, 2].min()) - z_min)
         stride = max(1, idx.size // _REGION_SAMPLE_CAP)
         samples.append(centroids[idx[::stride]])
-        read.append((region, idx, total, centre, max_angle, height))
+        read.append((region, idx, total, center, max_angle, height))
     over = _regions_over_model(tris, [entry[1] for entry in read], samples, layer_height)
 
     out: list[RegionSummary] = []
-    for (region, idx, total, centre, max_angle, height), over_model in zip(read, over, strict=True):
+    for (region, idx, total, center, max_angle, height), over_model in zip(read, over, strict=True):
         out.append(RegionSummary(
-            centroid=(float(centre[0]), float(centre[1]), float(centre[2])),
+            centroid=(float(center[0]), float(center[1]), float(center[2])),
             area_mm2=total,
             max_angle_deg=max_angle,
             height_above_bed_mm=height,
@@ -9040,11 +9040,11 @@ def _support_volume_of(tris: np.ndarray, faces: list[int], z_min: float) -> tupl
         return 0.0, 0.0, []
     held = tris[np.asarray(faces, dtype=np.int64)]
     area = np.linalg.norm(np.cross(held[:, 1] - held[:, 0], held[:, 2] - held[:, 0]), axis=1) / 2.0
-    centre = held.mean(axis=1)
-    volume = area * np.maximum(centre[:, 2] - z_min, 0.0)
+    center = held.mean(axis=1)
+    volume = area * np.maximum(center[:, 2] - z_min, 0.0)
     largest = np.argsort(-volume, kind="stable")[:5]
     regions = [
-        {"x": round(float(centre[i, 0]), 2), "y": round(float(centre[i, 1]), 2), "z": round(float(centre[i, 2]), 2),
+        {"x": round(float(center[i, 0]), 2), "y": round(float(center[i, 1]), 2), "z": round(float(center[i, 2]), 2),
          "volume_mm3": round(float(volume[i]), 2)}
         for i in largest if volume[i] > 0
     ]
@@ -9301,7 +9301,7 @@ def _plate_reaches_every_support(
 
     Each patch that needs supports is read for the points a plate support
     does not serve (:func:`_points_plate_supports_miss`): there may be
-    none.  Every *held* face outside those patches is read at its centre
+    none.  Every *held* face outside those patches is read at its center
     and corners: none may have a face of the part straight below it, more
     than a layer away.  ``False`` when the part needs no supports, a patch
     could not be read, or a corner of the part is not a finite number.
@@ -9569,9 +9569,9 @@ def _judge_pieces(
     lows: dict[int, np.ndarray] = {}
     highs: dict[int, np.ndarray] = {}
     for piece, solid in zip(reading.pieces, solid_of, strict=True):
-        centre, half = np.asarray(piece.center), np.asarray(piece.size) / 2.0
-        lows[solid] = np.minimum(lows.get(solid, centre - half), centre - half)
-        highs[solid] = np.maximum(highs.get(solid, centre + half), centre + half)
+        center, half = np.asarray(piece.center), np.asarray(piece.size) / 2.0
+        lows[solid] = np.minimum(lows.get(solid, center - half), center - half)
+        highs[solid] = np.maximum(highs.get(solid, center + half), center + half)
     size_of = {s: [round(float(v), 2) for v in highs[s] - lows[s]] for s in lows}
     largest_first = sorted(size_of, key=lambda s: (-float(np.prod(size_of[s])), size_of[s]))
     block = PiecesAnalysis(
@@ -9903,7 +9903,7 @@ def _standing_said(
             sentences.append(_moving_gaps_said(who, moving_gaps, beside_stuck=beside_stuck))
             if still_gaps:
                 # Said by the gap, not by the part: a part that moves against
-                # one neighbour can stand still beside another.
+                # one neighbor can stand still beside another.
                 sentences.append(_still_gaps_said(
                     "Other parts", still_gaps, floor, beside_moving=True, beside_stuck=beside_stuck,
                 ))
@@ -10072,14 +10072,14 @@ _PARTS_LISTED: int = 20
 
 
 def _mesh_path_for_analysis(file_path: str, plate_number: int | None = None) -> str:
-    """A CAD file is analysed as Kiln's mesh of it, through the shared door
+    """A CAD file is analyzed as Kiln's mesh of it, through the shared door
     (cached by content; anything already a mesh passes straight through).
     A failed conversion keeps the analysis's one error type, so every
     caller that handles an unreadable mesh handles this too; a path that
     is not a file is left for the parser, which says so in the same words
     whatever the extension.
 
-    A slicer project of several plates is analysed one plate at a time, as
+    A slicer project of several plates is analyzed one plate at a time, as
     it is sliced (:func:`kiln.project_plates.one_plate`): plate
     *plate_number*, or a refusal that lists the plates
     (:class:`kiln.project_plates.PlateChoiceError`, a ``ValueError``) when
@@ -10107,7 +10107,7 @@ def _load_mesh_for_analysis(
     file_path: str,
 ) -> tuple[list[tuple[tuple[float, ...], ...]], list[tuple[float, ...]], dict[str, float], float]:
     """The mesh as every analysis here reads it: parsed, membranes dropped,
-    winding normalised, with its bounding box and the plate it rests on."""
+    winding normalized, with its bounding box and the plate it rests on."""
     triangles, vertices = _parse_mesh(file_path)
     return _prepare_parsed(triangles, vertices)
 
@@ -10167,7 +10167,7 @@ def _analyze_printability_here(
     if layer_height is None:
         layer_height = _fitted_layer_height(nozzle_diameter)
 
-    # A CAD file is analysed as Kiln's mesh of it, through the shared door
+    # A CAD file is analyzed as Kiln's mesh of it, through the shared door
     # (cached by content; anything already a mesh passes straight through).
     # Here rather than in each caller, so no door that slices a STEP can
     # skip this analysis without a word or grow its own conversion.
@@ -11221,7 +11221,7 @@ def _printer_adhesion_context(printer_id: str | None) -> tuple[bool, bool]:
 
     An unknown printer reads as open-frame and not a bed-slinger — the
     same defaults the decision takes when no printer is named.  The
-    catalogue's ``"default"`` profile, which stands in for any printer it
+    catalog's ``"default"`` profile, which stands in for any printer it
     does not know, is unknown, not a statement about that printer.  The
     profile is a :class:`~kiln.printer_intelligence.PrinterIntel`, never a
     dict: a read that fails into the ``except`` judges every printer, an
@@ -11236,7 +11236,7 @@ def _printer_adhesion_context(printer_id: str | None) -> tuple[bool, bool]:
         intel = get_printer_intel(printer_id)
         if getattr(intel, "id", "default") != "default":
             has_enclosure = bool(getattr(intel, "has_enclosure", False))
-    except Exception:  # noqa: BLE001 — a missing catalogue row is not an error
+    except Exception:  # noqa: BLE001 — a missing catalog row is not an error
         logger.debug("printer intel unavailable for %s", printer_id, exc_info=True)
     return has_enclosure, is_bedslinger(printer_id)
 
@@ -11542,7 +11542,7 @@ def failure_symptom_queries(signals: dict[str, Any]) -> list[str]:
         # a 32-bit decimal (302022663), and the machine's own display and
         # every searchable reference render that as 1200-8007.  The decimal
         # matched nothing and is not a string any user or catalog would
-        # recognise; the screen form is what the failure modes claim.
+        # recognize; the screen form is what the failure modes claim.
         from kiln.printers.base import format_error_code
 
         queries.append(
@@ -11587,8 +11587,8 @@ def collect_failure_signals(
 
     :param state: The printer's state (``PrinterState``) or ``None``.
     :param report: The failed model's printability report, or ``None``.
-    :param printer_id: Catalogue id of the machine being diagnosed.  An id
-        the catalogue does not know comes back as its ``"default"``
+    :param printer_id: Catalog id of the machine being diagnosed.  An id
+        the catalog does not know comes back as its ``"default"``
         stand-in, which says nothing about this printer, so it stays
         unknown: no enclosure claim and no stand-in failure modes.
     :param material: The material that was printed.
@@ -11622,7 +11622,7 @@ def collect_failure_signals(
                     modes.extend(diagnose_issue(printer_id, symptom))
                 if modes:
                     signals["failure_modes_from_intel"] = modes
-        except Exception:  # noqa: BLE001 — a catalogue miss is not a diagnosis error
+        except Exception:  # noqa: BLE001 — a catalog miss is not a diagnosis error
             logger.debug("printer intelligence unavailable for %s", printer_id, exc_info=True)
     return signals
 

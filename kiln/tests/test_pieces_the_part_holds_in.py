@@ -244,7 +244,7 @@ PARTS: dict[str, tuple[str, object, str]] = {
         "translate([0,0,35]) cube([40,40,2]);",
         lambda: _union(_open_box(), _cube((40, 40, 2)).translate((0, 0, 35))), "refused",
     ),
-    "a part centred on z beside one on the bed": (
+    "a part centered on z beside one on the bed": (
         "difference(){ cube([40,40,25]); translate([2,2,2]) cube([36,36,30]); }\n"
         "translate([70,20,0]) cube([40,40,3], center=true);",
         lambda: _union(_open_box(), _cube((40, 40, 3), center=True).translate((70, 20, 0))), "refused",

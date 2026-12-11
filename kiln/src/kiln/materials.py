@@ -524,7 +524,7 @@ class MaterialTracker:
 # ---------------------------------------------------------------------------
 
 #: Canonical material -> (nozzle_c, first_layer_nozzle_c, bed_c, first_layer_bed_c).
-#: These names are the vocabulary :func:`normalise_material_type` maps onto.
+#: These names are the vocabulary :func:`normalize_material_type` maps onto.
 MATERIAL_TEMPS: dict[str, tuple[int, int, int, int]] = {
     "PLA": (200, 210, 60, 60),
     "PETG": (240, 245, 80, 80),
@@ -536,7 +536,7 @@ MATERIAL_TEMPS: dict[str, tuple[int, int, int, int]] = {
 }
 
 
-def normalise_material_type(raw: str | None) -> str | None:
+def normalize_material_type(raw: str | None) -> str | None:
     """Return the canonical name for *raw*, or ``None`` if unrecognized.
 
     A name already in :data:`MATERIAL_TEMPS` is returned as it is; a short
@@ -554,3 +554,7 @@ def normalise_material_type(raw: str | None) -> str | None:
         return value
     spelled = _MATERIAL_ABBREVIATIONS.get(value.lower(), "").upper()
     return spelled if spelled in MATERIAL_TEMPS else None
+
+
+# Old names, still importable.  spelling-ok: old names
+normalise_material_type = normalize_material_type  # spelling-ok: old name

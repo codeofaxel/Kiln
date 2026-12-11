@@ -400,7 +400,7 @@ class TestDualKeyReads:
         """The fuzzy branch interpolates the dual-key predicate into the
         MIDDLE of its parameter list.  A wrong order there binds a signature
         to a surface-area comparison and fails silently — no error, just
-        quietly wrong neighbours — so it gets its own case."""
+        quietly wrong neighbors — so it gets its own case."""
         _record(
             _make_fingerprint(
                 file_hash="legacy",

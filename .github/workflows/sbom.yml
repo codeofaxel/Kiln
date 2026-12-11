@@ -67,7 +67,7 @@ jobs:
       # Resolve what a user ACTUALLY receives from `pip install kiln3d`.
       #
       # Two wrong sources were tried before this one.  Scanning dist/
-      # yields nothing: syft catalogues installed packages by reading
+      # yields nothing: syft catalogs installed packages by reading
       # .dist-info directories, and a built wheel is an unopened archive,
       # so every published SBOM listed zero dependencies.  Scanning
       # requirements-lock.txt fixes that but overshoots — the lock is a

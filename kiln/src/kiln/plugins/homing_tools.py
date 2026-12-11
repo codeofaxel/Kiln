@@ -155,12 +155,12 @@ def home_axes(
     it runs that, one described motion at a time.  A Bambu model whose
     sequence is not served here is refused rather than guessed.  Other backends send
     the firmware's own ``G28`` and say so (``sequence_source:
-    "firmware_home_routine"``) -- but only after the catalogue's motion
+    "firmware_home_routine"``) -- but only after the catalog's motion
     record for the declared ``printer_model`` has answered how that routine
     finds Z: on a machine whose Z home presses a probe or the nozzle onto
     the plate (most of them) the tool asks for ``plate_clear`` first, on
     the few whose Z home cannot touch the plate it runs unasked, and with
-    no ``printer_model`` declared, or one the catalogue does not know, it
+    no ``printer_model`` declared, or one the catalog does not know, it
     refuses and says which key to set (code ``PRINTER_MODEL_REQUIRED``).
     Homing X and Y alone never needs the record.  The plan's first step
     says what the person will see -- what descends and where, in the
@@ -225,12 +225,12 @@ def park_head(
     NEVER homes Z and never heats: it raises the head, homes X, and
     travels to the model's own off-plate spot -- on a Bambu, served one plan at a time through Kiln's hosted service for a printer paired to your Kiln sign-in, free, and kept on your machine so it works offline.  On
     Marlin, Klipper and RepRapFirmware the firmware's own home position IS
-    the park, chosen by whoever configured the machine -- and the catalogue's
+    the park, chosen by whoever configured the machine -- and the catalog's
     motion record for the declared ``printer_model`` decides how much of it
     is sent: on a machine whose Z home presses a probe or the nozzle onto
     the plate (most of them), park homes X and Y only and leaves Z alone;
     on the few whose Z home cannot touch the plate, the full home.  With no
-    ``printer_model`` declared, or one the catalogue does not know, park
+    ``printer_model`` declared, or one the catalog does not know, park
     refuses and says which key to set (code PRINTER_MODEL_REQUIRED).  A
     Bambu model whose spot is not served here refuses by name rather than
     guessing a coordinate, and says to use the screen's jog controls, Z up
@@ -363,7 +363,7 @@ def plate_status(printer_name: str | None = None) -> dict[str, Any]:
     camera could settle it.
 
     Why it matters: ``home_axes`` and ``park_head`` start with the vendor's
-    raise and then cross the head's row a few millimetres up -- and a
+    raise and then cross the head's row a few millimeters up -- and a
     collision there raises no fault.  When the record names a part taller
     than that raise, both refuse and say so; a ``clear`` record is what
     lets them stop asking about the row.  A Z home that presses the nozzle

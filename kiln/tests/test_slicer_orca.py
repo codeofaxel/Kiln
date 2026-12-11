@@ -38,17 +38,17 @@ def _installed(path: str) -> bool:
     return os.path.isfile(path) and os.access(path, os.X_OK)
 
 
-def _write_cube(path: str, size: float = 20.0, *, centre: bool = True) -> str:
-    """A binary-STL cube, centred on the origin the way Kiln's meshes are.
+def _write_cube(path: str, size: float = 20.0, *, center: bool = True) -> str:
+    """A binary-STL cube, centered on the origin the way Kiln's meshes are.
 
-    Centring is the default deliberately.  Kiln generates models around the
+    Centering is the default deliberately.  Kiln generates models around the
     origin, and a slicer told not to arrange them puts them half off the bed —
     so a test cube sitting conveniently in the middle of the plate would hide
     exactly the failure a user meets first.
     """
     import struct
 
-    lo = -size / 2 if centre else 0.0
+    lo = -size / 2 if center else 0.0
     hi = lo + size
     v = [
         (lo, lo, 0), (hi, lo, 0), (hi, hi, 0), (lo, hi, 0),
@@ -161,21 +161,21 @@ class TestFirstLayerSettingsCross:
     """The first layer's line width and spread compensation reach Orca.
 
     A profile that states them slices with them through every slicer; the
-    width crosses in millimetres.
+    width crosses in millimeters.
     """
 
     def test_the_spread_compensation_crosses_as_stated(self):
         presets = settings_to_orca_presets({"elefant_foot_compensation": "0.15"})
         assert presets.process["elefant_foot_compensation"] == "0.15"
 
-    def test_a_width_in_millimetres_crosses_as_stated(self):
+    def test_a_width_in_millimeters_crosses_as_stated(self):
         presets = settings_to_orca_presets(
             {"first_layer_extrusion_width": "0.5", "first_layer_height": "0.2"}
         )
         assert presets.process["initial_layer_line_width"] == "0.5"
         assert "first_layer_extrusion_width" not in presets.process
 
-    def test_a_percent_of_the_first_layer_height_becomes_millimetres(self):
+    def test_a_percent_of_the_first_layer_height_becomes_millimeters(self):
         presets = settings_to_orca_presets(
             {"first_layer_extrusion_width": "250%", "first_layer_height": "0.2"}
         )
@@ -352,13 +352,13 @@ class TestOrcaActuallySlices:
         assert "; elefant_foot_compensation = 0.15" in gcode
         assert "; initial_layer_line_width = 0.5" in gcode
 
-    def test_an_origin_centred_model_is_not_left_off_the_plate(self, tmp_path):
-        """The model Kiln generates sits at the origin, not at plate centre.
+    def test_an_origin_centered_model_is_not_left_off_the_plate(self, tmp_path):
+        """The model Kiln generates sits at the origin, not at plate center.
 
         The cube Kiln produces, centered on the origin, slices onto the
         plate.
         """
-        stl = _write_cube(str(tmp_path / "cube.stl"), centre=True)
+        stl = _write_cube(str(tmp_path / "cube.stl"), center=True)
         result = slice_file(
             stl,
             output_dir=str(tmp_path / "out"),
@@ -369,7 +369,7 @@ class TestOrcaActuallySlices:
 
     @pytest.mark.parametrize("printer_id", ["ender3", "k1", "voron_2"])
     def test_marlin_and_klipper_profiles_both_slice(self, tmp_path, printer_id):
-        """Half the bundled profiles are klipper flavour, half marlin."""
+        """Half the bundled profiles are klipper flavor, half marlin."""
         stl = _write_cube(str(tmp_path / "cube.stl"))
         result = slice_file(
             stl,
@@ -393,7 +393,7 @@ class TestOrcaActuallySlices:
         assert os.path.isfile(result.output_path)
         assert not list((tmp_path / "out").glob("plate_*.gcode"))
 
-    def test_the_binary_is_recognised_as_the_other_dialect(self):
+    def test_the_binary_is_recognized_as_the_other_dialect(self):
         from kiln.slicer import find_slicer
 
         assert slicer_cli_family(find_slicer(_ORCA)) == "bambu"
@@ -751,7 +751,7 @@ class TestThePlacementIsPrintedAsHandedOver:
 
 def _write_plate_3mf(path: str) -> dict[str, float]:
     """Two 20 x 30 x 10 boxes side by side along X, deliberately off the bed
-    centre (x 40..100, y 40..70) — a placement auto-arrange would move.
+    center (x 40..100, y 40..70) — a placement auto-arrange would move.
     Returns the placed footprint."""
     trimesh = pytest.importorskip("trimesh")
     scene = trimesh.Scene()
@@ -780,7 +780,7 @@ class TestOrcaPrintsThePlacementForReal:
         assert result.success is True
         fp = parse_slicer_features(result.output_path).model_footprint
         assert fp is not None
-        # Half a line width of shrink is the toolpath centreline, not a move.
+        # Half a line width of shrink is the toolpath centerline, not a move.
         assert fp[0] == pytest.approx(placed["x_min"], abs=0.5)
         assert fp[1] == pytest.approx(placed["y_min"], abs=0.5)
         assert fp[2] == pytest.approx(placed["x_max"], abs=0.5)

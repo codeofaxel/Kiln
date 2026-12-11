@@ -2,10 +2,10 @@
 
 ``analyze_design_requirements``, ``build_generation_prompt`` and
 ``build_parametric_prompt`` read a named plastic's limits through the one
-helper every design check reads.  A name neither the catalogue nor Kiln's
+helper every design check reads.  A name neither the catalog nor Kiln's
 design limits can place is said once
 (:data:`kiln.material_limits.UNRECOGNISED`), never on a miss; a name the
-design limits place where the catalogue cannot is read as that plastic.
+design limits place where the catalog cannot is read as that plastic.
 Through the real tool dispatcher on an install without kiln-pro, Kiln's
 servers stood in.
 """
@@ -24,7 +24,7 @@ from kiln import material_limits
 DOORS = ("analyze_design_requirements", "build_generation_prompt", "build_parametric_prompt")
 #: A name nothing places.
 UNPLACED = "ABS+"
-#: A name Kiln's design limits place (as ``pp``) and the catalogue does not.
+#: A name Kiln's design limits place (as ``pp``) and the catalog does not.
 PLACED_BY_THE_LIMITS = "Polypropylene"
 #: That plastic's own overhang, as the stand-in answers it.
 OWN_OVERHANG = 40.0

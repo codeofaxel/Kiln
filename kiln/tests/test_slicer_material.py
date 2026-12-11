@@ -95,7 +95,7 @@ class TestTheResolver:
     def test_a_material_on_a_printer_takes_kilns_settings_for_that_printer(self):
         """On a synthetic printer whose PETG figures are not the generic
         row's, so the answer can only have come from the printer's own (a
-        real printer's table is kiln-pro's catalogue, not public CI's)."""
+        real printer's table is kiln-pro's catalog, not public CI's)."""
         from kiln.printer_intelligence import get_material_settings
 
         tuned = get_material_settings("kilntest_enclosed", "PETG")

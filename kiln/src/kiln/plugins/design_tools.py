@@ -1129,7 +1129,7 @@ class _DesignToolsPlugin:
             """Diagnose a 3D printing problem by material and symptom.
 
             Searches the troubleshooting knowledge base for matching issues
-            and returns root causes, prioritised fixes, prevention tips, and
+            and returns root causes, prioritized fixes, prevention tips, and
             storage/drying requirements for that specific symptom.
 
             Use this when a user reports a print failure, quality issue, or
@@ -1757,7 +1757,7 @@ class _DesignToolsPlugin:
             Otherwise the compile is refused and ``error`` lists the
             module's real settings.
 
-            Colour: pass ``color`` (a name such as ``"teal"`` or a hex) when
+            Color: pass ``color`` (a name such as ``"teal"`` or a hex) when
             the user asked for one, and the preview and the 3D stage show
             the part in it.  Left out, a single ``color("...")`` in the
             source is used.  It is how the part is SHOWN; it prints in
@@ -1797,13 +1797,13 @@ class _DesignToolsPlugin:
                     only if they actually said one.  Kiln does NOT read your
                     OpenSCAD looking for screw holes; guessing intent out of
                     geometry would be wrong often. No argument, no advisory.
-                color: The colour the user asked for, shown on the preview and
+                color: The color the user asked for, shown on the preview and
                     the stage (a name or ``#rrggbb``).  Not a print setting.
                 motion: When the part has pieces that move against each other (a
                     hinge, a gearbox, a slider): how it moves, in your source's own
                     part names, so the reply's ``motion`` can say whether it plays
                     and what was found.  ``{"parts": {name: [x, y, z]}}`` gives each
-                    piece a point inside its material (millimetres, as modelled);
+                    piece a point inside its material (millimeters, as modelled);
                     ``"joints"`` lists ``{"parts": [stays, moves], "kind": "hinge" |
                     "slider" | "fixed", "axis_point", "axis_direction", and
                     "range": [lo, hi] or "continuous": true}``; ``"driver"`` names
@@ -1919,14 +1919,14 @@ class _DesignToolsPlugin:
                 response = attach_fusion_report(response, stl_path, refuse_floating=True)
                 if response.get("success") is not False:
                     _say_bed(response, stl_path)
-                # A source in several colours prints in one; a source drawing
-                # a logo is told the path that keeps its colours.
-                from kiln.colour_route import steer_compile
+                # A source in several colors prints in one; a source drawing
+                # a logo is told the path that keeps its colors.
+                from kiln.color_route import steer_compile
 
                 if response.get("success") is not False:
                     steer_compile(response, code)
-                # The colour the part is SHOWN in: the caller's word first,
-                # else the one colour the source itself names.  Recorded on
+                # The color the part is SHOWN in: the caller's word first,
+                # else the one color the source itself names.  Recorded on
                 # the result in either case, so a stage with no renderer of
                 # its own can still read it.
                 from kiln.declared_color import attach_declared_color
@@ -1968,7 +1968,7 @@ class _DesignToolsPlugin:
 
             A tweak that leaves a piece floating with nothing under it is
             refused like a compile is (``code: "FLOATING_PIECES"``, the fix
-            in ``error``).  ``color`` shows the part in the colour the user
+            in ``error``).  ``color`` shows the part in the color the user
             asked for, as on ``compile_scad``.
 
             Args:
@@ -1979,7 +1979,7 @@ class _DesignToolsPlugin:
                 parameter_name: Variable name to update (e.g. "wall_thickness").
                 new_value: New numeric value.
                 material: Optional material for limit validation (e.g. "pla").
-                color: The colour the user asked for, shown on the preview and
+                color: The color the user asked for, shown on the preview and
                     the stage (a name or ``#rrggbb``).  Not a print setting.
             """
             import kiln.server as _srv

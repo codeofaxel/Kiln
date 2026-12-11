@@ -1,12 +1,12 @@
 """The bundled printer files are a roster, and a roster carries no limit.
 
 Per-printer ceilings (``max_hotend_temp``, ``max_bed_temp``) are kiln-pro's
-catalogue, one record per printer, and the mirror that holds the two copies
+catalog, one record per printer, and the mirror that holds the two copies
 of one physical quantity to agree lives beside the rows
-(``kiln-pro/tests/test_printer_catalogue.py``: the two ceilings agree per
+(``kiln-pro/tests/test_printer_catalog.py``: the two ceilings agree per
 row, a variant never sits below its base), together with the
 design-knowledge and compatibility-note mirrors
-(``kiln-pro/tests/test_printer_catalogue_numbers.py``).  A ceiling ABOVE the
+(``kiln-pro/tests/test_printer_catalog_numbers.py``).  A ceiling ABOVE the
 rating grants rope the machine was never rated for; a ceiling BELOW it
 silently caps hardware the owner paid for.
 
@@ -47,8 +47,8 @@ _ROSTER_FILES = {
     "printer_profiles": _DATA / "design_knowledge" / "printer_profiles.json",
 }
 #: The printer-to-material compatibility floor: the generic ``default``
-#: row and nothing else.  A catalogued printer's row is its
-#: catalogue record's ``compat`` block, served one printer at a time.
+#: row and nothing else.  A cataloged printer's row is its
+#: catalog record's ``compat`` block, served one printer at a time.
 _COMPAT = _DATA / "design_knowledge" / "printer_material_compatibility.json"
 
 #: What a safety roster row carries: its name, and nothing it could be held
@@ -178,13 +178,13 @@ def test_no_roster_row_carries_a_limit_field() -> None:
             offenders.append(f"slicer_profiles.json:{key} carries {sorted(set(row) - _SLICER_ROSTER_FIELDS)}")
     assert not offenders, (
         "a roster row carries a field a served record owns; the limits, "
-        "variants, spec sheet and recipes are kiln-pro's catalogue and a "
+        "variants, spec sheet and recipes are kiln-pro's catalog and a "
         "bundled copy would drift from it:\n  " + "\n  ".join(offenders)
     )
 
 
 def test_no_printer_row_ships_in_the_compatibility_floor() -> None:
-    """Which materials a catalogued printer runs is its record's ``compat``
+    """Which materials a cataloged printer runs is its record's ``compat``
     block, served one printer at a time; the bundled file is the generic row
     alone.  A printer's row reappearing here would ship the whole matrix
     again, one row at a time."""
@@ -203,7 +203,7 @@ def test_the_generic_rows_compatibility_notes_quote_its_ceiling() -> None:
     refusals saying the old number.  Every
     "tops out at NC" above the hotend threshold in the generic row must
     equal the generic registry row's own ceiling.  (The same check for every
-    catalogued printer runs beside the served records, in kiln-pro.)
+    cataloged printer runs beside the served records, in kiln-pro.)
     """
     import re
 

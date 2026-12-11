@@ -157,12 +157,12 @@ def _complete_signin(data: dict[str, Any], *, door: str = "other") -> None:
         record_limits_nudge_conversion()
     except Exception:  # noqa: BLE001 -- a sign-in never fails over its counter
         pass
-    # And in THIS process the catalogue bridge forgets the signed-out misses,
+    # And in THIS process the catalog bridge forgets the signed-out misses,
     # so the next ask for a printer's record goes to the servers at once
     # rather than after its retry wait -- the in-chat door (kiln_signin_poll)
     # ends here in the same process that will now answer for the printers.
     try:
-        from kiln._pro_catalogue_bridge import forget
+        from kiln._pro_catalog_bridge import forget
 
         forget()
     except Exception:  # noqa: BLE001
@@ -621,7 +621,7 @@ def auth_login(no_browser: bool, timeout: int, provider: str | None, offer: bool
             **credential_fields(result),
         }, door="cli")
         # Final confirmation on stdout (not stderr) so ``kiln login
-        # | tail -1`` captures it.  Ember-coloured checkmark +
+        # | tail -1`` captures it.  Ember-colored checkmark +
         # lowercase "you're in" matches the workshop's signin copy
         # and the /auth/device page's h1 — three surfaces, one voice.
         click.echo(f"\u2713 You\u2019re in \u2014 {email} ({tier}).")
@@ -862,7 +862,7 @@ def _hostname_label() -> str:
 # malicious client that sets CLAUDE_DESKTOP_SESSION to impersonate a
 # Claude Desktop row is defeated by /settings/agent's Revoke button —
 # the user sees their OWN list and kicks off anything they don't
-# recognise.  We just need the labels to be *usually correct* so the
+# recognize.  We just need the labels to be *usually correct* so the
 # list is useful in the common case.
 
 # Public map for testing — so test_auth_commands.py can assert the
@@ -1039,7 +1039,7 @@ def _resolve_client_name(explicit: str | None) -> str:
     circuits both the detection and the TTY prompt.
     """
     if explicit is not None:
-        # User said what they wanted; honour it verbatim, just tidy
+        # User said what they wanted; honor it verbatim, just tidy
         # the visible characters + cap length.  No prompt, no sniff.
         cleaned = "".join(c for c in str(explicit)[:40] if c.isprintable()).strip()
         return cleaned

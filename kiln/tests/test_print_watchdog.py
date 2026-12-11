@@ -344,8 +344,8 @@ class TestAFaultTheMachineHasActedOn:
         assert [f for f in anomalies if f.kind == "red"] == []
 
     def test_a_paused_print_reporting_a_code_is_said_once_as_needing_a_person(self):
-        """An A1 paused at its first colour change on a filament fault must
-        not leave the watchdog reporting zero flags of either colour.
+        """An A1 paused at its first color change on a filament fault must
+        not leave the watchdog reporting zero flags of either color.
         Stopping nothing is right; saying nothing is not."""
         wd, adapter, clock, anomalies = _make_watchdog()
         adapter.state = _reading(PrinterStatus.PRINTING)
@@ -1198,7 +1198,7 @@ class TestYellowFlagsAreDelivered:
         assert adapter.emergency_stops == 0
 
 
-class TestRedFlagBehaviourUnchanged:
+class TestRedFlagBehaviorUnchanged:
     """The split must be invisible to red flags."""
 
     # Both of these reach the setpoint before dropping away from it. A gap

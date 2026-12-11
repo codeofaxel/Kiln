@@ -128,7 +128,7 @@ def test_a_single_machine_can_always_be_seen_and_stopped(name, monkeypatch):
 
     # Called with a name that resolves to nothing: the honest answers are a
     # printer-not-found or an adapter/connection failure.  A TIER_REQUIRED
-    # here means a licence just cost someone sight of a hot machine.
+    # here means a license just cost someone sight of a hot machine.
     result = fn(printer_name="no-such-printer-in-this-test")
     assert _refusal_code(result) != "TIER_REQUIRED", (
         f"{name} refused on tier at free — this is the safety floor "

@@ -55,7 +55,7 @@ def test_filled_materials_warn_about_machining_the_finished_part(
 ):
     warning = materials[material]["chemical"]["handling_warning"].lower()
     assert any(w in warning for w in ("sanding", "drilling", "machining")), (
-        f"{material} is fibre-filled but its warning covers only the print"
+        f"{material} is fiber-filled but its warning covers only the print"
     )
     assert "dust" in warning or "respirator" in warning
 

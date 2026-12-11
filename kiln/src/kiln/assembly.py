@@ -31,7 +31,7 @@ def _has_pro_license() -> bool:
 
     Asks :mod:`kiln.licensing`, the one name every gate imports: on Kiln's
     hosted server it reads the per-request tier (the process itself holds a
-    licence, so a process check would wave every caller past the cap), and
+    license, so a process check would wave every caller past the cap), and
     on a plain install it reads the plan of the Kiln account signed in on
     this machine.  An unreadable plan is Free.
     """
@@ -74,14 +74,14 @@ def moving_gap_floor_mm() -> float:
     return _DEFAULT_JOINT_CLEARANCES["clearance_fit"][0]
 
 
-#: Decimals of a millimetre a gap is said to, and so judged at, against
+#: Decimals of a millimeter a gap is said to, and so judged at, against
 #: :func:`moving_gap_floor_mm`.
 GAP_JUDGED_DECIMALS = 2
 
 
 def under_moving_gap_floor(gap_mm: float) -> bool:
     """Whether a measured gap is under :func:`moving_gap_floor_mm`, judged
-    the way the gap is said: to the hundredth of a millimetre.  A gap said
+    the way the gap is said: to the hundredth of a millimeter.  A gap said
     as the floor is at it, never under it."""
     return round(float(gap_mm), GAP_JUDGED_DECIMALS) < round(moving_gap_floor_mm(), GAP_JUDGED_DECIMALS)
 
@@ -150,7 +150,7 @@ class AssemblyPart:
     rotation_deg: tuple[float, float, float] = (0.0, 0.0, 0.0)
     material: str = "PLA"
     role: str = "structural"  # "structural", "cosmetic", "fastener", "support"
-    #: The colour the part is shown in on the stage, ``#rrggbb``; ``None``
+    #: The color the part is shown in on the stage, ``#rrggbb``; ``None``
     #: leaves the choice to the stage.  The caller's own statement.
     color: str | None = None
     #: Parts that have to be in place before this one goes on (their ids).
@@ -186,13 +186,13 @@ class AssemblyPart:
 
 
 def _part_color(value: Any, part_id: str) -> str | None:
-    """A part's colour as ``#rrggbb`` in lower case, or ``None`` when none
+    """A part's color as ``#rrggbb`` in lower case, or ``None`` when none
     was given.  Anything else is refused by name."""
     if value is None or value == "":
         return None
     text = str(value).strip().lower()
     if len(text) != 7 or text[0] != "#" or any(c not in "0123456789abcdef" for c in text[1:]):
-        raise ValueError(f"Part '{part_id}' has a colour that is not written #rrggbb: {value!r}")
+        raise ValueError(f"Part '{part_id}' has a color that is not written #rrggbb: {value!r}")
     return text
 
 
@@ -365,10 +365,10 @@ class JointMotion:
     ``axis_direction`` (the stem's direction at rest); ``"gear"`` turns
     about the axis while meshing with part A.
 
-    ``axis_point_mm``: a point on the axis (a ball joint's centre).
-    ``axis_direction``: the axis as a direction; stored normalised.
+    ``axis_point_mm``: a point on the axis (a ball joint's center).
+    ``axis_direction``: the axis as a direction; stored normalized.
     ``range_min`` / ``range_max``: degrees for a hinge, ball or gear, where
-    0 is the pose as modelled and a full turn is 0 to 360; millimetres
+    0 is the pose as modelled and a full turn is 0 to 360; millimeters
     along the axis for a slider.
     ``mating``: the gap class the clearance is judged in.  Left unset it
     follows the kind (:data:`_MOTION_MATING`).
@@ -809,7 +809,7 @@ class Assembly:
             raise ValueError(f"Part '{interface.part_b_id}' not in assembly")
         self.interfaces.append(interface)
 
-    # -- serialisation ----------------------------------------------------
+    # -- serialization ----------------------------------------------------
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1577,7 +1577,7 @@ def _judge_measured_gap(
 
 def _stated_across_the_joint(modeled_quantity: str) -> bool:
     """True when a running clearance is the difference of two sizes (a
-    diameter less a diameter, a width less a width), so a centred part has
+    diameter less a diameter, a width less a width), so a centered part has
     half of it on each side."""
     words = modeled_quantity.lower()
     return "diametral" in words or " minus " in words

@@ -11,10 +11,10 @@ for is written only after the person typed the code Kiln showed on their
 screen -- an agent's call is not a confirmation.
 
 The curated machines here are the session fixture's synthetic printers
-(``tests/fixtures/printer_catalogue_test.json``): a test about the clamp
+(``tests/fixtures/printer_catalog_test.json``): a test about the clamp
 needs a row with a ceiling in it, and the real rows are served.  That the
-floor sits below every REAL catalogued printer is pinned where the real
-rows are, in kiln-pro's ``tests/test_printer_catalogue_numbers.py``.
+floor sits below every REAL cataloged printer is pinned where the real
+rows are, in kiln-pro's ``tests/test_printer_catalog_numbers.py``.
 """
 
 from __future__ import annotations

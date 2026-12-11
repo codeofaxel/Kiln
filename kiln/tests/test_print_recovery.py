@@ -76,7 +76,7 @@ def _satisfy_monitoring_threshold(
     """Record enough passing checks for ``complete_recovery(success=True)``.
 
     Patent claim 76 requires ``monitoring_passed >= monitoring_required``
-    before COMPLETED.  Tests that exercise downstream behaviour (stats,
+    before COMPLETED.  Tests that exercise downstream behavior (stats,
     cancellation rules, etc.) call this helper to satisfy the gate
     without re-asserting the threshold logic in every test.
     """

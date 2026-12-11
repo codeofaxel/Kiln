@@ -94,7 +94,7 @@ SUBSTITUTION_LINE = (
 )
 
 #: Refusal codes that mean "a paid tier lifts this".  One definition for
-#: every place that has to recognise a paywall in an answer: the refusals
+#: every place that has to recognize a paywall in an answer: the refusals
 #: built here, the hosted dispatcher that serves every answer to a plain
 #: install, and the test that finds a refusal built without the line.  A
 #: sign-in, two-factor, the Terms gate or a bad argument is not here: nothing
@@ -301,7 +301,7 @@ ALREADY_SUBSCRIBED_LINE = (
 def tier_required_message(subject: str, tier: str, alternative: str = "") -> str:
     """Person-facing copy for "what you reached for needs a higher tier".
 
-    *subject* is what the user actually reached for, as they would recognise
+    *subject* is what the user actually reached for, as they would recognize
     it — a tool name, or a phrase like "SVG logo decoration".  *tier* is the
     tier that unlocks it.  *alternative* is what they can do RIGHT NOW without
     paying anything ("Free tier supports PNG/JPG photos and text"), and lands
@@ -348,7 +348,7 @@ def plan_does_not_include_message(
 
 def plan_unconfirmed_message(subject: str, plan: str) -> str:
     """Person-facing copy for a paid plan Kiln has not been able to confirm
-    with the account for too long to keep honouring.  Not an upsell: nothing
+    with the account for too long to keep honoring.  Not an upsell: nothing
     needs buying, the machine needs to reach Kiln once."""
     plan_name = str(plan).strip().title() or "paid"
     return (
@@ -466,7 +466,7 @@ def account_required_message(
 
 
 #: Schema version of the upgrade-nudge block.  A consumer reads this FIRST and
-#: ignores a block it does not recognise, so the shape can change later without
+#: ignores a block it does not recognize, so the shape can change later without
 #: an old client rendering a half-understood dict at a user.
 UPGRADE_NUDGE_SCHEMA_VERSION = 1
 

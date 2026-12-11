@@ -596,7 +596,7 @@ def _judge_import(
                 if in_public and not guarded:
                     return [Finding("needs_private", shown, line, target, name, guarded)]
                 # Guarded, or in a test: the private package may set the name
-                # on the public module at runtime (it does, for the licence
+                # on the public module at runtime (it does, for the license
                 # manager), which no reading of public source can see.
                 unjudged.add(f"{target}.{name}")
         return []

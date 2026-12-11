@@ -4,9 +4,9 @@ A device-sized body is leaned on the built stand's support at the stand's
 own angle and let slide down until it stops.  The lip must then rise in
 front of it, above the floor its bottom edge stands on, by the lip height
 asked for; the device must not be able to slide forward off the stand; and
-the device's centre must sit inside the base, so the loaded stand cannot tip
+the device's center must sit inside the base, so the loaded stand cannot tip
 over backwards.  The stand's own weight sits inside its base too, so the
-device's centre being inside is enough for the pair.
+device's center being inside is enough for the pair.
 
 The geometry half needs OpenSCAD.
 """
@@ -83,7 +83,7 @@ class _Device:
         self.up = np.array([0.0, math.cos(a), math.sin(a)])  # along the back, upward
         self.out = np.array([0.0, -math.sin(a), math.cos(a)])  # out of the screen
         box = stand.bounding_box()
-        self.x_centre = (box[0] + box[3]) / 2
+        self.x_center = (box[0] + box[3]) / 2
         self.width = width
         self.length = length
         self.thickness = thickness
@@ -130,7 +130,7 @@ def _seat(stand: m3d.Manifold, name: str, params: dict) -> tuple[_Device, np.nda
         angle_deg=float(params["angle"]),
     )
     above_lip = float(params["thickness"]) + float(params["lip_height"]) + 10
-    origin = np.array([device.x_centre, 0.0, above_lip]) + 80 * device.out
+    origin = np.array([device.x_center, 0.0, above_lip]) + 80 * device.out
     assert not device.hits(origin)
     for _ in range(3):
         origin = device.move_until_contact(origin, -device.out)
@@ -144,19 +144,19 @@ def _measure(stand: m3d.Manifold, name: str, params: dict) -> dict:
     seated = placed.bounding_box()
     front_y, rest_z = seated[1], seated[2]
     ahead = stand ^ m3d.Manifold.cube([device.width, 400, 400]).translate(
-        [device.x_centre - device.width / 2, front_y - 400, -100]
+        [device.x_center - device.width / 2, front_y - 400, -100]
     )
     lip_top = ahead.bounding_box()[5] if ahead.volume() > 1e-6 else None
     slides_off = not any(
         device.hits(origin + np.array([0.0, -s, 0.0])) for s in np.arange(0.5, 40.01, 1.0)
     )
     box = stand.bounding_box()
-    centre_y = float((origin + device.up * device.length / 2 + device.out * device.thickness / 2)[1])
+    center_y = float((origin + device.up * device.length / 2 + device.out * device.thickness / 2)[1])
     return {
         "rest_z": rest_z,
         "rise_in_front": None if lip_top is None else lip_top - rest_z,
         "slides_off": slides_off,
-        "centre_y": centre_y,
+        "center_y": center_y,
         "base_y": (box[1], box[4]),
     }
 
@@ -195,7 +195,7 @@ class TestTheLipHoldsTheDevice:
         assert got["rise_in_front"] >= float(params["lip_height"]) - _TOLERANCE_MM, got
         assert not got["slides_off"], got
 
-    def test_the_default_phone_lip_rises_ten_millimetres(self, tmp_path):
+    def test_the_default_phone_lip_rises_ten_millimeters(self, tmp_path):
         stand, params = _build(tmp_path, "phone_stand", {})
         got = _measure(stand, "phone_stand", params)
         assert got["rise_in_front"] is not None, got
@@ -214,13 +214,13 @@ def _corners(name: str) -> list[dict]:
 @needs_openscad
 class TestTheLoadedStandStandsUp:
     @pytest.mark.parametrize("name", ["phone_stand", "tablet_stand"])
-    def test_every_corner_keeps_the_device_centre_over_the_base(self, tmp_path, name):
+    def test_every_corner_keeps_the_device_center_over_the_base(self, tmp_path, name):
         tipping = []
         for overrides in _corners(name):
             stand, params = _build(tmp_path, name, overrides)
             got = _measure(stand, name, params)
-            if not got["base_y"][0] < got["centre_y"] < got["base_y"][1]:
-                tipping.append((overrides, round(got["centre_y"], 1), got["base_y"]))
+            if not got["base_y"][0] < got["center_y"] < got["base_y"][1]:
+                tipping.append((overrides, round(got["center_y"], 1), got["base_y"]))
         assert not tipping, f"{len(tipping)} corners tip over backwards: {tipping}"
 
     @pytest.mark.parametrize(

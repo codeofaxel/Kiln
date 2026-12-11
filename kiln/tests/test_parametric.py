@@ -926,7 +926,7 @@ class TestScadModuleToDict:
 # ---------------------------------------------------------------------------
 
 
-def _catalogue() -> dict:
+def _catalog() -> dict:
     import json
     from pathlib import Path
 
@@ -955,7 +955,7 @@ class TestTemplateValuesAreValues:
     def test_a_number_slot_refuses_statements(self):
         from kiln.parametric import render_template_scad
 
-        tpl = _catalogue()["phone_stand"]
+        tpl = _catalog()["phone_stand"]
         with pytest.raises(ValueError, match="'thickness' takes a number"):
             render_template_scad(tpl, {**_defaults(tpl), "thickness": self.INJECTED})
 
@@ -974,7 +974,7 @@ class TestTemplateValuesAreValues:
     def test_numbers_and_numeric_text_still_fill_the_slot(self, value, rendered):
         from kiln.parametric import render_template_scad
 
-        tpl = _catalogue()["phone_stand"]
+        tpl = _catalog()["phone_stand"]
         source = render_template_scad(tpl, {**_defaults(tpl), "thickness": value})
         before = tpl["scad_template"]
         assert before.count("${thickness}") >= 1
@@ -985,14 +985,14 @@ class TestTemplateValuesAreValues:
     def test_a_number_slot_refuses_everything_else(self, value):
         from kiln.parametric import render_template_scad
 
-        tpl = _catalogue()["phone_stand"]
+        tpl = _catalog()["phone_stand"]
         with pytest.raises(ValueError, match="thickness"):
             render_template_scad(tpl, {**_defaults(tpl), "thickness": value})
 
     def test_text_cannot_end_the_string_it_sits_in(self):
         from kiln.parametric import render_template_scad
 
-        tpl = _catalogue()["plant_label_stake"]
+        tpl = _catalog()["plant_label_stake"]
         label = 'A"; cube(99); x="'
         source = render_template_scad(tpl, {**_defaults(tpl), "text_string": label})
         assert 'txt = "A\\"; cube(99); x=\\"";' in source
@@ -1000,21 +1000,21 @@ class TestTemplateValuesAreValues:
     def test_a_trailing_backslash_cannot_swallow_the_closing_quote(self):
         from kiln.parametric import render_template_scad
 
-        tpl = _catalogue()["plant_label_stake"]
+        tpl = _catalog()["plant_label_stake"]
         source = render_template_scad(tpl, {**_defaults(tpl), "text_string": "A\\"})
         assert 'txt = "A\\\\";' in source
 
     def test_text_keeps_ordinary_punctuation(self):
         from kiln.parametric import render_template_scad
 
-        tpl = _catalogue()["plant_label_stake"]
+        tpl = _catalog()["plant_label_stake"]
         source = render_template_scad(tpl, {**_defaults(tpl), "text_string": "Mom's Basil #2; (hot)"})
         assert 'txt = "Mom\'s Basil #2; (hot)";' in source
 
     def test_text_refuses_control_characters(self):
         from kiln.parametric import render_template_scad
 
-        tpl = _catalogue()["plant_label_stake"]
+        tpl = _catalog()["plant_label_stake"]
         with pytest.raises(ValueError, match="text_string"):
             render_template_scad(tpl, {**_defaults(tpl), "text_string": "A\x00B"})
 
@@ -1034,19 +1034,19 @@ class TestTemplateValuesAreValues:
         with pytest.raises(ValueError, match="'s' takes a number"):
             render_template_scad(tpl, {"s": "cube(99)"})
 
-    def test_every_catalogue_template_still_renders_at_its_defaults(self):
+    def test_every_catalog_template_still_renders_at_its_defaults(self):
         from kiln.parametric import render_template_scad
 
-        for template_id, tpl in _catalogue().items():
+        for template_id, tpl in _catalog().items():
             source = render_template_scad(tpl, _defaults(tpl))
             assert "${" not in source, template_id
 
-    def test_every_text_parameter_in_the_catalogue_sits_inside_a_string(self):
+    def test_every_text_parameter_in_the_catalog_sits_inside_a_string(self):
         """A text default in a slot outside a string would stop rendering;
-        this is the catalogue-side half of the rule."""
+        this is the catalog-side half of the rule."""
         from kiln.parametric import template_slot_values
 
-        for template_id, tpl in _catalogue().items():
+        for template_id, tpl in _catalog().items():
             assert "$$" not in tpl["scad_template"], template_id
             values = template_slot_values(tpl["scad_template"], _defaults(tpl))
             assert set(values) == set(tpl["parameters"]), template_id
@@ -1060,7 +1060,7 @@ class TestTemplateValuesAreValues:
 
         from kiln.parametric import compile_scad_code, render_template_scad
 
-        tpl = _catalogue()["plant_label_stake"]
+        tpl = _catalog()["plant_label_stake"]
         label = 'A"; translate([500,0,0]) cube(50); x="'
         source = render_template_scad(tpl, {**_defaults(tpl), "text_string": label})
         mesh = trimesh.load(compile_scad_code(source, timeout=120))

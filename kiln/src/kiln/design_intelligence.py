@@ -42,14 +42,14 @@ logger = logging.getLogger(__name__)
 _DATA_DIR = Path(__file__).parent / "data" / "design_knowledge"
 #: The printer capability roster.  Each printer's row is its id and
 #: display name; the capability profile itself is the printer's
-#: catalogue record's ``design`` block, fetched one printer at a time
-#: through :mod:`kiln._pro_catalogue_bridge` (see :func:`get_printer_design_profile`).
+#: catalog record's ``design`` block, fetched one printer at a time
+#: through :mod:`kiln._pro_catalog_bridge` (see :func:`get_printer_design_profile`).
 #: The generic ``default`` row stays whole, as the floor.  Named on its own
 #: so the test suite can point the loader at a copy carrying synthetic rows.
 _PRINTER_PROFILES_FILE = _DATA_DIR / "printer_profiles.json"
 #: The printer-to-material compatibility floor.  It holds only the
-#: generic ``default`` row; a catalogued printer's own row is its
-#: catalogue record's ``compat`` block, fetched one printer at a time (see
+#: generic ``default`` row; a cataloged printer's own row is its
+#: catalog record's ``compat`` block, fetched one printer at a time (see
 #: :func:`check_printer_material_compatibility`).  Named on its own for the
 #: same reason as the file above.
 _COMPAT_FILE = _DATA_DIR / "printer_material_compatibility.json"
@@ -245,7 +245,7 @@ def unestablished_caution(
     :param curated_entry_exists: Whether the merged table has an entry for the
         entity being asked about, from
         :func:`curated_entry_exists` at the call site.  ``None`` keeps the
-        table-level behaviour, for callers whose overlay is keyed by something
+        table-level behavior, for callers whose overlay is keyed by something
         the entity id alone cannot address (a material PAIR, a nested block).
     :param table_read: Whether the table was read for this caller, when the
         answer itself says so (an answer from Kiln's servers states whether
@@ -841,7 +841,7 @@ class BrandFilamentProfile:
     """Brand-specific filament profile with printing parameters.
 
     The names come from the public roster (``materials.json``, each family's
-    ``brand_profiles``); the figures are the family's catalogue record,
+    ``brand_profiles``); the figures are the family's catalog record,
     served one material at a time through :mod:`kiln._pro_material_bridge`.
     A profile whose figures could not be had (signed out, offline) carries
     its names and ``None`` for every figure -- :meth:`has_figures` says
@@ -920,7 +920,7 @@ class _DesignKnowledgeBase:
         #: table)``.  The merge is reused while the payload is the same object;
         #: whether a caller may read it is asked on every read (:meth:`_table`).
         self._merged: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
-        #: ``(the overlay merged, the catalogue rows version, the table)`` for
+        #: ``(the overlay merged, the catalog rows version, the table)`` for
         #: :attr:`printer_compatibility`, whose base grows as printers' records
         #: are fetched, so it is rebuilt when either changes.
         self._compat_cache: tuple[dict[str, Any] | None, int, dict[str, Any]] | None = None
@@ -1042,7 +1042,7 @@ class _DesignKnowledgeBase:
     @property
     def printer_compatibility(self) -> dict[str, dict[str, Any]]:
         """The rows this process can answer from: the bundled floor (the
-        generic ``default`` row) plus every printer whose catalogue record is
+        generic ``default`` row) plus every printer whose catalog record is
         in hand, its ``compat`` block as its row.  The private notes are
         merged onto those rows only: a printer with no verdict in hand gets
         no row, so it resolves to the floor rather than to a row of notes
@@ -1058,7 +1058,7 @@ class _DesignKnowledgeBase:
         if cached is not None and cached[0] is overlay and cached[1] == version:
             return cached[2]
         base: dict[str, Any] = dict(self._printer_compatibility)
-        base.update(_pi.held_catalogue_blocks("compat"))
+        base.update(_pi.held_catalog_blocks("compat"))
         if overlay is not None:
             notes = {key: value for key, value in overlay.items() if key in base}
             base = _deep_merge_dicts(base, notes)
@@ -1135,7 +1135,7 @@ def _inheritance_candidates(
     Derived from the material id's own tokens against the curated
     ``_meta.family_inheritance.token_families`` map, so a NEW grade inherits
     with no code change: ``petg_esd`` yields ``petg``, ``cf_pla`` yields the
-    fibre record (and plain PLA), and the caller takes the most restrictive.
+    fiber record (and plain PLA), and the caller takes the most restrictive.
     """
     families = ((meta.get("family_inheritance") or {}).get("token_families") or {})
     tokens = [t for t in re.split(r"[^a-z0-9]+", material_id.lower()) if t]
@@ -1178,7 +1178,7 @@ def get_skin_contact_floor(material_id: str) -> SkinContactFloor | None:
     meta = kb.skin_contact_meta
     mid = (material_id or "").lower().strip()
     # No material named at all is a different condition from a material we do
-    # not recognise: the caller has nothing to warn about, so there is nothing
+    # not recognize: the caller has nothing to warn about, so there is nothing
     # to say.  Only an actual unrecognised material gets the generic floor.
     if not mid:
         return None
@@ -1651,7 +1651,7 @@ def basic_material_answer(requirements_text: str, max_hotend_temp_c: Any, miss: 
 
 
 def _material_record(material_id: str) -> dict[str, Any] | None:
-    """ONE material's catalogue record -- its brand figures -- through
+    """ONE material's catalog record -- its brand figures -- through
     :mod:`kiln._pro_material_bridge`, or ``None`` (no row, or a miss the
     bridge words).  Never raises."""
     try:
@@ -1674,7 +1674,7 @@ def _figures_unanswered(material_id: str) -> str | None:
 
 def brand_figures_unanswered(parent_material: str) -> str | None:
     """Why a family's brand figures could not be had, as a clause, or
-    ``None`` when they were (or the family has no catalogue row)."""
+    ``None`` when they were (or the family has no catalog row)."""
     return _figures_unanswered(parent_material)
 
 
@@ -1704,7 +1704,7 @@ def get_brand_filament_profile(profile_id: str) -> BrandFilamentProfile | None:
     """Get a specific brand filament profile by ID.
 
     The roster says which family the profile belongs to; the family's
-    catalogue record supplies the figures (one material, one record).
+    catalog record supplies the figures (one material, one record).
 
     :param profile_id: Profile key (e.g. ``"bambu_pla_basic"``, ``"prusament_petg"``).
     """
@@ -1736,9 +1736,9 @@ def list_brand_filament_profiles(
     kb = _get_kb()
     results: list[BrandFilamentProfile] = []
     try:
-        from kiln._pro_material_bridge import available as _catalogue_here
+        from kiln._pro_material_bridge import available as _catalog_here
 
-        every_family = _catalogue_here()
+        every_family = _catalog_here()
     except Exception:  # noqa: BLE001
         every_family = False
     for mid, mat_data in sorted(kb.materials.items()):
@@ -2057,7 +2057,7 @@ def _derive_manufacturer(printer_id: str, display_name: str) -> str:
 # Fallback estimates for printers without a curated printer_profiles.json
 # record. Input-shaping machines (CoreXY / modern fast bedslingers) get a
 # tighter tolerance and higher default speed than open-loop bedslingers.
-# A printer's own catalogue record overrides all of these.
+# A printer's own catalog record overrides all of these.
 _DERIVED_SPEED_WITH_IS_MM_S = 250
 _DERIVED_SPEED_DEFAULT_MM_S = 150
 _DERIVED_TOLERANCE_WITH_IS_MM = 0.15
@@ -2109,7 +2109,7 @@ def _design_profile_from_intel(
 def _is_full_design_row(data: Any) -> bool:
     """A bundled row a profile can be built from -- one that states its
     envelope (the generic row; a fixture's rows).  A roster row (id and
-    name) never is: its profile is the catalogue record's."""
+    name) never is: its profile is the catalog record's."""
     return isinstance(data, dict) and isinstance(data.get("build_volume_mm"), dict)
 
 
@@ -2122,7 +2122,7 @@ def _profile_from_design_row(
     resolved_from: str = "curated",
 ) -> PrinterDesignProfile:
     """One capability profile from a design row: a bundled full row, or a
-    catalogue record's ``design`` block (the same keys, the printer's own
+    catalog record's ``design`` block (the same keys, the printer's own
     ``display_name`` and ``manufacturer`` riding along)."""
     return PrinterDesignProfile(
         printer_id=printer_id,
@@ -2163,7 +2163,7 @@ def _all_design_profiles(*, resolve_roster: bool | None = None) -> dict[str, Pri
 
     Three sources, in rising precedence: a profile DERIVED from each spec
     sheet this process holds (``printer_intelligence``'s full rows -- the
-    generic row, a fixture's, every record fetched); the catalogue records'
+    generic row, a fixture's, every record fetched); the catalog records'
     own ``design`` blocks, with the kiln-pro ``agent_notes`` overlay the
     bundled roster row carries for that id merged on; and the bundled FULL
     rows (the generic ``default`` row, a fixture's).  Every other roster
@@ -2172,7 +2172,7 @@ def _all_design_profiles(*, resolve_roster: bool | None = None) -> dict[str, Pri
 
     *resolve_roster* says whether to FETCH the record of every roster
     printer not yet held.  Left ``None`` it is decided by where the records
-    are: with kiln-pro's catalogue on this computer each is a dict read
+    are: with kiln-pro's catalog on this computer each is a dict read
     away and the whole roster is resolved; on an install whose records are
     served, a listing never asks the servers for every printer on the roster
     -- that is the harvest the per-printer wire exists to prevent -- and a
@@ -2192,12 +2192,12 @@ def _all_design_profiles(*, resolve_roster: bool | None = None) -> dict[str, Pri
 
     bundled = _get_kb().printers
     if resolve_roster is None:
-        resolve_roster = _pi.catalogue_here()
+        resolve_roster = _pi.catalog_here()
     if resolve_roster:
         for pid in bundled:
             if pid != "default" and not _is_full_design_row(bundled[pid]):
-                _pi.catalogue_block(pid, "design", exact=True)
-    for pid, block in _pi.held_catalogue_blocks("design").items():
+                _pi.catalog_block(pid, "design", exact=True)
+    for pid, block in _pi.held_catalog_blocks("design").items():
         overlay_notes = bundled.get(pid, {}).get("agent_notes") if isinstance(bundled.get(pid), dict) else None
         profiles[pid] = _profile_from_design_row(pid, block, agent_notes=list(overlay_notes or []))
 
@@ -2216,7 +2216,7 @@ def _all_design_profiles(*, resolve_roster: bool | None = None) -> dict[str, Pri
 def get_printer_design_profile(printer_id: str) -> PrinterDesignProfile | None:
     """Get design capabilities for a specific printer.
 
-    Covers every supported printer: the printer's own catalogue record
+    Covers every supported printer: the printer's own catalog record
     (fetched once through the bridge and held), a bundled full row, or a
     profile derived from a spec sheet this process holds.  A roster printer
     whose record this install cannot get is answered with the generic floor
@@ -2229,7 +2229,7 @@ def get_printer_design_profile(printer_id: str) -> PrinterDesignProfile | None:
     if not key:
         return None
     if key != "default" and not _is_full_design_row(_get_kb().printers.get(key)):
-        _pi.catalogue_block(key, "design", exact=True)  # one printer: fetch it
+        _pi.catalog_block(key, "design", exact=True)  # one printer: fetch it
     return _all_design_profiles(resolve_roster=False).get(key)
 
 
@@ -2367,7 +2367,7 @@ def _generatable_template_summary(
 ) -> dict[str, Any]:
     """Project one parametric template to its discovery summary.
 
-    Parameters are summarised by NAME, UNIT and DEFAULT.
+    Parameters are summarized by NAME, UNIT and DEFAULT.
     """
     params = data.get("parameters") or {}
     return {
@@ -2463,7 +2463,7 @@ def score_generatable_design_templates(
 ) -> list[tuple[float, dict[str, Any]]]:
     """Score every matching parametric template, best match first.
 
-    Returns ``(score, summary)`` pairs with the score normalised to
+    Returns ``(score, summary)`` pairs with the score normalized to
     (0, 1].  The one scorer behind every template-search surface —
     ``find_design_templates``, ``search_design_templates``, and the
     approach recommender all rank with this, so a template findable on
@@ -2788,7 +2788,7 @@ def get_design_constraints(
     # 2. Recommend material (unless overridden)
     recommendation: MaterialRecommendation | None = None
     material_basic: dict[str, Any] | None = None
-    # The limits of a named plastic the catalogue cannot place, read through
+    # The limits of a named plastic the catalog cannot place, read through
     # the one helper every check reads (which says once when Kiln's design
     # limits cannot place it either).
     unplaced_limits = None
@@ -2909,7 +2909,7 @@ def get_design_constraints(
             for key, value in plastic.design_limits().items():
                 combined_rules[f"material_{key}"] = value
     elif unplaced_limits is not None and unplaced_limits.known:
-        # Kiln's design limits placed a name the catalogue could not: the
+        # Kiln's design limits placed a name the catalog could not: the
         # plastic's own limits, as for a recommended one.
         for key, value in unplaced_limits.design_limits().items():
             combined_rules[f"material_{key}"] = value
@@ -3081,9 +3081,9 @@ def check_printer_material_compatibility(
     # which, so an answer from the generic profile is marked as generic.
     resolved = _compat_roster_key(printer_id)
     if resolved is None:
-        # Off the roster: the catalogue may still know the exact spelling.
+        # Off the roster: the catalog may still know the exact spelling.
         spelling = (printer_id or "").lower().replace("-", "_").strip()
-        if spelling and spelling != "default" and _pi.catalogue_block(spelling, "compat", exact=True):
+        if spelling and spelling != "default" and _pi.catalog_block(spelling, "compat", exact=True):
             resolved = (spelling, "exact")
     compat_data = None
     printer_key = ""
@@ -3091,12 +3091,12 @@ def check_printer_material_compatibility(
     if resolved is not None:
         printer_key, resolved_from = resolved
         if printer_key != "default":
-            # The printer's own row is its catalogue record: fetch it once
+            # The printer's own row is its catalog record: fetch it once
             # (kiln-pro here, else Kiln's servers, kept on this computer for
             # a week).  No record in hand, or a record with no verdicts in it
             # -- signed out, offline, an older server -- and the generic row
             # answers.
-            _pi.catalogue_block(printer_key, "compat", exact=True)
+            _pi.catalog_block(printer_key, "compat", exact=True)
         compat_data = kb.printer_compatibility.get(printer_key)
     if compat_data is None:
         compat_data = kb.printer_compatibility.get("default")
@@ -3161,7 +3161,7 @@ def compat_floor_reason(printer_id: str) -> dict[str, str] | None:
     """For a printer on the roster that a compatibility check answered from
     the generic floor, what to tell the person, said once per answer:
     ``{"roster_id", "line"}`` plus ``"why_generic"`` (the served cause, see
-    :func:`kiln._pro_catalogue_bridge.why_unanswered`) and ``"why_code"``
+    :func:`kiln._pro_catalog_bridge.why_unanswered`) and ``"why_code"``
     when the printer's record could not be had.  ``None`` for a printer the roster does not
     list -- that one gets the "no profile" sentence instead.
     """
@@ -3171,7 +3171,7 @@ def compat_floor_reason(printer_id: str) -> dict[str, str] | None:
     roster_id = resolved[0]
     floor = "This answer comes from the generic floor, not from this printer"
     try:
-        from kiln import _pro_catalogue_bridge as _bridge
+        from kiln import _pro_catalog_bridge as _bridge
 
         cause = _bridge.why_unanswered(roster_id)
         miss = _bridge.last_miss(roster_id)

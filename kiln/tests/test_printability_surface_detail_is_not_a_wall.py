@@ -56,7 +56,7 @@ def test_a_free_standing_thin_wall_is_still_a_wall():
     mesh = _union(_box((0, 0, 0), (30, 30, 3)), wall)
     walls = _measure(mesh)
     thin = [r for r in walls.problematic_regions if r["thickness_mm"] < 0.4]
-    assert thin, "a 0.3 mm wall fifteen millimetres tall must still be a wall"
+    assert thin, "a 0.3 mm wall fifteen millimeters tall must still be a wall"
     assert walls.fine_detail_count == 0
 
 

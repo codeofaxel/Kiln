@@ -17,7 +17,7 @@ C. one reply tells one story: its verdict, score, grade and sentences agree,
    by the grade ladder Kiln's own printability check uses;
 D. the same object in two files that differ only in what a slicer ignores
    (the unit; where the part sits) gets the same answer: the same structural
-   risk counts too, unless the file in metres asks the units question and
+   risk counts too, unless the file in meters asks the units question and
    counts nothing;
 E. a caller's mistake (a missing file, a file that is not a model, a printer
    that is not there, an output folder that does not exist) is refused, never
@@ -281,7 +281,7 @@ def _have_slicer() -> bool:
 def test_a_composed_multicolour_file_slices_in_the_slicer_kiln_drives(registry, set_name, tmp_path):
     """Compose the touching pieces of a multicolour export into one 3MF and
     slice it with Kiln's own slice door for the same printer, as a plain
-    install.  The message counts colours, and the file slices."""
+    install.  The message counts colors, and the file slices."""
     if not _have_slicer():
         pytest.skip("no slicer on this machine: a composed file cannot be sliced here")
     findings = rx.check_compose_and_slice(registry, set_name, CORPUS, tmp_path, posture=rx.without_kiln_pro)
@@ -419,9 +419,9 @@ class TestTheChecksThemselves:
         reply = {"report": {"score": 95, "grade": "C", "printable": True}}
         assert rx.check_story("door", "f.stl", reply, ladder)
 
-    def test_a_metres_file_read_as_millimetres_must_say_so(self):
+    def test_a_meters_file_read_as_millimeters_must_say_so(self):
         silent = {"dimensions_mm": {"x": 0.088, "y": 0.088, "z": 0.025}}
-        said = {**silent, "warnings": ["This looks like a file in metres: it is 1000x too small."]}
+        said = {**silent, "warnings": ["This looks like a file in meters: it is 1000x too small."]}
         converted = {"dimensions_mm": {"x": 88.0, "y": 88.0, "z": 24.6}}
         assert any("defect #2" in f for f in rx.check_truth("door", "donut_m.stl", self.DONUT_M, silent))
         assert rx.check_truth("door", "donut_m.stl", self.DONUT_M, said) == []
@@ -444,13 +444,13 @@ class TestTheChecksThemselves:
         assert any("defect #3" in f for f in rx.check_pair("door", "unit", "m", a, "mm", b))
         assert rx.check_pair("door", "unit", "m", {"component_count": 8}, "mm", {"component_count": 8}) == []
 
-    def test_structural_risks_on_a_metres_file_are_its_units_question_not_a_count(self):
+    def test_structural_risks_on_a_meters_file_are_its_units_question_not_a_count(self):
         ladder = rx.Ladder.from_kiln()
         question = ("This model measures 0.088mm at its largest, which is not a printable size, and more "
                     "than one unit would explain it (meters → 88mm, inches → 2.2352mm).")
         risk = {"risk_type": "sharp_corner", "severity": "critical"}
         mm = {"risk_count": 21, "critical_count": 1, "warning_count": 20, "risks": [risk] * 21}
-        # A count for the metres donut beside the units question the
+        # A count for the meters donut beside the units question the
         # dispatcher adds.
         for broken in ({"risk_count": 1, "critical_count": 1, "warning_count": 0, "risks": [risk],
                         "units_question": question},
@@ -464,12 +464,12 @@ class TestTheChecksThemselves:
             assert any("defect #15" in f for f in rx.check_story("door", "donut_m.stl", broken, ladder)), broken
         assert any("defect #15" in f for f in rx.check_pair(
             "door", "unit", "donut_m.stl", {**mm, "critical_count": 1, "warning_count": 0}, "donut_mm.stl", mm))
-        # The fixed shape: the question, and no count; the millimetre file keeps its counts.
+        # The fixed shape: the question, and no count; the millimeter file keeps its counts.
         fixed = {"risk_count": None, "critical_count": None, "warning_count": None, "risks": [],
                  "units_question": question}
         assert rx.check_story("door", "donut_m.stl", fixed, ladder) == []
         assert rx.check_pair("door", "unit", "donut_m.stl", fixed, "donut_mm.stl", mm) == []
-        # No count for the metres file and no question either is a silence, not an answer.
+        # No count for the meters file and no question either is a silence, not an answer.
         silent = {k: v for k, v in fixed.items() if k != "units_question"}
         assert any("defect #15" in f for f in rx.check_pair("door", "unit", "donut_m.stl", silent,
                                                             "donut_mm.stl", mm))

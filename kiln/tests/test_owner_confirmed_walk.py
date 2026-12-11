@@ -6,7 +6,7 @@ Such a printer can be walked only on its owner's word, and only when:
   answer (the server asks it before the tool runs; no tool argument can
   stand in for it);
 * the bed size the printer's own settings state, read live, is the
-  catalogue's for the model it is set up as;
+  catalog's for the model it is set up as;
 * every line of the step is one of the maker's own whole named commands.
 
 And a step that needs the printer to know where its head is is sent only
@@ -259,7 +259,7 @@ class TestTheAllowList:
 
 
 class TestTheQuestion:
-    def test_the_question_names_the_model_from_the_catalogue(self):
+    def test_the_question_names_the_model_from_the_catalog(self):
         asked = owner_model.question("k2")
         assert asked["message"] == (
             "Creality printers don't tell Kiln which model they are. Is this printer a Creality K2? "

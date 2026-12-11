@@ -10,7 +10,7 @@ feed it today:
 * a printer's own protocol, supplied by its adapter
   (``BambuAdapter.camera_frame_source``).
 
-The contract a source honours is :class:`FrameSource`: a ``kind`` and a
+The contract a source honors is :class:`FrameSource`: a ``kind`` and a
 credential-free ``label`` for status, and ``frames(stop)`` yielding whole
 JPEGs until asked to stop.  A source that cannot open raises
 :class:`~kiln.printers.base.CameraStreamError` with the reason in words; the

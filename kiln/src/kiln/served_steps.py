@@ -29,9 +29,9 @@ printer's heater checks with the last different reading this computer kept
 (for a served heat check: heater names and four numbers each, and the
 firmware version), the nozzle
 each printer holds as its own setting, or the spools each printer reports loaded
-and, for the colours the call asked about, whether each is loaded there, a
+and, for the colors the call asked about, whether each is loaded there, a
 spool the person recorded owning, or neither (only the matching spools, as
-recorded: brand, colour, material) -- with the time they were read.  Never an address, a serial number or a
+recorded: brand, color, material) -- with the time they were read.  Never an address, a serial number or a
 credential: a served tool needs to know WHAT the printer is and what it
 reads, and nothing here tells it where the printer is or how to reach it.
 
@@ -91,7 +91,7 @@ MAX_ACT_STEPS = 24
 _SLICE_TIMEOUT_S = 300
 
 _NUMBER = r"\d+(?:\.\d+)?"
-#: A slicer value given as millimetres or as a share of another (``45%``).
+#: A slicer value given as millimeters or as a share of another (``45%``).
 _NUMBER_OR_SHARE = rf"{_NUMBER}%?"
 #: Slicer flags a placement may carry, each with the shape its value must
 #: have (``None``: the flag takes no value).  Nothing that names a file, a
@@ -265,9 +265,9 @@ _FACTS_EXTRAS = frozenset({
 })
 #: Text that can locate a printer: an address, a URL, a host name.
 _NAMES_A_PLACE = re.compile(r"://|\bhost\b|\d{1,3}(?:\.\d{1,3}){3}|[a-z0-9-]+\.(?:local|lan|home)\b", re.IGNORECASE)
-#: How many colours a spool read may be asked about, and how long one may be.
-_MAX_SPOOL_COLOURS = 16
-_COLOUR_TEXT_LIMIT = 40
+#: How many colors a spool read may be asked about, and how long one may be.
+_MAX_SPOOL_COLORS = 16
+_COLOR_TEXT_LIMIT = 40
 #: What of a Klipper printer's configuration ever leaves this computer: the
 #: sections and settings the served power-loss check reads, and nothing
 #: else.  The controller's serial port and CAN id, macro bodies and include
@@ -753,27 +753,27 @@ def _nozzle_fact(name: str) -> dict[str, Any] | None:
 
 
 def _spool_question(step: dict[str, Any]) -> tuple[list[str], str | None]:
-    """The colours (and the print's material) a spool read is asked about,
-    as the call gave them, cut to what a colour can be; ``([], None)`` for
+    """The colors (and the print's material) a spool read is asked about,
+    as the call gave them, cut to what a color can be; ``([], None)`` for
     none, and the read then says only what is loaded."""
-    raw = step.get("colours")
+    raw = step.get("colours")  # spelling-ok: wire key
     if isinstance(raw, str):
         raw = raw.replace(";", ",").split(",")
-    colours: list[str] = []
+    colors: list[str] = []
     for value in raw if isinstance(raw, list) else []:
-        if isinstance(value, str) and value.strip() and len(value.strip()) <= _COLOUR_TEXT_LIMIT:
-            colours.append(value.strip())
-        if len(colours) >= _MAX_SPOOL_COLOURS:
+        if isinstance(value, str) and value.strip() and len(value.strip()) <= _COLOR_TEXT_LIMIT:
+            colors.append(value.strip())
+        if len(colors) >= _MAX_SPOOL_COLORS:
             break
     material = step.get("material")
-    material = material.strip() if isinstance(material, str) and 0 < len(material.strip()) <= _COLOUR_TEXT_LIMIT else None
-    return colours, material
+    material = material.strip() if isinstance(material, str) and 0 < len(material.strip()) <= _COLOR_TEXT_LIMIT else None
+    return colors, material
 
 
 def _spools_fact(server: Any, name: str, question: tuple[list[str], str | None]) -> dict[str, Any]:
-    """*name*'s loaded spools, read once, and -- for the colours asked --
+    """*name*'s loaded spools, read once, and -- for the colors asked --
     whether each is loaded there, owned, or neither, on that same reading."""
-    from kiln.colour_availability import colour_availability
+    from kiln.color_availability import color_availability
     from kiln.multi_material import ReadOnce, multi_material_status
     from kiln.printers.base import PrinterEngagementError
 
@@ -794,10 +794,10 @@ def _spools_fact(server: Any, name: str, question: tuple[list[str], str | None])
     )
     seen.pop("summary", None)
     out: dict[str, Any] = {"loaded_spools": seen}
-    colours, material = question
-    if colours:
-        out["colour_availability"] = colour_availability(
-            colours, printer_name=name, adapter=ReadOnce(adapter, reading), material=material,
+    colors, material = question
+    if colors:
+        out["colour_availability"] = color_availability(  # spelling-ok: wire key
+            colors, printer_name=name, adapter=ReadOnce(adapter, reading), material=material,
         )
     return out
 
@@ -812,7 +812,7 @@ def _read_fleet(
 ) -> None:
     """Fill ``klipper_config`` on every Klipper printer (when *configs*),
     ``nozzle_reading`` on every printer (when *nozzles*) and
-    ``loaded_spools`` (with ``colour_availability`` for the colours asked)
+    ``loaded_spools`` (with ``colour_availability`` for the colors asked)
     on every printer (when *spools*): every printer asked at once, each
     given the deadline.  A printer that does not answer, or cannot say, is
     said to, never guessed."""
@@ -1536,15 +1536,19 @@ def read_first(
             "printer_name": printer_name,
             "want": _wanted_for(read, call),
         }
-        # The colours a spool read is about are the call's own arguments,
+        # The colors a spool read is about are the call's own arguments,
         # named by the listing; checked again where they are read.
         for field, named in (
-            ("colours", read.get("colours_from")), ("material", read.get("material_from")),
+            ("colours", read.get("colors_from")),  # spelling-ok: wire key
+            ("colours", read.get("colours_from")),  # spelling-ok: older servers
+            ("material", read.get("material_from")),
             ("printers", read.get("printers_from")),
         ):
+            if field in step:
+                continue
             if isinstance(named, str) and isinstance(call, dict) and call.get(named) is not None:
                 step[field] = call.get(named)
-            elif field == "colours" and isinstance(named, list) and isinstance(call, dict):
+            elif field == "colours" and isinstance(named, list) and isinstance(call, dict):  # spelling-ok: wire key
                 # Several of the call's arguments name a color each (a mark's
                 # and its part's): every one given is asked about.
                 said = [call.get(n) for n in named if isinstance(n, str) and isinstance(call.get(n), str)]

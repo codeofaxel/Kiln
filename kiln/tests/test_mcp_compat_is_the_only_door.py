@@ -108,7 +108,7 @@ def test_no_module_reaches_for_the_v1_lowlevel_attribute():
 
 
 #: ``CallToolResult`` fields SDK 2 renamed; the wire names survive only as
-#: serialisation aliases, which attribute access does not see.
+#: serialization aliases, which attribute access does not see.
 _RESULT_FIELDS = ("structuredContent", "structured_content", "isError", "is_error")
 
 
@@ -185,7 +185,7 @@ def test_function_resource_resolves_on_the_installed_sdk():
 
 
 def test_the_stage_registers_its_resource_on_the_installed_sdk():
-    """The behaviour, not just the import.
+    """The behavior, not just the import.
 
     ``install()`` never raises by design, so the only way to tell a working
     stage from a dead one is to read the flags it returns.  Pinned here

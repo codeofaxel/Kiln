@@ -457,7 +457,7 @@ class GeminiDeepThinkProvider(GenerationProvider):
     :param compile_timeout: Max OpenSCAD compilation time in seconds.
     """
 
-    #: The code Gemini writes is in millimetres (its system prompt says so).
+    #: The code Gemini writes is in millimeters (its system prompt says so).
     sets_real_size = True
 
     def __init__(
@@ -811,7 +811,7 @@ class GeminiDeepThinkProvider(GenerationProvider):
                 session=self._session,
             )
         except Exception as exc:
-            logger.warning("Visual verify: failed to initialise verifier: %s", exc)
+            logger.warning("Visual verify: failed to initialize verifier: %s", exc)
             return compile_result
 
         for verify_attempt in range(self._MAX_VERIFY_RETRIES + 1):

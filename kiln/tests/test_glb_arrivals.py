@@ -10,7 +10,7 @@ Pinned here:
 * every door a file arrives through hands a GLB on as the STL beside it, with
   the original kept on disk and named in ``conversion``;
 * a listing's own STL beside its GLB is never replaced;
-* a glTF saved in metres is read in metres first;
+* a glTF saved in meters is read in meters first;
 * a GLB that cannot be read says so instead of arriving silently;
 * every download call in the source reaches the one helper, or says why not.
 """
@@ -120,28 +120,28 @@ class TestTheMarketplaceDoor:
         assert by_name["part.glb"]["local_path"] == str(folder / "part.glb.stl")
         assert _extents(str(folder / "part.glb.stl")) == (40.0, 20.0, 10.0)
 
-    def test_a_glb_saved_in_metres_is_read_in_metres(self, tmp_path, monkeypatch):
+    def test_a_glb_saved_in_meters_is_read_in_meters(self, tmp_path, monkeypatch):
         """A 50 mm part saved to the glTF specification arrives as 0.05; Kiln
-        reads it in metres, so the STL beside it IS 50 mm and the person is
+        reads it in meters, so the STL beside it IS 50 mm and the person is
         told so."""
         sc, folder = self._download(
             monkeypatch, tmp_path, {"part.glb": _glb_bytes(tmp_path, extents=(0.05, 0.02, 0.03))}
         )
         assert sc["size_check"] == (
-            "This is a glTF file, and glTF measures in metres: Kiln read it that way, 50 mm at its largest."
+            "This is a glTF file, and glTF measures in meters: Kiln read it that way, 50 mm at its largest."
         )
         assert _extents(str(folder / "part.stl")) == (50.0, 30.0, 20.0)
         assert sc["dimensions"]["summary"].startswith("50")
         assert sc["downloaded"][0]["conversion"]["read_scale"] == 1000.0
 
-    def test_a_glb_too_big_as_metres_is_read_as_millimetres_and_told_both(self, tmp_path, monkeypatch):
+    def test_a_glb_too_big_as_meters_is_read_as_millimeters_and_told_both(self, tmp_path, monkeypatch):
         """Numbers of 7 are 7 m read as the format says, bigger than any
-        printer; Kiln reads them as millimetres and says both readings."""
+        printer; Kiln reads them as millimeters and says both readings."""
         sc, folder = self._download(monkeypatch, tmp_path, {"part.glb": _glb_bytes(tmp_path, extents=(7.0, 2.0, 3.0))})
         assert sc["size_check"].startswith(
-            "This is a glTF file, and glTF measures in metres, but read that way it would be 7000 mm"
+            "This is a glTF file, and glTF measures in meters, but read that way it would be 7000 mm"
         )
-        assert "Kiln read it as millimetres: 7 mm" in sc["size_check"]
+        assert "Kiln read it as millimeters: 7 mm" in sc["size_check"]
         assert _extents(str(folder / "part.stl")) == (7.0, 3.0, 2.0)
         assert sc["downloaded"][0]["conversion"]["read_scale"] == 1.0
 
@@ -252,7 +252,7 @@ class TestThePrinterDoor:
 class TestTheGenerationDoors:
     def test_the_download_tool_still_hands_on_the_stl(self, tmp_path, monkeypatch):
         """It always converted; this pins that it still does through the
-        shared helper, and that a generator's GLB is not read in metres."""
+        shared helper, and that a generator's GLB is not read in meters."""
         monkeypatch.setattr("kiln.server._get_generation_provider", lambda name: _GlbCloud(tmp_path / "gen"))
         sc = _call(_generation_door(), "download_generated_model", job_id="job-1", provider="cloudgen")
 

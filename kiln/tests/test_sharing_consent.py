@@ -5,7 +5,7 @@ An install may be launched with ``KILN_TELEMETRY=ask`` and
 report and anonymous print-outcome sharing then stay off until the person turns
 them on with ``kiln sharing on``, and Kiln asks once, through the agent, whether
 they want to.  Every install that does not say ``ask`` keeps today's defaults,
-and a person's own ``kiln sharing off`` is honoured wherever they run it.
+and a person's own ``kiln sharing off`` is honored wherever they run it.
 """
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ def test_a_no_is_remembered_in_ask_mode(monkeypatch):
     assert community_sharing_enabled() is False
 
 
-def test_a_persons_own_no_is_honoured_on_any_install():
+def test_a_persons_own_no_is_honored_on_any_install():
     sharing_consent.record_answer(False, via="test")
     assert _telemetry_enabled() is False
     assert community_sharing_enabled() is False

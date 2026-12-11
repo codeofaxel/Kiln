@@ -358,7 +358,7 @@ def test_webcam_stream_tool_says_rtsp_cannot_be_proxied(monkeypatch) -> None:
 
 
 def test_an_adapters_own_override_is_still_camera_first(still_server) -> None:
-    """The user's camera is honoured by an adapter that overrides get_snapshot
+    """The user's camera is honored by an adapter that overrides get_snapshot
     and get_stream_url itself (every real backend does), not only by the
     base default — the wrap happens at class creation, so no door and no
     adapter has to remember it."""
@@ -428,7 +428,7 @@ def test_a_real_adapter_is_wrapped_and_falls_back_when_no_camera(still_server, m
 
 
 def test_every_shipping_adapter_is_camera_first() -> None:
-    """Every concrete adapter Kiln ships — and any added later — honours a
+    """Every concrete adapter Kiln ships — and any added later — honors a
     user camera: a class that overrides get_snapshot / get_stream_url carries
     the wrap, and one that inherits the base default already asks the camera
     first.  Enumerated from the package's public roster, so a new backend is

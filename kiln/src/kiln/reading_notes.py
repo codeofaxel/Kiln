@@ -73,7 +73,7 @@ class _WrittenNote:
         fmt = _FORMAT_NAMES.get(suffix, suffix.lstrip(".").upper())
         kept = (
             "your STEP file is unchanged" if fmt == "STEP"
-            else f"{os.path.basename(self.requested)} is unchanged, and its colours and materials are not carried"
+            else f"{os.path.basename(self.requested)} is unchanged, and its colors and materials are not carried"
         )
         return (
             f"Written as STL to {self.written}, the format every slicer reads, rather than as "

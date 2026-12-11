@@ -36,7 +36,7 @@ def test_a_box_is_one_outline_with_a_rectangles_section_properties(tmp_path):
     assert outline["length_mm"] == pytest.approx(100.0, rel=1e-6)
     assert outline["box"] == pytest.approx([5, 7, 35, 27])
     assert outline["centre"] == pytest.approx([20.0, 17.0])
-    # b h^3 / 12 about each axis through the centre.
+    # b h^3 / 12 about each axis through the center.
     assert outline["moment_min_mm4"] == pytest.approx(30 * 20**3 / 12.0, rel=1e-6)
     assert outline["moment_max_mm4"] == pytest.approx(20 * 30**3 / 12.0, rel=1e-6)
 
@@ -174,7 +174,7 @@ def test_a_missing_triangle_is_closed_across_and_its_bands_marked_unread(tmp_pat
 
 def test_a_part_too_small_to_read_says_so(tmp_path):
     part = outlines_by_height(_save(tmp_path, _box((0.04, 0.04, 0.1), (0, 0, 0))))
-    assert part["read"] is False and "metres" in part["reason"]
+    assert part["read"] is False and "meters" in part["reason"]
     assert all(not level["outlines"] for level in part["levels"])
     assert outlines_by_height(_save(tmp_path, _box((4, 4, 10), (0, 0, 0)), name="ok.stl"))["read"] is True
 

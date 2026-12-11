@@ -310,7 +310,7 @@ _BAMBU_STUDIO = "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio"
 _VENDOR = {
     "bambustudio": (_BAMBU_STUDIO, "/Applications/BambuStudio.app/Contents/Resources/profiles/BBL"),
 }
-#: Catalogue id -> the vendor's machine preset, its process tag, and the
+#: Catalog id -> the vendor's machine preset, its process tag, and the
 #: filament tags to try.  Only machines the installed slicer can slice from
 #: its command line are listed; OrcaSlicer is not run here.
 _VENDOR_MODELS = {
@@ -424,9 +424,9 @@ def _plates(tmp_path: Path, name: str, *bodies: str, compress: int = zipfile.ZIP
 
 @pytest.fixture
 def signed_out(monkeypatch):
-    """An install with no catalogue to ask: kiln-pro absent, signed out, so
+    """An install with no catalog to ask: kiln-pro absent, signed out, so
     every printer's limits resolve to the generic floor."""
-    import kiln._pro_catalogue_bridge as bridge
+    import kiln._pro_catalog_bridge as bridge
     import kiln.safety_profiles as sp
 
     sp._load()
@@ -452,7 +452,7 @@ def test_a_signed_out_install_judges_a_plate_against_the_general_limits(tmp_path
     sentence = refusal_sentence(str(hot), refused, verb="started", printer_id="bambu_x1c")
     assert "M104 S400" in sentence and "Re-slice it" in sentence, sentence
     assert "Kiln's general one, because this install is signed out" in sentence, sentence
-    assert "not recognised" not in sentence
+    assert "not recognized" not in sentence
 
 
 def test_the_plate_that_prints_is_the_plate_scanned(tmp_path) -> None:

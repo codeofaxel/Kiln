@@ -54,7 +54,7 @@ class TestGetSlicerProfile:
 
     # The session fixture's synthetic printers (``kilntest_*``) are the full
     # rows here; a real printer's profile is its served record, pinned in
-    # kiln-pro's ``tests/test_printer_catalogue_numbers.py``.
+    # kiln-pro's ``tests/test_printer_catalog_numbers.py``.
 
     def test_a_held_profile_resolves_whole(self) -> None:
         profile = get_slicer_profile("kilntest_open")
@@ -105,7 +105,7 @@ class TestGetSlicerProfile:
         assert profile.id == "kilntest_open"
 
     def test_hyphen_normalization(self) -> None:
-        """A hyphen normalises to an underscore; an underscore in the wrong
+        """A hyphen normalizes to an underscore; an underscore in the wrong
         place matches nothing, exactly or by prefix, and falls to default."""
         assert get_slicer_profile("Kilntest-Open").id == "kilntest_open"
         assert get_slicer_profile("kilntest_o_pen").id == "default"
@@ -238,10 +238,10 @@ class TestSlicerProfilesJSON:
 
     (The session fixture points ``_DATA_FILE`` at a copy carrying the
     synthetic full rows; the shape rules below hold for both.)  That every
-    catalogued printer's record states the required settings and marks a
+    cataloged printer's record states the required settings and marks a
     CFS changer hardware-unverified is pinned beside the records, in
-    kiln-pro's ``tests/test_printer_catalogue.py`` and
-    ``tests/test_printer_catalogue_numbers.py``.
+    kiln-pro's ``tests/test_printer_catalog.py`` and
+    ``tests/test_printer_catalog_numbers.py``.
     """
 
     REQUIRED_SETTINGS_KEYS = [
@@ -440,7 +440,7 @@ class TestRelativeExtrusionNeedsLayerReset:
 
     """A relative-E profile with no per-layer E reset does not slice.
 
-    PrusaSlicer refuses such a profile on a Marlin flavour: it writes the
+    PrusaSlicer refuses such a profile on a Marlin flavor: it writes the
     reason to stderr, produces no gcode, and **exits 0**.  Kiln saw a clean
     exit and a missing file, so seven bundled Bambu profiles — the P2S, P1S,
     P1P, X1C, X1E, H2S and A1 mini — reported "Slicer completed but output
@@ -500,8 +500,8 @@ class TestRelativeExtrusionNeedsLayerReset:
         assert "M117 layer" in emitted["layer_gcode"]
         assert "G92 E0" in emitted["layer_gcode"]
 
-    def test_alternate_spellings_are_recognised(self) -> None:
-        """Match PrusaSlicer's own normalisation, so we never double the reset."""
+    def test_alternate_spellings_are_recognized(self) -> None:
+        """Match PrusaSlicer's own normalization, so we never double the reset."""
         for spelling in ("G92E0", "g92 e0", "  G92  E0  "):
             emitted = self._ini(
                 resolve_slicer_profile(
@@ -605,7 +605,7 @@ class TestWallModeIsStated:
 # the code that makes the claim true.
 _START_GCODE_EXEMPT: dict[str, str] = {
     pid: (
-        "kiln.printers.bambu_3mf injects Bambu's own initialisation into the "
+        "kiln.printers.bambu_3mf injects Bambu's own initialization into the "
         "3MF after slicing; a start routine here would fight it."
     )
     for pid in (
@@ -629,7 +629,7 @@ class TestStartGcodeWarmsUpBeforeExtruding:
 
     A ``start_gcode`` that is a Bambu implementation detail — profiles that
     set it EMPTY so :mod:`kiln.printers.bambu_3mf` can inject Bambu's own
-    initialisation — and not part of the profile contract lets every other
+    initialization — and not part of the profile contract lets every other
     profile omit one with every test passing.
 
     Every bundled profile must carry a start G-code that heats the bed and

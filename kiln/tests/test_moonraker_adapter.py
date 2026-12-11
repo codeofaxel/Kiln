@@ -1072,7 +1072,7 @@ class TestDeleteFile:
 
 
 # ---------------------------------------------------------------------------
-# PrinterState serialisation
+# PrinterState serialization
 # ---------------------------------------------------------------------------
 
 class TestPrinterStateSerialization:

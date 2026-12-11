@@ -807,7 +807,7 @@ class TestSetFan:
 # ---------------------------------------------------------------------------
 
 class TestRetryLogic:
-    """Tests for HTTP retry behaviour on transient errors."""
+    """Tests for HTTP retry behavior on transient errors."""
 
     @responses.activate
     def test_retry_on_502(self, adapter_with_retries, printer_state_idle):

@@ -2,9 +2,9 @@
 
 The printer's screen reads ``Metadata/slice_info.config``: the plate's
 ``<metadata key="weight">`` (grams, two decimals) and each
-``<filament ... used_m="…" used_g="…">`` (metres and grams, two decimals).
+``<filament ... used_m="…" used_g="…">`` (meters and grams, two decimals).
 Kiln writes the plate weight as the sum of per-filament grams and ``used_m``
-in metres, so the printer's tile shows the print's weight rather than 0.00.
+in meters, so the printer's tile shows the print's weight rather than 0.00.
 
 Grams come from the slicer when it knew them, else from its length
 times the filament cross-section times the material's density, and when
@@ -164,7 +164,7 @@ class TestGramsFromEMoves:
         assert usage.grams[0] == pytest.approx(2.98, abs=0.005)
         assert usage.source == "e_moves"
 
-    def test_absolute_e_and_g92_resets_are_honoured(self):
+    def test_absolute_e_and_g92_resets_are_honored(self):
         body = "M82\nG1 X1 E5\nG1 X2 E12\nG92 E0\nG1 X3 E3\n"
         usage = bambu_3mf.filament_usage_from_gcode(body)
         assert usage.mm == pytest.approx((15.0,))

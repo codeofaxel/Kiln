@@ -114,7 +114,7 @@ class TestStalenessLeads:
         assert state.effective_state is PrinterStatus.IDLE
         assert state.state_age_seconds is not None
         assert state.state_age_seconds > 1390.0
-        # And it says so in the serialised form every surface reads.
+        # And it says so in the serialized form every surface reads.
         data = state.to_dict()
         assert data["state"] == "stale"
         assert data["last_known_state"] == "idle"
@@ -913,7 +913,7 @@ class TestBusyStateSetsAgree:
         assert is_active_print_state("stale") is True
         assert is_active_print_state("idle") is False
 
-    def test_every_state_the_cli_can_print_has_a_colour(self) -> None:
+    def test_every_state_the_cli_can_print_has_a_color(self) -> None:
         from kiln.cli.output import _STATE_COLORS
 
         missing = [

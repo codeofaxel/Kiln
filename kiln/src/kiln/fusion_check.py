@@ -1088,7 +1088,7 @@ def attach_fusion_report(
 # of parts and fails on an overlap, so the table states both, per pair.
 
 #: Pairs measured, nearest first by bounding-box distance: every part of a
-#: mechanism sees its neighbours, and a plate of many parts stays bounded.
+#: mechanism sees its neighbors, and a plate of many parts stays bounded.
 _PAIR_TABLE_MAX_PAIRS = 24
 #: A mesh with more pieces than this is not tabled (a lattice of cells is not
 #: a mechanism, and the pairs grow with the square).
@@ -1172,7 +1172,7 @@ def measure_body_pairs(mesh_path: str, *, max_pairs: int = _PAIR_TABLE_MAX_PAIRS
     (``gap_mm``) and, where they overlap, the volume they share
     (``overlap_mm3``; such a pair prints fused, so its gap is 0).  Bodies are
     numbered as :func:`check_fusion` numbers them, so a finding's "bodies 2
-    and 3" is the table's pair ``[2, 3]``, and each body's centre, box and
+    and 3" is the table's pair ``[2, 3]``, and each body's center, box and
     volume say which part it is.  The inner wall of a hollow part is not a
     body here.  Numbers are in the file's units, like the rest of the
     reading.

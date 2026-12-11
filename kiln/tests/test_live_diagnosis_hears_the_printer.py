@@ -1,6 +1,6 @@
 """The live failure diagnosis hears the printer it is diagnosing.
 
-``diagnose_print_failure_live`` reads the target printer's catalogue profile
+``diagnose_print_failure_live`` reads the target printer's catalog profile
 for two things: whether the machine is enclosed, and the failure modes curated
 for it.  The profile is a :class:`~kiln.printer_intelligence.PrinterIntel`,
 and the door read it as a dict, so the ``AttributeError`` fell into the
@@ -11,7 +11,7 @@ on an open-frame machine is its material-environment mismatch, and a
 printer's own failure modes are what it falls back to when nothing else
 explains the failure.
 
-The catalogue answers an id it does not know with its ``"default"`` stand-in.
+The catalog answers an id it does not know with its ``"default"`` stand-in.
 That profile says nothing about the real machine, so an unknown printer stays
 unknown: no enclosure claim, and no stand-in failure modes passed off as this
 printer's.
@@ -35,8 +35,8 @@ from kiln.printers.base import PrinterState, PrinterStatus
 _UNKNOWN_PRINTER = "acme_workshop_9000"
 
 # The printers diagnosed: synthetic rows the session holds
-# (tests/fixtures/printer_catalogue_test.json).  Whether a real printer is
-# enclosed is its catalogue record, which public CI does not hold.
+# (tests/fixtures/printer_catalog_test.json).  Whether a real printer is
+# enclosed is its catalog record, which public CI does not hold.
 _ENCLOSED = "kilntest_enclosed"
 _OPEN_FRAME = "kilntest_open"
 
@@ -124,7 +124,7 @@ def _block_kiln_pro(monkeypatch) -> None:
 
 @pytest.fixture
 def free_tier(monkeypatch):
-    """No kiln-pro in reach: the public catalogue answers everything."""
+    """No kiln-pro in reach: the public catalog answers everything."""
     import kiln.printer_intelligence as pi
 
     _block_kiln_pro(monkeypatch)
@@ -151,7 +151,7 @@ def curated_depth(monkeypatch):
 
 def test_an_enclosed_printer_is_heard_and_its_failure_modes_reach_the_verdict(monkeypatch, curated_depth):
     profile = get_printer_intel(_ENCLOSED)
-    assert profile.id == _ENCLOSED and profile.has_enclosure is True  # the catalogue's premise
+    assert profile.id == _ENCLOSED and profile.has_enclosure is True  # the catalog's premise
 
     _paused_printer(monkeypatch)
     diagnosis = _diagnose(printer_id=_ENCLOSED, material="ABS")
@@ -170,7 +170,7 @@ def test_an_enclosed_printer_is_heard_and_its_failure_modes_reach_the_verdict(mo
 
 def test_abs_on_an_open_frame_printer_gets_the_material_environment_verdict(monkeypatch, free_tier):
     profile = get_printer_intel(_OPEN_FRAME)
-    assert profile.id == _OPEN_FRAME and profile.has_enclosure is False  # the catalogue's premise
+    assert profile.id == _OPEN_FRAME and profile.has_enclosure is False  # the catalog's premise
 
     _paused_printer(monkeypatch)
     diagnosis = _diagnose(printer_id=_OPEN_FRAME, material="ABS")
@@ -196,8 +196,8 @@ def test_a_fault_code_reaches_the_printers_playbook_through_the_door(monkeypatch
     assert [mode["symptom"] for mode in matched] == [_CURATED[_OPEN_FRAME]["failure_modes"][0]["symptom"]]
 
 
-def test_a_printer_the_catalogue_does_not_know_stays_unknown(monkeypatch, curated_depth):
-    # The premise: the catalogue answers with its stand-in, not an error.
+def test_a_printer_the_catalog_does_not_know_stays_unknown(monkeypatch, curated_depth):
+    # The premise: the catalog answers with its stand-in, not an error.
     assert get_printer_intel(_UNKNOWN_PRINTER).id == "default"
 
     _paused_printer(monkeypatch)

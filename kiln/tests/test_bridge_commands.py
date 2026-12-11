@@ -203,7 +203,7 @@ def test_windows_pythonw_prefers_the_windowless_interpreter(monkeypatch):
     import sys as _sys
 
     # The result is written into the registry command on real Windows, so the
-    # function rightly joins with the OS separator; the comparison normalises
+    # function rightly joins with the OS separator; the comparison normalizes
     # rather than pinning one slash (the old literal failed on Windows itself).
     norm = os.path.normpath
     monkeypatch.setattr(_sys, "executable", "/py/python.exe")
@@ -1046,7 +1046,7 @@ def test_which_platforms_have_a_supervising_login_service(monkeypatch):
     """The axis `restart` turns on, tested directly rather than only stubbed.
 
     Verified by execution on macOS (a KeepAlive LaunchAgent respawns a
-    SIGTERM'd child in about a second); by documented behaviour on Linux
+    SIGTERM'd child in about a second); by documented behavior on Linux
     (`Restart=always` covers a process killed by a signal, and only an
     explicit `systemctl stop` suppresses it) and on Windows (a Run key runs
     once at login and watches nothing, which is why `enable` starts our own

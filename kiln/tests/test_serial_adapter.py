@@ -1781,11 +1781,11 @@ class TestReturnTypes:
 
 
 # ---------------------------------------------------------------------------
-# to_dict() serialisation tests
+# to_dict() serialization tests
 # ---------------------------------------------------------------------------
 
-class TestSerialisation:
-    """Verify that returned dataclasses serialise cleanly."""
+class TestSerialization:
+    """Verify that returned dataclasses serialize cleanly."""
 
     def test_printer_state_to_dict(self):
         state = PrinterState(

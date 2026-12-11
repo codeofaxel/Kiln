@@ -28,7 +28,7 @@ there.  :func:`_prepare` meets them without changing what the child sees:
   is handed over as a copy numbered above 2 (Python's ``posix_spawn`` path
   refuses the low ones) and closed again once the child has started.
 
-A call carrying an option ``posix_spawn`` cannot honour at all
+A call carrying an option ``posix_spawn`` cannot honor at all
 (``preexec_fn``, ``pass_fds``, a user, group or umask, a process group) goes
 to :mod:`subprocess` exactly as given; no launch in Kiln uses one.  On every
 other platform every call goes to :mod:`subprocess` unchanged.

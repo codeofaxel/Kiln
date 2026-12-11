@@ -3,7 +3,7 @@
 A placed copy has to be the file the person approved, moved: a painted
 3MF keeps every paint byte, a slicer export keeps its sidecars and its
 other model parts, and the geometry bbox -- as the slicer will place it --
-moves by exactly the millimetres asked for.
+moves by exactly the millimeters asked for.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ def _item_translations(path: str) -> list[tuple[float, float, float]]:
 
 
 class TestTheMove:
-    def test_the_placed_geometry_moves_by_exactly_the_millimetres_asked(self, tmp_path):
+    def test_the_placed_geometry_moves_by_exactly_the_millimeters_asked(self, tmp_path):
         src = _write_3mf(tmp_path / "two.3mf", _model_xml(
             '<item objectid="1" transform="1 0 0 0 1 0 0 0 1 20 30 0"/><item objectid="2"/>'
         ))
@@ -82,7 +82,7 @@ class TestTheMove:
         assert 'transform="0 1 0 -1 0 0 0 0 1 30 34 5"' in xml, "the rotation part is untouched"
         assert '<item objectid="2" transform="1 0 0 0 1 0 0 0 1 10 4 0"/>' in xml
 
-    def test_a_model_in_inches_is_moved_in_inches_and_lands_on_the_millimetre(self, tmp_path):
+    def test_a_model_in_inches_is_moved_in_inches_and_lands_on_the_millimeter(self, tmp_path):
         src = _write_3mf(tmp_path / "inch.3mf", _model_xml('<item objectid="1"/>', unit="inch", objects=_tri_object(1, 0, 0)))
         before = compute_3mf_geometry_bbox(src)
         dst = str(tmp_path / "moved.3mf")

@@ -34,7 +34,7 @@ def _floor_body(code: str) -> dict[str, Any]:
 @pytest.fixture(autouse=True, params=_FLOOR_CODES)
 def _floor(request, monkeypatch):
     import kiln.server as srv
-    from kiln import _pro_catalogue_bridge, _pro_material_bridge, _pro_melt_bridge
+    from kiln import _pro_catalog_bridge, _pro_material_bridge, _pro_melt_bridge
 
     monkeypatch.setitem(sys.modules, "kiln_pro", None)
 
@@ -47,13 +47,13 @@ def _floor(request, monkeypatch):
     monkeypatch.setattr(srv, "_pro_api_call", floor)
     # The suite serves every record from a stand-in; here the records' served
     # door meets the floor too, read the way the bridges read any answer.
-    for bridge in (_pro_catalogue_bridge, _pro_material_bridge):
+    for bridge in (_pro_catalog_bridge, _pro_material_bridge):
         monkeypatch.setattr(bridge, "available", lambda: False)
         monkeypatch.setattr(bridge, "_served", served)
-    for bridge in (_pro_catalogue_bridge, _pro_material_bridge, _pro_melt_bridge):
+    for bridge in (_pro_catalog_bridge, _pro_material_bridge, _pro_melt_bridge):
         bridge.forget()
     yield
-    for bridge in (_pro_catalogue_bridge, _pro_material_bridge, _pro_melt_bridge):
+    for bridge in (_pro_catalog_bridge, _pro_material_bridge, _pro_melt_bridge):
         bridge.forget()
 
 
@@ -65,7 +65,7 @@ def _material_record() -> str | None:
 
 
 def _printer_record() -> str | None:
-    from kiln import _pro_catalogue_bridge as bridge
+    from kiln import _pro_catalog_bridge as bridge
 
     bridge.printer_record("bambu_x1c")
     return bridge.unanswered("bambu_x1c")

@@ -4,7 +4,7 @@ A printer's status payload can contradict itself: an ``idle`` state beside
 an active error code, including for a fault raised by something started at the
 printer's own screen rather than by Kiln.
 
-The shape of the fix is the one the two neighbouring defects already
+The shape of the fix is the one the two neighboring defects already
 settled.  A fact that decides what the reader should do next takes the
 HEADLINE, and the fact it displaces is kept rather than destroyed: the
 stale-job fix moved the run state to ``last_known_state`` and led with the

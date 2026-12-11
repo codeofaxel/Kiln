@@ -284,7 +284,7 @@ def _stl_x_range(path: str) -> tuple[float, float]:
 @pytest.mark.usefixtures("_isolate_openscad_env")
 class TestTheRealCompile:
     def test_a_bosl2_gear_comes_out_with_the_part(self, tmp_path):
-        """A 12-tooth module-2 gear is about 28 mm across, centred on the
+        """A 12-tooth module-2 gear is about 28 mm across, centered on the
         origin; the 4 mm cube beside it sits at x = 30..34.  Without BOSL2
         the file holds the cube alone and starts at x = 30."""
         _openscad_or_skip()

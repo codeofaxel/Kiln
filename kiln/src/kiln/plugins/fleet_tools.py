@@ -489,7 +489,7 @@ class _FleetToolsPlugin:
                 material: Required filament material (e.g. "PLA", "PETG").
                 quality: Quality preference — "draft", "standard", or "fine".
                 priority: Job urgency — "low", "normal", or "high"; "high"
-                    favours a printer that can start now, beside a part
+                    favors a printer that can start now, beside a part
                     still on its plate included.
                 version_id: The kept design version this file is a print of,
                     when the caller knows it.  Left out, Kiln resolves it

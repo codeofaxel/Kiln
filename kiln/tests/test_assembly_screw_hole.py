@@ -4,7 +4,7 @@ When a joint drives a screw INTO a printed part AND kiln-pro is
 installed, ``validate_joint`` attaches a ``screw_hole`` block
 (compensated diameter, engagement, torque, chamfer) plus a factual
 recommendation.  Free tier (kiln-pro not installed) degrades silently to
-``screw_hole=None`` and the historic behaviour is unchanged.
+``screw_hole=None`` and the historic behavior is unchanged.
 
 The happy-path tests stub the lazy pro lookup
 (``kiln.assembly._screw_hole_detail_for_joint``) so they run with or
@@ -74,7 +74,7 @@ def test_no_screw_hole_when_helper_returns_none(monkeypatch):
     jv = validate_joint(_iface(), _parts(), printer_id="bambu_a1")
     assert jv.screw_hole is None
     assert "compensated_screw_hole" not in jv.design_rules_checked
-    # to_dict still serialises the field as None.
+    # to_dict still serializes the field as None.
     assert jv.to_dict()["screw_hole"] is None
 
 

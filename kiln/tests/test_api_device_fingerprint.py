@@ -14,7 +14,7 @@ cap-gated, so it is intentionally not covered here.)
 
 The public bearer shape is generic (``Bearer {bearer}`` for both license keys
 and JWTs), so a blanket regex audit would over-match the JWT-only clients;
-the in-scope set is therefore enumerated explicitly and asserted behaviourally.
+the in-scope set is therefore enumerated explicitly and asserted behaviorally.
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ class _FakeResp:
 
 
 def _header_ci(req, name: str) -> str | None:
-    # urllib normalises header case; look it up case-insensitively.
+    # urllib normalizes header case; look it up case-insensitively.
     for key, value in req.header_items():
         if key.lower() == name.lower():
             return value
@@ -82,7 +82,7 @@ def test_persisted_value_is_stable(tmp_path, monkeypatch):
     assert device_fingerprint() == first
 
 
-# --- behavioural: the two in-scope public clients -----------------------------
+# --- behavioral: the two in-scope public clients -----------------------------
 
 
 def test_pro_api_call_sends_fingerprint(monkeypatch, tmp_path):

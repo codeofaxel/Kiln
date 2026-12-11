@@ -70,7 +70,7 @@ class TestContainerIsNotAnInstall:
     """A container is an ephemeral runner, never a user's install.
 
     A container does not inherit the runner's ``CI`` variables, so it is
-    recognised directly and its heartbeat is not counted as a user install.
+    recognized directly and its heartbeat is not counted as a user install.
     """
 
     def _no_ci(self, monkeypatch: pytest.MonkeyPatch) -> None:

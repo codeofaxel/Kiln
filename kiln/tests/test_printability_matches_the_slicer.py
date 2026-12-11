@@ -113,7 +113,7 @@ def _cut(body, hole):
 class Shape:
     """A test part, and where its feature stands: an XY box in the part's own
     coordinates and the heights it spans.  ``skin`` features are read by how
-    much of their centre line lies under plastic, the rest by any plastic in
+    much of their center line lies under plastic, the rest by any plastic in
     their box."""
 
     name: str
@@ -148,7 +148,7 @@ def _fin(width: float, length: float) -> Shape:
 
 
 def _sheet(thickness: float) -> Shape:
-    """A flat sheet bridging a 3 mm gap between two blocks, centred on 3.5 mm."""
+    """A flat sheet bridging a 3 mm gap between two blocks, centered on 3.5 mm."""
     lo, hi = 3.5 - thickness / 2, 3.5 + thickness / 2
     mesh = _union(
         _box((0, 0, 0), (20, 14, 1)), _box((3, 4.5, 0.5), (8.5, 9.5, 6)), _box((11.5, 4.5, 0.5), (17, 9.5, 6)),
@@ -296,7 +296,7 @@ class Sliced:
         return [e for e in self.extrusions if abs(self.layers.cut_of(e.z) - cut) < 0.02]
 
     def covered_share(self, cut: float) -> float:
-        """How much of the feature's centre line, at one cut, lies under
+        """How much of the feature's center line, at one cut, lies under
         laid plastic (each line taken at its own width)."""
         cx = (self.shape.x[0] + self.shape.x[1]) / 2
         line = np.array([[cx, yy] for yy in np.linspace(*self.shape.y, 21)]) + self.offset

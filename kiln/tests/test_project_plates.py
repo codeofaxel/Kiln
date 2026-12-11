@@ -931,10 +931,10 @@ def test_a_plate_of_a_project_bambu_studio_saved_prints_where_it_was_arranged(tm
 # --- regressions pinned (each fails on the code before its fix) ---
 
 
-def test_a_project_of_several_plates_is_analysed_one_plate_at_a_time(tmp_path: Path) -> None:
+def test_a_project_of_several_plates_is_analyzed_one_plate_at_a_time(tmp_path: Path) -> None:
     """The printability read took a two-plate project whole: its plates lie
     over one another in the file, and a real mount read as 19 parts with
-    one resting on another.  The suite never analysed a several-plate
+    one resting on another.  The suite never analyzed a several-plate
     project.  Now the read refuses as the slice does, and takes the plate
     named."""
     from kiln.printability import analyze_printability, judge_supports

@@ -111,7 +111,7 @@ class TestATipIsDetail:
         assert walls.fine_detail_count > 0, "the strand was not even seen"
         assert walls.fine_detail_min_mm < NOZZLE
 
-    def test_a_plate_edge_tapering_out_of_one_millimetre_is_detail(self):
+    def test_a_plate_edge_tapering_out_of_one_millimeter_is_detail(self):
         stops, walls = _stops(_plate_with_a_tapered_edge())
         assert stops == [], stops
         assert walls.fine_detail_count > 0

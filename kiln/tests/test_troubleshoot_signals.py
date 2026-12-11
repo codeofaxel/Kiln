@@ -35,9 +35,9 @@ from kiln.printer_intelligence import (
 from tests._plan_callers import free_caller  # noqa: F401 -- a fixture
 
 #: The printer the curated depth below is served for: a synthetic row the
-#: session holds (tests/fixtures/printer_catalogue_test.json).  An overlay
+#: session holds (tests/fixtures/printer_catalog_test.json).  An overlay
 #: entry merges over a row this process holds, and a real printer's row is
-#: kiln-pro's catalogue, which public CI does not hold.
+#: kiln-pro's catalog, which public CI does not hold.
 _PRINTER = "kilntest_open"
 
 # A stand-in profile: generic modes that share the word "filament" with
@@ -466,7 +466,7 @@ def _free_troubleshoot(**kwargs):
 @contextlib.contextmanager
 def _a_bambu_on_record(printer_id: str = "bambu_a1"):
     """The specific nudge is gated on the printer's firmware family, which is
-    part of its catalogue record -- and a free install with no sign-in, the
+    part of its catalog record -- and a free install with no sign-in, the
     posture public CI is in, holds no record.  Stand in one for *printer_id*
     that says Bambu and carries nothing else of Kiln's (no quirks, no
     playbook), which is what a free caller's own A1 resolves to."""
@@ -488,7 +488,7 @@ def _a_bambu_on_record(printer_id: str = "bambu_a1"):
 
 
 @pytest.mark.usefixtures("free_caller")
-def test_the_nudge_is_specific_for_a_catalogued_bambu_with_no_record(signed_out_install):
+def test_the_nudge_is_specific_for_a_cataloged_bambu_with_no_record(signed_out_install):
     """A signed-out install holds no record, so the printer resolves to the
     generic row -- but which firmware family a roster printer runs is on the
     public motion block, so the Bambu-specific line is still said (no
@@ -539,7 +539,7 @@ def test_the_nudge_does_not_promise_what_pro_cannot_deliver():
     # codes and load sequences only exist for Bambu in the paid data. A
     # promise the product cannot keep costs more than the sale.  (A
     # synthetic Marlin printer the session holds: a real printer's firmware
-    # family is its catalogue record.)
+    # family is its catalog record.)
     from kiln.printer_intelligence import get_printer_intel
 
     assert get_printer_intel("kilntest_open").firmware not in ("bambu", "")

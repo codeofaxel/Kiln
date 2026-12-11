@@ -1051,7 +1051,7 @@ class TestSafetyPrintFlow:
     def test_printer_specific_validation_uses_profile(self):
         """validate_gcode_for_printer should use printer-specific limits."""
         # A synthetic PTFE-lined printer the session holds, rated to 260 C
-        # (tests/fixtures/printer_catalogue_test.json).  250 C is above the
+        # (tests/fixtures/printer_catalog_test.json).  250 C is above the
         # generic floor and under this printer's ceiling, so it passes only
         # when the printer's own profile is the one read.
         from kiln.safety_profiles import _UNKNOWN_PRINTER_MAX_HOTEND_C, get_profile

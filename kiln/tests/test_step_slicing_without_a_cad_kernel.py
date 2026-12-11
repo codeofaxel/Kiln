@@ -149,7 +149,7 @@ _PLATE = (60.0, 40.0, 12.0)
 
 
 class TestThePrintabilityEngine:
-    def test_a_step_is_analysed_as_kilns_mesh_of_it(self, tmp_path: Path) -> None:
+    def test_a_step_is_analyzed_as_kilns_mesh_of_it(self, tmp_path: Path) -> None:
         from kiln.printability import analyze_printability
 
         size, mesh = _kernel(_PLATE, at=_FAR)

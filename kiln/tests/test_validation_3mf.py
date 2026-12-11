@@ -5,7 +5,7 @@ height coloring, texture recovery) is measured afterwards by
 ``analyze_mesh``; a 3MF that measures as zero triangles makes all of
 them report a broken result for a good file.  These tests pin the
 stdlib 3MF reader at each door of ``validation.py`` that dispatches on
-file extension, and the build-item / component transforms it honours.
+file extension, and the build-item / component transforms it honors.
 """
 
 from __future__ import annotations
@@ -347,7 +347,7 @@ class TestProductionExtension3mf:
 
 
 class TestUnits3mf:
-    """The model ``unit`` attribute scales geometry into millimetres."""
+    """The model ``unit`` attribute scales geometry into millimeters."""
 
     def test_inch_model_measures_in_mm(self, tmp_path: Path) -> None:
         result = analyze_mesh(_write_3mf(tmp_path, _pyramid_model(unit="inch")))

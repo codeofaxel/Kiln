@@ -1,4 +1,4 @@
-"""A mark cut in or raised in the part's own colour is drawn darker in a
+"""A mark cut in or raised in the part's own color is drawn darker in a
 picture of the part, so its words can be read; the result says so."""
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ def carved(tmp_path, monkeypatch):
 
 
 @needs_openscad
-def test_the_marks_faces_are_the_dark_ones_and_the_rest_keep_the_parts_colour(carved):
+def test_the_marks_faces_are_the_dark_ones_and_the_rest_keep_the_parts_color(carved):
     _plain, made = carved
     shown = viz._mark_highlighted(made["output_stl"], "")
     assert shown is not None and shown.colors_found
@@ -73,7 +73,7 @@ def test_a_part_changed_since_its_mark_was_recorded_gets_no_highlight(carved, tm
 
 
 @needs_openscad
-def test_the_picture_and_the_reply_both_say_the_dark_tone_is_not_a_second_colour(carved):
+def test_the_picture_and_the_reply_both_say_the_dark_tone_is_not_a_second_color(carved):
     _plain, made = carved
     assert made["preview_note"] == viz.MARK_HIGHLIGHT_NOTE
     pictures = viz.visualize_model(made["output_stl"], angles=["top"], allow_stage=False, share_link=False)

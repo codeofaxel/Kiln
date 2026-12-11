@@ -15,8 +15,8 @@ import kiln.safety_profiles as sp
 from kiln.print_dna import _aggregate_prediction
 
 #: A curated printer the session's bundled copy holds: the synthetic
-#: PTFE-lined machine from tests/fixtures/printer_catalogue_test.json.  A
-#: real printer's limits are kiln-pro's catalogue and are not in public CI.
+#: PTFE-lined machine from tests/fixtures/printer_catalog_test.json.  A
+#: real printer's limits are kiln-pro's catalog and are not in public CI.
 _CURATED = "kilntest_ptfe"
 
 
@@ -86,7 +86,7 @@ class TestTheLocalLearningAggregateIsHeldToo:
         assert len(held.clamped) == 2, "each clamp is stated for the rationale"
 
     def test_the_tool_source_wires_the_clamp(self):
-        """A behavioural test cannot easily reach the tool body — it needs the
+        """A behavioral test cannot easily reach the tool body — it needs the
         DB and the MCP registration — so pin the WIRE instead, by AST rather
         than by substring: a mention in a comment or a docstring must not
         count, and a reformatting must not break the test."""

@@ -75,7 +75,7 @@ def unconfigured_server(monkeypatch):
 def test_building_the_default_tool_caller_resolves_the_configured_printer(
     kiln_home, unconfigured_server
 ):
-    """The bridge's own tool caller must initialise the runtime config.
+    """The bridge's own tool caller must initialize the runtime config.
 
     Without this the browser sees "No printer configured" forever on a machine
     whose config.yaml is perfectly good.
@@ -463,7 +463,7 @@ def test_bearer_is_resolved_per_use_not_cached_at_construction(kiln_home, monkey
 
 
 def test_explicit_license_key_is_pinned_and_never_re_read(kiln_home, monkeypatch):
-    """A caller-supplied credential is honoured as given, every time."""
+    """A caller-supplied credential is honored as given, every time."""
     from kiln import bridge_client
 
     def should_not_run(*a, **k):

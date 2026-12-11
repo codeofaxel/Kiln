@@ -305,7 +305,7 @@ def _sample_spacing(triangles: np.ndarray) -> float:
     return coarse
 
 
-_NEIGHBOUR_CELLS = np.array(
+_NEIGHBOR_CELLS = np.array(
     [(dx, dy, dz) for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1)],
     dtype=np.int64,
 )
@@ -346,7 +346,7 @@ def _min_distance_to_mesh(
         axis=1,
     )
     filed = np.unique(
-        (key(cell_xyz[:, None, :] + _NEIGHBOUR_CELLS[None, :, :]) * n_tri + (touched % n_tri)[:, None]).ravel()
+        (key(cell_xyz[:, None, :] + _NEIGHBOR_CELLS[None, :, :]) * n_tri + (touched % n_tri)[:, None]).ravel()
     )
     del touched, cell_key, cell_xyz
     filed_keys = filed // n_tri

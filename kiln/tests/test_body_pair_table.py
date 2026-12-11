@@ -37,7 +37,7 @@ def _write(tmp_path: Path, *meshes: Any, name: str = "part.stl") -> str:
 
 
 def _pair_near(table: dict[str, Any], a_center, b_center) -> dict[str, Any]:
-    """The table's row for the two bodies centred nearest the points given."""
+    """The table's row for the two bodies centered nearest the points given."""
     def body_at(point) -> int:
         return min(
             table["bodies"],
@@ -73,7 +73,7 @@ def test_a_planet_in_its_ring_reads_its_clearance(tmp_path):
 
 
 def test_pairs_come_nearest_first_and_the_budget_is_said(tmp_path):
-    cubes = [_box(1.0, (2.5 * i, 0.0, 0.0)) for i in range(10)]  # neighbours 1.5 mm apart
+    cubes = [_box(1.0, (2.5 * i, 0.0, 0.0)) for i in range(10)]  # neighbors 1.5 mm apart
     table = measure_body_pairs(_write(tmp_path, *cubes), max_pairs=5)
 
     assert table["pairs_total"] == 45 and table["pairs_measured"] == 5

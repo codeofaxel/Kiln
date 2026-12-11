@@ -119,7 +119,7 @@ _chat_apps_counted: set[str] = set()
 
 
 class AgentHost(NamedTuple):
-    """What one connected host said about itself, normalised."""
+    """What one connected host said about itself, normalized."""
 
     #: ``clientInfo.name`` as a token — ``claude-ai``, ``claude-code``,
     #: ``cursor`` — or ``unknown``.

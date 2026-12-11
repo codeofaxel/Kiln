@@ -51,7 +51,7 @@ _last_miss: dict[str, Any] = {}
 #: ``; total filament change = 167`` (Bambu Studio / OrcaSlicer), in the
 #: footer block, read through the one window every reader of a file's own
 #: figures uses (:func:`kiln.gcode_metadata.read_head_and_tail`).  Absent on
-#: a single-colour file, which plans no change.
+#: a single-color file, which plans no change.
 _FILAMENT_CHANGE_RE = re.compile(r";\s*total\s+filament\s+change\s*[:=]\s*(?P<n>\d+)", re.IGNORECASE)
 
 #: How many days of the local event log a status request carries along.
@@ -77,7 +77,7 @@ def available() -> bool:
 def planned_cuts_in_file(file_path: str | None) -> int | None:
     """The filament changes the slicer planned, or ``None`` when unreadable.
 
-    ``0`` for a file that carries no change line: a single-colour print
+    ``0`` for a file that carries no change line: a single-color print
     plans no change.  ``None`` only when the file could not be read at all,
     so a caller can tell "no changes" from "no idea".
     """
@@ -248,7 +248,7 @@ def _served_report(printer_name: str, payload: dict[str, Any]) -> None:
     """POST the report to the hosted service.  Runs off the calling thread.
 
     A report that cannot be delivered starts the same backoff the status
-    consult honours, and records WHY, so a pre-flight asked during the
+    consult honors, and records WHY, so a pre-flight asked during the
     backoff can still say what stopped the blade check.
     """
     global _service_down_until, _service_down_miss
@@ -307,7 +307,7 @@ def consult_blade(printer_name: str, *, printer_model: str | None = None) -> dic
     model = printer_model or _declared_model(printer_name)
     answer: dict[str, Any] | None = None
     try:
-        from kiln_pro.cutter_intelligence.catalogue import row_for_model
+        from kiln_pro.cutter_intelligence.catalogue import row_for_model  # spelling-ok: kiln-pro path
         from kiln_pro.cutter_intelligence.faults import faults_for
         from kiln_pro.cutter_intelligence.store_resolver import resolve_backend
         from kiln_pro.cutter_intelligence.wear import cutter_status

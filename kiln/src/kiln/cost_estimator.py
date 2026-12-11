@@ -195,9 +195,9 @@ def resolve_material(
 
     def _alias(candidate: str) -> str | None:
         try:
-            from kiln.materials import normalise_material_type
+            from kiln.materials import normalize_material_type
 
-            return normalise_material_type(candidate)
+            return normalize_material_type(candidate)
         except Exception:  # noqa: BLE001 -- an alias table that cannot load is no alias
             return None
 

@@ -205,8 +205,8 @@ class TestTheStamp:
 
 
 def _slice_copies_here(home) -> tuple[str, str]:
-    """Two coloured copies of one part, sliced as one plate the way the
-    multi-colour copies flow does, with the slicer stood in for.  The file
+    """Two colored copies of one part, sliced as one plate the way the
+    multi-color copies flow does, with the slicer stood in for.  The file
     the slicer writes already carries a stamp from an earlier slice, so the
     file handed over holds more than one."""
     from types import SimpleNamespace

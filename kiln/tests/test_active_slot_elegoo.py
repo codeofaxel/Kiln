@@ -1,4 +1,4 @@
-"""The Elegoo adapter reads its multi-colour unit's feeding slot from the cache it already holds.
+"""The Elegoo adapter reads its multi-color unit's feeding slot from the cache it already holds.
 
 The SDCP V3.0.0 status report has no slot field.  The slot is client-observed
 in the reply to the unit-status request (SDCP command 324): ``active_canvas_id``

@@ -73,7 +73,7 @@ Assembly reads the list from its end, with every direction reversed.
 A stage pulls apart a design of more than one piece, and never one that
 prints as one.
 
-Coordinates follow :mod:`kiln.joint_stage`: millimetres, Z up, in the frame of
+Coordinates follow :mod:`kiln.joint_stage`: millimeters, Z up, in the frame of
 the geometry the block travels with.  A renderer turns a direction by the
 rotation it applies to that geometry, never by its offset.
 

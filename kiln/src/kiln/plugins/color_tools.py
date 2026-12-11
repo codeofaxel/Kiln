@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from kiln import plain_words as _plain_words
-from kiln.colour_availability import attach_colour_availability
+from kiln.color_availability import attach_color_availability
 from kiln.cost_estimator import BUILTIN_MATERIALS, DEFAULT_MATERIAL
 from kiln.plain_words import listed as _listed
 from kiln.tool_annotations import creates
@@ -718,7 +718,7 @@ def _ear_clip(poly: list) -> list[tuple] | None:
     Entries are ``(wx, wy, original_vertex)``; emitted triangles are
     ``(v_a, v_b, v_c)`` original vertices in working-frame CCW order.
     Only strictly convex empty ears are clipped, so collinear loop
-    vertices (mid-edge cut points) are absorbed into their neighbours'
+    vertices (mid-edge cut points) are absorbed into their neighbors'
     ears and every polygon edge is consumed exactly once — the edge
     balance the capped zone's manifoldness rests on.  Returns ``None``
     when no ear exists (self-intersecting or inconsistently wound
@@ -953,8 +953,8 @@ def _band_height_warning(z_range: float, num_colors: int) -> str | None:
         return (
             f"Band height is {band_height:.1f} mm (~{layers} layers at "
             f"{_LAYER_HEIGHT_REFERENCE_MM} mm).  Bands thinner than "
-            f"{_MIN_BAND_HEIGHT_MM} mm may not show a visible colour "
-            "change on the finished print.  Consider using fewer colours "
+            f"{_MIN_BAND_HEIGHT_MM} mm may not show a visible color "
+            "change on the finished print.  Consider using fewer colors "
             "or a taller model."
         )
     return None
@@ -1093,7 +1093,7 @@ def _hex_to_color_name(hex_color: str) -> str:
         "#ffffff": "white",
         "#f72323": "red",
         "#161616": "black",
-        "#898989": "grey",
+        "#898989": "gray",
         "#000000": "black",
         "#ff0000": "red",
         "#00ff00": "green",
@@ -1405,7 +1405,7 @@ def _sample_face_color(
     pixel = img.getpixel((px, py))
     if isinstance(pixel, (tuple, list)):
         return (pixel[0], pixel[1], pixel[2])
-    # Greyscale
+    # Grayscale
     return (pixel, pixel, pixel)
 
 
@@ -1598,7 +1598,7 @@ class _ColorToolsPlugin:
                 different material is then not named as one to load.
             :param printer_id: Optional supported printer model id.  Names
                 the bed the composed 3MF is placed on, so a model sitting
-                off the plate is centred on the machine's real bed rather
+                off the plate is centered on the machine's real bed rather
                 than an assumed 256mm one.
             :returns: Dict with zone STL paths, hex colors, face counts
                 (boundary faces are cut and capped, so counts can exceed
@@ -1651,7 +1651,7 @@ class _ColorToolsPlugin:
                 compose_3mf_error=compose_err,
                 band_warning=warn,
             )
-            attach_colour_availability(
+            attach_color_availability(
                 response, palette[:num_colors], printer_name=printer_id or None,
                 material=material or None,
             )
@@ -1702,7 +1702,7 @@ class _ColorToolsPlugin:
             loaded).  Relay its ``say`` as written and add nothing about
             filament: never suggest buying filament unless the person asks
             for one or says yes to the offer in ``say``.  On a yes, call
-            ``find_closest_filaments`` with these colours and the print's
+            ``find_closest_filaments`` with these colors and the print's
             material.
 
             :param input_path: Path to a binary STL file.
@@ -1716,7 +1716,7 @@ class _ColorToolsPlugin:
                 different material is then not named as one to load.
             :param printer_id: Optional supported printer model id.  Names
                 the bed the composed 3MF is placed on, so a model sitting
-                off the plate is centred on the machine's real bed rather
+                off the plate is centered on the machine's real bed rather
                 than an assumed 256mm one.
             :returns: Dict with zone STL paths, hex colors, face counts,
                 AMS slot mapping, weight estimates, and optional 3MF path.
@@ -1794,7 +1794,7 @@ class _ColorToolsPlugin:
                 compose_3mf_error=compose_err,
                 band_warning=warn,
             )
-            attach_colour_availability(
+            attach_color_availability(
                 response, palette[:num_colors], printer_name=printer_id or None,
                 material=material or None,
             )
@@ -1847,12 +1847,12 @@ class _ColorToolsPlugin:
             "carved, then painted" — ``paint_recorded`` in the result
             reports whether that write-back landed.
 
-            Says whether its colours are on the printer, as
+            Says whether its colors are on the printer, as
             ``colour_availability`` (absent when Kiln cannot see what is
             loaded).  Relay its ``say`` as written and add nothing about
             filament: never suggest buying filament unless the person asks
             for one or says yes to the offer in ``say``.  On a yes, call
-            ``find_closest_filaments`` with these colours and the print's
+            ``find_closest_filaments`` with these colors and the print's
             material.
 
             :param model_path: The decorated mesh (STL/OBJ/3MF) whose
@@ -2093,7 +2093,7 @@ class _ColorToolsPlugin:
             for key in ("colors", "bed_translation", "native_paint_truncated"):
                 if key in composed:
                     response[key] = composed[key]
-            attach_colour_availability(
+            attach_color_availability(
                 response, sorted({c for c in colors if c}),
                 printer_name=printer_id or None,
                 material=material or None,

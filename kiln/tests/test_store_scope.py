@@ -55,7 +55,7 @@ def _licensing(monkeypatch: pytest.MonkeyPatch, tier: str | None) -> None:
 
     def get_tier() -> str:
         if tier is None:
-            raise RuntimeError("licence server unreachable")
+            raise RuntimeError("license server unreachable")
         return tier
 
     mod.get_tier = get_tier  # type: ignore[attr-defined]

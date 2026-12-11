@@ -145,7 +145,7 @@ def test_sbom_workflow_does_not_scan_the_build_output() -> None:
     """Scanning dist/ is the original zero-component bug; keep it out."""
     body = _sbom_workflow_body()
     assert "syft dir:dist" not in body, (
-        "sbom.yml scans dist/ again. syft catalogues installed packages by "
+        "sbom.yml scans dist/ again. syft catalogs installed packages by "
         "reading .dist-info directories, and a built wheel is an unopened "
         "archive — this silently republishes an SBOM listing zero "
         "dependencies."

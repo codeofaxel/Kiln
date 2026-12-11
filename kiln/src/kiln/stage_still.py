@@ -56,10 +56,10 @@ from kiln import run_program
 
 logger = logging.getLogger(__name__)
 
-#: A caller-requested filament colour the stage can honour.  OpenSCAD also
+#: A caller-requested filament color the stage can honor.  OpenSCAD also
 #: accepts names ("red") and other spellings; the stage takes hex, so
 #: anything else declines to the OpenSCAD path rather than rendering a
-#: colour the caller did not ask for.
+#: color the caller did not ask for.
 _HEX_COLOR = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
 #: Path override / opt-out knobs.  ``KILN_STAGE_DOC`` points at a local
@@ -109,7 +109,7 @@ _VIEW_TIMEOUT_S = 60
 _STILL_SET_BUDGET_S = float(os.environ.get("KILN_STAGE_STILL_BUDGET_S", "20") or 0)
 
 #: Blank-frame guard threshold, measured as the LARGEST per-channel
-#: standard deviation — never luminance, so a vivid dark-coloured part
+#: standard deviation — never luminance, so a vivid dark-colored part
 #: does not read as an empty stage.
 _MIN_STDDEV = 15.0
 _MIN_BYTES_PER_25_PX = 1  # floor = (width * height) // 25 bytes
@@ -270,7 +270,7 @@ def _build_harness(
 
     Data-only injection: the config script lands immediately after
     ``<body>`` so it exists before the stage script runs.  Every
-    behaviour it triggers lives in the stage document itself.
+    behavior it triggers lives in the stage document itself.
 
     With *poses* and *grid*, one harness carries EVERY angle: the
     document renders each pose off one model build and lays the shots
@@ -511,7 +511,7 @@ def try_render_stage_views(
     call_deadline = deadline
     try:
         if color and not _HEX_COLOR.match(color.strip()):
-            logger.debug("stage stills: colour %r is not hex — using OpenSCAD", color)
+            logger.debug("stage stills: color %r is not hex — using OpenSCAD", color)
             return None
 
         # Arithmetic before ignition.  Everything below this — finding a
@@ -537,7 +537,7 @@ def try_render_stage_views(
         if document is None:
             return None
         if color and _STILL_COLOR_MARKER not in document:
-            logger.debug("stage stills: cached stage predates colour — using OpenSCAD")
+            logger.debug("stage stills: cached stage predates color — using OpenSCAD")
             return None
 
         # Through the local stage's payload door, not around it.  This

@@ -188,7 +188,7 @@ class TestEachPrinterGoesAsItsModel:
 
     @pytest.fixture()
     def ceilings(self, monkeypatch):
-        """The two machines' hotend ceilings as Kiln's catalogue records them.
+        """The two machines' hotend ceilings as Kiln's catalog records them.
         A plain install reads them from Kiln's servers, and this test runs
         offline, where every printer is held to the generic floor."""
         import dataclasses

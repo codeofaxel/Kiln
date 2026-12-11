@@ -712,7 +712,7 @@ def printer_bench(
                 }
             bed = bench.bed_of(printer_id)
             if not bed:
-                return _srv._error_dict(f"Kiln's catalogue has no plate size for {printer_id}, so the zone drawing cannot be made.",
+                return _srv._error_dict(f"Kiln's catalog has no plate size for {printer_id}, so the zone drawing cannot be made.",
                                         code="BENCH_NO_BED")
             first = any(isinstance(r, dict) and r.get("code") == "PLACEMENT_UNKNOWN_PRINTER" for r in verdict.get("refusals") or [])
             asked = [b for b in blanks if b in bench.TEACHABLE]
