@@ -7,6 +7,7 @@
 * the bed-size check is more thorough and says plainly when it couldn't check a file
 * pictures you give Kiln are always cleaned of where they were taken
 * a stop is sent again until your printer answers it
+* Bambu X2D, P2S, H2 and H3C printers print with or without a USB stick
 kiln-highlights:end -->
 <!-- The block above is machine-read, not rendered: installed Kilns parse it
      out of the PyPI JSON description so their update nudge can say what the
