@@ -263,16 +263,6 @@ class TestTheSliceIsSetForTheMaterial:
         with pytest.raises(MaterialRefused):
             ensure_profile_filament(resolve_slicer_profile("bambu_a1"), material="pei_1010")
 
-    def test_a_multi_extruder_profile_keeps_one_value_per_slot(self):
-        """A scalar over a per-extruder vector would leave the other slots
-        to the slicer's own default."""
-        from kiln.slicer_profiles import resolve_multiextruder_profile
-
-        path, _ = ensure_profile_filament(resolve_multiextruder_profile("bambu_a1", 4), material="TPU")
-        ini = ini_to_settings(path)
-        want = material_needs("TPU", printer_id="bambu_a1").values()["temperature"]
-        assert ini["temperature"].replace(",", ";").split(";") == [want] * 4
-
     def test_the_next_material_replaces_the_last(self, tmp_path):
         """Kiln's own layers are not the caller's: a file set for TPU and
         sliced again for PETG prints at PETG's temperatures."""

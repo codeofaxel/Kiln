@@ -27,7 +27,6 @@ from kiln.slicer_profiles import (
     _DATA_FILE,
     get_slicer_profile,
     list_slicer_profiles,
-    resolve_multiextruder_profile,
     resolve_slicer_profile,
     slicer_profile_to_dict,
 )
@@ -337,99 +336,6 @@ class TestProfileSettingsConsistency:
 
 
 # ===================================================================
-# resolve_multiextruder_profile
-# ===================================================================
-
-class TestResolveMultiextruderProfile:
-    @pytest.fixture(autouse=True)
-    def _the_a1_record(self, served_roster_records):
-        """A real printer's profile is its served record."""
-
-    """Tests for resolve_multiextruder_profile() — AMS/MMU INI generation."""
-
-    def test_writes_ini_file(self) -> None:
-        path = resolve_multiextruder_profile("bambu_a1", 2)
-        assert os.path.isfile(path)
-        assert path.endswith(".ini")
-
-    def test_extruder_count_in_ini(self) -> None:
-        path = resolve_multiextruder_profile("bambu_a1", 2)
-        content = Path(path).read_text(encoding="utf-8")
-        assert "extruder_count = 2" in content
-
-    def test_single_extruder_multi_material_not_set(self) -> None:
-        """single_extruder_multi_material must not be 1 in the generated profile."""
-        path = resolve_multiextruder_profile("bambu_a1", 2)
-        content = Path(path).read_text(encoding="utf-8")
-        assert "single_extruder_multi_material = 1" not in content
-
-    def test_layer_gcode_set(self) -> None:
-        """layer_gcode = G92 E0 resets relative extruder counter each layer."""
-        path = resolve_multiextruder_profile("bambu_a1", 2)
-        content = Path(path).read_text(encoding="utf-8")
-        assert "layer_gcode = G92 E0" in content
-
-    def test_nozzle_diameter_expanded(self) -> None:
-        """nozzle_diameter should be repeated N times, semicolon-joined."""
-        path = resolve_multiextruder_profile("bambu_a1", 2)
-        content = Path(path).read_text(encoding="utf-8")
-        assert "nozzle_diameter = 0.4;0.4" in content
-
-    def test_temperature_expanded(self) -> None:
-        path = resolve_multiextruder_profile("bambu_a1", 2)
-        content = Path(path).read_text(encoding="utf-8")
-        # The profile's own temperature, once per extruder.
-        temperature = get_slicer_profile("bambu_a1").settings["temperature"]
-        assert f"temperature = {temperature};{temperature}" in content
-
-    def test_four_extruder_semicolons(self) -> None:
-        path = resolve_multiextruder_profile("bambu_a1", 4)
-        content = Path(path).read_text(encoding="utf-8")
-        assert "extruder_count = 4" in content
-        assert "nozzle_diameter = 0.4;0.4;0.4;0.4" in content
-
-    def test_base_bambu_settings_preserved(self) -> None:
-        """Bambu-critical settings (empty gcode, relative E) must survive."""
-        path = resolve_multiextruder_profile("bambu_a1", 2)
-        content = Path(path).read_text(encoding="utf-8")
-        assert "use_relative_e_distances = 1" in content
-        assert "start_gcode = " in content
-        assert "end_gcode = " in content
-
-    def test_cache_returns_same_path(self) -> None:
-        path1 = resolve_multiextruder_profile("bambu_a1", 2)
-        path2 = resolve_multiextruder_profile("bambu_a1", 2)
-        assert path1 == path2
-
-    def test_different_num_extruders_different_path(self) -> None:
-        path2 = resolve_multiextruder_profile("bambu_a1", 2)
-        path4 = resolve_multiextruder_profile("bambu_a1", 4)
-        assert path2 != path4
-
-    def test_overrides_applied(self) -> None:
-        path = resolve_multiextruder_profile(
-            "bambu_a1", 2, overrides={"layer_height": "0.1"}
-        )
-        content = Path(path).read_text(encoding="utf-8")
-        assert "layer_height = 0.1" in content
-
-    def test_invalid_num_extruders_raises(self) -> None:
-        with pytest.raises(ValueError, match="num_extruders must be"):
-            resolve_multiextruder_profile("bambu_a1", 0)
-
-    def test_num_extruders_too_large_raises(self) -> None:
-        with pytest.raises(ValueError, match="num_extruders must be"):
-            resolve_multiextruder_profile("bambu_a1", 17)
-
-    def test_does_not_mutate_base_profile(self) -> None:
-        """Base profile settings must not be affected by multi-extruder expansion."""
-        base_before = get_slicer_profile("bambu_a1").settings["nozzle_diameter"]
-        resolve_multiextruder_profile("bambu_a1", 2)
-        base_after = get_slicer_profile("bambu_a1").settings["nozzle_diameter"]
-        assert base_before == base_after  # still single value, not expanded
-
-
-# ===================================================================
 # Relative-E profiles must reset E each layer
 # ===================================================================
 
@@ -532,17 +438,6 @@ class TestRelativeExtrusionNeedsLayerReset:
         assert path is not None
         assert "G92 E0" in self._ini(path)["layer_gcode"]
 
-    def test_multiextruder_door_is_covered(self) -> None:
-        """The AMS path kept its own copy of this rule; it now shares one."""
-        emitted = self._ini(resolve_multiextruder_profile("bambu_p2s", 2))
-        assert "G92 E0" in emitted["layer_gcode"]
-
-    def test_multiextruder_absolute_e_gets_no_reset(self) -> None:
-        """The AMS builder must not inject the reset unconditionally."""
-        emitted = self._ini(resolve_multiextruder_profile("prusa_mk4", 2))
-        assert "layer_gcode" not in emitted
-
-
 # ===================================================================
 # How thin walls and cracks are sliced is stated, never inherited
 # ===================================================================
@@ -576,7 +471,6 @@ class TestWallModeIsStated:
 
         doors = {
             "bundled resolver": resolve_slicer_profile("default"),
-            "multi-extruder builder": resolve_multiextruder_profile("default", 2),
             "override fallback": profile_with_overrides(None, {"layer_height": "0.2"}),
         }
         want = self._wanted()
@@ -713,11 +607,6 @@ class TestStartGcodeWarmsUpBeforeExtruding:
             )
         )["start_gcode"]
         assert "M109 S245" in emitted and "M190 S110" in emitted, emitted
-
-    def test_multiextruder_door_is_covered(self) -> None:
-        """The AMS builder writes an .ini too."""
-        emitted = self._ini(resolve_multiextruder_profile("k1_max", 2))
-        assert "M109" in emitted["start_gcode"]
 
     def test_overrides_door_is_covered(self) -> None:
         """A printer whose model is unmappable still goes through a door."""

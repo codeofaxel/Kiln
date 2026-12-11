@@ -29,7 +29,6 @@ from kiln.slicer_orca import ini_to_settings
 from kiln.slicer_profiles import (
     nozzle_fit_of,
     profile_with_overrides,
-    resolve_multiextruder_profile,
     resolve_slicer_profile,
 )
 
@@ -347,12 +346,6 @@ class TestWhichMachineASliceIsFor:
 
 
 class TestEveryDoorCarriesIt:
-    def test_the_multi_extruder_door_changes_every_slot(self, monkeypatch):
-        _records(monkeypatch, **{A1: 0.6})
-        path = resolve_multiextruder_profile(A1, 4)
-        assert ini_to_settings(path)["nozzle_diameter"] == "0.6;0.6;0.6;0.6"
-        assert nozzle_fit_of(path)["changed"]["nozzle_diameter"] == "0.4 -> 0.6"
-
     def test_a_profile_derived_from_it_still_says_which_nozzle(self, monkeypatch):
         _records(monkeypatch, **{A1: 0.6})
         base = resolve_slicer_profile(A1)

@@ -280,10 +280,6 @@ class TestTheRecordTravelsWithTheProfile:
         derived = profile_with_overrides(resolve_slicer_profile("invented_two"), {"layer_height": "0.12"})
         assert nozzles_of(derived) == _NOZZLES
 
-    def test_the_several_extruder_profile_carries_it_too(self, invented_printer):
-        invented_printer(_NOZZLES)
-        assert nozzles_of(slicer_profiles.resolve_multiextruder_profile("invented_two", 2)) == _NOZZLES
-
     @pytest.mark.parametrize("block", [{"kind": "single", "sliced_as": 1, "preset_extras": {}}, {"stock": 1, "max": 4}])
     def test_a_record_for_one_position_leaves_the_profile_as_it_was(self, invented_printer, block):
         invented_printer(None)
@@ -1369,7 +1365,6 @@ class TestTheProfileIsWrittenForTheFittedNozzles:
         owner_says(_fitted((1, 0.4, "brass"), (2, 0.4, "brass")))
         carried = nozzles_of(resolve_slicer_profile("invented_two"))
         assert carried is not None and nozzle_positions(carried) == 2
-        assert nozzles_of(slicer_profiles.resolve_multiextruder_profile("invented_two", 2)) == carried
 
     def test_one_fitted_on_a_two_nozzle_printer_is_written_for_one(self, invented_printer, owner_says):
         invented_printer(_WIDE)

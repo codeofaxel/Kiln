@@ -27,7 +27,6 @@ from kiln.slicer_profiles import (
     get_slicer_profile,
     list_slicer_profiles,
     profile_with_overrides,
-    resolve_multiextruder_profile,
     resolve_slicer_profile,
     speed_mm_s,
 )
@@ -314,11 +313,6 @@ class TestEveryDoorDerivesThem:
         assert s["top_solid_infill_speed"] == "30"
         assert s["small_perimeter_speed"] == "15"
 
-    def test_the_multi_extruder_door(self) -> None:
-        s = _ini(resolve_multiextruder_profile("kilntest_enclosed", 4))
-        assert s["solid_infill_speed"] == "150"
-        assert s["small_perimeter_speed"] == "60"
-
     def test_the_override_fallback_door_writes_them_into_the_file(self, tmp_path: Path) -> None:
         base = tmp_path / "mine.ini"
         base.write_text(
@@ -397,44 +391,6 @@ class TestTheHotendCeilingIsStated:
             if stated != expected:
                 wrong.append(f"{pid}: {stated!r}, safety profile says {expected!r}")
         assert not wrong, "\n".join(wrong)
-
-    def test_the_multi_extruder_door_states_it_too(self, monkeypatch) -> None:
-        """A printer's flow ceiling is on its served record (the bundled
-        file is a roster), so the record is served here with
-        a synthetic ceiling: the door must state whatever the profile says."""
-        import json
-
-        from kiln import _pro_catalog_bridge as bridge
-        from kiln import printer_intelligence as pi
-        from kiln import safety_profiles as sp
-        from kiln.safety_profiles import get_profile
-
-        from .conftest import synthetic_roster_record
-
-        # The four-block synthetic record the session serves, with a ceiling
-        # of its own so the door is seen stating what the record says.
-        record = synthetic_roster_record("bambu_a1")
-        record["safety"]["max_volumetric_flow"] = 17.5
-
-        def reset() -> None:
-            sp._cache.clear()
-            sp._roster.clear()
-            sp._variant_data.clear()
-            sp._loaded = False
-            pi._reset_caches()
-            sp_mod._reset()
-            bridge.forget()
-
-        monkeypatch.setattr(bridge, "available", lambda: False)
-        monkeypatch.setattr(bridge, "KEEP_DIR", Path(tempfile.mkdtemp()) / "printer_catalogue")
-        monkeypatch.setattr(bridge, "_served", lambda key: (json.loads(json.dumps(record)), None) if key == "bambu_a1" else (None, None))
-        reset()
-        try:
-            ceiling = get_profile("bambu_a1").max_volumetric_flow
-            assert ceiling == 17.5, "the served record did not reach the safety profile"
-            assert _ini(resolve_multiextruder_profile("bambu_a1", 4))["max_volumetric_speed"] == f"{ceiling:g}"
-        finally:
-            reset()
 
     def test_a_callers_ceiling_is_theirs(self) -> None:
         s = _ini(resolve_slicer_profile("bambu_a1", overrides={"max_volumetric_speed": "15"}))
