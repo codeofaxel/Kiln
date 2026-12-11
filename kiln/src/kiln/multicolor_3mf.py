@@ -2134,7 +2134,11 @@ _MATERIAL_NS_URI = b"http://schemas.microsoft.com/3dmanufacturing/material/2015/
 #: build item among them).
 _SLIC3RPE_NS_URI = b"http://schemas.slic3r.org/3mf/2017/06"
 
-_NS_PREFIX = rb"[A-Za-z_][\w.\-]*"
+_NS_PREFIX = rb"[A-Za-z_][\w.\-]{0,63}"
+
+#: Most prefixes read for one namespace: a real file binds one, and a file
+#: binding hundreds would only make every later pattern longer.
+_MOST_PREFIXES = 8
 
 
 def namespace_prefixes(raw: bytes, uri: bytes) -> list[bytes]:
@@ -2154,6 +2158,8 @@ def namespace_prefixes(raw: bytes, uri: bytes) -> list[bytes]:
         prefix = match.group(1) or b""
         if prefix not in prefixes:
             prefixes.append(prefix)
+            if len(prefixes) >= _MOST_PREFIXES:
+                break
     return prefixes
 
 
@@ -2178,7 +2184,7 @@ def _palette_of(raw: bytes) -> tuple[int, list[str]]:
     tag = _qualified(prefixes, b"color")
     entries = len(re.findall(rb"<" + tag + rb"\s", raw))
     values = re.findall(
-        rb"<" + tag + rb"""\s[^>]*?\bcolor=["'](\#?[0-9A-Fa-f]{6,8})["']""", raw,
+        rb"<" + tag + rb"""\s[^>]{0,4096}?\bcolor=["'](\#?[0-9A-Fa-f]{6,8})["']""", raw,
     )
     return entries, ["#" + v.decode("ascii").lstrip("#")[:6].upper() for v in values]
 
@@ -2235,21 +2241,41 @@ def stated_slot_colors(input_path: str) -> list[str | None]:
 _OBJECT_TRIANGLES_READ = 50_000
 
 _CORE = rb"(?:" + _NS_PREFIX + rb":)?"
-_OBJECT_OPEN_RE = re.compile(rb"<" + _CORE + rb"object\b([^>]*)>")
-_TRIANGLE_RE = re.compile(rb"<" + _CORE + rb"triangle\b([^>]*)>")
-_COMPONENT_RE = re.compile(rb"<" + _CORE + rb"""component\b[^>]*\bobjectid=["'](\d+)["']""")
-_BASEMATERIALS_RE = re.compile(
-    rb"<" + _CORE + rb"""basematerials\b[^>]*\bid=["'](\d+)["'][^>]*>(.*?)</""" + _CORE + rb"basematerials>",
-    re.S,
-)
-_BASE_COLOR_RE = re.compile(rb"""<""" + _CORE + rb"""base\b[^>]*\bdisplaycolor=["'](\#?[0-9A-Fa-f]{6,8})["']""")
+_OBJECT_OPEN_RE = re.compile(rb"<" + _CORE + rb"object\b([^>]{0,4096})>")
+_TRIANGLE_RE = re.compile(rb"<" + _CORE + rb"triangle\b([^>]{0,4096})>")
+_COMPONENT_RE = re.compile(rb"<" + _CORE + rb"""component\b[^>]{0,4096}\bobjectid=["'](\d+)["']""")
+_BASEMATERIALS_OPEN_RE = re.compile(rb"<(" + _CORE + rb"basematerials)\b([^>]{0,4096})>")
+_BASE_COLOR_RE = re.compile(rb"""<""" + _CORE + rb"""base\b[^>]{0,4096}\bdisplaycolor=["'](\#?[0-9A-Fa-f]{6,8})["']""")
 _ATTR_ID_RE = re.compile(rb"""(?:^|\s)id=["'](\d+)["']""")
 _ATTR_PID_RE = re.compile(rb"""\bpid=["'](\d+)["']""")
 _ATTR_P1_RE = re.compile(rb"""\bp1=["'](\d+)["']""")
 _ATTR_PINDEX_RE = re.compile(rb"""\bpindex=["'](\d+)["']""")
-_SETTINGS_OBJECT_RE = re.compile(rb"""<object\b[^>]*\bid=["'](\d+)["'][^>]*>(.*?)</object>""", re.S)
-_SETTINGS_PART_RE = re.compile(rb"""<part\b[^>]*\bid=["'](\d+)["'][^>]*>(.*?)</part>""", re.S)
-_BUILD_ITEM_RE = re.compile(rb"<" + _CORE + rb"item\b([^>]*)>")
+_SETTINGS_OBJECT_OPEN_RE = re.compile(rb"<(object)\b([^>]{0,4096})>")
+_SETTINGS_PART_OPEN_RE = re.compile(rb"<(part)\b([^>]{0,4096})>")
+_BUILD_ITEM_RE = re.compile(rb"<" + _CORE + rb"item\b([^>]{0,4096})>")
+
+
+def _elements(raw: bytes, opening: re.Pattern[bytes]) -> list[tuple[int | None, bytes]]:
+    """``(id, body)`` of each element *opening* finds in *raw*: its ``id``
+    attribute and the bytes up to its own closing tag.  *opening* captures
+    the element's name as written and then its attributes.  One pass: each
+    closing tag is looked for once, from its opening, and an element left
+    unclosed ends the scan."""
+    found: list[tuple[int | None, bytes]] = []
+    at = 0
+    while True:
+        opened = opening.search(raw, at)
+        if opened is None:
+            return found
+        if opened.group(0).endswith(b"/>"):
+            at = opened.end()
+            continue
+        close = raw.find(b"</" + opened.group(1) + b">", opened.end())
+        if close < 0:
+            return found
+        own_id = _ATTR_ID_RE.search(opened.group(2))
+        found.append((int(own_id.group(1)) if own_id else None, raw[opened.end():close]))
+        at = close
 
 
 def _hex6(value: bytes) -> str:
@@ -2262,18 +2288,16 @@ def _color_groups(raw: bytes) -> dict[int, list[str]]:
     groups: dict[int, list[str]] = {}
     prefixes = _prefixes_or_conventional(raw, _MATERIAL_NS_URI, b"m")
     if prefixes:
-        group = _qualified(prefixes, b"colorgroup")
-        color = _qualified(prefixes, b"color")
-        found = re.finditer(
-            rb"<" + group + rb"""\b[^>]*\bid=["'](\d+)["'][^>]*>(.*?)</""" + group + rb">", raw, re.S,
+        group = re.compile(rb"<(" + _qualified(prefixes, b"colorgroup") + rb")\b([^>]{0,4096})>")
+        color = re.compile(
+            rb"<" + _qualified(prefixes, b"color") + rb"""\s[^>]{0,4096}?\bcolor=["'](\#?[0-9A-Fa-f]{6,8})["']"""
         )
-        for match in found:
-            groups[int(match.group(1))] = [
-                _hex6(v)
-                for v in re.findall(rb"<" + color + rb"""\s[^>]*?\bcolor=["'](\#?[0-9A-Fa-f]{6,8})["']""", match.group(2))
-            ]
-    for match in _BASEMATERIALS_RE.finditer(raw):
-        groups[int(match.group(1))] = [_hex6(v) for v in _BASE_COLOR_RE.findall(match.group(2))]
+        for gid, body in _elements(raw, group):
+            if gid is not None:
+                groups[gid] = [_hex6(v) for v in color.findall(body)]
+    for gid, body in _elements(raw, _BASEMATERIALS_OPEN_RE):
+        if gid is not None:
+            groups[gid] = [_hex6(v) for v in _BASE_COLOR_RE.findall(body)]
     return groups
 
 
@@ -2333,16 +2357,15 @@ def _object_slots(settings_raw: bytes) -> dict[int, int]:
     settings (``Metadata/model_settings.config``): a part's own setting
     first, then its object's."""
     slots: dict[int, int] = {}
-    for obj in _SETTINGS_OBJECT_RE.finditer(settings_raw):
-        body = obj.group(2)
+    for oid, body in _elements(settings_raw, _SETTINGS_OBJECT_OPEN_RE):
         first_part = body.find(b"<part")
         own = _SIDECAR_EXTRUDER_RE.search(body[: first_part if first_part >= 0 else len(body)])
-        if own is not None:
-            slots.setdefault(int(obj.group(1)), int(own.group(1)))
-        for part in _SETTINGS_PART_RE.finditer(body):
-            stated = _SIDECAR_EXTRUDER_RE.search(part.group(2)) or own
-            if stated is not None:
-                slots.setdefault(int(part.group(1)), int(stated.group(1)))
+        if oid is not None and own is not None:
+            slots.setdefault(oid, int(own.group(1)))
+        for pid, part in _elements(body, _SETTINGS_PART_OPEN_RE):
+            stated = _SIDECAR_EXTRUDER_RE.search(part) or own
+            if pid is not None and stated is not None:
+                slots.setdefault(pid, int(stated.group(1)))
     return slots
 
 

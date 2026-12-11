@@ -100,3 +100,33 @@ def test_a_slot_the_file_gives_no_color_gets_a_stand_in_and_only_that_slot(tmp_p
     colors = _slot_colors(path)
     assert len(colors) == 2 and all(re.fullmatch(r"#[0-9A-F]{6}", c) for c in colors)
     assert colors[0] != colors[1]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'<m:colorgroup id="1">' * 20_000,
+        b'<basematerials id="1">' * 20_000,
+        b'<triangle v1="1" ' * 20_000,
+        b'<m:color color="#FFFFFF" ' * 20_000,
+    ],
+    ids=["unclosed color groups", "unclosed base materials", "tags with no end", "colors with no end"],
+)
+def test_a_hostile_file_is_read_in_one_pass(tmp_path: Path, body: bytes) -> None:
+    """A 3MF is a stranger's file.  Twenty thousand elements that never
+    close, in a few hundred kilobytes, are read in a fraction of a second;
+    a scan that looked for each one's end from its start took half a
+    minute here, and a file a hundred times that size would hold a server."""
+    import time
+
+    head = (
+        b'<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
+        b'xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02"><resources>'
+    )
+    path = tmp_path / "hostile.3mf"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(files.MODEL, head + body)
+        zf.writestr("Metadata/model_settings.config", b"<config>" + b'<object id="1"><part id="2">' * 5_000)
+    started = time.monotonic()
+    detect_3mf_multicolor(str(path))
+    assert time.monotonic() - started < 3.0
