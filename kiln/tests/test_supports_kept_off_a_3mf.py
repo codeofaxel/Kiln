@@ -161,6 +161,27 @@ def test_support_paint_the_person_put_there_is_left_alone(tmp_path: Path) -> Non
     assert model.count("xmlns:slic3rpe=") == 1
 
 
+def test_support_paint_under_another_prefix_is_still_the_persons(tmp_path: Path) -> None:
+    """A file written back by Python's XML library binds PrusaSlicer's
+    namespace to a prefix of its own choosing: paint under it is the
+    person's, and a second paint attribute in the same namespace would make
+    the copy a file no slicer can read."""
+    box = _box()
+    theirs = {1: ' ns2:custom_supports="4"'}
+    extra_ns = ' xmlns:ns2="http://schemas.slic3r.org/3mf/2017/06"'
+    source = _archive(tmp_path / "part.3mf", {"3D/3dmodel.model": _model(box, attrs=theirs, extra_ns=extra_ns)})
+    decision = _keeping(source, lambda tri: True)  # every face
+
+    (tmp_path / "out").mkdir()
+    path, painted = kept_off_input(source, decision, str(tmp_path / "out"), bed_center=None)
+
+    model = zipfile.ZipFile(path).read("3D/3dmodel.model")
+    rows = _rows(model.decode())
+    assert painted == len(box.faces) - 1
+    assert rows[1].endswith(' ns2:custom_supports="4"/>')
+    ET.fromstring(model)  # the copy is well-formed: no attribute written twice
+
+
 def test_an_object_placed_twice_is_painted_only_where_both_copies_agree(tmp_path: Path) -> None:
     """The second copy stands 100 mm along X.  A blocker under a face one
     copy needs supported would take the support from it."""

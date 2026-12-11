@@ -885,8 +885,9 @@ _MODEL_TAG = re.compile(r"<model\b[^>]*>")
 #: A core element written with a namespace prefix, or a triangle written as
 #: an open and a close tag: shapes this reader does not rewrite.
 _NOT_REWRITTEN = re.compile(r"<\w+:(?:model|object|mesh|triangles|triangle)\b|<triangle\b[^>]*[^/]>")
-#: Support paint already on a triangle, in either family's spelling.
-_OWN_SUPPORT_PAINT = re.compile(r"\b(?:slic3rpe:custom_supports|paint_supports)\s*=\s*[\"'][^\"']")
+#: Support paint already on a triangle, in either family's spelling and
+#: under whatever prefix the file binds PrusaSlicer's namespace to.
+_OWN_SUPPORT_PAINT = re.compile(r"(?<![\w.\-])(?:[A-Za-z_][\w.\-]*:)?(?:custom_supports|paint_supports)\s*=\s*[\"'][^\"']")
 
 
 def _kept_off_3mf(

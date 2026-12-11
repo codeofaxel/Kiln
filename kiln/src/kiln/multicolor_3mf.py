@@ -2126,14 +2126,251 @@ _PAINT_ATTRIBUTE_MARKERS = (b"paint_color", b"mmu_segmentation")
 
 _SIDECAR_EXTRUDER_RE = re.compile(rb'key="extruder"\s+value="(\d+)"')
 
-_ITEM_EXTRUDER_RE = re.compile(rb'slic3rpe:extruder="(\d+)"')
+#: The 3MF materials extension's namespace: its ``colorgroup`` holds a
+#: file's palette.
+_MATERIAL_NS_URI = b"http://schemas.microsoft.com/3dmanufacturing/material/2015/02"
 
-# : One palette entry inside <m:colorgroup>
-_COLORGROUP_COLOR_RE = re.compile(rb"<m:color\s")
+#: The namespace PrusaSlicer's 3MF attributes live in (``extruder`` on a
+#: build item among them).
+_SLIC3RPE_NS_URI = b"http://schemas.slic3r.org/3mf/2017/06"
 
-_COLORGROUP_VALUE_RE = re.compile(
-    rb"""<m:color\s[^>]*?color=["'](\#?[0-9A-Fa-f]{6,8})["']"""
+_NS_PREFIX = rb"[A-Za-z_][\w.\-]*"
+
+
+def namespace_prefixes(raw: bytes, uri: bytes) -> list[bytes]:
+    """Every prefix *raw* binds to the namespace *uri*, ``b""`` for the
+    default namespace, in the order the bindings appear.
+
+    A prefix is only a name a writer chose: ``m:``, ``ns1:`` and an
+    unprefixed element in a default namespace are one namespace when they
+    are bound to one address.  A reader that matches element or attribute
+    names as bytes asks this for the spellings to match.
+    """
+    prefixes: list[bytes] = []
+    binding = re.compile(
+        rb"\bxmlns(?::(" + _NS_PREFIX + rb"))?\s*=\s*[\"']" + re.escape(uri) + rb"[\"']"
+    )
+    for match in binding.finditer(raw):
+        prefix = match.group(1) or b""
+        if prefix not in prefixes:
+            prefixes.append(prefix)
+    return prefixes
+
+
+def _prefixes_or_conventional(raw: bytes, uri: bytes, conventional: bytes) -> list[bytes]:
+    """The prefixes *raw* binds to *uri*; with none bound, the prefix files
+    conventionally write it with, which a file that never declares it still
+    means (every slicer reads such a file)."""
+    return namespace_prefixes(raw, uri) or [conventional]
+
+
+def _qualified(prefixes: list[bytes], local: bytes) -> bytes:
+    """A pattern matching *local* under any of *prefixes*."""
+    names = [re.escape(p + b":" + local) if p else re.escape(local) for p in prefixes]
+    return b"(?:" + b"|".join(names) + b")"
+
+
+def _palette_of(raw: bytes) -> tuple[int, list[str]]:
+    """``(entries, colors)`` of the materials palette in one model member:
+    how many ``color`` entries its color groups hold, and each one's
+    ``#RRGGBB`` in file order."""
+    prefixes = _prefixes_or_conventional(raw, _MATERIAL_NS_URI, b"m")
+    tag = _qualified(prefixes, b"color")
+    entries = len(re.findall(rb"<" + tag + rb"\s", raw))
+    values = re.findall(
+        rb"<" + tag + rb"""\s[^>]*?\bcolor=["'](\#?[0-9A-Fa-f]{6,8})["']""", raw,
+    )
+    return entries, ["#" + v.decode("ascii").lstrip("#")[:6].upper() for v in values]
+
+
+def _item_extruders(raw: bytes) -> set[int]:
+    """The extruder each build item of one model member names."""
+    prefixes = _prefixes_or_conventional(raw, _SLIC3RPE_NS_URI, b"slic3rpe")
+    return {
+        int(m)
+        for m in re.findall(_qualified(prefixes, b"extruder") + rb'="(\d+)"', raw)
+    }
+
+
+_HEX_COLOR_RE = re.compile(r"#?([0-9A-Fa-f]{6})(?:[0-9A-Fa-f]{2})?")
+
+
+def _hex_list(value: str | None) -> list[str | None]:
+    """One ``#RRGGBB`` (or ``None`` for an entry that is no color) per
+    entry of a per-filament setting, written ``;``- or ``,``-separated."""
+    out: list[str | None] = []
+    for word in re.split(r"[;,]", str(value or "")):
+        match = _HEX_COLOR_RE.fullmatch(word.strip().strip("\"'"))
+        out.append("#" + match.group(1).upper() if match else None)
+    return out
+
+
+def stated_slot_colors(input_path: str) -> list[str | None]:
+    """The color a 3MF's own saved settings give each filament slot, in
+    slot order, ``None`` for a slot they give none.  Empty for a file with
+    no saved settings.  Never raises.
+
+    PrusaSlicer saves ``extruder_colour``, which wins where it is set, and
+    ``filament_colour``; Bambu Studio and OrcaSlicer save
+    ``filament_colour``.
+    """
+    try:
+        from kiln.file_metadata import slicer_settings
+
+        settings = slicer_settings(input_path)
+    except Exception:  # noqa: BLE001 -- a file that cannot be read states no color
+        logger.debug("slot colors of %s not read", input_path, exc_info=True)
+        return []
+    extruder = _hex_list(settings.get("extruder_colour"))  # spelling-ok: slicer key
+    filament = _hex_list(settings.get("filament_colour"))  # spelling-ok: slicer key
+    slots = max(len(extruder), len(filament)) if (any(extruder) or any(filament)) else 0
+    return [
+        (extruder[i] if i < len(extruder) else None) or (filament[i] if i < len(filament) else None)
+        for i in range(slots)
+    ]
+
+
+#: Most triangles of one object read for its color: enough to tell its main
+#: color, and a bound on the scan for a very large mesh.
+_OBJECT_TRIANGLES_READ = 50_000
+
+_CORE = rb"(?:" + _NS_PREFIX + rb":)?"
+_OBJECT_OPEN_RE = re.compile(rb"<" + _CORE + rb"object\b([^>]*)>")
+_TRIANGLE_RE = re.compile(rb"<" + _CORE + rb"triangle\b([^>]*)>")
+_COMPONENT_RE = re.compile(rb"<" + _CORE + rb"""component\b[^>]*\bobjectid=["'](\d+)["']""")
+_BASEMATERIALS_RE = re.compile(
+    rb"<" + _CORE + rb"""basematerials\b[^>]*\bid=["'](\d+)["'][^>]*>(.*?)</""" + _CORE + rb"basematerials>",
+    re.S,
 )
+_BASE_COLOR_RE = re.compile(rb"""<""" + _CORE + rb"""base\b[^>]*\bdisplaycolor=["'](\#?[0-9A-Fa-f]{6,8})["']""")
+_ATTR_ID_RE = re.compile(rb"""(?:^|\s)id=["'](\d+)["']""")
+_ATTR_PID_RE = re.compile(rb"""\bpid=["'](\d+)["']""")
+_ATTR_P1_RE = re.compile(rb"""\bp1=["'](\d+)["']""")
+_ATTR_PINDEX_RE = re.compile(rb"""\bpindex=["'](\d+)["']""")
+_SETTINGS_OBJECT_RE = re.compile(rb"""<object\b[^>]*\bid=["'](\d+)["'][^>]*>(.*?)</object>""", re.S)
+_SETTINGS_PART_RE = re.compile(rb"""<part\b[^>]*\bid=["'](\d+)["'][^>]*>(.*?)</part>""", re.S)
+_BUILD_ITEM_RE = re.compile(rb"<" + _CORE + rb"item\b([^>]*)>")
+
+
+def _hex6(value: bytes) -> str:
+    return "#" + value.decode("ascii").lstrip("#")[:6].upper()
+
+
+def _color_groups(raw: bytes) -> dict[int, list[str]]:
+    """Every group of colors one model member defines, by its id: the
+    materials extension's color groups and the core base materials."""
+    groups: dict[int, list[str]] = {}
+    prefixes = _prefixes_or_conventional(raw, _MATERIAL_NS_URI, b"m")
+    if prefixes:
+        group = _qualified(prefixes, b"colorgroup")
+        color = _qualified(prefixes, b"color")
+        found = re.finditer(
+            rb"<" + group + rb"""\b[^>]*\bid=["'](\d+)["'][^>]*>(.*?)</""" + group + rb">", raw, re.S,
+        )
+        for match in found:
+            groups[int(match.group(1))] = [
+                _hex6(v)
+                for v in re.findall(rb"<" + color + rb"""\s[^>]*?\bcolor=["'](\#?[0-9A-Fa-f]{6,8})["']""", match.group(2))
+            ]
+    for match in _BASEMATERIALS_RE.finditer(raw):
+        groups[int(match.group(1))] = [_hex6(v) for v in _BASE_COLOR_RE.findall(match.group(2))]
+    return groups
+
+
+def _object_colors(raw: bytes) -> tuple[dict[int, dict[str, int]], dict[int, list[int]]]:
+    """``(colors, components)`` of one model member: per object id, how many
+    of its triangles (up to :data:`_OBJECT_TRIANGLES_READ`) carry each color;
+    and per object id, the objects it places as components."""
+    groups = _color_groups(raw)
+    colors: dict[int, dict[str, int]] = {}
+    components: dict[int, list[int]] = {}
+    opens = list(_OBJECT_OPEN_RE.finditer(raw))
+    for i, opened in enumerate(opens):
+        own_id = _ATTR_ID_RE.search(opened.group(1))
+        if own_id is None:
+            continue
+        oid = int(own_id.group(1))
+        body = raw[opened.end(): opens[i + 1].start() if i + 1 < len(opens) else len(raw)]
+        parts = [int(m) for m in _COMPONENT_RE.findall(body)]
+        if parts:
+            components[oid] = parts
+        default_pid = _ATTR_PID_RE.search(opened.group(1))
+        default_index = _ATTR_PINDEX_RE.search(opened.group(1))
+        counts: dict[str, int] = {}
+        for n, triangle in enumerate(_TRIANGLE_RE.finditer(body)):
+            if n >= _OBJECT_TRIANGLES_READ:
+                break
+            attrs = triangle.group(1)
+            pid = _ATTR_PID_RE.search(attrs) or default_pid
+            index = _ATTR_P1_RE.search(attrs) or (default_index if pid is default_pid else None)
+            if pid is None or index is None:
+                continue
+            group = groups.get(int(pid.group(1))) or []
+            k = int(index.group(1))
+            if k < len(group):
+                counts[group[k]] = counts.get(group[k], 0) + 1
+        if counts:
+            colors[oid] = counts
+    return colors, components
+
+
+def _item_slots(raw: bytes) -> dict[int, int]:
+    """The filament slot each build item of one model member names, by the
+    id of the object it places."""
+    prefixes = _prefixes_or_conventional(raw, _SLIC3RPE_NS_URI, b"slic3rpe")
+    extruder = re.compile(_qualified(prefixes, b"extruder") + rb"""=["'](\d+)["']""")
+    slots: dict[int, int] = {}
+    for item in _BUILD_ITEM_RE.finditer(raw):
+        target = re.search(rb"""\bobjectid=["'](\d+)["']""", item.group(1))
+        named = extruder.search(item.group(1))
+        if target is not None and named is not None:
+            slots.setdefault(int(target.group(1)), int(named.group(1)))
+    return slots
+
+
+def _object_slots(settings_raw: bytes) -> dict[int, int]:
+    """The filament slot each object id is assigned in the file's object
+    settings (``Metadata/model_settings.config``): a part's own setting
+    first, then its object's."""
+    slots: dict[int, int] = {}
+    for obj in _SETTINGS_OBJECT_RE.finditer(settings_raw):
+        body = obj.group(2)
+        first_part = body.find(b"<part")
+        own = _SIDECAR_EXTRUDER_RE.search(body[: first_part if first_part >= 0 else len(body)])
+        if own is not None:
+            slots.setdefault(int(obj.group(1)), int(own.group(1)))
+        for part in _SETTINGS_PART_RE.finditer(body):
+            stated = _SIDECAR_EXTRUDER_RE.search(part.group(2)) or own
+            if stated is not None:
+                slots.setdefault(int(part.group(1)), int(stated.group(1)))
+    return slots
+
+
+def _model_slot_colors(
+    slots: dict[int, int],
+    members: list[tuple[dict[int, dict[str, int]], dict[int, list[int]]]],
+) -> dict[int, str]:
+    """Per filament slot, the color the file's own geometry gives it: the
+    color most triangles of the objects on that slot carry.  *slots* maps
+    object ids to slots; *members* is :func:`_object_colors` of each model
+    member.  A component with no slot of its own is on the slot of the
+    object placing it."""
+    per_slot: dict[int, dict[str, int]] = {}
+    for colors, components in members:
+        placed = dict(slots)
+        for parent, children in components.items():
+            for child in children:
+                if parent in slots:
+                    placed.setdefault(child, slots[parent])
+        for oid, counts in colors.items():
+            slot = placed.get(oid)
+            if slot is None:
+                continue
+            tally = per_slot.setdefault(slot, {})
+            for color, count in counts.items():
+                tally[color] = tally.get(color, 0) + count
+    return {slot: max(tally, key=lambda c: tally[c]) for slot, tally in per_slot.items() if tally}
+
 
 _SIDECAR_CONFIG_NAMES = frozenset({
     "metadata/model_settings.config",
@@ -2154,6 +2391,9 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
         paint_states: set[int] = set()
         palette: list[str] = []
         palette_colors = 0
+        object_slots: dict[int, int] = {}
+        item_slots: dict[int, int] = {}
+        member_colors: list[tuple[dict[int, dict[str, int]], dict[int, list[int]]]] = []
         with UntrustedZipFile(input_path) as zf:
             for member in zf.namelist():
                 low = member.lower()
@@ -2162,11 +2402,14 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
                     extruders.update(
                         int(m) for m in _SIDECAR_EXTRUDER_RE.findall(raw)
                     )
+                    if low == "metadata/model_settings.config":
+                        object_slots = _object_slots(raw)
                 elif low.endswith(".model"):
                     raw = zf.read(member)
-                    extruders.update(
-                        int(m) for m in _ITEM_EXTRUDER_RE.findall(raw)
-                    )
+                    extruders.update(_item_extruders(raw))
+                    for oid, slot in _item_slots(raw).items():
+                        item_slots.setdefault(oid, slot)
+                    member_colors.append(_object_colors(raw))
                     for marker in _PAINT_ATTRIBUTE_MARKERS:
                         values = set(
                             re.findall(marker + b'="([^"]*)"', raw)
@@ -2184,13 +2427,8 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
                         if paint_states:
                             paint_attribute = marker.decode()
                         break
-                    palette_colors = max(
-                        palette_colors, len(_COLORGROUP_COLOR_RE.findall(raw)),
-                    )
-                    palette_values = [
-                        "#" + m.decode("ascii").lstrip("#")[:6].upper()
-                        for m in _COLORGROUP_VALUE_RE.findall(raw)
-                    ]
+                    entries, palette_values = _palette_of(raw)
+                    palette_colors = max(palette_colors, entries)
                     if len(palette_values) > len(palette):
                         palette = palette_values
 
@@ -2209,6 +2447,12 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
 
         if palette:
             evidence["palette"] = palette
+        by_geometry = _model_slot_colors({**item_slots, **object_slots}, member_colors)
+        if by_geometry:
+            evidence["slot_colors_by_part"] = {str(k): v for k, v in sorted(by_geometry.items())}
+        stated = stated_slot_colors(input_path)
+        if any(stated):
+            evidence["slot_colors"] = stated
         slots = max(
             max(extruders, default=0),
             max(paint_states, default=0),
@@ -2224,15 +2468,28 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
 def multicolor_filament_colors(
     evidence: dict[str, Any], slots: int,
 ) -> list[str]:
-    """One display hex per filament slot, from *evidence*'s palette."""
+    """One display hex per filament slot, from what the file states, in
+    this order: the color the file's own saved settings give the slot; the
+    color of the parts the file puts on the slot; an entry of the file's
+    palette no part claims, in palette order.  A stand-in only for a slot
+    the file gives no color at all."""
     from kiln.threemf_parser import _PAINT_STATE_PALETTE
 
+    stated = list(evidence.get("slot_colors") or [])
+    by_part = {int(k): v for k, v in dict(evidence.get("slot_colors_by_part") or {}).items() if v}
     palette = [c for c in (evidence.get("palette") or []) if c]
+    unclaimed = [c for c in palette if c not in by_part.values()] if by_part else palette
     colors: list[str] = []
     for i in range(max(slots, 0)):
-        if i < len(palette):
+        if i < len(stated) and stated[i]:
+            colors.append(stated[i])
+        elif by_part.get(i + 1):
+            colors.append(by_part[i + 1])
+        elif not by_part and i < len(palette):
             colors.append(palette[i])
-            continue
-        r, g, b = _PAINT_STATE_PALETTE[i % len(_PAINT_STATE_PALETTE)]
-        colors.append(f"#{r:02X}{g:02X}{b:02X}")
+        elif by_part and unclaimed:
+            colors.append(unclaimed.pop(0))
+        else:
+            r, g, b = _PAINT_STATE_PALETTE[i % len(_PAINT_STATE_PALETTE)]
+            colors.append(f"#{r:02X}{g:02X}{b:02X}")
     return colors
