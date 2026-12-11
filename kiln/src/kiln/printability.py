@@ -6519,18 +6519,6 @@ def _analyze_warping(
     )
 
 
-# Thickness bands used by the thermal slenderness gate.
-_STURDY_FEATURE_MM = 4.5   # sturdy band, mm
-_CHUNKY_FEATURE_MM = 8.0   # chunky band, mm
-
-# The gate applies only to materials the Pro overlay marks with low
-# thermal amplification; the free tier uses a uniform 1.0 factor.
-_FORGIVING_STRESS_FACTOR = 0.8
-
-# Height of the band the slenderness gate reads, mm.
-_SUFFIX_BAND_MM = 6.0
-
-
 def _clip_triangle_above(
     tri: tuple[tuple[float, ...], ...], z0: float,
 ) -> list[tuple[tuple[float, ...], ...]]:
@@ -6582,17 +6570,14 @@ def _volume_above_plane(
     return abs(volume)
 
 
-def _suffix_thickness_mm(
-    triangles: list[tuple[tuple[float, ...], ...]], z0: float,
-    band: float = _SUFFIX_BAND_MM,
+def _section_thickness_mm(
+    triangles: list[tuple[tuple[float, ...], ...]], z0: float, band: float, wall_normal_max: float,
 ) -> float:
-    """Hydraulic thickness (4V/A) of the geometry in the band just
-    above ``z0`` — the neck the transition hands the print to.
+    """Thickness in mm of the part's section in the *band* mm above ``z0``.
 
-    Band volume is the difference of two exact above-plane volumes.
-    The area term counts wall-like faces only (|nz| < 0.7), clipped to
-    the band; flat tops would dilute the thickness reading without
-    describing any wall.
+    Read from the band's volume and the area of its walls: the faces whose
+    normal has a vertical part under *wall_normal_max*.  ``0.0`` when the
+    band holds no wall.
     """
     volume = (_volume_above_plane(triangles, z0)
               - _volume_above_plane(triangles, z0 + band))
@@ -6603,7 +6588,7 @@ def _suffix_thickness_mm(
             flipped = tuple((v[0], v[1], 2 * z0 + band - v[2]) for v in piece)
             for kept in _clip_triangle_above(flipped, z0):
                 n = _normalize(_triangle_normal(*kept))
-                if abs(n[2]) < 0.7:
+                if abs(n[2]) < wall_normal_max:
                     wall_area += _triangle_area(*kept)
     if wall_area < 1e-6:
         return 0.0
@@ -6740,6 +6725,50 @@ def _wall_area_by_layer_by_face(
     return layer_areas
 
 
+_RISK_LEVELS = ("low", "moderate", "high", "critical")
+
+
+def _shift_risk_level(
+    rules: list[dict[str, Any]],
+    risk_level: str,
+    *,
+    triangles: list[tuple[tuple[float, ...], ...]],
+    stress_zones: list[dict[str, float]],
+    stress_factor: float,
+) -> str:
+    """Move *risk_level* by the first rule in *rules* whose every condition
+    holds; with no such rule the level comes back as it was.
+
+    A rule is ``{"when": [conditions], "shift": steps}``; a condition is a
+    ``metric`` / ``operator`` / ``threshold`` triple, as the recommendation
+    rules are.  A rule that reads the section above the peak zone says how
+    it is measured under ``section``.  A rule that cannot be read is skipped.
+    """
+    if not rules or risk_level not in _RISK_LEVELS:
+        return risk_level
+    measured: dict[tuple[float, float], float] = {}
+    for rule in rules:
+        try:
+            metrics: dict[str, Any] = {"risk_level": risk_level, "material_stress_factor": stress_factor}
+            section = rule.get("section")
+            if section and stress_zones:
+                key = (float(section["band_mm"]), float(section["wall_normal_max"]))
+                if key not in measured:
+                    measured[key] = _section_thickness_mm(triangles, stress_zones[0]["z_mm"], *key)
+                metrics["section_thickness_mm"] = measured[key]
+            conditions = rule["when"]
+            if not conditions or not all(
+                c["metric"] in metrics and _check_rule_op(c.get("operator", ">"), metrics[c["metric"]], c.get("threshold"))
+                for c in conditions
+            ):
+                continue
+            moved = _RISK_LEVELS.index(risk_level) + int(rule["shift"])
+            return _RISK_LEVELS[max(0, min(len(_RISK_LEVELS) - 1, moved))]
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    return risk_level
+
+
 def _analyze_thermal_stress(
     triangles: list[tuple[tuple[float, ...], ...]],
     bbox: dict[str, float],
@@ -6837,18 +6866,12 @@ def _analyze_thermal_stress(
     else:
         risk_level = "low"
 
-    # Slenderness gate: may lower the thermal-stress verdict for a sturdy
-    # section above the peak zone, for some materials only.  The free tier
-    # keeps the conservative verdict.
-    if (stress_zones and risk_level != "low"
-            and stress_factor <= _FORGIVING_STRESS_FACTOR):
-        suffix_mm = _suffix_thickness_mm(triangles, stress_zones[0]["z_mm"])
-        if suffix_mm >= _CHUNKY_FEATURE_MM:
-            risk_level = {"critical": "moderate",
-                          "high": "low", "moderate": "low"}[risk_level]
-        elif suffix_mm >= _STURDY_FEATURE_MM:
-            risk_level = {"critical": "high",
-                          "high": "moderate", "moderate": "low"}[risk_level]
+    # Rules that move the level come from the judgment block.  The public
+    # floor has none, so its level stands as worked out above.
+    risk_level = _shift_risk_level(
+        cfg.get("level_shift_rules") or [], risk_level,
+        triangles=triangles, stress_zones=stress_zones, stress_factor=stress_factor,
+    )
 
     score_deduction = int(cfg.get("score_deductions", {}).get(risk_level, 0))
 
