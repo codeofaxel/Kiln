@@ -4,7 +4,7 @@ A reply keeps the verdict, every check's risk and reasons, and what to do; a
 check Kiln Pro tuned leaves out the numbers it was worked out from, which stay
 in the process (``kiln.printability._served``).  A report on public Kiln's own
 floor serves every measurement it did, but for what no reply carries at any
-tier: the points each check took off, the thermal factor, and the numbers
+tier: the points each check took off, and the numbers
 behind the adhesion estimate's verdict.
 
 The tuning here is stood in for with numbers no real material has, so a
@@ -31,15 +31,13 @@ from kiln import printability as P  # noqa: E402
 # A stand-in for Kiln Pro's tuning
 # ---------------------------------------------------------------------------
 
-#: Per-material physics no real material has.  The stress factor clears the
-#: bar for the "amplifies thermal stress" sentence, so that sentence is said.
-STRESS_FACTOR = 1.37
+#: Per-material physics no real material has.
 ADHESION_STRENGTH = 0.0613  # below the floor, so the push test is tuned too
 SHRINKAGE_STRAIN = 0.0071
 WALL_FLOOR_MM = 1.73
 OVERHANG_LIMIT_DEG = 47.3
 
-STAND_INS = (STRESS_FACTOR, ADHESION_STRENGTH, SHRINKAGE_STRAIN, WALL_FLOOR_MM, OVERHANG_LIMIT_DEG)
+STAND_INS = (ADHESION_STRENGTH, SHRINKAGE_STRAIN, WALL_FLOOR_MM, OVERHANG_LIMIT_DEG)
 
 #: Every number a reply about a tuned report leaves out, by the block that
 #: carried it ("" for the report itself).  Written out rather than read from
@@ -86,7 +84,6 @@ def _install_tuning(monkeypatch) -> None:
     _block_kiln_pro(monkeypatch)
     overlay = types.ModuleType("kiln_pro.printability_overlay")
     overlay.lookup_material = lambda material: {
-        "stress_factor": STRESS_FACTOR,
         "adhesion_strength": ADHESION_STRENGTH,
         "shrinkage_strain": SHRINKAGE_STRAIN,
     }
@@ -218,7 +215,6 @@ def _same(a: float, b: float) -> bool:
 def test_the_stand_in_really_tuned_the_report(tuned):
     """No control, no verdict: the in-process report holds every tuned number."""
     report = tuned["report"]
-    assert report.thermal_stress.material_stress_factor == pytest.approx(STRESS_FACTOR)
     assert report.thin_walls.threshold_mm == pytest.approx(WALL_FLOOR_MM)
     assert report.thin_walls.threshold_basis == "material"
     assert report.overhang_threshold_deg == pytest.approx(OVERHANG_LIMIT_DEG)
@@ -268,7 +264,6 @@ def test_no_field_differs_from_the_floor_by_a_constant(tuned, floor):
     """The free-vs-Pro difference of one field: a number both replies carry
     never moves from the floor by the tuning's own ratio."""
     ratios = (
-        STRESS_FACTOR / P._DEFAULT_STRESS_FACTOR,
         ADHESION_STRENGTH / P._DEFAULT_ADHESION_STRENGTH,
         SHRINKAGE_STRAIN / P._DEFAULT_SHRINKAGE_STRAIN,
     )
@@ -291,14 +286,6 @@ def test_no_field_differs_from_the_floor_by_a_constant(tuned, floor):
             for ratio in ratios:
                 assert not _same(paid[path] / free[path], ratio), f"{path}: {free[path]} -> {paid[path]}"
 
-
-def test_no_sentence_says_the_material_factor(tuned):
-    """The "amplifies thermal stress" sentence is said, without the factor."""
-    said = [s for s in tuned["reply"]["report"]["recommendations"] if "amplifies thermal stress" in s]
-    assert said, "the stand-in factor clears the bar, so the sentence must be said"
-    for sentence in said:
-        assert "factor" not in sentence and "{" not in sentence, sentence
-        assert f"{STRESS_FACTOR:.1f}" not in sentence, sentence
 
 
 def test_the_warping_door_serves_its_block_without_the_deduction(tuned):

@@ -453,7 +453,7 @@ class ThermalStressAnalysis:
     max_area_change_ratio: float  # largest layer-to-layer area change ratio
     stress_concentration_zones: list[dict[str, float]]  # [{z_mm, area_change_ratio, layer_area_mm2}]
     layer_count_analyzed: int
-    material_stress_factor: float  # multiplier from material thermal properties
+    material_stress_factor: float  # kept for the report's shape; 1.0 here
     recommendations: list[str]
     #: What raised ``risk_level`` above ``low``: ``"geometry"`` when the part
     #: has a change in cross-section that reaches the risk on its own,
@@ -881,7 +881,6 @@ def __getattr__(name: str) -> Any:
 # ``kiln_pro.printability_overlay.lookup_material`` for SME-tuned
 # per-material values.  https://kiln3d.com — per-material
 # differentiation is a kiln-pro Pro+ feature.
-_DEFAULT_STRESS_FACTOR: float = 1.0
 _DEFAULT_ADHESION_STRENGTH: float = 0.10  # N/mm²
 _DEFAULT_SHRINKAGE_STRAIN: float = 0.005  # mm/mm
 
@@ -892,7 +891,7 @@ def _material_physics_from_overlay(material: str | None) -> dict[str, float]:
     Returns ``{}`` when kiln-pro is not installed or the overlay has
     no entry for ``material``.  Callers branch on truthiness and
     fall back to the conservative public default.  This is the
-    single bridge point used by the three helpers below — keeping
+    single bridge point used by the helpers below — keeping
     the import + isinstance plumbing in one place.
     """
     if not material:
@@ -908,22 +907,6 @@ def _material_physics_from_overlay(material: str | None) -> dict[str, float]:
     except Exception:  # noqa: BLE001 — overlay failure must not break public path
         return {}
     return entry if isinstance(entry, dict) else {}
-
-
-def _material_stress_factor(material: str | None) -> float:
-    """Return the thermal-stress multiplier for ``material``.
-
-    Free tier (no kiln-pro): the conservative default ``1.0`` for
-    every material — high enough to flag genuine stress risks
-    without being so high that every PLA print looks dangerous.
-    Pro+ tier: per-material curated values come from the kiln-pro
-    overlay.
-    """
-    overlay_entry = _material_physics_from_overlay(material)
-    value = overlay_entry.get("stress_factor")
-    if isinstance(value, (int, float)):
-        return float(value)
-    return _DEFAULT_STRESS_FACTOR
 
 
 def _material_adhesion_strength(material: str | None) -> float:
@@ -1007,12 +990,8 @@ _THERMAL_STRESS_PUBLIC_DEFAULTS: dict[str, Any] = {
          "template": "Cross-section changes abruptly between layers (peak ratio {max_ratio:.1f}x at z={peak_zone_z:.1f}mm). Add a 2-4mm chamfer or fillet at the transition to spread thermal contraction stress."},
         {"metric": "geometry_risk_level",   "operator": "==", "threshold": "critical",
          "template": "Critical thermal stress risk. Slow print speed to 30-40mm/s through the transition zone, and increase fan ramp-up to avoid sudden cooling at the geometry change."},
-        {"metric": "material_risk_level",   "operator": "in", "threshold": ["moderate", "high", "critical"],
-         "template": "The part's cross-section holds steady; the thermal stress risk here comes from the material ({material}), not from a change in shape."},
         {"metric": "many_zones",            "operator": "==", "threshold": True,
          "template": "Multiple stress concentration zones detected ({stress_zones_count} layers above threshold). Consider splitting the part at the worst transition and printing as two pieces."},
-        {"metric": "amplification_active",  "operator": "==", "threshold": True,
-         "template": "Material ({material}) amplifies thermal stress. Print in an enclosed chamber, increase bed temperature 5-10°C above the default, and avoid sudden layer cooling."},
         {"metric": "geometry_risk_level",   "operator": "==", "threshold": "moderate",
          "template": "Moderate cross-section variation (max ratio {max_ratio:.1f}x). Adding transition layers (3-5mm chamfer at the geometry change) typically eliminates the stress concentration."},
     ],
@@ -6662,9 +6641,6 @@ def _analyze_thermal_stress(
     Soft tier seam: free tier uses :data:`_THERMAL_STRESS_PUBLIC_DEFAULTS`;
     Pro+ overlay supplies tuned thresholds + recommendation templates
     via the ``printability_judgment`` overlay's ``thermal_stress`` block.
-    Material stress factor: free tier uses :data:`_DEFAULT_STRESS_FACTOR`
-    (1.0) for every material; kiln-pro overlay supplies per-material
-    curated values via :func:`_material_stress_factor`.
     """
     cfg = (overlay or {}).get("thermal_stress") or _THERMAL_STRESS_PUBLIC_DEFAULTS
     zone_ratio_threshold = cfg.get("stress_zone_ratio_threshold", 2.0)
@@ -6682,7 +6658,7 @@ def _analyze_thermal_stress(
             max_area_change_ratio=1.0,
             stress_concentration_zones=[],
             layer_count_analyzed=0,
-            material_stress_factor=_material_stress_factor(material),
+            material_stress_factor=1.0,
             recommendations=[],
         )
 
@@ -6733,8 +6709,7 @@ def _analyze_thermal_stress(
     stress_zones.sort(key=lambda z: z["area_change_ratio"], reverse=True)
     stress_zones = stress_zones[:max_emitted]
 
-    stress_factor = _material_stress_factor(material)
-    combined_score = max_ratio * stress_factor
+    combined_score = max_ratio
 
     risk_thresholds = cfg.get("risk_thresholds", {})
     if combined_score >= risk_thresholds.get("critical", 5.0):
@@ -6748,39 +6723,21 @@ def _analyze_thermal_stress(
 
     score_deduction = int(cfg.get("score_deductions", {}).get(risk_level, 0))
 
-    # Which reason raised the risk: a change in section the part really has
-    # (one that reaches the lowest risk line with no help from the plastic),
-    # or the plastic alone on a section that holds steady.
-    if risk_level == "low":
-        raised_by = ""
-    elif max_ratio >= risk_thresholds.get("moderate", 1.8):
-        raised_by = "geometry"
-    else:
-        raised_by = "material"
+    # A risk here is raised by a change in the part's section.
+    raised_by = "" if risk_level == "low" else "geometry"
 
     # Peak-zone z-coordinate for the recommendation template: the
     # author of the part wants to know WHERE to add the chamfer.
     peak_zone_z = stress_zones[0]["z_mm"] if stress_zones else 0.0
     stress_zones_count = len(stress_zones)
 
-    # What a recommendation template may say.  The material's factor is
-    # not among them: a sentence is a reply, and the factor is a number
-    # the check is worked out from (``ThermalStressAnalysis._WORKED_OUT``),
-    # so no template, the overlay's included, can print it.
+    # What a recommendation template may say.
     rec_metrics: dict[str, Any] = {
         "risk_level": risk_level,
-        # What raised the risk, and the risk under each reason: the level
-        # when that reason raised it, "low" otherwise.  A rule that speaks
-        # of a transition reads ``geometry_risk_level``; one that speaks of
-        # the plastic alone reads ``material_risk_level``.
         "raised_by": raised_by,
-        "geometry_risk_level": risk_level if raised_by == "geometry" else "low",
-        "material_risk_level": risk_level if raised_by == "material" else "low",
+        "geometry_risk_level": risk_level,
         "max_ratio": max_ratio,
         "material": material,
-        # The enclosure recommendation is offered only when the material's
-        # amplification is at or above this threshold.
-        "amplification_active": (stress_factor >= 1.2 and risk_level != "low"),
         "peak_zone_z": peak_zone_z,
         "stress_zones_count": stress_zones_count,
         # `many_zones` is a derived flag for the "split the part" rec:
@@ -6798,7 +6755,7 @@ def _analyze_thermal_stress(
         max_area_change_ratio=round(max_ratio, 2),
         stress_concentration_zones=stress_zones,
         layer_count_analyzed=num_layers,
-        material_stress_factor=stress_factor,
+        material_stress_factor=1.0,
         recommendations=recommendations,
         raised_by=raised_by,
     )
@@ -7606,8 +7563,7 @@ def _estimate_adhesion_force(
     # thermal_z_scale to ``None`` in the overlay.
     thermal_z_scale = cfg.get("peel_thermal_z_scale", 100.0)
     if thermal_z_scale is not None and z_span > 0:
-        stress_factor = _material_stress_factor(material)
-        peel_force *= 1.0 + float(stress_factor) * (z_span / float(thermal_z_scale))
+        peel_force *= 1.0 + z_span / float(thermal_z_scale)
 
     force_ratio = adhesion_force / max(peel_force, 0.001)
 

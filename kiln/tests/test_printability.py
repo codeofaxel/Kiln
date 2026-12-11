@@ -1795,7 +1795,7 @@ class TestProEnrichmentHook:
 
 # ---------------------------------------------------------------------------
 # TestMaterialPhysicsBridge — public Kiln no longer ships per-material
-# stress / adhesion / shrinkage tables.  Each call site now goes through
+# adhesion / shrinkage tables.  Each call site now goes through
 # a bridge helper that consults the kiln-pro overlay when present and
 # falls back to a single conservative default otherwise.  This test class
 # pins the free-vs-Pro contract.
@@ -1805,11 +1805,9 @@ class TestProEnrichmentHook:
 from kiln.printability import (  # noqa: E402
     _DEFAULT_ADHESION_STRENGTH,
     _DEFAULT_SHRINKAGE_STRAIN,
-    _DEFAULT_STRESS_FACTOR,
     _material_adhesion_strength,
     _material_physics_from_overlay,
     _material_shrinkage_strain,
-    _material_stress_factor,
 )
 
 
@@ -1853,23 +1851,9 @@ def _stub_overlay(monkeypatch, materials: dict[str, dict]) -> None:
 
 
 class TestMaterialPhysicsBridge:
-    """Free vs Pro contract for the three per-material physics helpers."""
+    """Free vs Pro contract for the per-material physics helpers."""
 
     # -- Free tier (no kiln-pro on the path) --------------------------
-
-    @pytest.mark.parametrize(
-        "material",
-        ["pla", "PLA", "abs", "ABS", "nylon", "pc", "tpu", "petg",
-         "unknown", "", None],
-    )
-    def test_free_tier_stress_factor_is_always_default(self, monkeypatch, material):
-        """Every material returns the conservative default — uniform,
-        material-agnostic.  Free-tier reports do not differentiate
-        between PLA and ABS at the thermal-stress level; per-material
-        differentiation arrives via the kiln-pro overlay bridge.
-        """
-        _force_no_kiln_pro(monkeypatch)
-        assert _material_stress_factor(material) == _DEFAULT_STRESS_FACTOR
 
     @pytest.mark.parametrize(
         "material", ["pla", "abs", "nylon", "tpu", "unknown", None],
@@ -1897,28 +1881,6 @@ class TestMaterialPhysicsBridge:
 
     # -- Pro tier (kiln-pro overlay mocked available) ------------------
 
-    def test_pro_tier_pla_stress_factor_comes_from_the_overlay(self, monkeypatch):
-        """PLA at Pro tier — the overlay's value is the one used."""
-        _stub_overlay(monkeypatch, {"pla": {"stress_factor": 0.55}})
-        assert _material_stress_factor("PLA") == pytest.approx(0.55)
-
-    def test_pro_tier_abs_stress_factor_comes_from_the_overlay(self, monkeypatch):
-        """ABS at Pro tier — the overlay's value is the one used."""
-        _stub_overlay(monkeypatch, {"abs": {"stress_factor": 1.45}})
-        assert _material_stress_factor("ABS") == pytest.approx(1.45)
-
-    def test_pro_tier_nylon_stress_factor_comes_from_the_overlay(self, monkeypatch):
-        """Nylon at Pro tier — the overlay's value is the one used."""
-        _stub_overlay(monkeypatch, {"nylon": {"stress_factor": 1.65}})
-        assert _material_stress_factor("Nylon") == pytest.approx(1.65)
-
-    def test_pro_tier_unknown_material_returns_default(self, monkeypatch):
-        """If a material isn't in the overlay (lookup returns None), the
-        public default takes over.  Pro tier should not crash on an
-        unknown alias — it should degrade to the safety floor."""
-        _stub_overlay(monkeypatch, {"pla": {"stress_factor": 0.55}})
-        assert _material_stress_factor("Unobtanium") == _DEFAULT_STRESS_FACTOR
-
     def test_pro_tier_partial_overlay_uses_defaults_for_missing_fields(
         self, monkeypatch,
     ):
@@ -1926,10 +1888,9 @@ class TestMaterialPhysicsBridge:
         back to the default while present fields stay overlay-sourced."""
         _stub_overlay(
             monkeypatch,
-            {"pla": {"stress_factor": 0.55}},  # no adhesion / shrinkage
+            {"pla": {"adhesion_strength": 0.07}},  # no shrinkage
         )
-        assert _material_stress_factor("pla") == pytest.approx(0.55)
-        assert _material_adhesion_strength("pla") == _DEFAULT_ADHESION_STRENGTH
+        assert _material_adhesion_strength("pla") == pytest.approx(0.07)
         assert _material_shrinkage_strain("pla") == _DEFAULT_SHRINKAGE_STRAIN
 
     def test_pro_tier_overlay_lookup_failure_degrades_to_default(
@@ -1958,7 +1919,6 @@ class TestMaterialPhysicsBridge:
             __import__("sys").modules, "kiln_pro.bridge", fake_bridge,
         )
 
-        assert _material_stress_factor("pla") == _DEFAULT_STRESS_FACTOR
         assert _material_adhesion_strength("pla") == _DEFAULT_ADHESION_STRENGTH
         assert _material_shrinkage_strain("pla") == _DEFAULT_SHRINKAGE_STRAIN
 
@@ -1982,23 +1942,20 @@ class TestMaterialPhysicsBridge:
             __import__("sys").modules, "kiln_pro.bridge", fake_bridge,
         )
 
-        assert _material_stress_factor("pla") == _DEFAULT_STRESS_FACTOR
         assert _material_adhesion_strength("pla") == _DEFAULT_ADHESION_STRENGTH
         assert _material_shrinkage_strain("pla") == _DEFAULT_SHRINKAGE_STRAIN
 
-    def test_pro_tier_full_overlay_drives_all_three_helpers(self, monkeypatch):
-        """End-to-end: a populated overlay drives every helper at once."""
+    def test_pro_tier_full_overlay_drives_both_helpers(self, monkeypatch):
+        """End-to-end: a populated overlay drives both helpers at once."""
         _stub_overlay(
             monkeypatch,
             {
                 "abs": {
-                    "stress_factor": 1.45,
                     "adhesion_strength": 0.07,
                     "shrinkage_strain": 0.0075,
                 },
             },
         )
-        assert _material_stress_factor("ABS") == pytest.approx(1.45)
         assert _material_adhesion_strength("ABS") == pytest.approx(0.07)
         assert _material_shrinkage_strain("ABS") == pytest.approx(0.0075)
 

@@ -293,10 +293,9 @@ def _force_free_tier(monkeypatch):
 
     Even when kiln-pro is installed locally, this fixture
     monkey-patches ``_material_physics_from_overlay`` to return an
-    empty dict — which the three material helpers
-    (``_material_stress_factor``, ``_material_adhesion_strength``,
-    ``_material_shrinkage_strain``) interpret as "no overlay, use
-    the public default".  Lets the free-tier matrix run faithfully
+    empty dict — which the material helpers
+    (``_material_adhesion_strength``, ``_material_shrinkage_strain``)
+    interpret as "no overlay, use the public default".  Lets the free-tier matrix run faithfully
     in any dev env, not just clean CI.
     """
     from kiln import printability as _p
@@ -309,8 +308,7 @@ def test_adhesion_calibration_matrix_free_tier(
 ):
     """FREE-tier regression — pins public-default model behavior.
 
-    Free tier uses ``_DEFAULT_STRESS_FACTOR=1.0`` for every material,
-    so PLA prints look as thermally-stressed as ABS prints.
+    The thermal term of the peel estimate is the same for every material.
     """
     stl_path = str(tmp_path / f"free_{name.replace(' ', '_').replace('/', '_')}.stl")
     _write_box_stl(stl_path, w, d, z)

@@ -354,15 +354,16 @@ class TestThermalLevel:
                 "kiln.design_intelligence.load_pro_overlay_or_empty",
                 lambda kind: {"thermal_stress": block} if kind == "printability_judgment" else {},
             )
+        from tests import _real_exports as rx
+
         tris = _plate_with_post_triangles(*self._POST)
-        return analyze_printability(_write_stl(tmp_path, name, tris), material="pla").thermal_stress
+        with rx.without_kiln_pro():
+            return analyze_printability(_write_stl(tmp_path, name, tris), material="pla").thermal_stress
 
     def test_the_floor_level_for_a_post_on_a_plate(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(P, "_material_stress_factor", lambda material: 1.0)
         assert self._level(tmp_path, "post.stl", monkeypatch).risk_level == "critical"
 
     def test_the_blocks_risk_lines_decide_the_level(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(P, "_material_stress_factor", lambda material: 1.0)
         lines = {**P._THERMAL_STRESS_PUBLIC_DEFAULTS["risk_thresholds"], "critical": 1e9, "high": 1e9}
         block = {**P._THERMAL_STRESS_PUBLIC_DEFAULTS, "risk_thresholds": lines}
         eased = self._level(tmp_path, "post.stl", monkeypatch, block)
@@ -372,7 +373,6 @@ class TestThermalLevel:
     def test_no_other_key_of_a_block_moves_the_level(self, tmp_path, monkeypatch):
         """A block may carry keys this check does not know.  None of them
         changes the level: only the risk lines do."""
-        monkeypatch.setattr(P, "_material_stress_factor", lambda material: 0.5)
         plain = self._level(tmp_path, "a.stl", monkeypatch, dict(P._THERMAL_STRESS_PUBLIC_DEFAULTS))
         rule = {"when": [{"metric": "risk_level", "operator": "!=", "threshold": "low"}], "shift": -2}
         extras = {
