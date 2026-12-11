@@ -15,6 +15,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **The design checker shows you the part it checked.** Kiln's 3D view opens on it beside the answer, and signed in you get a link too.
 - **The Prusa i3 MK3 is now a supported printer.**
 - **Kiln can slice with Creality Print,** if you have it installed. The parts on a plate stay where you placed them.
+- **See what's left on each spool, about how many days it lasts at the pace you've been printing with Kiln, and what each part cost in plastic.** Free with a Kiln account on one printer; across several printers with Kiln Business.
 
 ### Changed
 - **Repair asks instead of guessing when your file's pieces could print as one part or several.** Answer once, and Kiln lays them out to print apart or joins them into one.
