@@ -53,9 +53,17 @@ THERMAL_RUNAWAY_STEPS = (
     "Do not print on it again until they have been checked",
 )
 
+#: What a person checks before a printer carries a print on over its
+#: half-printed part: a bed that cooled with the power can let the part come
+#: loose, and only a look at the plate can tell.
+CHECK_THE_PART_FIRST = (
+    "before you accept, check that the half-printed part is still stuck firmly to the plate, "
+    "and if it has moved at all, clear the plate and reprint instead"
+)
+
 PRINTERS_OWN_RESUME = (
     "If the printer was printing from its own memory card and its power-loss recovery is "
-    "on, its screen offers to continue the print once the power is back"
+    "on, its screen offers to continue the print once the power is back: " + CHECK_THE_PART_FIRST
 )
 
 

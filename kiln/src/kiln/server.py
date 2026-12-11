@@ -74,6 +74,7 @@ from pydantic import Field
 
 from kiln import callers_printers
 from kiln import plain_words as _plain_words
+from kiln import recovery_floor as _recovery_floor
 from kiln import tool_context as _tool_context
 from kiln.cli_command import kiln_command
 from kiln.mcp_compat import (
@@ -26409,8 +26410,8 @@ def plan_print_recovery(
 #: run from the card and never one OctoPrint streamed over USB.
 _FIRMWARE_RESUME_WITHOUT_PRO = (
     "Without it: if the print ran from the printer's own memory card and its power-loss "
-    "recovery is on, the printer's screen offers to continue it; a print OctoPrint sent over "
-    "USB can't be continued by the printer itself, so clear the bed and reprint"
+    f"recovery is on, the printer's screen offers to continue it ({_recovery_floor.CHECK_THE_PART_FIRST}); "
+    "a print OctoPrint sent over USB can't be continued by the printer itself, so clear the bed and reprint"
 )
 
 
