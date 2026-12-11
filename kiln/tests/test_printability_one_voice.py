@@ -111,7 +111,7 @@ def free_tier(monkeypatch):
 def _install_pro_wall_floor(
     monkeypatch, floor_mm: float | None, calls: list[dict] | None = None, *, enrich=None,
 ) -> None:
-    """A kiln-pro stand-in that answers only the wall-floor question.
+    """A kiln-pro stand-in, and a stand-in answer to the wall-floor question.
 
     Its ``enrich_printability_report`` hands the report back untouched, so
     what the test sees is public Kiln's own measurement at the floor Pro
@@ -120,12 +120,14 @@ def _install_pro_wall_floor(
     _block_kiln_pro(monkeypatch)
     overlay = types.ModuleType("kiln_pro.printability_overlay")
 
-    def resolve_wall_floor(material, **kwargs):
+    def recommended_wall(material, nozzle_diameter):
         if calls is not None:
-            calls.append({"material": material, **kwargs})
+            calls.append({"material": material, "nozzle_diameter": nozzle_diameter})
         return floor_mm
 
-    overlay.resolve_wall_floor = resolve_wall_floor
+    import kiln.printability as _printability
+
+    monkeypatch.setattr(_printability, "_plastic_recommended_wall", recommended_wall)
     overlay.enrich_printability_report = enrich or (lambda report, **_kw: dict(report))
 
     class _ProFeatures:

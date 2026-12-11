@@ -875,66 +875,10 @@ def __getattr__(name: str) -> Any:
 
 # Conservative single defaults for per-material physics constants.
 #
-# Public Kiln keeps a single conservative default for each constant —
-# chosen so a free-tier report is safe, but uniform across materials.
-# When kiln-pro is installed, the bridge helpers below consult
-# ``kiln_pro.printability_overlay.lookup_material`` for SME-tuned
-# per-material values.  https://kiln3d.com — per-material
-# differentiation is a kiln-pro Pro+ feature.
+# One figure of each for every plastic, chosen so the check is safe on any
+# of them.
 _DEFAULT_ADHESION_STRENGTH: float = 0.10  # N/mm²
 _DEFAULT_SHRINKAGE_STRAIN: float = 0.005  # mm/mm
-
-
-def _material_physics_from_overlay(material: str | None) -> dict[str, float]:
-    """Pull per-material physics fields from the kiln-pro overlay.
-
-    Returns ``{}`` when kiln-pro is not installed or the overlay has
-    no entry for ``material``.  Callers branch on truthiness and
-    fall back to the conservative public default.  This is the
-    single bridge point used by the helpers below — keeping
-    the import + isinstance plumbing in one place.
-    """
-    if not material:
-        return {}
-    try:
-        from kiln_pro.bridge import pro_features  # type: ignore[import-not-found]
-    except ImportError:
-        return {}
-    if not pro_features.is_available("printability_overlay"):
-        return {}
-    try:
-        entry = pro_features.printability_overlay.lookup_material(material)
-    except Exception:  # noqa: BLE001 — overlay failure must not break public path
-        return {}
-    return entry if isinstance(entry, dict) else {}
-
-
-def _material_adhesion_strength(material: str | None) -> float:
-    """Return bed-adhesion strength (N/mm²) for ``material``.
-
-    Free tier: the conservative default ``0.10 N/mm²``, midway
-    between PLA (good adhesion) and Nylon (poor adhesion).  Pro+
-    tier: per-material curated values from the kiln-pro overlay.
-    """
-    overlay_entry = _material_physics_from_overlay(material)
-    value = overlay_entry.get("adhesion_strength")
-    if isinstance(value, (int, float)):
-        return float(value)
-    return _DEFAULT_ADHESION_STRENGTH
-
-
-def _material_shrinkage_strain(material: str | None) -> float:
-    """Return linear shrinkage strain (mm/mm) for ``material``.
-
-    Free tier: the conservative default ``0.005`` (~0.5% linear
-    shrinkage) — a typical mid-range value.  Pro+ tier: per-material
-    curated values from the kiln-pro overlay.
-    """
-    overlay_entry = _material_physics_from_overlay(material)
-    value = overlay_entry.get("shrinkage_strain")
-    if isinstance(value, (int, float)):
-        return float(value)
-    return _DEFAULT_SHRINKAGE_STRAIN
 
 
 
@@ -7518,19 +7462,16 @@ def _estimate_adhesion_force(
     Soft tier seam: free tier uses :data:`_ADHESION_FORCE_PUBLIC_DEFAULTS`;
     Pro+ overlay supplies tuned risk thresholds, peel-force scale, and
     recommendation templates via the ``printability_judgment`` overlay's
-    ``adhesion_force`` block.  Material adhesion strength + shrinkage
-    strain: free tier uses :data:`_DEFAULT_ADHESION_STRENGTH` (0.10
-    N/mm²) and :data:`_DEFAULT_SHRINKAGE_STRAIN` (0.005 mm/mm) for
-    every material; kiln-pro overlay supplies per-material curated
-    values via :func:`_material_adhesion_strength` and
-    :func:`_material_shrinkage_strain`.
+    ``adhesion_force`` block.  Every material is weighed with one
+    adhesion strength (:data:`_DEFAULT_ADHESION_STRENGTH`) and one
+    shrinkage strain (:data:`_DEFAULT_SHRINKAGE_STRAIN`).
 
     Two tests, and the worse one decides the verdict: the peel balance
     above (``force_ratio``) and the push test (``tipping_ratio``), whether
     the part's bed contact holds the sideways push the nozzle can give the
     top of the part.  Tuning may make the push test stricter, never looser:
-    the push is never taken below the public floor's, nor the hold above
-    it.  *footing_modulus_mm3* is the contact's
+    the push is never taken below the public floor's.
+    *footing_modulus_mm3* is the contact's
     :func:`_footing_section_modulus`; without it the contact is read as a
     solid strip as long as the part, of which the stretch that holds a push
     at one point (:func:`_held_stretch`) is what counts.
@@ -7539,8 +7480,8 @@ def _estimate_adhesion_force(
     peel_scale = cfg.get("peel_force_scale", 0.01)
 
     mat_key = material.lower()
-    adhesion_strength = _material_adhesion_strength(material)
-    shrinkage_strain = _material_shrinkage_strain(material)
+    adhesion_strength = _DEFAULT_ADHESION_STRENGTH
+    shrinkage_strain = _DEFAULT_SHRINKAGE_STRAIN
 
     x_span = bbox["x_max"] - bbox["x_min"]
     y_span = bbox["y_max"] - bbox["y_min"]
@@ -7570,11 +7511,10 @@ def _estimate_adhesion_force(
     # The push test, read against the public floor whatever the tier.
     floor_push_n = float(_ADHESION_FORCE_PUBLIC_DEFAULTS["nozzle_push_force_n"])
     push_n = max(float(cfg.get("nozzle_push_force_n") or floor_push_n), floor_push_n)
-    hold_strength = min(adhesion_strength, _DEFAULT_ADHESION_STRENGTH)
     if footing_modulus_mm3 is None:
         width = contact_area_mm2 / longest_xy if longest_xy > 0 else 0.0
         footing_modulus_mm3 = width * width * min(longest_xy, _held_stretch(z_span, width)) / 6.0
-    tipping_ratio = hold_strength * footing_modulus_mm3 / max(push_n * z_span, 1e-9)
+    tipping_ratio = adhesion_strength * footing_modulus_mm3 / max(push_n * z_span, 1e-9)
 
     deciding_ratio = min(force_ratio, tipping_ratio)
     will_detach = deciding_ratio < 1.0
@@ -8382,54 +8322,6 @@ def _analyze_cost(
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
-
-
-def _material_wall_floor(
-    material: str,
-    *,
-    printer_id: str | None,
-    nozzle_diameter: float,
-    connected_components: int,
-    component_size_uniformity: float,
-    genus: int,
-) -> float | None:
-    """The material's minimum wall, when there is one to give.
-
-    Asked BEFORE the walls are measured, so the thin-wall block reports
-    against the same floor kiln-pro's material wall rule judges by
-    (https://kiln3d.com) — one measurement that both read, never a
-    second pass re-measured to agree.  Without kiln-pro's rule here, the
-    plastic's own wall floor from the one helper every check reads
-    (:func:`_plastic_recommended_wall`), which is also the floor when
-    kiln-pro's rule is there but gives this caller no answer: the
-    plastic's own recommended wall is every signed-in account's.  ``None``
-    — no floor of the
-    plastic's own for this caller — leaves the nozzle as the threshold,
-    the safety floor every tier gets.
-    """
-    try:
-        from kiln_pro.bridge import pro_features
-    except ImportError:
-        return _plastic_recommended_wall(material, nozzle_diameter)
-    try:
-        if not pro_features.is_available("printability_overlay"):
-            return _plastic_recommended_wall(material, nozzle_diameter)
-        resolve = getattr(pro_features.printability_overlay, "resolve_wall_floor", None)
-        if resolve is None:
-            return _plastic_recommended_wall(material, nozzle_diameter)
-        floor = resolve(
-            material,
-            printer_id=printer_id,
-            nozzle_diameter_mm=nozzle_diameter,
-            connected_components=connected_components,
-            component_size_uniformity=component_size_uniformity,
-            genus=genus,
-        )
-        floor = float(floor) if floor is not None else 0.0
-    except Exception:  # noqa: BLE001 — the overlay must never break the public path
-        logger.debug("material wall floor unavailable", exc_info=True)
-        return _plastic_recommended_wall(material, nozzle_diameter)
-    return floor if floor > 0.0 else _plastic_recommended_wall(material, nozzle_diameter)
 
 
 def _plastic_recommended_wall(material: str, nozzle_diameter: float) -> float | None:
@@ -10298,17 +10190,8 @@ def _analyze_printability_here(
             tris_arr_for_pro = None
             shared_tris = shared_comp_ids = None
     # Walls are measured once, against the floor they will be judged by:
-    # the material's minimum wall when kiln-pro supplies one, the nozzle
-    # otherwise.  The topology is part of the question; the answer can
-    # depend on it.
-    wall_floor = _material_wall_floor(
-        material,
-        printer_id=printer_id,
-        nozzle_diameter=nozzle_diameter,
-        connected_components=component_count,
-        component_size_uniformity=round(component_size_uniformity, 3),
-        genus=mesh_genus,
-    )
+    # the plastic's recommended wall when it has one, the nozzle otherwise.
+    wall_floor = _plastic_recommended_wall(material, nozzle_diameter)
     # What Kiln's own slice keeps at this nozzle, asked once for the report.
     from kiln.material_limits import sliced_floors
 
@@ -10745,7 +10628,6 @@ def _analyze_printability_here(
         judgment_overlay
         or wall_floor is not None
         or report.enrichment is not None
-        or _material_physics_from_overlay(material)
     ):
         _mark_tuned(report)
     elif _own_overhang:

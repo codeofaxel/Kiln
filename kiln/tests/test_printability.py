@@ -1794,170 +1794,22 @@ class TestProEnrichmentHook:
 
 
 # ---------------------------------------------------------------------------
-# TestMaterialPhysicsBridge — public Kiln no longer ships per-material
-# adhesion / shrinkage tables.  Each call site now goes through
-# a bridge helper that consults the kiln-pro overlay when present and
-# falls back to a single conservative default otherwise.  This test class
-# pins the free-vs-Pro contract.
+# The bed-hold check handed no block weighs every plastic alike
 # ---------------------------------------------------------------------------
 
 
-from kiln.printability import (  # noqa: E402
-    _DEFAULT_ADHESION_STRENGTH,
-    _DEFAULT_SHRINKAGE_STRAIN,
-    _material_adhesion_strength,
-    _material_physics_from_overlay,
-    _material_shrinkage_strain,
-)
+from kiln.printability import _estimate_adhesion_force  # noqa: E402
 
 
-def _force_no_kiln_pro(monkeypatch):
-    """Make ``from kiln_pro.bridge import pro_features`` raise ImportError.
-
-    Simulates a free / public Kiln install where kiln-pro isn't on the
-    Python path.  Used to assert the public-default fallback.
-    """
-    import builtins as _builtins
-
-    real_import = _builtins.__import__
-
-    def _stub(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "kiln_pro.bridge" or name.startswith("kiln_pro"):
-            raise ImportError("simulated: kiln-pro not installed")
-        return real_import(name, globals, locals, fromlist, level)
-
-    monkeypatch.setattr(_builtins, "__import__", _stub)
-
-
-def _stub_overlay(monkeypatch, materials: dict[str, dict]) -> None:
-    """Plug a fake kiln-pro overlay into the bridge so the helpers see
-    a Pro-tier environment with the supplied per-material physics dict.
-    """
-    import types
-
-    fake_overlay = types.SimpleNamespace(
-        lookup_material=lambda mat: materials.get(mat.lower()) if mat else None,
-    )
-    fake_features = types.SimpleNamespace(
-        is_available=lambda feat: feat == "printability_overlay",
-        printability_overlay=fake_overlay,
-    )
-    fake_bridge = types.ModuleType("kiln_pro.bridge")
-    fake_bridge.pro_features = fake_features
-    fake_pkg = types.ModuleType("kiln_pro")
-    fake_pkg.bridge = fake_bridge
-    monkeypatch.setitem(__import__("sys").modules, "kiln_pro", fake_pkg)
-    monkeypatch.setitem(__import__("sys").modules, "kiln_pro.bridge", fake_bridge)
-
-
-class TestMaterialPhysicsBridge:
-    """Free vs Pro contract for the per-material physics helpers."""
-
-    # -- Free tier (no kiln-pro on the path) --------------------------
-
-    @pytest.mark.parametrize(
-        "material", ["pla", "abs", "nylon", "tpu", "unknown", None],
-    )
-    def test_free_tier_adhesion_strength_is_always_default(
-        self, monkeypatch, material,
-    ):
-        _force_no_kiln_pro(monkeypatch)
-        assert _material_adhesion_strength(material) == _DEFAULT_ADHESION_STRENGTH
-
-    @pytest.mark.parametrize(
-        "material", ["pla", "abs", "nylon", "tpu", "unknown", None],
-    )
-    def test_free_tier_shrinkage_strain_is_always_default(
-        self, monkeypatch, material,
-    ):
-        _force_no_kiln_pro(monkeypatch)
-        assert _material_shrinkage_strain(material) == _DEFAULT_SHRINKAGE_STRAIN
-
-    def test_free_tier_overlay_helper_returns_empty_dict(self, monkeypatch):
-        """The shared bridge helper returns ``{}`` so callers fall
-        through to their default branch."""
-        _force_no_kiln_pro(monkeypatch)
-        assert _material_physics_from_overlay("pla") == {}
-
-    # -- Pro tier (kiln-pro overlay mocked available) ------------------
-
-    def test_pro_tier_partial_overlay_uses_defaults_for_missing_fields(
-        self, monkeypatch,
-    ):
-        """Overlay entry exists but lacks one field — that field falls
-        back to the default while present fields stay overlay-sourced."""
-        _stub_overlay(
-            monkeypatch,
-            {"pla": {"adhesion_strength": 0.07}},  # no shrinkage
-        )
-        assert _material_adhesion_strength("pla") == pytest.approx(0.07)
-        assert _material_shrinkage_strain("pla") == _DEFAULT_SHRINKAGE_STRAIN
-
-    def test_pro_tier_overlay_lookup_failure_degrades_to_default(
-        self, monkeypatch,
-    ):
-        """If the overlay's ``lookup_material`` raises, the helpers must
-        not propagate — they return the conservative default so the
-        public path never breaks because of a Pro-side bug.
-        """
-        import types
-
-        def _boom(_mat):
-            raise RuntimeError("simulated overlay corruption")
-
-        fake_overlay = types.SimpleNamespace(lookup_material=_boom)
-        fake_features = types.SimpleNamespace(
-            is_available=lambda feat: feat == "printability_overlay",
-            printability_overlay=fake_overlay,
-        )
-        fake_bridge = types.ModuleType("kiln_pro.bridge")
-        fake_bridge.pro_features = fake_features
-        fake_pkg = types.ModuleType("kiln_pro")
-        fake_pkg.bridge = fake_bridge
-        monkeypatch.setitem(__import__("sys").modules, "kiln_pro", fake_pkg)
-        monkeypatch.setitem(
-            __import__("sys").modules, "kiln_pro.bridge", fake_bridge,
-        )
-
-        assert _material_adhesion_strength("pla") == _DEFAULT_ADHESION_STRENGTH
-        assert _material_shrinkage_strain("pla") == _DEFAULT_SHRINKAGE_STRAIN
-
-    def test_pro_tier_pro_features_unavailable_degrades_to_default(
-        self, monkeypatch,
-    ):
-        """``pro_features`` exists but ``is_available('printability_overlay')``
-        returns False — the helpers must respect that and fall back."""
-        import types
-
-        fake_features = types.SimpleNamespace(
-            is_available=lambda feat: False,
-            printability_overlay=None,
-        )
-        fake_bridge = types.ModuleType("kiln_pro.bridge")
-        fake_bridge.pro_features = fake_features
-        fake_pkg = types.ModuleType("kiln_pro")
-        fake_pkg.bridge = fake_bridge
-        monkeypatch.setitem(__import__("sys").modules, "kiln_pro", fake_pkg)
-        monkeypatch.setitem(
-            __import__("sys").modules, "kiln_pro.bridge", fake_bridge,
-        )
-
-        assert _material_adhesion_strength("pla") == _DEFAULT_ADHESION_STRENGTH
-        assert _material_shrinkage_strain("pla") == _DEFAULT_SHRINKAGE_STRAIN
-
-    def test_pro_tier_full_overlay_drives_both_helpers(self, monkeypatch):
-        """End-to-end: a populated overlay drives both helpers at once."""
-        _stub_overlay(
-            monkeypatch,
-            {
-                "abs": {
-                    "adhesion_strength": 0.07,
-                    "shrinkage_strain": 0.0075,
-                },
-            },
-        )
-        assert _material_adhesion_strength("ABS") == pytest.approx(0.07)
-        assert _material_shrinkage_strain("ABS") == pytest.approx(0.0075)
+def test_the_hold_check_with_no_block_gives_every_plastic_the_same_balances():
+    """With no judgment block, the hold check weighs a part the same way
+    whatever the plastic: both balances and both forces are the same."""
+    bbox = {"x_min": 0.0, "x_max": 30.0, "y_min": 0.0, "y_max": 10.0, "z_min": 0.0, "z_max": 60.0}
+    first = _estimate_adhesion_force(300.0, bbox, material="pla")
+    for material in ("petg", "abs", "nylon", "tpu", "pp", "unknown"):
+        other = _estimate_adhesion_force(300.0, bbox, material=material)
+        for field in ("adhesion_force_n", "peel_force_n", "force_ratio", "tipping_ratio"):
+            assert getattr(other, field) == getattr(first, field), (material, field)
 
 
 # ---------------------------------------------------------------------------

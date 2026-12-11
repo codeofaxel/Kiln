@@ -289,17 +289,9 @@ _FREE_TIER_EXPECTED: dict[str, str] = {
 
 @pytest.fixture
 def _force_free_tier(monkeypatch):
-    """Force the adhesion path to use public defaults.
-
-    Even when kiln-pro is installed locally, this fixture
-    monkey-patches ``_material_physics_from_overlay`` to return an
-    empty dict — which the material helpers
-    (``_material_adhesion_strength``, ``_material_shrinkage_strain``)
-    interpret as "no overlay, use the public default".  Lets the free-tier matrix run faithfully
-    in any dev env, not just clean CI.
-    """
-    from kiln import printability as _p
-    monkeypatch.setattr(_p, "_material_physics_from_overlay", lambda mat: {})
+    """The free check: no judgment block reaches the analysis, on any machine."""
+    from kiln import design_intelligence as _di
+    monkeypatch.setattr(_di, "load_pro_overlay_or_empty", lambda kind: {})
 
 
 @pytest.mark.parametrize("name,material,w,d,z,reality", _GEOM)
@@ -436,33 +428,29 @@ def test_a_long_thin_wall_is_held_only_near_the_push(tmp_path, _force_free_tier)
     assert unmeasured.risk_level == "likely_detach" and unmeasured.will_detach, unmeasured
 
 
-def test_tuning_never_loosens_the_push_test(tmp_path, monkeypatch):
-    """Per-material physics that says the plastic grips the bed far better
-    than the public floor, and a judgment overlay asking for a gentler
-    push, still leave a 4 x 4 x 200 mm pillar expected to come off the bed:
-    tuning may make the push test stricter, never looser, so a paid answer
-    is never told less about it than a free one.
-    """
+def test_tuning_never_loosens_the_push_test():
+    """A block asking for a gentler push than the free check's leaves the
+    push test exactly where the free check puts it; a block asking for a
+    harder push makes it stricter."""
     from kiln import printability as _p
 
-    monkeypatch.setattr(
-        _p, "_material_physics_from_overlay",
-        lambda mat: {"adhesion_strength": 5.0, "shrinkage_strain": 0.0001, "stress_factor": 0.1},
-    )
-    overlay = {"adhesion_force": {**_p._ADHESION_FORCE_PUBLIC_DEFAULTS, "nozzle_push_force_n": 1e-6}}
-    import kiln.design_intelligence as _di
+    floor = _p._ADHESION_FORCE_PUBLIC_DEFAULTS
+    bbox = {"x_min": 0.0, "x_max": 20.0, "y_min": 0.0, "y_max": 20.0, "z_min": 0.0, "z_max": 30.0}
 
-    monkeypatch.setattr(
-        _di, "load_pro_overlay_or_empty",
-        lambda kind: overlay if kind == "printability_judgment" else {},
-    )
-    pillar = str(tmp_path / "pillar.stl")
-    _write_box_stl(pillar, 4, 4, 200)
-    reply = _tool_reply(pillar)
-    force = reply["report"]["adhesion_force"]
-    assert force["risk_level"] == "likely_detach", force
-    assert "likely to come off the bed" in reply["message"], reply["message"]
-    assert _says_how_to_hold_it(reply), (reply["message"], reply["report"]["adhesion"])
+    def held(push_n=None):
+        overlay = None if push_n is None else {"adhesion_force": {**floor, "nozzle_push_force_n": push_n}}
+        return _p._estimate_adhesion_force(400.0, bbox, material="petg", overlay=overlay)
+
+    free = held()
+    assert free.risk_level == "secure", free
+
+    gentler = held(floor["nozzle_push_force_n"] / 1000.0)
+    assert gentler.tipping_ratio == free.tipping_ratio, (gentler, free)
+    assert gentler.risk_level == free.risk_level, gentler
+
+    harder = held(floor["nozzle_push_force_n"] * 20.0)
+    assert harder.tipping_ratio < free.tipping_ratio, (harder, free)
+    assert harder.risk_level == "marginal", harder
 
 
 # ---------------------------------------------------------------------------

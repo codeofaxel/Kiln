@@ -31,13 +31,15 @@ from kiln import printability as P  # noqa: E402
 # A stand-in for Kiln Pro's tuning
 # ---------------------------------------------------------------------------
 
-#: Per-material physics no real material has.
-ADHESION_STRENGTH = 0.0613  # below the floor, so the push test is tuned too
-SHRINKAGE_STRAIN = 0.0071
+#: Tuning no real material has.
 WALL_FLOOR_MM = 1.73
 OVERHANG_LIMIT_DEG = 47.3
+#: The hold check's two tunable keys; the push is above the floor's, so the
+#: push test is tuned too.
+PEEL_FORCE_SCALE = 0.0231
+NOZZLE_PUSH_FORCE_N = 0.163
 
-STAND_INS = (ADHESION_STRENGTH, SHRINKAGE_STRAIN, WALL_FLOOR_MM, OVERHANG_LIMIT_DEG)
+STAND_INS = (WALL_FLOOR_MM, OVERHANG_LIMIT_DEG, PEEL_FORCE_SCALE, NOZZLE_PUSH_FORCE_N)
 
 #: Every number a reply about a tuned report leaves out, by the block that
 #: carried it ("" for the report itself).  Written out rather than read from
@@ -83,11 +85,7 @@ def _install_tuning(monkeypatch) -> None:
     """A kiln-pro that tunes every check, with the stand-in numbers."""
     _block_kiln_pro(monkeypatch)
     overlay = types.ModuleType("kiln_pro.printability_overlay")
-    overlay.lookup_material = lambda material: {
-        "adhesion_strength": ADHESION_STRENGTH,
-        "shrinkage_strain": SHRINKAGE_STRAIN,
-    }
-    overlay.resolve_wall_floor = lambda material, **_kw: WALL_FLOOR_MM
+    monkeypatch.setattr(P, "_plastic_recommended_wall", lambda material, nozzle_diameter: WALL_FLOOR_MM)
     overlay.enrich_printability_report = lambda report, *_a, **_kw: dict(report)
 
     class _ProFeatures:
@@ -107,7 +105,11 @@ def _install_tuning(monkeypatch) -> None:
     judgment = {
         "warping": copy.deepcopy(P._WARPING_PUBLIC_DEFAULTS),
         "thermal_stress": copy.deepcopy(P._THERMAL_STRESS_PUBLIC_DEFAULTS),
-        "adhesion_force": copy.deepcopy(P._ADHESION_FORCE_PUBLIC_DEFAULTS),
+        "adhesion_force": {
+            **copy.deepcopy(P._ADHESION_FORCE_PUBLIC_DEFAULTS),
+            "peel_force_scale": PEEL_FORCE_SCALE,
+            "nozzle_push_force_n": NOZZLE_PUSH_FORCE_N,
+        },
     }
     import kiln.design_intelligence as di
 
@@ -212,14 +214,20 @@ def _same(a: float, b: float) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def test_the_stand_in_really_tuned_the_report(tuned):
-    """No control, no verdict: the in-process report holds every tuned number."""
-    report = tuned["report"]
+def test_the_stand_in_really_tuned_the_report(tuned, floor):
+    """No control, no verdict: the in-process report holds every tuned number,
+    and both hold balances moved from the floor's as far as the block's two
+    keys say."""
+    report, free = tuned["report"], floor["report"]
     assert report.thin_walls.threshold_mm == pytest.approx(WALL_FLOOR_MM)
     assert report.thin_walls.threshold_basis == "material"
     assert report.overhang_threshold_deg == pytest.approx(OVERHANG_LIMIT_DEG)
-    assert report.adhesion_force.adhesion_force_n == pytest.approx(
-        report.bed_adhesion.contact_area_mm2 * ADHESION_STRENGTH, abs=1e-3
+    own = P._ADHESION_FORCE_PUBLIC_DEFAULTS
+    assert report.adhesion_force.force_ratio == pytest.approx(
+        free.adhesion_force.force_ratio * own["peel_force_scale"] / PEEL_FORCE_SCALE, rel=1e-2
+    )
+    assert report.adhesion_force.tipping_ratio == pytest.approx(
+        free.adhesion_force.tipping_ratio * own["nozzle_push_force_n"] / NOZZLE_PUSH_FORCE_N, rel=1e-2
     )
 
 
@@ -252,11 +260,9 @@ def test_a_tuned_reply_keeps_the_verdict(tuned):
 
 def test_no_number_in_a_tuned_reply_hands_back_a_constant(tuned):
     """Neither a stand-in itself, nor any number derived from one."""
-    report = tuned["report"]
-    derived = (report.bed_adhesion.contact_area_mm2 * ADHESION_STRENGTH,)
     for door in ("reply", "warping"):
         for number in _numbers(tuned[door]):
-            for constant in STAND_INS + derived:
+            for constant in STAND_INS:
                 assert not _same(number, constant), f"{door} says {number}, the tuning's {constant}"
 
 
@@ -264,8 +270,8 @@ def test_no_field_differs_from_the_floor_by_a_constant(tuned, floor):
     """The free-vs-Pro difference of one field: a number both replies carry
     never moves from the floor by the tuning's own ratio."""
     ratios = (
-        ADHESION_STRENGTH / P._DEFAULT_ADHESION_STRENGTH,
-        SHRINKAGE_STRAIN / P._DEFAULT_SHRINKAGE_STRAIN,
+        PEEL_FORCE_SCALE / P._ADHESION_FORCE_PUBLIC_DEFAULTS["peel_force_scale"],
+        NOZZLE_PUSH_FORCE_N / P._ADHESION_FORCE_PUBLIC_DEFAULTS["nozzle_push_force_n"],
     )
 
     def leaves(node: Any, path: str = "") -> dict[str, float]:
