@@ -17,9 +17,9 @@ coverage==7.18.0
 cryptography==51.0.1
 execnet==2.1.2
 h11==0.16.0
-httpcore2==2.18.0
+httpcore2==2.18.1
 httpcore==1.0.9
-httpx2==2.18.0
+httpx2==2.18.1
 httpx==0.29.0
 idna==3.21
 ifaddr==0.2.0
