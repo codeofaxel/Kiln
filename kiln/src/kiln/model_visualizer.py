@@ -583,10 +583,14 @@ def _sha_of_views(views: list[dict]) -> str:
     return h.hexdigest()[:32]
 
 
-#: Said when not one picture of the part could be drawn.  The person asked
-#: to see their part, so this is all they are told; why is the reply's
-#: ``code``, and what to change on the next try is ``retry_note``.
+#: Said when the time ran out before one picture of the part was drawn.  The
+#: person asked to see their part, so this is all they are told; why is the
+#: reply's ``code``, and what to change on the next try is ``retry_note``.
 NOT_DRAWN = "Kiln couldn't draw {name} this time. Your file is fine. Try again."
+
+#: Said when every drawing failed.  Nothing here shows the file is sound, so
+#: the sentence does not say it is.
+NOT_DRAWN_FAILED = "Kiln couldn't draw {name}. Something in the file may be stopping it. Check the file, then try again."
 
 #: For the assistant, when the time ran out before any picture was drawn.
 RETRY_WITH_ONE = "No picture fit in the time this call had. On the next try, ask for one angle."
@@ -1075,8 +1079,8 @@ def visualize_model(
         if not successful:
             # Nothing was drawn: one plain sentence, a reason, and (out of
             # time) what the assistant changes on the next try.
-            said = NOT_DRAWN.format(name=Path(file_path).name)
             out_of_time = bool(skipped) and not broken
+            said = (NOT_DRAWN if out_of_time else NOT_DRAWN_FAILED).format(name=Path(file_path).name)
             # The count and what happened to each angle stay, as the detail.
             result.update(
                 error=said, detail=result["message"], message=said,

@@ -3,8 +3,9 @@
 ``visualize_model`` draws still pictures of a part.  When not one could be
 drawn, the answer used to be a count ("Rendered 0/7 angles") with no reason
 and nothing to do next.  The person asked to see their part, so they are
-told one thing: it was not drawn, their file is fine, try again.  Why it was
-not drawn is a reason code, and what to do differently on the next try is a
+told one thing: it was not drawn, and what to do.  Out of time, the file is
+fine and they try again; a drawing that failed never says the file is fine,
+because nothing shows it is.  Why it was not drawn is a reason code, and what to do differently on the next try is a
 note for the assistant, never a task for the person.
 
 A picture that was drawn, even one of several, answers as it always has.
@@ -17,10 +18,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from kiln.model_visualizer import NOT_DRAWN, visualize_model
+from kiln.model_visualizer import NOT_DRAWN, NOT_DRAWN_FAILED, visualize_model
 from tests.test_model_visualizer import _preview_run_advancing, tmp_stl  # noqa: F401 -- the fixture
 
 SAID = "Kiln couldn't draw test.stl this time. Your file is fine. Try again."
+FAILED = "Kiln couldn't draw test.stl. Something in the file may be stopping it. Check the file, then try again."
 
 
 @pytest.fixture(autouse=True)
@@ -35,11 +37,12 @@ def test_a_drawing_that_failed_says_so_and_why(tmp_stl: Path, tmp_path: Path) ->
         result = visualize_model(str(tmp_stl), output_dir=str(tmp_path / "out"))
 
     assert result["success"] is False and result["rendered"] == 0
-    assert result["error"] == SAID == NOT_DRAWN.format(name="test.stl")
-    assert result["message"] == SAID, "the count is not what a person is told"
+    assert result["error"] == FAILED == NOT_DRAWN_FAILED.format(name="test.stl")
+    assert result["message"] == FAILED, "the count is not what a person is told"
+    assert "fine" not in result["error"], "a failed drawing is no sign the file is sound"
     assert result["code"] == "RENDER_FAILED"
     assert result["detail"].startswith("Rendered 0/7 angles for test.stl."), "the count is kept, as the detail"
-    assert "retry_note" not in result, "nothing to do differently: try again"
+    assert "retry_note" not in result
     assert "boom" not in result["error"], "the technical reason stays with each view"
     assert any("boom" in (v.get("error") or "") for v in result["views"])
 
@@ -56,7 +59,7 @@ def test_running_out_of_time_says_the_same_and_tells_the_assistant_what_to_chang
         result = visualize_model(str(tmp_stl), output_dir=str(tmp_path / "out"), deadline=clock[0])
 
     assert result["success"] is False and result["skipped"] == len(result["views"])
-    assert result["error"] == SAID and result["message"] == SAID
+    assert result["error"] == SAID == NOT_DRAWN.format(name="test.stl") and result["message"] == SAID
     assert result["code"] == "RENDER_TIMEOUT"
     assert "one" in result["retry_note"] and "angle" in result["retry_note"]
     assert "angle" not in result["error"], "a person never asked for angles"
