@@ -578,7 +578,7 @@ def _shows_nothing(png_path: str) -> bool:
         from PIL import Image
 
         with Image.open(png_path) as picture:
-            low, high = zip(*picture.convert("RGB").getextrema())
+            low, high = zip(*picture.convert("RGB").getextrema(), strict=True)
     except Exception:
         return False
     return low == high
