@@ -1435,7 +1435,8 @@ class TestDesignAdvisor:
         assert "suggested_workflow" in result
 
     @patch("kiln.server._check_auth", return_value=None)
-    def test_organic_prompt_recommends_meshy(self, _mock_auth):
+    def test_organic_prompt_recommends_meshy(self, _mock_auth, monkeypatch):
+        monkeypatch.setenv("KILN_MESHY_API_KEY", "test-only")
         design_advisor = _get_plugin_tool("design_reasoning_tools", "design_advisor")
 
         result = design_advisor("a dragon sculpture with detailed wings")

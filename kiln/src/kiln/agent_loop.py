@@ -416,7 +416,16 @@ def get_all_tool_schemas(tier: str = "full") -> list[dict]:
     Returns:
         A list of OpenAI-format tool definition dicts.
     """
-    cache = _ensure_tool_cache()
+    from kiln import outside_service_menu
+
+    # The cache keeps every tool, so a call by name still runs; the list the
+    # model is shown leaves the outside-service tools off while no key is
+    # attached.
+    cache = {
+        name: entry
+        for name, entry in _ensure_tool_cache().items()
+        if outside_service_menu.shown(name)
+    }
 
     if tier == "essential":
         allowed = _ESSENTIAL_TOOLS

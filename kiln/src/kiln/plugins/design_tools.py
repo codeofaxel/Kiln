@@ -241,20 +241,18 @@ class _DesignToolsPlugin:
 
             This is the best pre-generation tool for original designs. It takes
             a natural-language idea and appends manufacturing constraints,
-            printer-fit limits, and material guidance so text-to-3D backends
-            receive a prompt grounded in real printability constraints.
+            printer-fit limits, and material guidance, so the design you write
+            is grounded in real printability constraints.
 
-            When provider is specified, the prompt length is optimized for that
-            backend. Use provider="openscad" for maximum constraint injection
-            (100K chars), "meshy" for lean prompts (600 chars), or omit for
-            the default limit.
+            ``provider`` sets the length budget. Use provider="openscad" for
+            the full set of constraints, or omit it for the default limit.
 
             Args:
                 requirements: Natural language description of the desired part.
                 material: Optional material override (e.g. "petg").
                 printer_model: Optional printer model ID (e.g. "bambu_a1").
-                provider: Optional generation provider (e.g. "openscad", "meshy",
-                    "gemini"). Controls prompt length budget.
+                provider: Optional length budget, e.g. "openscad" (the
+                    fullest) or the name of an attached outside service.
             """
             from kiln.design_intelligence import with_design_notes_note
             from kiln.generation_feedback import enhance_prompt_with_design_intelligence

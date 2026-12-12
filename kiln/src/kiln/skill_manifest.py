@@ -202,7 +202,6 @@ class SkillManifest:
             "When any result carries `safety_notes`, show EVERY one to the user as written, before anything else about the part: never summarize, soften or leave one out. Notes under `owner_safety_notes` are the designer's own: show them under the designer's name, never as Kiln's. Ask an `open_question` once, as it is worded.",
             "Never guess on physical operations — ask the user when uncertain.",
             "For print failures: analyze_print_failure_smart() → get_recovery_plan() → retry_print_with_fix().",
-            "Use build_generation_prompt() to enhance generation prompts with design intelligence before calling generate_model().",
             "Use ams_status() to check loaded AMS filaments before multi-color prints.",
             "During a print, poll printer_status(detail=\"lite\") to follow it (monitor_print for the full report); ams_status carries no fault line. A fault the printer stops for rides EVERY tool result as `printer_fault` while Kiln's watchdog sees it standing — the moment you see one, stop and tell the user; polling will not clear it.",
             "After Kiln's code, plugins, or config change, call restart_server() to apply it — never tell the user to quit and reopen their client app.",
@@ -357,8 +356,7 @@ class SkillManifest:
             "material_selection": "recommend_design_material(requirements) — intelligent material pick",
             "material_rules": "get_material_design_profile(material) — constraints and rules",
             "load_analysis": "estimate_structural_load(cross_section_mm2, cantilever_length_mm, material) — strength validation",
-            "generation": "generate_model(prompt) — text-to-3D (Gemini, Meshy, Tripo3D, Stability)",
-            "generation_enhance": "build_generation_prompt(requirements) — enhance with design intelligence",
+            "generation_enhance": "build_generation_prompt(requirements) — design intelligence for the part you are about to write",
             "preview": "preview_generated_model(file_path) — multi-angle visual check (mandatory)",
             "show_in_3d": (
                 "show_on_stage(file_path) — open the interactive inline 3D "

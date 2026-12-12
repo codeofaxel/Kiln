@@ -235,7 +235,7 @@ class _GenerationToolsPlugin:
             - Elephant's foot risk on first layer
 
             **Required workflow:**
-            1. Call ``generate_model`` or ``generate_model_from_image``
+            1. Make the model
             2. **MUST** call ``preview_generated_model`` — view ALL angles
             3. If the model doesn't match the request, regenerate with refined prompt
             4. Call ``validate_generated_mesh`` for structural checks

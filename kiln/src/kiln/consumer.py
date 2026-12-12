@@ -764,10 +764,10 @@ def get_onboarding() -> ConsumerOnboarding:
             title="Describe what you need",
             description=(
                 "Tell us what you want to make. We'll either find an existing "
-                "model or generate one from your description."
+                "model or make one from your description."
             ),
-            tool="search_all_models or generate_model",
-            example='search_all_models(query="phone stand") or generate_model(prompt="phone stand with cable slot")',
+            tool="search_all_models or design_session",
+            example='search_all_models(query="phone stand") or design_session(verb="start", idea="phone stand with cable slot")',
         ),
         OnboardingStep(
             step=2,
