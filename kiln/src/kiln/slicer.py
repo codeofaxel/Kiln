@@ -1558,6 +1558,8 @@ def multicolor_flatten_note(
     profile: str | None,
     gcode_path: str | None,
     evidence: dict[str, Any] | None = None,
+    *,
+    chosen: bool = False,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """``(block, sentence)`` for a 3MF that asks for more filaments than its
     slice prints in, ``(None, None)`` otherwise.
@@ -1567,7 +1569,9 @@ def multicolor_flatten_note(
     highest filament slot (parts on slots 1 and 3 need three); the slice
     prints in as many as *profile* has slots or the G-code at *gcode_path*
     selects tools (:func:`colors_expressed`), and the colors are said lost
-    whenever that is fewer.  Never raises: the slice already succeeded.
+    whenever that is fewer.  *chosen* says the person named the slicer, so
+    the advice is to slice without naming one.  Never raises: the slice
+    already succeeded.
     """
     try:
         if not str(input_path).lower().endswith(".3mf"):
@@ -1619,11 +1623,11 @@ def multicolor_flatten_note(
                 f"Sliced in {expressed} colors: this file has {colors_needed} ({carries}), so some of its "
                 "colors print together."
             )
-        keeper = _find_bambu_dialect_slicer()
-        if keeper is not None:
-            from kiln.maker_slicer import said_name
-
-            fix = f"{said_name(keeper)} is installed here and keeps every color: slice again without choosing another slicer."
+        if chosen:
+            fix = (
+                "Slice again without naming a slicer and Kiln uses OrcaSlicer or Bambu Studio when one "
+                "is installed, which keep every color."
+            )
         else:
             fix = (
                 "Kiln keeps the colors when it slices with OrcaSlicer or Bambu Studio: install one "
@@ -1652,12 +1656,13 @@ def _counted_tools(gcode_path: str | None) -> tuple[int, int] | None:
 
 def _say_colors_flattened(
     result: SliceResult, input_path: str, evidence: dict[str, Any] | None, profile: str | None,
+    *, chosen: bool = False,
 ) -> None:
     """*result* saying, in its message and ``multicolor_flattened``, that
     the file asks for more filaments than the slice prints in."""
     if not result.success or not result.output_path or evidence is None:
         return
-    block, sentence = multicolor_flatten_note(input_path, profile, result.output_path, evidence)
+    block, sentence = multicolor_flatten_note(input_path, profile, result.output_path, evidence, chosen=chosen)
     if block is None or sentence is None:
         return
     result.multicolor_flattened = {**block, "said": sentence}
@@ -3493,7 +3498,7 @@ def _slice_file(
             # (maker_slicer_notes.after_slice), and one made for several
             # nozzles is the maker's slicer's, which keeps every filament;
             # every other slice says here.
-            _say_colors_flattened(result, input_abs, multicolor, slicer_profile)
+            _say_colors_flattened(result, input_abs, multicolor, slicer_profile, chosen=slicer_path is not None)
         return maker_slicer_notes.after_slice(
             result, printer=printer, miss=instead.miss if instead else None, nozzles=would_use,
             colors=slots_needed, profile=profile,
