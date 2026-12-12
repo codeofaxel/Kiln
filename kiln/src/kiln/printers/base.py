@@ -3523,7 +3523,7 @@ class PrinterAdapter(ABC):
     def _plate_witness(self) -> str | None:
         """A camera frame of the plate, saved to disk, or ``None`` without a camera."""
         try:
-            if not getattr(self.capabilities, "can_snapshot", False):
+            if not self._has_own_camera():
                 return None
             data = self.get_snapshot()
             if not data:
@@ -4475,7 +4475,7 @@ class PrinterAdapter(ABC):
             return StreamCapability(True, "http_mjpeg")
         url = self.get_stream_url()
         if url is None:
-            if getattr(self.capabilities, "can_snapshot", False):
+            if self._has_own_camera():
                 reason = (
                     "This printer backend has no live video stream Kiln can "
                     "relay; snapshots still work."
@@ -4574,9 +4574,16 @@ class PrinterAdapter(ABC):
     @property
     def has_camera(self) -> bool:
         """Whether :meth:`capture_snapshot` has any camera to ask."""
-        return self._external_camera is not None or bool(
-            getattr(self.capabilities, "can_snapshot", False)
-        )
+        return self._external_camera is not None or self._has_own_camera()
+
+    def _has_own_camera(self) -> bool:
+        """Whether the printer's own camera is one Kiln can read: ``capabilities.can_snapshot``.
+
+        Every camera question this class answers asks here.  An adapter
+        whose printer says for itself whether it has a camera answers by
+        asking the printer.
+        """
+        return bool(getattr(self.capabilities, "can_snapshot", False))
 
     camera_fitted_at_factory: bool | None = None
 
@@ -4589,7 +4596,7 @@ class PrinterAdapter(ABC):
         """``"user_supplied"``, ``"printer"``, or ``None`` when there is no camera."""
         if self._external_camera is not None:
             return "user_supplied"
-        if getattr(self.capabilities, "can_snapshot", False):
+        if self._has_own_camera():
             return "printer"
         return None
 

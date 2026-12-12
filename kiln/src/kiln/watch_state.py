@@ -180,9 +180,9 @@ def _camera_state(adapter: Any) -> dict[str, Any]:
     registered = getattr(adapter, "external_camera", None)
     if registered is not None:
         return {"readable": True, "source": "registered"}
-    own = bool(getattr(getattr(adapter, "capabilities", None), "can_snapshot", False))
+    # No camera of the person's is registered, so a camera Kiln can read is the printer's own.
     readable = adapter_has_camera(adapter)
-    return {"readable": readable, "source": "printer" if readable and own else None}
+    return {"readable": readable, "source": "printer" if readable else None}
 
 
 def _stall_threshold_seconds() -> float:
