@@ -130,12 +130,14 @@ def printer(tmp_path, monkeypatch):
 def cutter(tmp_path, monkeypatch):
     """A stand-in for the program that cuts a picture; records the address it was handed."""
     seen = tmp_path / "cut.log"
+    frame = tmp_path / "frame.bin"
+    frame.write_bytes(_JPEG)
     program = tmp_path / "standin-cutter"
     program.write_text(
         "#!/usr/bin/env python3\n"
         "import sys\n"
         f"open({str(seen)!r}, 'a').write(sys.argv[sys.argv.index('-i') + 1] + '\\n')\n"
-        f"sys.stdout.buffer.write({_JPEG!r})\n",
+        f"sys.stdout.buffer.write(open({str(frame)!r}, 'rb').read())\n",
         encoding="utf-8",
     )
     program.chmod(program.stat().st_mode | stat.S_IEXEC)
@@ -483,6 +485,44 @@ class TestThePointer:
         served(None)
         _handshake, line = camera_setup_line(printer, door="cli")
         assert _SWITCH.rstrip(".") not in line and "stream --check" not in line
+
+
+class TestLookAtPlate:
+    """The registered ``look_at_plate`` tool, before a camera is kept and after."""
+
+    @pytest.fixture
+    def look(self, monkeypatch, printer):
+        import kiln.server as srv
+        from kiln.plugins import homing_tools
+
+        tools: dict = {}
+
+        class _MCP:
+            def tool(self, *_a, **_k):
+                return lambda fn: tools.setdefault(fn.__name__, fn)
+
+        monkeypatch.setattr(srv, "_check_auth", lambda scope: None)
+        monkeypatch.setattr(srv, "_resolve_control_target", lambda name=None: (printer, _PRINTER))
+        homing_tools._HomingToolsPlugin().register(_MCP())
+        return tools["look_at_plate"]
+
+    def test_with_no_camera_the_refusal_says_what_to_turn_on(self, look, served):
+        served(554)
+        reply = look()
+        assert reply["success"] is False
+        assert _SWITCH.rstrip(".") in reply["error"]["message"] and 'action "check"' in reply["error"]["message"]
+
+    def test_once_kept_it_hands_over_the_cameras_picture_and_judges_nothing(self, look, door, served, beside, cutter, printer, tmp_path):
+        from tests.test_plate_camera import _png
+
+        (tmp_path / "frame.bin").write_bytes(_png())
+        plate_state.mark_occupied(printer, None, note="a part is on it")
+        with _Camera("video") as cam:
+            served(cam.port)
+            door.webcam_stream(printer_name=_PRINTER, action="keep", camera_address="127.0.0.1")
+            answer, _picture = look()
+        assert answer["success"] is True and Path(answer["snapshot_path"]).read_bytes() == _png()
+        assert plate_state.read(printer).occupied, "a picture alone settles nothing about the plate"
 
 
 # ---------------------------------------------------------------------------
