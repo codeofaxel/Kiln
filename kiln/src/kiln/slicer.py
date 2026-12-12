@@ -1424,6 +1424,15 @@ def _printer_name_of(profile: str | None) -> str | None:
     return str(name) if name else None
 
 
+def _whole_file_machine_facts(slicer: SlicerInfo, profile: str | None) -> dict[str, Any]:
+    """The maker's settings of the printer for a file its slicer writes whole
+    (:func:`kiln.maker_slicer.whole_file_machine_facts`)."""
+    from kiln.maker_slicer import whole_file_machine_facts
+    from kiln.slicer_profiles import nozzle_record_of
+
+    return whole_file_machine_facts(nozzle_record_of(profile), slicer, profile=profile)
+
+
 def _plate_for_slice(
     slicer: SlicerInfo,
     profile: str | None,
@@ -2345,6 +2354,7 @@ def _slice_with_orca(
             makers=getattr(plate, "makers", None),
             # The maker's slicer writes this whole file: its plates' temperatures are the maker's too.
             maker_plate_values=whole_file,
+            machine_facts=_whole_file_machine_facts(slicer, profile) if whole_file else None,
             bed_type_name=(
                 plate.setting_name("bambu_studio" if is_slicer("bambu_studio", slicer) else "orcaslicer")
                 if plate is not None else None

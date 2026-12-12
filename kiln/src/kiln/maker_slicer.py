@@ -429,6 +429,12 @@ FILE_KEYS = "file_keys"
 #: them for that filament on that printer.
 FILAMENT_KEYS = "filament_keys"
 
+#: The record's key for the settings of the printer itself that a file the
+#: maker's slicer writes whole is handed as the maker states them.
+MACHINE_KEYS = "machine_keys"
+
+_SETTING_NAME = re.compile(r"[a-z][a-z0-9_]*")
+
 
 def slicer_for_file_routines(
     nozzles: Any, current: Any, *, profile: str | None = None,
@@ -465,6 +471,31 @@ def whole_file_filament_keys(nozzles: Any, slicer_id: str) -> tuple[str, ...]:
         return ()
     named = nozzles["maker_slicer"]["routines"].get(FILAMENT_KEYS)
     return tuple(key for key in named if isinstance(key, str)) if isinstance(named, (list, tuple)) else ()
+
+
+def whole_file_machine_facts(nozzles: Any, slicer: Any, *, profile: str | None = None) -> dict[str, Any]:
+    """The settings of the printer the record *nozzles* names for a file the
+    slicer *slicer* writes whole (:data:`MACHINE_KEYS`), each as that
+    slicer's own settings for the printer state it.  Empty when it writes no
+    such file, the record names none, or they cannot be read.  Never raises."""
+    try:
+        slicer_id = next((sid for sid in _KNOWN if is_slicer(sid, slicer)), None)
+        if slicer_id is None or not maker_writes_whole_file(nozzles, slicer_id):
+            return {}
+        asked = nozzles["maker_slicer"]["routines"]
+        keys = asked.get(MACHINE_KEYS)
+        if not isinstance(keys, (list, tuple)):
+            return {}
+        resolved, _vendor, _shown = _maker_printer_preset(slicer.path, asked, slicer_id, _nozzle_size(profile))
+        return {
+            key: resolved[key] for key in keys
+            if isinstance(key, str) and _SETTING_NAME.fullmatch(key) and not key.endswith("_gcode")
+            and (isinstance(resolved.get(key), str)
+                 or isinstance(resolved.get(key), list) and all(isinstance(v, str) for v in resolved[key]))
+        }
+    except Exception:  # noqa: BLE001 -- facts that cannot be read are facts not handed over
+        logger.debug("maker's printer settings for the whole file not read", exc_info=True)
+        return {}
 
 
 def own_start_from_maker(nozzles: Any, printer: str | None) -> bool:
@@ -680,13 +711,27 @@ def _maker_routines(
     writes it, ready for a settings file of the same kind.  Raises
     :class:`_Unready`.
     """
+    keys = asked.get(which)
+    if not (isinstance(keys, list) and keys and all(isinstance(key, str) and _ROUTINE_KEY.fullmatch(key) for key in keys)):
+        raise _Unready("this printer's record does not say where its routines are kept")
+    resolved, vendor, shown = _maker_printer_preset(slicer_path, asked, slicer_id, nozzle_size)
+    routines = {key: resolved[key] for key in keys if isinstance(resolved.get(key), str)}
+    if len(routines) != len(keys):
+        raise _Unready(f"the {_KNOWN[slicer_id].said} installed does not state every routine this printer needs")
+    return routines, vendor, shown
+
+
+def _maker_printer_preset(
+    slicer_path: str, asked: Mapping[str, Any], slicer_id: str, nozzle_size: str,
+) -> tuple[dict[str, Any], str, str | None]:
+    """The printer preset the record names, read whole from the installed
+    slicer's newest copy of its maker's settings and resolved through what
+    it builds on: ``(settings, profile, version)``.  Raises :class:`_Unready`."""
     said = _KNOWN[slicer_id].said
-    vendor, preset, keys = asked.get("vendor"), asked.get("preset"), asked.get(which)
+    vendor, preset = asked.get("vendor"), asked.get("preset")
     usable = (
         isinstance(vendor, str) and re.fullmatch(r"[A-Za-z0-9_]+", vendor)
         and isinstance(preset, str) and preset
-        and isinstance(keys, list) and keys
-        and all(isinstance(key, str) and _ROUTINE_KEY.fullmatch(key) for key in keys)
     )
     if not usable:
         raise _Unready("this printer's record does not say where its routines are kept")
@@ -711,10 +756,7 @@ def _maker_routines(
         resolved = _resolved(newest, wanted)
     except (KeyError, OSError, ValueError):
         raise _Unready(f"the {said} installed has no settings for this printer with that nozzle") from None
-    routines = {key: resolved[key] for key in keys if isinstance(resolved.get(key), str)}
-    if len(routines) != len(keys):
-        raise _Unready(f"the {said} installed does not state every routine this printer needs")
-    return routines, vendor, shown
+    return resolved, vendor, shown
 
 
 # ---------------------------------------------------------------------------

@@ -761,6 +761,7 @@ def settings_to_orca_presets(
     makers: Sequence[Any] | None = None,
     bed_type_name: str | None = None,
     maker_plate_values: bool = False,
+    machine_facts: Mapping[str, Any] | None = None,
 ) -> OrcaPresets:
     """Translate Kiln's flat PrusaSlicer settings into Orca presets.
 
@@ -1047,6 +1048,11 @@ def settings_to_orca_presets(
             bodies[preset].update(extras.get(preset, {}))
         served_filament = set(extras.get("filament", {}))
     machine.update(_routines(routines, machine))
+    # The maker's own settings of the printer, for a file its slicer writes
+    # whole; a setting the caller states by that name is the caller's.
+    if machine_facts:
+        refuse_unsafe_settings(dict.fromkeys(machine_facts, ""))
+        machine.update({key: value for key, value in machine_facts.items() if key not in settings})
 
     if not multicolor:
         return OrcaPresets(machine=machine, process=process, filament=filament)
@@ -1111,6 +1117,7 @@ def write_orca_presets(
     makers: Sequence[Any] | None = None,
     bed_type_name: str | None = None,
     maker_plate_values: bool = False,
+    machine_facts: Mapping[str, Any] | None = None,
 ) -> OrcaPresets:
     """Serialize *settings* to preset files in *out_dir*.
 
@@ -1130,6 +1137,7 @@ def write_orca_presets(
         makers=makers,
         bed_type_name=bed_type_name,
         maker_plate_values=maker_plate_values,
+        machine_facts=machine_facts,
     )
     os.makedirs(out_dir, mode=0o700, exist_ok=True)
 

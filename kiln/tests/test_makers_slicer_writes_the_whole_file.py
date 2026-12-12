@@ -18,14 +18,16 @@ from unittest.mock import patch
 
 import pytest
 
-from kiln import slicer_profiles
+from kiln import maker_slicer, slicer_profiles
 from kiln.maker_slicer import (
     FILAMENT_KEYS,
     FILE_KEYS,
+    MACHINE_KEYS,
     MakerFilament,
     maker_slicer_for_own_start,
     maker_writes_whole_file,
     whole_file_filament_keys,
+    whole_file_machine_facts,
 )
 from kiln.printers.bambu_3mf import (
     NoOwnSequenceError,
@@ -55,6 +57,7 @@ _RECORD = {
             "preset": "Invented Two {nozzle} nozzle",
             FILE_KEYS: ["machine_start_gcode", "machine_end_gcode"],
             FILAMENT_KEYS: ["temperature_vitrification", "filament_id"],
+            MACHINE_KEYS: ["invented_flag", "invented_fans", "invented_number", "machine_start_gcode"],
         },
     },
 }
@@ -239,3 +242,48 @@ class TestItsFilamentIsTheMakersToo:
         bare = {**_RECORD, "maker_slicer": {"name": "bambu_studio", "routines": {FILE_KEYS: ["machine_start_gcode"]}}}
         assert whole_file_filament_keys(bare, "bambu_studio") == ()
         assert whole_file_filament_keys(None, "bambu_studio") == ()
+
+
+_READ_PRESET = maker_slicer._maker_printer_preset
+
+
+def _preset_with_flags(*args, **kwargs):
+    """The maker's printer preset, stating three settings more."""
+    resolved, vendor, shown = _READ_PRESET(*args, **kwargs)
+    return {**resolved, "invented_flag": "1", "invented_fans": ["2", "3"], "invented_number": 3}, vendor, shown
+
+
+class TestItsPrinterSettingsAreTheMakersToo:
+    """In a file the maker's slicer writes whole, the printer's preset
+    carries each setting of the printer the record names, as the maker's
+    slicer states it."""
+
+    def test_the_slicer_is_handed_the_settings_the_record_names(self, tmp_path):
+        seen: dict = {}
+        with patch("kiln.maker_slicer._maker_printer_preset", _preset_with_flags):
+            _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen)
+        assert seen["machine"]["invented_flag"] == "1"
+        assert seen["machine"]["invented_fans"] == ["2", "3"]
+
+    def test_only_text_settings_and_never_a_routine(self, tmp_path):
+        with (
+            patch("kiln.maker_slicer._maker_printer_preset", _preset_with_flags),
+            patch("kiln.maker_slicer._vendor_files", return_value=[_preset_bundle(tmp_path / "app")]),
+        ):
+            facts = whole_file_machine_facts(_RECORD, _studio(), profile=_profile(tmp_path))
+        assert facts == {"invented_flag": "1", "invented_fans": ["2", "3"]}
+
+    def test_a_setting_the_caller_states_is_the_callers(self):
+        settings = {**_SETTINGS, "invented_flag": "0"}
+        machine = settings_to_orca_presets(settings, machine_facts={"invented_flag": "1", "invented_fans": ["2"]}).machine
+        assert machine.get("invented_flag") != "1"
+        assert machine["invented_fans"] == ["2"]
+
+    def test_no_other_slice_is_handed_them(self, tmp_path):
+        with patch("kiln.maker_slicer._maker_printer_preset", _preset_with_flags):
+            assert whole_file_machine_facts(_RECORD, _prusa(), profile=_profile(tmp_path)) == {}
+            assert whole_file_machine_facts(None, _studio(), profile=_profile(tmp_path)) == {}
+        seen: dict = {}
+        with patch("kiln.maker_slicer._maker_printer_preset", _preset_with_flags):
+            _slice(tmp_path, found_first=_prusa(), installed=None, seen=seen)
+        assert "machine" not in seen
