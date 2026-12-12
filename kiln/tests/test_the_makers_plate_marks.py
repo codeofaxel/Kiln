@@ -119,6 +119,11 @@ def _facts(**plates) -> ms.MakerFilament:
 
 
 class TestTheMakersFilament:
+    def test_reads_the_settings_asked_for_by_name(self, studio):
+        facts = ms.maker_filament("ABS", _P1S, nozzle="0.4", keys=("required_nozzle_HRC", "not_a_setting"))
+        assert dict(facts.facts) == {"required_nozzle_HRC": ["3"]}
+        assert dict(ms.maker_filament("ABS", _P1S, nozzle="0.4").facts) == {}
+
     def test_reads_the_preset_through_what_it_inherits(self, studio):
         facts = ms.maker_filament("ABS", _P1S, nozzle="0.4")
         assert facts is not None

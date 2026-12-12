@@ -1000,6 +1000,19 @@ def settings_to_orca_presets(
     filament.update(
         plate_temperatures(settings, slot_makers[0] if slot_makers else None, maker_values=maker_plate_values)
     )
+    # The settings the maker's routines read about the filament, wherever the
+    # settings above state none of their own.
+    from_maker: set[str] = set()
+    if maker_plate_values and slot_makers:
+        for key, value in (getattr(slot_makers[0], "facts", None) or {}).items():
+            if key in filament:
+                continue
+            if key in settings:
+                # The slice's own, in the shape the maker's preset keeps it.
+                filament[key] = _as_list(str(settings[key])) if isinstance(value, list) else str(settings[key])
+            else:
+                filament[key] = value
+                from_maker.add(key)
     if bed_type_name:
         process["curr_bed_type"] = bed_type_name
 
@@ -1051,6 +1064,8 @@ def settings_to_orca_presets(
             maker = slot_makers[i - 1] if i <= len(slot_makers) else None
             for_slot = plate_temperatures(settings, maker, maker_values=maker_plate_values)
             slot.update({k: v for k, v in for_slot.items() if k not in served_filament})
+            theirs = getattr(maker, "facts", None) or {}
+            slot.update({k: v for k, v in theirs.items() if k in from_maker})
         slot["name"] = f"{name}_filament_{i}"
         slot["filament_colour"] = [str(color)]  # spelling-ok: slicer key
         slot["filament_is_support"] = ["0"]

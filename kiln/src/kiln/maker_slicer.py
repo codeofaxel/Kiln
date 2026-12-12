@@ -32,7 +32,7 @@ import re
 import shutil
 import sys
 import zipfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -424,6 +424,11 @@ def slicer_for_layer_routines(
 #: carries when its maker's slicer writes the whole file.
 FILE_KEYS = "file_keys"
 
+#: The record's key for the filament settings the maker's routines read: a
+#: file the maker's slicer writes whole is handed them as the maker states
+#: them for that filament on that printer.
+FILAMENT_KEYS = "filament_keys"
+
 
 def slicer_for_file_routines(
     nozzles: Any, current: Any, *, profile: str | None = None,
@@ -450,6 +455,16 @@ def maker_writes_whole_file(nozzles: Any, slicer_id: str) -> bool:
     raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
     asked = raw.get("routines") if isinstance(raw, Mapping) else None
     return isinstance(asked, Mapping) and asked.get(FILE_KEYS) is not None and raw.get("name") == slicer_id
+
+
+def whole_file_filament_keys(nozzles: Any, slicer_id: str) -> tuple[str, ...]:
+    """The filament settings the record *nozzles* names for a file the slicer
+    *slicer_id* writes whole (:data:`FILAMENT_KEYS`); none when it writes no
+    such file or the record names none.  Never raises."""
+    if not maker_writes_whole_file(nozzles, slicer_id):
+        return ()
+    named = nozzles["maker_slicer"]["routines"].get(FILAMENT_KEYS)
+    return tuple(key for key in named if isinstance(key, str)) if isinstance(named, (list, tuple)) else ()
 
 
 def own_start_from_maker(nozzles: Any, printer: str | None) -> bool:
@@ -766,7 +781,8 @@ class MakerFilament:
     filament must not be printed on (:meth:`supports`).
     ``required_nozzle_hrc`` is the nozzle hardness the preset asks for and
     ``default_plate`` the plate the maker's slicer picks for the printer,
-    each ``None`` when not stated.  ``slicer``, ``vendor``, ``preset`` and
+    each ``None`` when not stated.  ``facts`` holds the settings asked for by
+    name, as the preset states them.  ``slicer``, ``vendor``, ``preset`` and
     ``version`` say where it was read.
     """
 
@@ -778,6 +794,7 @@ class MakerFilament:
     plates: Mapping[str, tuple[float | None, float | None]]
     required_nozzle_hrc: float | None = None
     default_plate: str | None = None
+    facts: Mapping[str, Any] = field(default_factory=dict)
 
     def supports(self, plate: str) -> bool:
         """Whether the maker lets this filament be printed on *plate*:
@@ -964,6 +981,7 @@ def _filaments_by_type(bundle: _Presets, shared: _Presets | None) -> dict[str, l
 
 def _filament_facts(
     slicer_id: str, bundle: _Presets, shared: _Presets | None, printers: set[str], filament_type: str,
+    keys: Sequence[str] = (),
 ) -> MakerFilament | None:
     """*bundle*'s preset for *filament_type* on one of the printer presets
     *printers*: its maker's generic preset for the type first, then the
@@ -995,6 +1013,7 @@ def _filament_facts(
                 filament_type=filament_type,
                 plates=plates,
                 required_nozzle_hrc=_number(preset.get("required_nozzle_HRC")),
+                facts={key: preset[key] for key in keys if key in preset},
             )
     return None
 
@@ -1010,6 +1029,7 @@ def _model_names(printer_name: str) -> list[str]:
 
 def maker_filament(
     filament_type: str, printer_name: str | None, *, nozzle: str | float | None = None, slicer: Any = None,
+    keys: Sequence[str] = (),
 ) -> MakerFilament | None:
     """The maker's own facts about *filament_type* on the printer called
     *printer_name*, read from the settings the maker's slicer installed on
@@ -1018,8 +1038,9 @@ def maker_filament(
 
     *slicer*, the installed slicer a slice is made with, is read first when
     it is one of those; *nozzle* picks the maker's presets for that nozzle
-    size when it has them.  ``None`` when no installed slicer holds this
-    printer and filament.  Never raises.
+    size when it has them; *keys* names further settings of the preset to
+    read (:attr:`MakerFilament.facts`).  ``None`` when no installed slicer
+    holds this printer and filament.  Never raises.
     """
     if not filament_type or not printer_name:
         return None
@@ -1041,7 +1062,7 @@ def maker_filament(
                     printers, default = _printer_presets(bundle, model, size)
                     if not printers:
                         continue
-                    facts = _filament_facts(slicer_id, bundle, shared, printers, filament_type)
+                    facts = _filament_facts(slicer_id, bundle, shared, printers, filament_type, keys)
                     if facts is not None:
                         return replace(facts, default_plate=default)
     except Exception:  # noqa: BLE001 -- facts that cannot be read are facts not known
@@ -1100,6 +1121,7 @@ def plate_for_print(
     nozzle: str | float | None = None,
     slicer: Any = None,
     refused: str = "nothing was sliced",
+    keys: Sequence[str] = (),
 ) -> PlateChoice:
     """The plate a print of *filament_types* (one per filament, in order) on
     the printer *printer_name* is for: *plate* when the caller names it,
@@ -1111,7 +1133,8 @@ def plate_for_print(
     or one a filament's maker says that filament must not be printed on, and
     when no plate here is one every filament may be printed on.  *refused*
     is the clause the refusal says happened.  With no maker's facts readable
-    a named plate is kept as named and none is chosen.
+    a named plate is kept as named and none is chosen.  *keys* names
+    further settings read with each filament's facts.
     """
     stated = plate is not None and str(plate).strip() != ""
     asked = str(plate or "").strip().lower()
@@ -1120,7 +1143,9 @@ def plate_for_print(
         raise PlateRefused(
             f"Kiln doesn't know the plate {plate!r}, so {refused}. Name one of: {known}.", code=UNKNOWN_PLATE,
         )
-    makers = tuple(maker_filament(kind, printer_name, nozzle=nozzle, slicer=slicer) for kind in filament_types)
+    makers = tuple(
+        maker_filament(kind, printer_name, nozzle=nozzle, slicer=slicer, keys=keys) for kind in filament_types
+    )
     read = [maker for maker in makers if maker is not None]
     if not read:
         return PlateChoice(plate=asked if stated else None, stated=stated, makers=makers)

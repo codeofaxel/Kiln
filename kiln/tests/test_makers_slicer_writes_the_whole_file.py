@@ -19,7 +19,14 @@ from unittest.mock import patch
 import pytest
 
 from kiln import slicer_profiles
-from kiln.maker_slicer import FILE_KEYS, MakerFilament, maker_slicer_for_own_start, maker_writes_whole_file
+from kiln.maker_slicer import (
+    FILAMENT_KEYS,
+    FILE_KEYS,
+    MakerFilament,
+    maker_slicer_for_own_start,
+    maker_writes_whole_file,
+    whole_file_filament_keys,
+)
 from kiln.printers.bambu_3mf import (
     NoOwnSequenceError,
     build_bambu_3mf,
@@ -27,7 +34,7 @@ from kiln.printers.bambu_3mf import (
     print_package_path_for,
 )
 from kiln.slicer import slice_file
-from kiln.slicer_orca import plate_temperatures
+from kiln.slicer_orca import plate_temperatures, settings_to_orca_presets
 
 from .test_maker_slicer import _SETTINGS, _plate, _preset_bundle, _prusa, _studio
 from .test_maker_slicer import _slicer_that_writes as _prusa_that_writes
@@ -47,6 +54,7 @@ _RECORD = {
             "min_profile_version": "01.02.00.00",
             "preset": "Invented Two {nozzle} nozzle",
             FILE_KEYS: ["machine_start_gcode", "machine_end_gcode"],
+            FILAMENT_KEYS: ["temperature_vitrification", "filament_id"],
         },
     },
 }
@@ -150,6 +158,7 @@ class TestWithoutTheMakersSlicer:
 _MAKERS = MakerFilament(
     slicer="bambu_studio", vendor="Invented", preset="Generic PLA", version="1.2", filament_type="PLA",
     plates={"cool_plate": (35.0, 38.0), "textured_plate": (55.0, 55.0), "eng_plate": (0.0, 0.0)},
+    facts={"temperature_vitrification": ["45"], "filament_id": "INV01"},
 )
 
 
@@ -191,3 +200,42 @@ class TestItsPlatesAreTheMakersToo:
         assert maker_writes_whole_file(_RECORD, "orcaslicer") is False
         assert maker_writes_whole_file({**_RECORD, "maker_slicer": {"name": "bambu_studio"}}, "bambu_studio") is False
         assert maker_writes_whole_file(None, "bambu_studio") is False
+
+
+class TestItsFilamentIsTheMakersToo:
+    """The maker's routines read settings of the filament.  In a file the
+    maker's slicer writes whole, the filament carries each of the settings
+    the printer's record names as the maker states it, unless the slice
+    states its own."""
+
+    def test_the_slice_asks_for_the_settings_the_record_names(self, tmp_path):
+        seen: dict = {}
+        asked: dict = {}
+
+        def reader(kind, printer, **kwargs):
+            asked.update(kwargs)
+            return _MAKERS
+
+        with patch("kiln.maker_slicer.maker_filament", reader):
+            _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen)
+        assert tuple(asked["keys"]) == ("temperature_vitrification", "filament_id")
+        filament = seen["filaments"][0]
+        assert filament["temperature_vitrification"] == ["45"]
+        assert filament["filament_id"] == "INV01"
+
+    def test_a_setting_the_slice_states_is_its_own(self):
+        settings = {**_SETTINGS, "temperature_vitrification": "70"}
+        filament = settings_to_orca_presets(settings, makers=[_MAKERS], maker_plate_values=True).filament
+        assert filament["temperature_vitrification"] == ["70"]
+        assert filament["filament_id"] == "INV01"
+
+    def test_any_other_slice_carries_none_of_them(self):
+        filament = settings_to_orca_presets(dict(_SETTINGS), makers=[_MAKERS]).filament
+        assert "temperature_vitrification" not in filament and "filament_id" not in filament
+
+    def test_which_settings_those_are(self):
+        assert whole_file_filament_keys(_RECORD, "bambu_studio") == ("temperature_vitrification", "filament_id")
+        assert whole_file_filament_keys(_RECORD, "orcaslicer") == ()
+        bare = {**_RECORD, "maker_slicer": {"name": "bambu_studio", "routines": {FILE_KEYS: ["machine_start_gcode"]}}}
+        assert whole_file_filament_keys(bare, "bambu_studio") == ()
+        assert whole_file_filament_keys(None, "bambu_studio") == ()

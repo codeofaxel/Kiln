@@ -1442,9 +1442,9 @@ def _plate_for_slice(
     :raises FilamentNotForPlateError: a plate Kiln does not know, or one a
         filament's maker says it must not be printed on.
     """
-    from kiln.maker_slicer import PlateRefused, plate_for_print
+    from kiln.maker_slicer import PlateRefused, is_slicer, plate_for_print, whole_file_filament_keys
     from kiln.slicer_filament import slicer_type_name
-    from kiln.slicer_profiles import profile_origin, roster_display_name
+    from kiln.slicer_profiles import nozzle_record_of, profile_origin, roster_display_name
 
     own = filament.filament_type or "PLA"
     kinds = [slicer_type_name(word) or own if word else own for word in _file_slot_types(input_abs, slots)]
@@ -1458,6 +1458,10 @@ def _plate_for_slice(
             plate=bed_type,
             nozzle=nozzle_mm,
             slicer=slicer,
+            # What the maker's routines read about the filament, for a file its slicer writes whole.
+            keys=whole_file_filament_keys(
+                nozzle_record_of(profile), "bambu_studio" if is_slicer("bambu_studio", slicer) else "orcaslicer",
+            ),
         )
     except PlateRefused as exc:
         from kiln.plain_words import sentence
