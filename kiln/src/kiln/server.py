@@ -26411,8 +26411,8 @@ def plan_print_recovery(
 #: run from the card and never one OctoPrint streamed over USB.
 _FIRMWARE_RESUME_WITHOUT_PRO = (
     "Without it: if the print ran from the printer's own memory card and its power-loss "
-    f"recovery is on, the printer's screen offers to continue it ({_recovery_floor.CHECK_THE_PART_FIRST}); "
-    "a print OctoPrint sent over USB can't be continued by the printer itself, so clear the bed and reprint"
+    f"recovery is on, the printer's screen offers to continue it, but {_recovery_floor.CHECK_THE_PART_FIRST}. "
+    "A print OctoPrint sent over USB can't be continued by the printer itself, so clear the bed and reprint"
 )
 
 
