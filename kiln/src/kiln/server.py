@@ -2972,7 +2972,13 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     # A recovery onto the part still on the plate is asked about every time:
     # a part can lift off the bed as it cools, so no standing window answers
     # for it (kiln.plate_state.start_hold holds it without this print's yes).
-    on_plate = await asyncio.to_thread(_recovery_plate_line, file_value, printer_name)
+    # The person is shown the plate before they answer: one look, used by
+    # every question below and by the refusal that follows one.
+    from kiln.plate_state import note_recovery_look, recovery_look
+
+    recovery = await asyncio.to_thread(functools.partial(recovery_look, file_value, printer_name=printer_name))
+    note_recovery_look(recovery)
+    on_plate = recovery.for_the_person() if recovery is not None else None
     # What the print itself is, said in the question: an experimental print,
     # and one the owner said to print anyway, are asked about every time too
     # (kiln.experimental_print).
@@ -3021,6 +3027,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     if not can_ask:
         return await _offer_screen_code(
             tool_name, file_value, aimed, ctx, hook_path=hook_path, fallback=NOT_ASKED_HOST_CANNOT, states=states,
+            on_plate=recovery.check_line() if recovery is not None else None,
         )
 
     offer_window, offer_fleet = dialog_offers()
@@ -3082,6 +3089,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     _audit(tool_name, "consent_dialog_unavailable", details={"file": file_value, "detail": answer.detail})
     return await _offer_screen_code(
         tool_name, file_value, aimed, ctx, hook_path=None, fallback=f"unavailable:{answer.detail}", states=states,
+        on_plate=recovery.check_line() if recovery is not None else None,
     )
 
 
@@ -3367,7 +3375,7 @@ def _sha256_if_local(file_value: str) -> str:
 
 async def _offer_screen_code(
     tool_name: str, file_value: str, aimed: str, ctx: Any, *, hook_path: str | None, fallback: str,
-    states: dict[str, Any] | None = None,
+    states: dict[str, Any] | None = None, on_plate: str | None = None,
 ):
     """The screen door: show a code for this print on this machine's
     screen and record that nobody has answered yet, so the refusal can
@@ -3381,16 +3389,19 @@ async def _offer_screen_code(
     refusal can name the page where a person answers it.  *states* are
     the facts of what the print itself is
     (:func:`kiln.print_consent.what_the_print_states`), said on the banner
-    and sent for the account's card, whose server says them the same way."""
+    and sent for the account's card, whose server says them the same way.
+    *on_plate* is what a person checks before they say yes to a recovery
+    onto the part still on the plate, said on the banner beside them."""
     if _hosted_now():
         return note_not_asked(fallback)
     from kiln.print_consent import print_rows_of
 
     file_sha256 = _sha256_if_local(file_value)
     printer_label = _printer_label_for_a_person(aimed)
+    rows = {**print_rows_of(states), **({"part_on_the_plate": on_plate} if on_plate else {})}
     shown = screen_code.issue(
         tool=tool_name, file_name=file_value, file_sha256=file_sha256,
-        printer_name=aimed, host=_host_label(ctx), printer_label=printer_label, rows=print_rows_of(states),
+        printer_name=aimed, host=_host_label(ctx), printer_label=printer_label, rows=rows,
     )
     outcome = shown.get("outcome")
     if outcome == screen_code.SHOWN:
@@ -4474,25 +4485,6 @@ def _no_yes_at_home(tool_name: str, name: str, aimed: str) -> str:
     return f"{ready} A yes {doors}{always}"
 
 
-def _recovery_plate_line(file_value: str, printer_name: str | None) -> str | None:
-    """The line a person is shown when *file_value* is a recovery Kiln made
-    for the print still on the plate (:func:`kiln.resume_provenance.recovery_on_plate`),
-    else ``None``.  Never raises."""
-    try:
-        from kiln.plate_state import pretty_job_name
-        from kiln.resume_provenance import recovery_on_plate
-
-        record = recovery_on_plate(file_value, printer_name=printer_name)
-    except Exception:  # noqa: BLE001 -- unreadable is not a recovery
-        return None
-    if record is None:
-        return None
-    return (
-        f"This picks {pretty_job_name(record.job)} up again on the part still on the plate. A part "
-        "can lift off the bed as it cools: check it is still stuck down before you say yes."
-    )
-
-
 def _said_go(
     tool_name: str, file_name: str, printer_name: str | None, *, is_resume: bool = False,
 ) -> tuple[Any, str, Any]:
@@ -4544,7 +4536,10 @@ def _changed_part_error(tool_name: str, file_name: str) -> dict | None:
 
 
 def _no_yes_error(tool_name: str, file_name: str, preview_token: str | None, aimed: str) -> dict:
-    """The refusal for a print nobody said go to."""
+    """The refusal for a print nobody said go to.  For a recovery onto the
+    part still on the plate it carries the look the person is shown before
+    they say yes (:func:`kiln.plate_state.recovery_look`), for the agent to
+    show them while their yes is asked for at the screen or the account."""
     from kiln import print_signoff
 
     if block := _changed_part_error(tool_name, file_name):
@@ -4552,8 +4547,18 @@ def _no_yes_error(tool_name: str, file_name: str, preview_token: str | None, aim
     if preview_token:
         # The token is left unspent: it is still good for the call that
         # carries the yes.
-        return _error_dict(_no_yes_message(tool_name, file_name, aimed), code="PREVIEW_NOT_CONFIRMED")
-    return _error_dict(print_signoff.not_confirmed_message(tool_name), code="PREVIEW_NOT_CONFIRMED")
+        message = _no_yes_message(tool_name, file_name, aimed)
+    else:
+        message = print_signoff.not_confirmed_message(tool_name)
+    from kiln.plate_state import recovery_look
+
+    recovery = recovery_look(file_name, printer_name=aimed)
+    if recovery is None:
+        return _error_dict(message, code="PREVIEW_NOT_CONFIRMED")
+    return _error_dict(
+        f"{message} {recovery.check_line()} {recovery.for_the_agent()}", code="PREVIEW_NOT_CONFIRMED",
+        extra=recovery.fields(),
+    )
 
 
 def _no_yes_before_sending(

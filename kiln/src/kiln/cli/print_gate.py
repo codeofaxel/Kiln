@@ -129,6 +129,18 @@ def confirm_print_at_terminal(
     judged = _approval_judged_for({"material": material or ""}, printer_name)
     for row, said in what_the_print_is(name, file_path, **judged).items():
         click.echo(f"{row_label(row)}: {said}")
+    # A recovery onto the part still on the plate: what to check, and the
+    # plate as the camera sees it now, before the question.
+    from kiln.plate_state import recovery_look
+
+    recovery = recovery_look(name, printer_name=printer_name)
+    if recovery is not None:
+        click.echo(f"{row_label('part_on_the_plate')}: {recovery.for_the_person()}")
+        if recovery.offer.snapshot_path:
+            try:
+                click.launch(recovery.offer.snapshot_path)
+            except Exception as exc:  # noqa: BLE001 — the path is printed either way
+                logger.debug("could not open the picture of the plate: %s", exc)
     images: list[str] = []
     viewer_url: str | None = None
     if preview_token:

@@ -42,6 +42,7 @@ import logging
 import os
 import re
 import tempfile
+import time
 import zipfile
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -124,6 +125,12 @@ PLATE_CHANGED_CODE = "PLATE_CHANGED_SINCE_PLAN"
 #: allow, a queued job): a part can lift off the bed as it cools, so the
 #: person looks first.
 RECOVERY_NEEDS_A_YES_CODE = "RECOVERY_NEEDS_A_YES"
+#: A recovery file Kiln made, started while the plate record does not hold
+#: the part it picks up again: seen or said empty, another print in its
+#: place, or no record at all.  It never starts, on any yes: on an empty
+#: plate it would print in the air, and a part there now is not the one it
+#: was made for.
+RECOVERY_PART_GONE_CODE = "RECOVERY_PART_NOT_ON_PLATE"
 #: What a person is told when the plate holds a part and the file has no
 #: quiet-start plan to open with.  The wrap says it when it refuses to write
 #: a printer file (a file with the printer's own start would home Z onto the
@@ -497,6 +504,15 @@ class PlateState:
             f"stuck down, then start it again and say yes. {look}"
         ).strip()
 
+    def recovery_part_gone_sentence(self, file_name: str | None, job: str) -> str:
+        """Why a recovery whose part the plate record no longer holds never starts."""
+        shown = os.path.basename(str(file_name or "")) or "This file"
+        return (
+            f"{shown} picks {job} up again on the part the print stopped on, and Kiln's record does not "
+            f"have that part on the plate now: {self.describe()}. Kiln won't start it: on an empty plate "
+            f"it would print in the air. Print {job} again from the start."
+        )
+
     def start_refusal_sentence(self) -> str:
         """Why no print starts while the plate holds the last one."""
         return (
@@ -637,6 +653,12 @@ def start_hold(
     (:func:`kiln.resume_provenance.yes_for_this_print`).  Started on any
     other yes it is held with :data:`RECOVERY_NEEDS_A_YES_CODE`.  Any other
     file, or a recovery of a different job, is held as before.
+
+    A resume file Kiln made never starts onto a plate the record does not
+    say is occupied: held with :data:`RECOVERY_PART_GONE_CODE`, whoever says
+    yes.  So a look at the plate, or any other write of the record, can
+    only hold a recovery or drop it; only the person's yes, with its part on
+    record, starts one.
     """
     if resume:
         return None
@@ -645,6 +667,8 @@ def start_hold(
     except Exception:  # noqa: BLE001 -- an unreadable record reads as unknown, which passes
         return None
     if not state.occupied:
+        if file_name and _resume_kiln_made(adapter, file_name) is not None:
+            return RECOVERY_PART_GONE_CODE, state
         return None
     contract = quiet_start_contract_for(file_name, local_path=local_path)
     if contract is not None:
@@ -671,6 +695,18 @@ def _recovery_of_this_plate(adapter: Any, file_name: str) -> bool:
         return recovery_on_plate(file_name, adapter=adapter) is not None
     except Exception:  # noqa: BLE001 -- unreadable is not a recovery
         return False
+
+
+def _resume_kiln_made(adapter: Any, file_name: str) -> Any:
+    """The record of a resume file Kiln made on this machine, when
+    *file_name* is one (:func:`kiln.resume_provenance.made_here`), else
+    ``None``."""
+    try:
+        from kiln.resume_provenance import made_here
+
+        return made_here(file_name, adapter=adapter)
+    except Exception:  # noqa: BLE001 -- unreadable is not a resume file
+        return None
 
 
 def start_refusal(
@@ -707,17 +743,32 @@ def start_refusal(
     if code == RECOVERY_NEEDS_A_YES_CODE:
         # The part is meant to be there; whether it is still stuck down is
         # what the person checks, from the picture, before saying yes.
-        offer = offer_look(adapter, state)
+        found = recovery_look(file_name or "", adapter=adapter)
+        if found is None:
+            found = RecoveryLook(job=state.parts_named(), offer=offer_look(adapter, state))
         return {
             "success": False,
             "error": {
                 "code": RECOVERY_NEEDS_A_YES_CODE,
-                "message": state.recovery_needs_a_yes_sentence(file_name, offer.sentence),
+                "message": state.recovery_needs_a_yes_sentence(file_name, found.for_the_agent()),
                 "retryable": False,
             },
             "plate": state.to_dict(),
             "occupancy": state.occupancy(None),
-            **offer.fields(),
+            **found.fields(),
+        }
+    if code == RECOVERY_PART_GONE_CODE:
+        # Nothing to look at: no answer about this plate starts the file.
+        made = _resume_kiln_made(adapter, file_name or "")
+        job = pretty_job_name(made.job) if made is not None else "the print"
+        return {
+            "success": False,
+            "error": {
+                "code": RECOVERY_PART_GONE_CODE,
+                "message": state.recovery_part_gone_sentence(file_name, job),
+                "retryable": False,
+            },
+            "plate": state.to_dict(),
         }
     if code == PLATE_CHANGED_CODE:
         # Planned beside a part and the plate has changed since: the remedy
@@ -834,14 +885,17 @@ def plate_occupancy(adapter: Any) -> PlateState:
 def _write_state(
     adapter: Any, *, status: str, source: str, job: PlateJob | None, note: str,
     jobs: tuple[PlateJob, ...] | list[PlateJob] | None = None,
-    look: dict[str, Any] | None = None,
+    look: dict[str, Any] | None = None, replaces: bool = False,
 ) -> None:
+    """Write this machine's plate row.  *replaces*: the parts written are a
+    new print in place of every part on record, whatever their names."""
     machine = machine_id(adapter)
     if not machine:
         return
     all_jobs = list(jobs) if jobs else ([job] if job is not None else [])
     try:
         store = _read_store() or {"machines": {}}
+        before = PlateState.from_dict(machine, store.get("machines", {}).get(machine))
         row: dict[str, Any] = {
             "status": status,
             "source": source,
@@ -861,6 +915,18 @@ def _write_state(
         _write_store(store)
     except Exception:  # noqa: BLE001 -- bookkeeping never breaks the motion it describes
         logger.debug("plate-state write failed", exc_info=True)
+        return
+    # A part the record no longer holds takes every recovery of it along:
+    # the file stays Kiln's, and never picks that part up again.
+    staying = {j.file for j in all_jobs} if status == "occupied" and not replaces else set()
+    gone = [j.file for j in before.jobs if j.file not in staying] if before.occupied else []
+    if gone:
+        try:
+            from kiln.resume_provenance import drop_recoveries
+
+            drop_recoveries(adapter, gone)
+        except Exception:  # noqa: BLE001 -- a recovery not dropped is still held: its part is off the record
+            logger.debug("recoveries of parts off the plate not dropped", exc_info=True)
 
 
 def forget_file(file_names: set[str] | list[str]) -> int:
@@ -876,13 +942,17 @@ def forget_file(file_names: set[str] | list[str]) -> int:
         store = _read_store()
         machines = store.get("machines") if isinstance(store.get("machines"), dict) else {}
         unnamed = 0
-        for row in machines.values():
+        for machine, row in machines.items():
             if not isinstance(row, dict):
                 continue
             for job in [row.get("job"), *(row.get("jobs") or [])]:
                 if isinstance(job, dict) and os.path.basename(str(job.get("file") or "")) in names:
                     job["file"] = ""
                     unnamed += 1
+                    # A part the record cannot name is no recovery's part.
+                    from kiln.resume_provenance import drop_recoveries
+
+                    drop_recoveries(None, names, machine=machine)
             if isinstance(row.get("note"), str) and any(n in row["note"] for n in names):
                 row["note"] = ""
         if unnamed:
@@ -924,13 +994,17 @@ def mark_occupied(
         if isinstance(job, dict):
             job = PlateJob.from_dict(job)
         previous = read(adapter)
+        replaces = job is not None and not (keep_previous and previous.occupied)
         if job is None:
             jobs = list(previous.jobs) if previous.occupied else []
-        elif keep_previous and previous.occupied:
+        elif not replaces:
             jobs = [*previous.jobs, job]
         else:
             jobs = [job]
-        _write_state(adapter, status="occupied", source=source, job=jobs[-1] if jobs else None, jobs=jobs, note=note)
+        _write_state(
+            adapter, status="occupied", source=source, job=jobs[-1] if jobs else None, jobs=jobs, note=note,
+            replaces=replaces,
+        )
     except Exception:  # noqa: BLE001
         logger.debug("mark_occupied failed", exc_info=True)
 
@@ -1308,7 +1382,7 @@ def mark_from_camera(
             jobs = list(previous.jobs) if keep else ([job] if job is not None else [])
             _write_state(
                 adapter, status="occupied", source=source, job=jobs[-1] if jobs else None, jobs=jobs, note=note,
-                look=judged,
+                look=judged, replaces=not keep,
             )
             return "occupied"
         _write_state(adapter, status="clear", source=source, job=None, note=note, look=judged)
@@ -1643,6 +1717,150 @@ def offer_look(adapter: Any, state: PlateState | None = None, *, say_so: str = S
             sentence=f"Look at the plate, then say so: {say_so}.",
             look=PlateLook(False, None, why="Kiln could not look"),
         )
+
+
+def _whose_camera(camera: str | None) -> str:
+    return "the camera you registered for it" if camera == "user_supplied" else "this printer's own camera"
+
+
+@dataclass(frozen=True)
+class RecoveryLook:
+    """A look at the plate for a recovery onto the part still on it.
+
+    The picture is for the person: whether the part is still stuck down is
+    theirs to say, by saying yes to the print itself.  The same look, taken
+    once (:func:`offer_look`), is what every door shows before that yes --
+    the approval dialog, the terminal, the code on this computer's screen --
+    and what a start held for want of it hands an agent to show them.  No
+    answer about the picture starts the print (:func:`start_hold`).
+    ``job`` names the print it picks up again, as a sentence names it.
+    """
+
+    job: str
+    offer: LookOffer
+    machine: str = ""
+    file_name: str = ""
+
+    def check_line(self) -> str:
+        """What the person checks before they say yes."""
+        return (
+            f"This picks {self.job} up again on the part still on the plate. A part can lift off the bed as it "
+            "cools: check it is still stuck down before you say yes."
+        )
+
+    def picture_line(self) -> str:
+        """Where the person sees the plate now, or why Kiln has no picture of it."""
+        camera = self.offer.look.camera
+        if self.offer.snapshot_path:
+            return f"Here is the plate now, through {_whose_camera(camera)}: {self.offer.snapshot_path}."
+        if camera is None:
+            return "This printer has no camera Kiln can read, so look at the plate yourself."
+        why = (self.offer.look.why or "it gave no picture").rstrip(". ")
+        whose = _whose_camera(camera)
+        return f"{whose[0].upper()}{whose[1:]} could show it, but {why}, so look at the plate yourself."
+
+    def for_the_person(self) -> str:
+        """The line a person reads before they say yes: the check, and the picture."""
+        return f"{self.check_line()} {self.picture_line()}"
+
+    def for_the_agent(self) -> str:
+        """What an agent is told beside the picture: it is for the person."""
+        if self.offer.snapshot_path:
+            shown = (
+                f"Here is the plate now, through {_whose_camera(self.offer.look.camera)}: "
+                f"{self.offer.snapshot_path} (or call look_at_plate to see it). Show it to the person before "
+                "they answer."
+            )
+        else:
+            shown = "Kiln has no picture of the plate, so the person looks at it themselves before they answer."
+        return (
+            f"{shown} Only their own yes to this print starts it onto the part; a look at the picture does not. "
+            f"If the part has come off, print {self.job} again from the start: this file will not start on an "
+            "empty plate."
+        )
+
+    def fields(self) -> dict[str, Any]:
+        """The look's own keys (:meth:`LookOffer.fields`), settled by the person's yes."""
+        fields = self.offer.fields()
+        fields["look"]["settle_with"] = "persons_yes"
+        return fields
+
+
+#: The recovery look taken for the call being served:
+#: ``(machine, file, taken_at_monotonic, look)``.  One frame per call: the
+#: question to the person takes it, the refusal that follows reads it.
+_recovery_look_noted: ContextVar[tuple[str, str, float, RecoveryLook] | None] = ContextVar(
+    "kiln_plate_recovery_look", default=None,
+)
+_RECOVERY_LOOK_READ_WITHIN_S = 30.0
+
+
+def note_recovery_look(found: RecoveryLook | None) -> None:
+    """Record the recovery look taken for this call; ``None`` forgets it."""
+    _recovery_look_noted.set(None if found is None else (found.machine, found.file_name, time.monotonic(), found))
+
+
+def recovery_look(file_name: str, *, adapter: Any = None, printer_name: str | None = None) -> RecoveryLook | None:
+    """For a recovery Kiln made for the print still on this plate
+    (:func:`kiln.resume_provenance.recovery_on_plate`): the look the person
+    is shown before they say yes to it, or ``None`` for any other file.
+
+    One frame per call: a look noted for this call, this machine and this
+    file (:func:`note_recovery_look`) is used again; otherwise one is taken
+    (:func:`offer_look`).  *adapter*, else the printer *printer_name* names.
+    Never raises, never moves a head, never writes the record.
+    """
+    try:
+        if adapter is None:
+            from kiln.print_signoff import find_printer
+
+            adapter = find_printer(printer_name)
+        from kiln.resume_provenance import recovery_on_plate
+
+        record = recovery_on_plate(file_name, adapter=adapter)
+        if record is None:
+            return None
+        machine, name = machine_id(adapter), os.path.basename(str(file_name))
+        noted = _recovery_look_noted.get()
+        if noted is not None and noted[:2] == (machine, name) and time.monotonic() - noted[2] <= _RECOVERY_LOOK_READ_WITHIN_S:
+            return noted[3]
+        return RecoveryLook(
+            job=pretty_job_name(record.job), offer=offer_look(adapter), machine=machine, file_name=name,
+        )
+    except Exception:  # noqa: BLE001 -- unreadable is not a recovery
+        logger.debug("recovery look failed", exc_info=True)
+        return None
+
+
+def recoveries_waiting(adapter: Any, state: PlateState | None = None) -> list[str]:
+    """The printer-side names of the recovery files Kiln made that wait to
+    pick a part on this plate up again, as the record stands (*state*, else
+    read now).  A write that takes the part off the record drops them
+    (:func:`kiln.resume_provenance.drop_recoveries`).  Never raises."""
+    try:
+        state = state if state is not None else read(adapter)
+        if not state.occupied:
+            return []
+        from kiln.resume_provenance import records_for
+
+        on_plate = {os.path.basename(j.file).lower() for j in state.jobs}
+        return sorted({
+            name for record in records_for(adapter) if record.job in on_plate and not record.part_gone
+            for name in record.uploaded_as
+        })
+    except Exception:  # noqa: BLE001 -- unreadable is none waiting
+        return []
+
+
+def recoveries_dropped_sentence(names: list[str], state: PlateState) -> str:
+    """What an agent is told when a write takes off the record the part
+    *names* (recovery files) were made to pick up again."""
+    files = ", ".join(names)
+    job = state.parts_named()
+    return (
+        f"The plate is on record as clear, so {files} will not start: {'it picks' if len(names) == 1 else 'they pick'} "
+        f"{job} up again on a part that is not there. Print {job} again from the start."
+    )
 
 
 def mark_unknown(adapter: Any, why: str) -> None:
