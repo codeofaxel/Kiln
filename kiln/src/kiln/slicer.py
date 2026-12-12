@@ -3406,6 +3406,9 @@ def _slice_file(
             feeds_one = one_feed() if callable(one_feed) else one_feed
         except Exception:  # noqa: BLE001 -- a slice never fails on a status query
             logger.debug("printer feed not read", exc_info=True)
+        if nozzles_of(profile) is not None:
+            # A printer sliced with more than one nozzle feeds more than one.
+            feeds_one = False
     if (
         slicer_path is None
         and slots_needed >= 2

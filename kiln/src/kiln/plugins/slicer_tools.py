@@ -2831,8 +2831,12 @@ def _one_feed_reader(adapter: Any, printer_name: str | None) -> Callable[[], boo
                 import kiln.server as _srv
                 from kiln.multi_material import KIND_NONE, multi_material_status
 
-                status = multi_material_status(adapter if adapter is not None else _srv._resolve_adapter(printer_name))
-                if status.detected:
+                from kiln.printers.print_gate import _resolve_printer_model
+                from kiln.slicer_profiles import printer_nozzles
+
+                printer = adapter if adapter is not None else _srv._resolve_adapter(printer_name)
+                status = multi_material_status(printer)
+                if status.detected or printer_nozzles(_resolve_printer_model(printer)) is not None:
                     answer = False
                 elif status.kind == KIND_NONE and not status.source.endswith("no_multi_material_path"):
                     answer = True

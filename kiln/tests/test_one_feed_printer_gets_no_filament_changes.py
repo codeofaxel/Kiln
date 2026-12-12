@@ -71,6 +71,24 @@ def test_a_printer_with_a_changer_is_not_held(tmp_path: Path) -> None:
     assert _held(_Printer(seen), _file(tmp_path, TWO_FILAMENTS)) is None
 
 
+class _TwoNozzlePrinter(_Printer):
+    """A printer whose record states two nozzles, with no filament unit."""
+
+    model = "bambu_x2d"
+
+
+def test_a_printer_with_two_nozzles_is_not_held_and_is_not_read_as_one_feed(tmp_path: Path, monkeypatch) -> None:
+    from kiln.plugins.slicer_tools import _one_feed_reader
+
+    monkeypatch.setattr(print_gate, "_resolve_printer_model", lambda adapter: getattr(adapter, "model", None))
+    printer = _TwoNozzlePrinter(none_status("test printer:reported"))
+    assert _held(printer, _file(tmp_path, TWO_FILAMENTS)) is None
+    assert _one_feed_reader(printer, None)() is False
+    # The same reading with one nozzle on record is still a one-feed printer.
+    one = _Printer(none_status("test printer:reported"))
+    assert _held(one, _file(tmp_path, TWO_FILAMENTS)) is not None
+
+
 def test_a_file_that_prints_with_one_filament_is_not_held(tmp_path: Path) -> None:
     # A tool named and never printed with is not a filament the file uses.
     assert _held(_Printer(none_status("test printer:reported")), _file(tmp_path, ONE_FILAMENT)) is None
