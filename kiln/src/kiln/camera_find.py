@@ -301,6 +301,17 @@ def picture_of(found: Found, *, label: str = "camera") -> str | None:
     return path
 
 
+def _pictures(cameras: list[Found], *, label: str) -> dict[str, str | None]:
+    """One picture from each of *cameras*, taken at the same time, by address."""
+    if not cameras:
+        return {}
+    import contextvars
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(cameras)) as pool:
+        taking = {c.address: pool.submit(contextvars.copy_context().run, picture_of, c, label=label) for c in cameras}
+    return {address: future.result() for address, future in taking.items()}
+
+
 def _again(door: str) -> str:
     if door == "cli":
         return f"run `{kiln_command('stream --check')}` again"
@@ -353,15 +364,18 @@ def describe(search: Search, route: Route, *, door: str, own: str = "") -> tuple
         summary = f"{asked} and found no camera that is not already saved ({said})."
     else:
         summary = f"{asked} and none answered as this printer's camera."
-    return summary + locked, f"{route.switch_on} Then {_again(door)}. {_by_hand(door)}"
+    turn_on = f"{route.switch_on} Then {_again(door)}. {_by_hand(door)}"
+    if search.locked and not taken:
+        return summary + locked, f"Kiln can't look through a camera that asks for a login. If this printer's own camera is not on yet: {turn_on}"
+    return summary + locked, turn_on
 
 
 def keep(printer_name: str, adapter: Any, address: str, route: Route, *, printer_host: str, by: str) -> dict[str, Any]:
     """Save *address* as *printer_name*'s camera and write down how it was found and who said yes.
 
     Refused (:class:`NotKept`) for an address that is not beside the
-    printer, is another printer's saved camera, or does not answer as a
-    camera right now.  Changes the plate's record in no way.
+    printer, is another printer's saved camera, asks for a login, or does
+    not answer as a camera right now.  Changes the plate's record in no way.
     """
     from kiln.runtime_env import is_hosted_multitenant
 
@@ -378,7 +392,10 @@ def keep(printer_name: str, adapter: Any, address: str, route: Route, *, printer
     owner = _saved_cameras().get(wanted)
     if owner and owner != printer_name:
         raise NotKept(f"That camera is already saved as {owner}'s camera, so Kiln did not save it for this printer too.")
-    if stream_answers(wanted, route) != VIDEO:
+    answer = stream_answers(wanted, route)
+    if answer == LOCKED:
+        raise NotKept("That camera asks for a login, so Kiln could not look through it and saved nothing.")
+    if answer != VIDEO:
         raise NotKept("That address is not answering as a camera right now, so Kiln saved nothing. Run the camera check again.")
     from datetime import datetime, timezone
 
@@ -442,14 +459,12 @@ def look_beside(adapter: Any, printer_name: str | None, *, door: str) -> dict[st
     name, host = _saved(printer_name, adapter)
     search = find_near(host, route)
     summary, next_step = describe(search, route, door=door, own=name)
-    found: list[dict[str, Any]] = []
-    cut = 0
-    for camera in search.found:
-        row: dict[str, Any] = {"address": camera.address, "url": camera.url, "saved_for": camera.saved_for, "picture": None}
-        if cut < MAX_PICTURES and (not camera.saved_for or camera.saved_for == name):
-            row["picture"] = picture_of(camera, label=name or "printer")
-            cut += 1
-        found.append(row)
+    shown = [c for c in search.found if not c.saved_for or c.saved_for == name][:MAX_PICTURES]
+    pictures = _pictures(shown, label=name or "printer")
+    found = [
+        {"address": c.address, "url": c.url, "saved_for": c.saved_for, "picture": pictures.get(c.address)}
+        for c in search.found
+    ]
     block: dict[str, Any] = {"asked": search.asked, "found": found, "summary": summary, "next_step": next_step}
     if found and not any(row["picture"] for row in found):
         from kiln.printers.base import find_ffmpeg

@@ -337,6 +337,32 @@ class TestTheCheckDoor:
         assert reply["next_step"].startswith(_SWITCH)
         assert 'action "check" again' in reply["next_step"] and "camera_stream_url" in reply["next_step"]
 
+    def test_a_camera_behind_a_login_is_named_before_the_switch(self, door, served, beside):
+        with _Camera("locked") as cam:
+            served(cam.port)
+            reply = door.webcam_stream(printer_name=_PRINTER, action="check")
+        assert reply["nearby"]["found"] == [] and "asks for a login" in reply["summary"]
+        assert reply["next_step"].startswith("Kiln can't look through a camera that asks for a login.")
+        assert _SWITCH in reply["next_step"]
+
+    def test_the_pictures_of_several_cameras_are_taken_at_the_same_time(self, monkeypatch, tmp_path):
+        import time
+
+        def slow_cut(url, **_kw):
+            time.sleep(0.6)
+            return _JPEG
+
+        monkeypatch.setattr("kiln.printers.base.find_ffmpeg", lambda: "cutter")
+        monkeypatch.setattr("kiln.printers.base.capture_rtsp_frame", slow_cut)
+        monkeypatch.setattr("kiln.output_paths.kiln_temp_dir", lambda: str(tmp_path))
+        cameras = [camera_find.Found(f"10.0.0.{n}", f"rtsp://10.0.0.{n}/live") for n in (20, 30, 40)]
+        began = time.monotonic()
+        pictures = camera_find._pictures(cameras, label="mk4")
+        took = time.monotonic() - began
+        assert sorted(pictures) == ["10.0.0.20", "10.0.0.30", "10.0.0.40"]
+        assert all(Path(path).read_bytes() == _JPEG for path in pictures.values())
+        assert took < 1.2, f"three pictures took {took:.2f} s, one after another"
+
     def test_a_model_with_no_such_camera_is_refused_as_before(self, door, served):
         served(None)
         reply = door.webcam_stream(printer_name=_PRINTER, action="check")
@@ -421,6 +447,14 @@ class TestTheKeepDoor:
         reply = door.webcam_stream(printer_name=_PRINTER, action="keep", camera_address="127.0.0.1")
         assert reply["error"]["code"] == "CAMERA_NOT_KEPT" and "not answering as a camera" in reply["error"]["message"]
         assert "camera_stream_url" not in _saved_entry()
+
+    def test_a_camera_behind_a_login_is_refused_in_those_words(self, door, served, beside):
+        with _Camera("locked") as cam:
+            served(cam.port)
+            reply = door.webcam_stream(printer_name=_PRINTER, action="keep", camera_address="127.0.0.1")
+        message = reply["error"]["message"]
+        assert reply["error"]["code"] == "CAMERA_NOT_KEPT" and "asks for a login" in message
+        assert "not answering" not in message and "camera_stream_url" not in _saved_entry()
 
     def test_another_printers_camera_is_refused(self, door, served, beside):
         with _Camera("video") as cam:
