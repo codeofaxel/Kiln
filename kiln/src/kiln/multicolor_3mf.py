@@ -2564,3 +2564,65 @@ def slot_colors(evidence: dict[str, Any], slots: int) -> list[tuple[str | None, 
         else:
             out.append((None, NOT_STATED))
     return out
+
+
+def color_swap_facts(input_path: str) -> dict[str, Any] | None:
+    """Per filament slot of a 3MF of several filaments: its stated color (or
+    ``None``) and its pieces (place in the build, Z range, plate box in mm),
+    with the file's height; a file painted face by face says ``painted`` and
+    lists no pieces.  ``None`` for one filament, or a file not read within
+    the reader's limits.  Never raises."""
+    try:
+        evidence = detect_3mf_multicolor(input_path)
+        if evidence is None:
+            return None
+        slots = int(evidence.get("filament_slots_needed") or 0)
+        if slots < 2:
+            return None
+        from kiln import threemf_parser as tp
+
+        with UntrustedZipFile(input_path) as zf:
+            items = _plate_build_objects(zf, tp)
+        if not items:
+            return None
+        painted = "paint_attribute" in evidence
+        pieces: dict[int, list[dict[str, Any]]] = {}
+        top = 0.0
+        for number, (_root, volumes) in enumerate(items, start=1):
+            by_slot: dict[int, list[float]] = {}
+            for volume in volumes:
+                xs, ys, zs = tp._transform_columns(volume.placed.transform, volume.info.vertices)
+                if not len(zs):
+                    continue
+                box = [float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max()),
+                       float(zs.min()), float(zs.max())]
+                top = max(top, box[5])
+                held = by_slot.get(volume.extruder)
+                by_slot[volume.extruder] = box if held is None else [
+                    min(held[0], box[0]), min(held[1], box[1]), max(held[2], box[2]),
+                    max(held[3], box[3]), min(held[4], box[4]), max(held[5], box[5]),
+                ]
+            for slot, box in by_slot.items():
+                pieces.setdefault(slot, []).append({
+                    "object": str(number),
+                    "z_mm": [round(box[4], 3), round(box[5], 3)],
+                    "box_mm": [round(box[0], 3), round(box[1], 3), round(box[2], 3), round(box[3], 3)],
+                })
+        if top <= 0:
+            return None
+        colors = multicolor_filament_colors(evidence, slots)
+        return {
+            "height_mm": round(top, 3),
+            "painted": painted,
+            "filaments": [
+                {
+                    "slot": slot,
+                    "color": colors[slot - 1] if slot - 1 < len(colors) else None,
+                    "pieces": [] if painted else pieces.get(slot, []),
+                }
+                for slot in range(1, slots + 1)
+            ],
+        }
+    except Exception:  # noqa: BLE001 -- a file that cannot be read says nothing
+        logger.debug("color swap facts not read from %s", input_path, exc_info=True)
+        return None
