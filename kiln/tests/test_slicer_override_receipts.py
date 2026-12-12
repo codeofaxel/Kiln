@@ -614,14 +614,27 @@ _IRONING_MOVES = re.compile(r"^;\s*(?:TYPE|FEATURE):\s*Ironing\s*$", re.M | re.I
     pytest.param(_BAMBUSTUDIO, "bambustudio", marks=needs_bambustudio, id="bambustudio"),
     pytest.param(_prusaslicer() or "", "prusaslicer", marks=needs_prusaslicer, id="prusaslicer"),
 ])
-def test_ironing_a_caller_asks_for_is_printed_by_every_slicer(tmp_path, generic_profile, binary, slicer) -> None:
+def test_ironing_a_caller_asks_for_is_printed_by_every_slicer(tmp_path, generic_profile, monkeypatch, binary, slicer) -> None:
     """``ironing_type: top`` in Orca's spelling, as an agent states it, is
     ironed by every slicer: the file carries the ironing moves over the top
     surface and the reply says it was applied, never ``applied`` over a file
-    that says ``no ironing``."""
+    that says ``no ironing``.  The reply also carries Kiln's notes on it."""
+    sent: list[dict] = []
+
+    def served(tool, **kwargs):
+        if tool != "ironing_advice":
+            return None
+        sent.append(kwargs)
+        return {"success": True, "cautions": [], "advice": ["A note on ironing."]}
+
+    monkeypatch.setattr("kiln.server._pro_api_call", served)
     overrides = {"ironing_type": "top", "ironing_flow": "10%"}
     reply = _ok(_reslice(tmp_path, binary, overrides))
     gcode = _gcode_of(reply)
+    # The reply carries Kiln's notes, asked with the file's own ironing passes.
+    assert reply["ironing"] == {"surfaces": "top", "says": ["A note on ironing."]}
+    ((height, seconds, path),) = sent[0]["passes"]
+    assert 19.5 <= height <= 20.5 and seconds > 30 and path > 1000
     assert _IRONING_MOVES.search(Path(gcode).read_text(errors="ignore")), "no ironing moves in the produced file"
     if slicer == "prusaslicer":
         assert _gcode_setting(gcode, "ironing") == "1"

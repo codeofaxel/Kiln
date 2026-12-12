@@ -471,6 +471,10 @@ class SliceResult:
     #: says so, also in :attr:`message` (:func:`multicolor_flatten_note`).
     #: ``None`` for every other slice.
     multicolor_flattened: dict[str, Any] | None = None
+    #: For a slice whose file irons: the surfaces ironed and Kiln's notes on
+    #: it (:func:`kiln._pro_ironing_bridge.note_ironing`).  ``None`` for a
+    #: slice that does not iron.
+    ironing: dict[str, Any] | None = None
     #: For a slice of several filaments: per slot, the color the slicer was
     #: handed and where it came from (``file``, ``loaded`` or
     #: ``not_stated``, :func:`kiln.multicolor_3mf.slot_colors`).  ``None``
@@ -524,6 +528,8 @@ class SliceResult:
             d["plate_placed"] = self.plate_placed
         if self.multicolor_flattened is not None:
             d["multicolor_flattened"] = self.multicolor_flattened
+        if self.ironing is not None:
+            d["ironing"] = self.ironing
         if self.slot_colors is not None:
             d["slot_colors"] = self.slot_colors
         if self.color_swaps is not None:
@@ -2692,6 +2698,9 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
             carry_into_gcode(input_path, result.output_path)
             carry_color_notes(result)
             _keep_swaps_on_record(result)
+            from kiln._pro_ironing_bridge import note_ironing
+
+            note_ironing(result)
             written = apply_to_gcode(input_path, result.output_path)
             if written and written.get("stops"):
                 layers = ", ".join(f"{stop['layer']} (Z {stop['z_mm']:g} mm)" for stop in written["stops"])
