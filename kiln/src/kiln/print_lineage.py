@@ -589,6 +589,9 @@ def _answer(record: dict[str, Any], matched_by: str) -> dict[str, Any]:
         # (kiln.slicer.carry_color_notes, kiln.printers.print_gate).
         **({"slot_colors": record["slot_colors"]} if isinstance(record.get("slot_colors"), dict) else {}),
         **({"colors_flattened": record["colors_flattened"]} if isinstance(record.get("colors_flattened"), dict) else {}),
+        # The spool swaps a slice was made with and that the person asked for
+        # them, or that a plan of swaps was offered for it (kiln.slicer).
+        **({"color_swaps": record["color_swaps"]} if isinstance(record.get("color_swaps"), dict) else {}),
     }
 
 

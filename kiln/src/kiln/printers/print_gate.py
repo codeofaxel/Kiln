@@ -1860,6 +1860,21 @@ def _no_changer_verdict(
         return None
 
 
+def _swaps_offered(job_path: str, plate_number: int | None) -> bool:
+    """Whether the slice record of *job_path* says a plan of spool swaps
+    that can print it was offered with the slice.  Never raises."""
+    try:
+        from kiln.print_lineage import resolve
+
+        swaps = resolve(job_path, local_paths=[job_path], keep_foreign=False, plate_number=plate_number).get(
+            "color_swaps"
+        )
+        return isinstance(swaps, dict) and swaps.get("offered") is True and swaps.get("swappable") is True
+    except Exception:  # noqa: BLE001 -- a record that cannot be read offers nothing
+        _logger.debug("spool swap offer not read", exc_info=True)
+        return False
+
+
 def _colors_flattened_verdict(job_path: str, file_name: str, plate_number: int | None) -> dict[str, Any] | None:
     """Hold a file whose own note says its colors were folded together
     (:data:`kiln.slicer.COLORS_FLATTENED_LINE`), unless the person chose to
@@ -1879,6 +1894,11 @@ def _colors_flattened_verdict(job_path: str, file_name: str, plate_number: int |
             return None
         name = os.path.basename(str(file_name)) or os.path.basename(str(job_path))
         printed = "one color" if note["printed"] <= 1 else f"{note['printed']} colors"
+        swappable = _swaps_offered(job_path, plate_number)
+        swap_choice = (
+            "Or print it with spool swaps: slice it again with `swap_spools` set to true (`--swap-spools` at "
+            "the command line), and stay at the printer to change the spool at each stop."
+        )
         return {
             "ok": False,
             "blocked": True,
@@ -1888,12 +1908,14 @@ def _colors_flattened_verdict(job_path: str, file_name: str, plate_number: int |
                 "start it. To print it in one color anyway, start it again with `use_ams` set to false "
                 "(`--no-ams` at the command line); or split the parts across plates by color, and print each "
                 "plate with its filament loaded."
+                + (f" {swap_choice}" if swappable else "")
             ),
             "colors_in_file": note["in_file"],
             "printed_in": note["printed"],
             "suggestions": [
                 "Print it in one color: start it again with `use_ams` set to false (`--no-ams` at the command line).",
                 "Or split the parts across plates by color, and print each plate with its filament loaded.",
+                *([swap_choice] if swappable else []),
             ],
         }
     except Exception:  # noqa: BLE001 -- a check that cannot read the file holds nothing

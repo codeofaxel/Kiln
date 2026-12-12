@@ -3105,6 +3105,7 @@ class _SlicerToolsPlugin:
             soft_nozzle_confirmed: bool = False,
             mixed_nozzle_experiment: bool = False,
             speed_by_height: list[dict[str, Any]] | str | None = None,
+            swap_spools: bool = False,
         ) -> dict:
             """Slice a 3D model (STL/3MF/STEP) to G-code using PrusaSlicer or OrcaSlicer.
 
@@ -3132,6 +3133,15 @@ class _SlicerToolsPlugin:
                     no height or hold no layer of the part
                     (``SPEED_BY_HEIGHT_OUTSIDE_PART``), and a range the slicer did
                     not apply (``SPEED_BY_HEIGHT_NOT_APPLIED``).
+                swap_spools: The person's word to print a file of several
+                    filaments on a printer that holds one spool, with stops
+                    to change the spool.  Kiln asks Kiln's servers for where
+                    to stop, slices the file in one filament and writes each
+                    stop in at its height; the reply says how many stops,
+                    at what heights and which color goes in each time.
+                    Refused, with no file kept, when the plan cannot be had
+                    or one spool cannot print the file.  The print then
+                    starts only with someone at the printer.
                 soft_nozzle_confirmed: The owner has said to print anyway a
                     slice refused with ``ABRASIVE_ON_SOFT_NOZZLE`` (an
                     abrasive filament through a nozzle on record that is not
@@ -3313,6 +3323,7 @@ class _SlicerToolsPlugin:
                     **({"timeout": time_limit_seconds} if time_limit_seconds is not None else {}),
                     **_owner_asks(
                         soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
+                        swap_spools=swap_spools,
                     ),
                 )
                 if slice_err is not None:
@@ -3466,6 +3477,7 @@ class _SlicerToolsPlugin:
             soft_nozzle_confirmed: bool = False,
             mixed_nozzle_experiment: bool = False,
             filament_map: list[int] | None = None,
+            swap_spools: bool = False,
         ) -> dict[str, Any]:
             """Reslice a 3D model with custom slicer parameter overrides.
 
@@ -3494,6 +3506,15 @@ class _SlicerToolsPlugin:
                 mixed_nozzle_experiment: The person has said yes, for this print, to a slice refused
                     with ``MULTI_NOZZLE_MIXED_SIZES`` (nozzles of different sizes at once, an
                     experiment). Only on their yes, each time; ``slice_model`` says what follows.
+                swap_spools: The person's word to print a file of several
+                    filaments on a printer that holds one spool, with stops
+                    to change the spool.  Kiln asks Kiln's servers for where
+                    to stop, slices the file in one filament and writes each
+                    stop in at its height; the reply says how many stops,
+                    at what heights and which color goes in each time.
+                    Refused, with no file kept, when the plan cannot be had
+                    or one spool cannot print the file.  The print then
+                    starts only with someone at the printer.
                 soft_nozzle_confirmed: The owner has said to print anyway a
                     slice refused with ``ABRASIVE_ON_SOFT_NOZZLE`` (an
                     abrasive filament through a nozzle on record that is not
@@ -3692,7 +3713,9 @@ class _SlicerToolsPlugin:
                     output_dir=output_dir, slicer_path=slicer_path, material=material,
                     loaded_material=_loaded_material_for(printer_name, material),
                     plate_number=plate_number,
-                    **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
+                    **_owner_asks(
+                        soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, swap_spools=swap_spools,
+                    ),
                 )
                 if slice_err is not None:
                     return slice_err
@@ -3876,6 +3899,7 @@ class _SlicerToolsPlugin:
             filament_map: list[int] | None = None,
             keep_record: bool | None = None,
             speed_by_height: list[dict[str, Any]] | str | None = None,
+            swap_spools: bool = False,
         ) -> dict:
             """Slice a 3D model (STL/3MF) + upload + print in one step (basic pipeline).
 
@@ -3933,6 +3957,15 @@ class _SlicerToolsPlugin:
                 mixed_nozzle_experiment: The person has said yes, for this print, to a slice refused
                     with ``MULTI_NOZZLE_MIXED_SIZES`` (nozzles of different sizes at once, an
                     experiment). Only on their yes, each time; ``slice_model`` says what follows.
+                swap_spools: The person's word to print a file of several
+                    filaments on a printer that holds one spool, with stops
+                    to change the spool.  Kiln asks Kiln's servers for where
+                    to stop, slices the file in one filament and writes each
+                    stop in at its height; the reply says how many stops,
+                    at what heights and which color goes in each time.
+                    Refused, with no file kept, when the plan cannot be had
+                    or one spool cannot print the file.  The print then
+                    starts only with someone at the printer.
                 soft_nozzle_confirmed: The owner has said to print anyway a
                     slice refused with ``ABRASIVE_ON_SOFT_NOZZLE`` (an
                     abrasive filament through a nozzle on record that is not
@@ -4315,6 +4348,7 @@ class _SlicerToolsPlugin:
                     loaded_material=loaded_material,
                     **_owner_asks(
                         soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
+                        swap_spools=swap_spools,
                     ),
                 )
                 if slice_err is not None:
@@ -4646,6 +4680,10 @@ class _SlicerToolsPlugin:
                 if result.multicolor_flattened:
                     resp["multicolor_flattened"] = result.multicolor_flattened
                     resp.setdefault("warnings", []).append(result.multicolor_flattened["said"])
+                # The spool swaps the print stops for, or the plan offered for
+                # a file sliced into one color, beside it.
+                if result.color_swaps:
+                    resp["color_swaps"] = result.color_swaps
 
                 # kiln-pro hook: when installed, generate an assembly
                 # manual alongside the print and add it to the

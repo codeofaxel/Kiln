@@ -21229,6 +21229,7 @@ def run_quick_print(
     mixed_nozzle_experiment: bool = False,
     filament_map: list[int] | None = None,
     keep_record: bool | None = None,
+    swap_spools: bool = False,
 ) -> dict:
     """Full print pipeline: validate + slice + safety-check + upload + print (recommended one-shot tool).
 
@@ -21254,6 +21255,12 @@ def run_quick_print(
         mixed_nozzle_experiment: The person has said yes, for this print, to a slice refused with
             ``MULTI_NOZZLE_MIXED_SIZES`` (nozzles of different sizes at once, an experiment). Only
             on their yes, each time; ``slice_model`` says what follows.
+        swap_spools: The person's word to print a file of several filaments
+            on a printer that holds one spool, with stops to change the
+            spool: the slice step asks Kiln's servers where to stop and
+            writes each stop in, and fails with nothing printed when the
+            plan cannot be had or one spool cannot print the file.  The
+            print needs someone at the printer for each stop.
         soft_nozzle_confirmed: The owner has said to print anyway a slice
             refused with ``ABRASIVE_ON_SOFT_NOZZLE`` (an abrasive filament
             through a nozzle on record that is not wear-resistant).  Only on
@@ -21341,7 +21348,7 @@ def run_quick_print(
             signoff=signoff,
             **({"keep_record": keep_record} if isinstance(keep_record, bool) else {}),
             placement=placement,
-            **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
+            **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, swap_spools=swap_spools),
         )
         resp = {"success": result.success, **result.to_dict()}
         # Hoist the AMS selection from the start_print step to the top
@@ -21389,6 +21396,7 @@ def run_reslice_and_print(
     design_id: str | None = None,
     branch_id: str | None = None,
     in_place_of: str | None = None,
+    swap_spools: bool = False,
 ) -> dict:
     """Reslice with custom slicer overrides + print (use for retries with adjusted settings).
 
@@ -21414,6 +21422,12 @@ def run_reslice_and_print(
         mixed_nozzle_experiment: The person has said yes, for this print, to a slice refused with
             ``MULTI_NOZZLE_MIXED_SIZES`` (nozzles of different sizes at once, an experiment). Only
             on their yes, each time; ``slice_model`` says what follows.
+        swap_spools: The person's word to print a file of several filaments
+            on a printer that holds one spool, with stops to change the
+            spool: the slice step asks Kiln's servers where to stop and
+            writes each stop in, and fails with nothing printed when the
+            plan cannot be had or one spool cannot print the file.  The
+            print needs someone at the printer for each stop.
         soft_nozzle_confirmed: The owner has said to print anyway a slice
             refused with ``ABRASIVE_ON_SOFT_NOZZLE`` (an abrasive filament
             through a nozzle on record that is not wear-resistant).  Only on
@@ -21528,7 +21542,7 @@ def run_reslice_and_print(
             placement=placement,
             identity={"version_id": version_id, "design_id": design_id, "branch_id": branch_id},
             in_place_of=in_place_of if isinstance(in_place_of, str) and in_place_of.strip() else None,
-            **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
+            **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, swap_spools=swap_spools),
         )
         resp = {"success": result.success, **result.to_dict()}
         # Surface the AMS tray selection and the start narrative (parity
