@@ -822,7 +822,7 @@ _SD_CARD_FAMILIES: frozenset[str] = frozenset({"a1", "a1_mini", "a2l", "p1p", "p
 _INTERNAL_STORAGE = "internal"
 
 #: Families that print from internal storage with no storage stick, for a printer that has not said so itself.
-_INTERNAL_STORAGE_FAMILIES: frozenset[str] = frozenset({"h2c", "h2d", "h2d_pro", "h2s", "h3c", "p2s", "x2d"})
+_INTERNAL_STORAGE_FAMILIES: frozenset[str] = frozenset({"h2c", "h2d", "h2d_pro", "h2s", "h3c", "p2s", "p3c", "x2d"})
 
 #: The storage-stick states a printer reports: none inserted, inserted and working (then faulty, read-only).
 _STICK_NONE, _STICK_READY = 0, 1
@@ -855,6 +855,7 @@ _BAMBU_MODEL_FAMILIES: dict[str, str] = {
     "N9": "a2l",
     "N7": "p2s",
     "N10": "h3c",
+    "N11": "p3c",
     "O1C2": "h2c",
     "O1D": "h2d",
     "O1E": "h2d_pro",
@@ -869,6 +870,7 @@ _BAMBU_MODEL_FAMILIES: dict[str, str] = {
     "Bambu Lab P2S": "p2s",
     "Bambu Lab H2C": "h2c",
     "Bambu Lab H3C": "h3c",
+    "Bambu Lab P3C": "p3c",
     "Bambu Lab H2D": "h2d",
     "Bambu Lab H2D Pro": "h2d_pro",
     "Bambu Lab H2S": "h2s",
