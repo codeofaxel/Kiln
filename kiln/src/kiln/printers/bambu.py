@@ -822,7 +822,7 @@ _SD_CARD_FAMILIES: frozenset[str] = frozenset({"a1", "a1_mini", "a2l", "p1p", "p
 _INTERNAL_STORAGE = "internal"
 
 #: Families that print from internal storage with no storage stick, for a printer that has not said so itself.
-_INTERNAL_STORAGE_FAMILIES: frozenset[str] = frozenset({"h2c", "h2d", "h2d_pro", "h2s", "h3c", "p2s", "x2d"})
+_INTERNAL_STORAGE_FAMILIES: frozenset[str] = frozenset({"h2c", "h2d", "h2d_pro", "h2s", "h3c", "p2s", "p3c", "x2d"})
 
 #: The storage-stick states a printer reports: none inserted, inserted and working (then faulty, read-only).
 _STICK_NONE, _STICK_READY = 0, 1
@@ -855,6 +855,7 @@ _BAMBU_MODEL_FAMILIES: dict[str, str] = {
     "N9": "a2l",
     "N7": "p2s",
     "N10": "h3c",
+    "N11": "p3c",
     "O1C2": "h2c",
     "O1D": "h2d",
     "O1E": "h2d_pro",
@@ -869,6 +870,7 @@ _BAMBU_MODEL_FAMILIES: dict[str, str] = {
     "Bambu Lab P2S": "p2s",
     "Bambu Lab H2C": "h2c",
     "Bambu Lab H3C": "h3c",
+    "Bambu Lab P3C": "p3c",
     "Bambu Lab H2D": "h2d",
     "Bambu Lab H2D Pro": "h2d_pro",
     "Bambu Lab H2S": "h2s",
@@ -884,6 +886,7 @@ _BAMBU_MODEL_FAMILIES: dict[str, str] = {
     "26A": "a2l",
     "31B": "h2c",
     "32X": "h3c",
+    "331": "p3c",
     "094": "h2d",
     "239": "h2d_pro",
     "093": "h2s",
@@ -1034,6 +1037,9 @@ _RTSPS_FAMILIES: frozenset[str] = frozenset(
 
 #: Models whose camera is the port-6000 JPEG feed.
 _PORT6000_FAMILIES: frozenset[str] = frozenset({"a1", "a1_mini", "a2l", "p1p", "p1s"})
+
+#: Models whose maker has not said which camera they have: the printer's own report is the only word.
+_CAMERA_DOOR_UNSTATED: frozenset[str] = frozenset({"p3c"})
 
 _LIVEVIEW_OFF = (
     "This printer last said LAN Only Liveview is off, so Kiln can't read its camera. "
@@ -1679,11 +1685,11 @@ class BambuAdapter(PrinterAdapter):
 
     def _chamber_lookup_model(self) -> str | None:
         """The catalog id the chamber-sensor fact is looked up by."""
-        declared = getattr(self, "_printer_model", "")
-        if declared:
-            return declared
-        family = _BAMBU_MODEL_FAMILIES.get(getattr(self, "_serial", "")[:3].upper())
-        return f"bambu_{family}" if family else None
+        return self._known_model()
+
+    def _known_model(self) -> str | None:
+        """The model declared for this printer, else the one its serial number names."""
+        return getattr(self, "_printer_model", "") or model_of_serial(getattr(self, "_serial", ""))
 
     def _identity_families(self) -> tuple[str | None, str | None, str]:
         """``(serial_family, mqtt_family, product_name)``."""
@@ -3538,6 +3544,7 @@ class BambuAdapter(PrinterAdapter):
             TEXTURED_PLATE,
             BambuPrintSettings,
             build_bambu_3mf,
+            model_for_print_file,
             multi_nozzle_print_package,
         )
 
@@ -3585,7 +3592,7 @@ class BambuAdapter(PrinterAdapter):
             source_3mf_path=source_3mf_path,
             stl_paths=stl_paths,
             resume_mode=resume_mode,
-            printer_model=self._printer_model,
+            printer_model=model_for_print_file(self._printer_model, model_of_serial(self._serial)),
             quiet_start=quiet_start,
             lift_floor_mm=lift_floor_mm,
         )

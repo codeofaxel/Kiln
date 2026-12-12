@@ -27,6 +27,9 @@
     },
     "bambu_h3c": {
       "state": "untested"
+    },
+    "bambu_p3c": {
+      "state": "untested"
     }
   }
 }

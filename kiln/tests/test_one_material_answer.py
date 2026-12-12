@@ -622,7 +622,7 @@ class TestTheWrapDoorReadsTheFile:
         )
         with patch("kiln.server._check_auth", return_value=None), \
                 patch("kiln.server._check_rate_limit", return_value=None), \
-                patch("kiln.server._get_adapter", return_value=BambuAdapter("192.0.2.1", "code", "serial")):
+                patch("kiln.server._get_adapter", return_value=BambuAdapter("192.0.2.1", "code", "serial", printer_model="bambu_a1")):
             from kiln.server import wrap_gcode_as_3mf
 
             result = wrap_gcode_as_3mf(gcode_path=gcode)

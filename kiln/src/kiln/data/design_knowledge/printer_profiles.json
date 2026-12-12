@@ -346,5 +346,9 @@
   "bambu_h3c": {
     "printer_id": "bambu_h3c",
     "display_name": "Bambu Lab H3C"
+  },
+  "bambu_p3c": {
+    "printer_id": "bambu_p3c",
+    "display_name": "Bambu Lab P3C"
   }
 }

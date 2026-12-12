@@ -1,0 +1,289 @@
+"""A printer whose start Kiln does not hold is sliced by its maker's slicer,
+which writes the whole file, and the print package that slicer makes with the
+slice is the file that is sent.
+
+With the maker's slicer in use the file opens and ends with the printer's own
+routines, read from that slicer's settings, and its package is kept beside
+the slice.  With another slicer found first, an unnamed slicer gives way to
+the maker's when it is installed.  With the maker's slicer absent the slice
+is made and no print file is: packing it would start the printer on another
+machine's sequence, which Kiln refuses.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from kiln import maker_slicer, slicer_profiles
+from kiln.maker_slicer import (
+    FILAMENT_KEYS,
+    FILE_KEYS,
+    MACHINE_KEYS,
+    MakerFilament,
+    maker_slicer_for_own_start,
+    maker_writes_whole_file,
+    whole_file_filament_keys,
+    whole_file_machine_facts,
+)
+from kiln.printers.bambu_3mf import (
+    NoOwnSequenceError,
+    build_bambu_3mf,
+    multi_nozzle_print_package,
+    print_package_path_for,
+)
+from kiln.slicer import slice_file
+from kiln.slicer_orca import plate_temperatures, settings_to_orca_presets
+
+from .test_maker_slicer import _SETTINGS, _plate, _preset_bundle, _prusa, _studio
+from .test_maker_slicer import _slicer_that_writes as _prusa_that_writes
+from .test_slicer_multi_nozzle import _slicer_that_writes as _studio_that_writes
+
+#: A one-nozzle machine whose record names the routines its maker's slicer
+#: opens and ends a print with.
+_RECORD = {
+    "kind": "rack",
+    "stock": 1,
+    "max": 1,
+    "sliced_as": 1,
+    "maker_slicer": {
+        "name": "bambu_studio",
+        "routines": {
+            "vendor": "Invented",
+            "min_profile_version": "01.02.00.00",
+            "preset": "Invented Two {nozzle} nozzle",
+            FILE_KEYS: ["machine_start_gcode", "machine_end_gcode"],
+            FILAMENT_KEYS: ["temperature_vitrification", "filament_id"],
+            MACHINE_KEYS: ["invented_flag", "invented_fans", "invented_number", "machine_start_gcode"],
+        },
+    },
+}
+
+#: A Bambu printer Kiln holds no start for.
+_PRINTER = "bambu_p3c"
+
+_BODY = "G28\n; CHANGE_LAYER\n; Z_HEIGHT: 0.2\nG1 X1 Y1 E1\n"
+
+
+def _profile(tmp_path: Path, *, printer_id: str = _PRINTER) -> str:
+    merged = dict(_SETTINGS)
+    slicer_profiles._apply_profile_invariants(merged)
+    body = slicer_profiles._settings_to_ini(merged, "Invented", printer_id=printer_id, stated=[])
+    ini = tmp_path / f"{printer_id}.ini"
+    ini.write_text(slicer_profiles._with_nozzles(body, slicer_profiles.fitted_record(_RECORD, None)))
+    return str(ini)
+
+
+def _slice(tmp_path, *, found_first, installed, seen, printer_id: str = _PRINTER, **kwargs):
+    def run(cmd, **more):
+        seen["ran"] = cmd[0]
+        fake = _studio_that_writes("", seen, body=_BODY) if "--load-settings" in cmd else _prusa_that_writes(seen)
+        return fake(cmd, **more)
+
+    with (
+        patch("kiln.slicer.find_slicer", return_value=found_first),
+        patch("kiln.maker_slicer._find", return_value=installed),
+        patch("kiln.maker_slicer._vendor_files", return_value=[_preset_bundle(tmp_path / "app")]),
+        patch("kiln.slicer._find_bambu_dialect_slicer", return_value=None),
+        patch("kiln.slicer._gcode_output_is_complete", return_value=True),
+        patch("kiln.slicer._run_slicer_with_startup_retry", run),
+    ):
+        return slice_file(
+            _plate(tmp_path, 1), output_dir=str(tmp_path / "out"),
+            profile=_profile(tmp_path, printer_id=printer_id), **kwargs,
+        )
+
+
+class TestTheMakersSlicerWritesTheWholeFile:
+    def test_the_file_opens_and_ends_with_the_printers_own(self, tmp_path):
+        seen: dict = {}
+        result = _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen)
+        assert seen["machine"]["machine_start_gcode"] == "TWO START\nLINE TWO"
+        assert seen["machine"]["machine_end_gcode"] == "COMMON END"
+        assert result.start_routine["in_file"] is True and result.start_routine["slicer"] == "bambu_studio"
+
+    def test_the_slicers_own_package_is_made_and_kept(self, tmp_path):
+        seen: dict = {}
+        result = _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen)
+        assert "--export-3mf" in seen["cmd"]
+        package = print_package_path_for(result.output_path)
+        assert os.path.isfile(package)
+        assert multi_nozzle_print_package(result.output_path) == package
+
+    def test_an_unnamed_slicer_gives_way_to_the_makers(self, tmp_path):
+        seen: dict = {}
+        result = _slice(tmp_path, found_first=_prusa(), installed=_studio(), seen=seen)
+        assert seen["ran"] == "/fake/BambuStudio"
+        assert result.start_routine["in_file"] is True
+
+    def test_a_named_slicer_is_never_swapped(self, tmp_path):
+        seen: dict = {}
+        result = _slice(tmp_path, found_first=_prusa(), installed=_studio(), seen=seen, slicer_path="/fake/PrusaSlicer")
+        assert seen["ran"] == "/fake/PrusaSlicer"
+        assert not os.path.isfile(print_package_path_for(result.output_path))
+
+
+class TestWhenItGivesWay:
+    def test_only_for_a_printer_kiln_holds_no_start_for(self):
+        with patch("kiln.maker_slicer._find", return_value=_studio()):
+            assert maker_slicer_for_own_start(_RECORD, _prusa(), printer=_PRINTER).path == "/fake/BambuStudio"
+            assert maker_slicer_for_own_start(_RECORD, _prusa(), printer="bambu_a1") is None
+            assert maker_slicer_for_own_start(_RECORD, _prusa(), printer="invented_one") is None
+            assert maker_slicer_for_own_start(_RECORD, _prusa(), printer=None) is None
+
+    def test_not_when_the_makers_slicer_is_absent_or_the_record_names_no_such_routines(self):
+        with patch("kiln.maker_slicer._find", return_value=None):
+            assert maker_slicer_for_own_start(_RECORD, _prusa(), printer=_PRINTER) is None
+        bare = {**_RECORD, "maker_slicer": {"name": "bambu_studio"}}
+        with patch("kiln.maker_slicer._find", return_value=_studio()):
+            assert maker_slicer_for_own_start(bare, _prusa(), printer=_PRINTER) is None
+            assert maker_slicer_for_own_start(None, _prusa(), printer=_PRINTER) is None
+
+
+class TestWithoutTheMakersSlicer:
+    def test_the_slice_is_made_and_no_print_file_is(self, tmp_path):
+        seen: dict = {}
+        result = _slice(tmp_path, found_first=_prusa(), installed=None, seen=seen)
+        assert seen["ran"] == "/fake/PrusaSlicer"
+        assert not os.path.isfile(print_package_path_for(result.output_path))
+        assert multi_nozzle_print_package(result.output_path) is None
+        out = tmp_path / "packed.3mf"
+        with pytest.raises(NoOwnSequenceError):
+            build_bambu_3mf(_BODY, str(out), printer_model=_PRINTER)
+        assert not out.exists()
+
+
+#: One filament as its maker states it: a temperature of its own for two
+#: plates, one plate ruled out, and nothing said about the rest.
+_MAKERS = MakerFilament(
+    slicer="bambu_studio", vendor="Invented", preset="Generic PLA", version="1.2", filament_type="PLA",
+    plates={"cool_plate": (35.0, 38.0), "textured_plate": (55.0, 55.0), "eng_plate": (0.0, 0.0)},
+    facts={"temperature_vitrification": ["45"], "filament_id": "INV01"},
+)
+
+
+class TestItsPlatesAreTheMakersToo:
+    """Kiln has one bed temperature and the maker's slicer one per plate.
+    In a file the maker's slicer writes whole, each plate the maker states a
+    temperature for carries the maker's, in place of Kiln's one value."""
+
+    _KILNS = {"bed_temperature": "60", "first_layer_bed_temperature": "65"}
+
+    def test_each_plate_the_maker_states_carries_the_makers(self):
+        out = plate_temperatures(self._KILNS, _MAKERS, maker_values=True)
+        assert (out["cool_plate_temp"], out["cool_plate_temp_initial_layer"]) == (["35"], ["38"])
+        assert (out["textured_plate_temp"], out["textured_plate_temp_initial_layer"]) == (["55"], ["55"])
+
+    def test_a_plate_the_maker_rules_out_stays_ruled_out(self):
+        out = plate_temperatures(self._KILNS, _MAKERS, maker_values=True)
+        assert (out["eng_plate_temp"], out["eng_plate_temp_initial_layer"]) == (["0"], ["0"])
+
+    def test_a_plate_the_maker_says_nothing_about_keeps_kilns(self):
+        out = plate_temperatures(self._KILNS, _MAKERS, maker_values=True)
+        assert (out["hot_plate_temp"], out["hot_plate_temp_initial_layer"]) == (["60"], ["65"])
+
+    def test_any_other_slice_keeps_kilns_one_value(self):
+        out = plate_temperatures(self._KILNS, _MAKERS)
+        assert (out["cool_plate_temp"], out["textured_plate_temp"]) == (["60"], ["60"])
+        assert out["eng_plate_temp"] == ["0"]
+
+    def test_the_whole_file_slice_hands_the_slicer_the_makers(self, tmp_path):
+        seen: dict = {}
+        with patch("kiln.maker_slicer.maker_filament", return_value=_MAKERS):
+            _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen)
+        filament = seen["filaments"][0]
+        assert (filament["cool_plate_temp"], filament["cool_plate_temp_initial_layer"]) == (["35"], ["38"])
+        assert filament["textured_plate_temp"] == ["55"]
+
+    def test_which_slices_those_are(self):
+        assert maker_writes_whole_file(_RECORD, "bambu_studio") is True
+        assert maker_writes_whole_file(_RECORD, "orcaslicer") is False
+        assert maker_writes_whole_file({**_RECORD, "maker_slicer": {"name": "bambu_studio"}}, "bambu_studio") is False
+        assert maker_writes_whole_file(None, "bambu_studio") is False
+
+
+class TestItsFilamentIsTheMakersToo:
+    """The maker's routines read settings of the filament.  In a file the
+    maker's slicer writes whole, the filament carries each of the settings
+    the printer's record names as the maker states it, unless the slice
+    states its own."""
+
+    def test_the_slice_asks_for_the_settings_the_record_names(self, tmp_path):
+        seen: dict = {}
+        asked: dict = {}
+
+        def reader(kind, printer, **kwargs):
+            asked.update(kwargs)
+            return _MAKERS
+
+        with patch("kiln.maker_slicer.maker_filament", reader):
+            _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen)
+        assert tuple(asked["keys"]) == ("temperature_vitrification", "filament_id")
+        filament = seen["filaments"][0]
+        assert filament["temperature_vitrification"] == ["45"]
+        assert filament["filament_id"] == "INV01"
+
+    def test_a_setting_the_slice_states_is_its_own(self):
+        settings = {**_SETTINGS, "temperature_vitrification": "70"}
+        filament = settings_to_orca_presets(settings, makers=[_MAKERS], maker_plate_values=True).filament
+        assert filament["temperature_vitrification"] == ["70"]
+        assert filament["filament_id"] == "INV01"
+
+    def test_any_other_slice_carries_none_of_them(self):
+        filament = settings_to_orca_presets(dict(_SETTINGS), makers=[_MAKERS]).filament
+        assert "temperature_vitrification" not in filament and "filament_id" not in filament
+
+    def test_which_settings_those_are(self):
+        assert whole_file_filament_keys(_RECORD, "bambu_studio") == ("temperature_vitrification", "filament_id")
+        assert whole_file_filament_keys(_RECORD, "orcaslicer") == ()
+        bare = {**_RECORD, "maker_slicer": {"name": "bambu_studio", "routines": {FILE_KEYS: ["machine_start_gcode"]}}}
+        assert whole_file_filament_keys(bare, "bambu_studio") == ()
+        assert whole_file_filament_keys(None, "bambu_studio") == ()
+
+
+_READ_PRESET = maker_slicer._maker_printer_preset
+
+
+def _preset_with_flags(*args, **kwargs):
+    """The maker's printer preset, stating three settings more."""
+    resolved, vendor, shown = _READ_PRESET(*args, **kwargs)
+    return {**resolved, "invented_flag": "1", "invented_fans": ["2", "3"], "invented_number": 3}, vendor, shown
+
+
+class TestItsPrinterSettingsAreTheMakersToo:
+    """In a file the maker's slicer writes whole, the printer's preset
+    carries each setting of the printer the record names, as the maker's
+    slicer states it."""
+
+    def test_the_slicer_is_handed_the_settings_the_record_names(self, tmp_path):
+        seen: dict = {}
+        with patch("kiln.maker_slicer._maker_printer_preset", _preset_with_flags):
+            _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen)
+        assert seen["machine"]["invented_flag"] == "1"
+        assert seen["machine"]["invented_fans"] == ["2", "3"]
+
+    def test_only_text_settings_and_never_a_routine(self, tmp_path):
+        with (
+            patch("kiln.maker_slicer._maker_printer_preset", _preset_with_flags),
+            patch("kiln.maker_slicer._vendor_files", return_value=[_preset_bundle(tmp_path / "app")]),
+        ):
+            facts = whole_file_machine_facts(_RECORD, _studio(), profile=_profile(tmp_path))
+        assert facts == {"invented_flag": "1", "invented_fans": ["2", "3"]}
+
+    def test_a_setting_the_caller_states_is_the_callers(self):
+        settings = {**_SETTINGS, "invented_flag": "0"}
+        machine = settings_to_orca_presets(settings, machine_facts={"invented_flag": "1", "invented_fans": ["2"]}).machine
+        assert machine.get("invented_flag") != "1"
+        assert machine["invented_fans"] == ["2"]
+
+    def test_no_other_slice_is_handed_them(self, tmp_path):
+        with patch("kiln.maker_slicer._maker_printer_preset", _preset_with_flags):
+            assert whole_file_machine_facts(_RECORD, _prusa(), profile=_profile(tmp_path)) == {}
+            assert whole_file_machine_facts(None, _studio(), profile=_profile(tmp_path)) == {}
+        seen: dict = {}
+        with patch("kiln.maker_slicer._maker_printer_preset", _preset_with_flags):
+            _slice(tmp_path, found_first=_prusa(), installed=None, seen=seen)
+        assert "machine" not in seen

@@ -505,10 +505,11 @@ _START_GCODE_EXEMPT: dict[str, str] = {
     for pid in (
         "bambu_x1c", "bambu_x1e", "bambu_p1s", "bambu_p2s", "bambu_a1",
         "bambu_a2l", "bambu_h2s", "bambu_p1p", "bambu_a1_mini",
-        # bambu_3mf supplies these five printers' start sequence itself
+        # bambu_3mf supplies these printers' start sequence itself
         # (reported on the result as start_gcode_model), and that sequence
         # warms up, so the profile carries none.
         "bambu_h2d", "bambu_h2d_pro", "bambu_h2c", "bambu_x2d", "bambu_h3c",
+        "bambu_p3c",
     )
 }
 

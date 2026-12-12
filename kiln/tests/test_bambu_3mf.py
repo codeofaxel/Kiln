@@ -1766,10 +1766,10 @@ class TestPerModelTemplateSelection:
         assert _select_end_gcode("  BAMBU_P2S ")[1] == "bambu_p2s"
 
     @pytest.mark.parametrize(
-        "declared", [None, "", "   ", "bambu_never_heard_of_it"],
+        "declared", [None, "", "   "],
     )
-    def test_undeclared_or_unknown_model_keeps_todays_behavior(self, declared):
-        """Rule: an unknown model is never an error — people print on this path."""
+    def test_an_undeclared_model_keeps_todays_behavior(self, declared):
+        """With no model named, the A1's sequences are used."""
         from kiln.printers.bambu_3mf import (
             _load_a1_end_gcode,
             _load_a1_start_gcode,
@@ -1883,10 +1883,16 @@ class TestPerModelTemplateSelection:
         catalog = json.loads((_DATA_DIR / "printer_intelligence.json").read_text())
         bambu = sorted(k for k in catalog if k.startswith("bambu_"))
         assert len(bambu) >= 13
-        missing = [m for m in bambu if (m, "0.4") not in _MODEL_START_GCODE_FILES]
-        assert missing == [], f"no warm-up captured for {missing}"
-        for model in bambu:
+        from kiln.printers.bambu_3mf import OWN_START_FROM_MAKER_SLICER, NoOwnSequenceError
+
+        held = {m for m in bambu if (m, "0.4") in _MODEL_START_GCODE_FILES}
+        assert held.isdisjoint(OWN_START_FROM_MAKER_SLICER)
+        assert set(bambu) - held == set(OWN_START_FROM_MAKER_SLICER), "each has a warm-up of its own, held or made with the slice"
+        for model in sorted(held):
             assert _select_start_gcode(model, 0.4)[1] == model
+        for model in sorted(OWN_START_FROM_MAKER_SLICER):
+            with pytest.raises(NoOwnSequenceError):
+                _select_start_gcode(model, 0.4)
 
     def test_every_bambu_the_catalog_knows_has_its_own_end_sequence(self):
         """The end block wipes, parks and rolls the bed with a finished part
@@ -1897,10 +1903,15 @@ class TestPerModelTemplateSelection:
 
         catalog = json.loads((_DATA_DIR / "printer_intelligence.json").read_text())
         bambu = sorted(k for k in catalog if k.startswith("bambu_"))
-        missing = [m for m in bambu if m not in _MODEL_END_GCODE_FILES]
-        assert missing == [], f"no end sequence of its own for {missing}"
-        for model in bambu:
+        from kiln.printers.bambu_3mf import OWN_START_FROM_MAKER_SLICER, NoOwnSequenceError
+
+        held = {m for m in bambu if m in _MODEL_END_GCODE_FILES}
+        assert set(bambu) - held == set(OWN_START_FROM_MAKER_SLICER)
+        for model in sorted(held):
             assert _select_end_gcode(model)[1] == model
+        for model in sorted(OWN_START_FROM_MAKER_SLICER):
+            with pytest.raises(NoOwnSequenceError):
+                _select_end_gcode(model)
 
     def test_the_a2l_keeps_to_its_own_envelope_not_the_a1s(self):
         """The A2L may not borrow the A1's warm-up: the A1's travels outside the
@@ -1915,24 +1926,40 @@ class TestPerModelTemplateSelection:
         assert min(xs) > -48.2, "the A2L's own warm-up stays right of the A1's chute"
         assert max(ys) > 262.5, "and reaches the back of a plate the A1's warm-up was never cut for"
 
-    def test_start_and_end_fallback_warnings_do_not_silence_each_other(self):
-        """Start and end each warn about their own fallback."""
+    @pytest.mark.parametrize("named", ["bambu_never_heard_of_it", "bambu_p3c", "BAMBU_P3C "])
+    def test_a_named_printer_never_starts_or_ends_on_anothers(self, named):
+        """A named printer Kiln holds no sequence for is refused, start and
+        end alike, in words that say nothing was sent."""
+        from kiln.printers.bambu_3mf import NoOwnSequenceError, _select_end_gcode, _select_start_gcode
+
+        for select in (_select_start_gcode, _select_end_gcode):
+            with pytest.raises(NoOwnSequenceError) as refused:
+                select(named)
+            assert refused.value.code == "NO_OWN_START_SEQUENCE"
+            assert "Nothing was sent" in str(refused.value) and "Bambu Studio" in str(refused.value)
+
+    @pytest.mark.parametrize("short", ["x1c", "P2S", " h2d "])
+    def test_a_model_named_without_its_maker_gets_its_own(self, short):
         from kiln.printers.bambu_3mf import _select_end_gcode, _select_start_gcode
 
-        with patch("kiln.printers.bambu_3mf.logger") as mock_logger:
-            _select_end_gcode("bambu_never_heard_of_it")
-            _select_start_gcode("bambu_never_heard_of_it")
-            messages = [c.args[0] for c in mock_logger.warning.call_args_list]
-        assert any("start gcode" in m for m in messages)
-        assert any("end gcode" in m for m in messages)
+        own = f"bambu_{short.strip().lower()}"
+        assert _select_start_gcode(short, 0.4)[1] == own
+        assert _select_end_gcode(short)[1] == own
 
-    def test_fallback_warning_fires_once_per_model(self):
-        from kiln.printers.bambu_3mf import _select_start_gcode
+    def test_a_build_for_such_a_printer_writes_no_file(self, tmp_path):
+        from kiln.printers.bambu_3mf import NoOwnSequenceError
 
-        with patch("kiln.printers.bambu_3mf.logger") as mock_logger:
-            for _ in range(5):
-                _select_start_gcode("bambu_never_heard_of_it")
-            assert mock_logger.warning.call_count == 1
+        out = tmp_path / "o.3mf"
+        with pytest.raises(NoOwnSequenceError):
+            build_bambu_3mf(MINIMAL_GCODE_BODY, str(out), printer_model="bambu_p3c")
+        assert not out.exists()
+
+    def test_what_kiln_holds_is_told_apart_from_what_the_slice_brings(self):
+        from kiln.printers.bambu_3mf import holds_own_sequences
+
+        assert holds_own_sequences("bambu_a1") is True
+        assert holds_own_sequences("bambu_p3c") is False
+        assert holds_own_sequences(None) is None and holds_own_sequences("prusa_mk4") is None
 
     def test_a1_never_warns(self):
         from kiln.printers.bambu_3mf import _select_end_gcode, _select_start_gcode
@@ -2048,7 +2075,7 @@ class TestNoUnresolvedPlaceholderEverShips:
         )
         out = tmp_path / "o.3mf"
         with pytest.raises(ValueError, match="needs 'nozzle_temperature_initial_layer'"):
-            build_bambu_3mf(MINIMAL_GCODE_BODY, str(out), printer_model="bambu_fake")
+            build_bambu_3mf(MINIMAL_GCODE_BODY, str(out), printer_model="bambu_a1")
         assert not out.exists()
 
     def test_the_final_guard_is_wired_into_the_build(self, tmp_path, monkeypatch):
@@ -2063,7 +2090,7 @@ class TestNoUnresolvedPlaceholderEverShips:
         )
         out = tmp_path / "o.3mf"
         with pytest.raises(ValueError, match="Unresolved gcode placeholder"):
-            build_bambu_3mf(MINIMAL_GCODE_BODY, str(out), printer_model="bambu_fake")
+            build_bambu_3mf(MINIMAL_GCODE_BODY, str(out), printer_model="bambu_a1")
         assert not out.exists()
 
 
@@ -2226,14 +2253,7 @@ class TestEndTemplateExpansion:
         assert zs and max(zs) <= 256.0, f"a {height:g} mm A1 print sends the head to Z{max(zs):g}"
         assert all(z >= height for z in zs), "and never below the part"
 
-    def test_a_machine_kiln_does_not_know_gets_no_invented_ceiling(self, tmp_path):
-        """An unknown model borrows the A1's end sequence but not the A1's
-        height: its first lift is max_z + 5, uncapped, because its top is not
-        on record.  (The borrowed sequence still parks where Bambu's A1
-        template does, at 256 -- a machine taller than an A1 needs its own
-        end sequence, which is why every model in the catalog has one.)"""
-        zs = self._end_lifts_of_a_built_file(tmp_path, 300.0, "bambu_never_heard_of_it")
-        assert zs[0] == 305.0, "max_z + 5, uncapped, where the machine's top is not on record"
+
 
     def test_no_end_routine_is_frozen_at_one_height(self):
         """For every model, the lifts after Kiln's first one are read at a short
@@ -2578,3 +2598,52 @@ class TestTheLayerEachLayerIsOn:
             gcode = zf.read("Metadata/plate_1.gcode").decode("utf-8")
         start = gcode.index(";LAYER_CHANGE")
         assert _layer_lines(gcode[start:], "M991 S0 P") == ["M991 S0 P0", "M991 S0 P1", "M991 S0 P2"]
+
+
+class TestThePrintersOwnDoorKnowsItsModel:
+    """The printer's own connection packages a print for the model declared
+    for it, else the model its serial number names, and packages nothing
+    when it knows neither: one printer is never started on another's."""
+
+    _BODY = "G28\n;LAYER_CHANGE\n;Z:0.2\nG1 X10 Y10 Z0.2 F3000\nG1 X30 Y10 E1.5 F1200\n"
+
+    def _wrap(self, tmp_path, serial, **kwargs):
+        from kiln.printers.bambu import BambuAdapter
+
+        gcode = tmp_path / "part.gcode"
+        gcode.write_text(self._BODY)
+        adapter = BambuAdapter("192.0.2.1", "code", serial, **kwargs)
+        with patch.object(BambuAdapter, "active_filament_color", return_value=None):
+            return adapter.wrap_gcode_as_3mf(str(gcode))
+
+    def _start_of(self, path):
+        import zipfile
+
+        with zipfile.ZipFile(path) as zf:
+            return zf.read("Metadata/plate_1.gcode").decode()
+
+    @staticmethod
+    def _names_its_machine(model):
+        """The line of *model*'s own start sequence that names the machine."""
+        from kiln.printers.bambu_3mf import _start_gcode_choice
+
+        return next(line for line in _start_gcode_choice(model, 0.4)[0].splitlines() if "machine" in line.lower())
+
+    def test_the_serial_number_names_the_model_when_none_is_declared(self, tmp_path):
+        packed = self._start_of(self._wrap(tmp_path, "00M00A000000001"))
+        own, a1s = self._names_its_machine("bambu_x1c"), self._names_its_machine("bambu_a1")
+        assert own != a1s and own in packed and a1s not in packed
+
+    def test_the_declared_model_is_the_one_used(self, tmp_path):
+        packed = self._start_of(self._wrap(tmp_path, "00M00A000000001", printer_model="bambu_a1"))
+        assert self._names_its_machine("bambu_a1") in packed
+        assert self._names_its_machine("bambu_x1c") not in packed
+
+    def test_a_printer_of_no_known_model_gets_no_file(self, tmp_path):
+        from kiln.printers.bambu_3mf import NoPrinterModelError
+
+        with pytest.raises(NoPrinterModelError) as refused:
+            self._wrap(tmp_path, "ZZZ00A000000001")
+        assert refused.value.code == "NO_PRINTER_MODEL"
+        assert "Nothing was sent to the printer" in str(refused.value)
+        assert not list(tmp_path.glob("*.3mf"))

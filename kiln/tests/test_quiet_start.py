@@ -1178,22 +1178,14 @@ class TestTheAmsBlockGoesToThisMachinesChute:
 
 
 class TestTheEndSequenceSaysWhoseItIs:
-    def test_a_model_with_no_end_capture_carries_the_a1s_and_says_so(self, tmp_path):
-        """A model Kiln has never heard of falls back to the A1's end sequence,
-        and the end says so, as the start does.
-        """
-        from kiln.printers.bambu_3mf import _MODEL_END_GCODE_FILES, BambuPrintSettings, build_bambu_3mf
+    def test_a_model_with_no_end_of_its_own_is_refused(self, tmp_path):
+        """A named printer Kiln holds no end sequence for gets no file."""
+        from kiln.printers.bambu_3mf import BambuPrintSettings, NoOwnSequenceError, build_bambu_3mf
 
-        assert "bambu_never_heard_of_it" not in _MODEL_END_GCODE_FILES
-        result = build_bambu_3mf(
-            _body(), str(tmp_path / "unknown.gcode.3mf"),
-            settings=BambuPrintSettings(), printer_model="bambu_never_heard_of_it",
-        )
-        assert result.end_gcode_model == "bambu_a1" and result.requested_model == "bambu_never_heard_of_it"
-        said = result.end_gcode_warning
-        assert said and "bambu_a1 end sequence" in said and "bambu_never_heard_of_it" in said
-        assert result.to_dict()["end_gcode_model"] == "bambu_a1"
-        assert "end_gcode_warning" in result.to_dict()
+        out = tmp_path / "unknown.gcode.3mf"
+        with pytest.raises(NoOwnSequenceError):
+            build_bambu_3mf(_body(), str(out), settings=BambuPrintSettings(), printer_model="bambu_never_heard_of_it")
+        assert not out.exists()
 
     def test_a_model_with_its_own_end_capture_says_nothing(self, tmp_path):
         from kiln.printers.bambu_3mf import BambuPrintSettings, build_bambu_3mf

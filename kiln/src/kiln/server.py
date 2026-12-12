@@ -1728,6 +1728,17 @@ _install_mcp_request_context_capture()
 _install_published_schema()
 
 
+def _install_outside_service_menu() -> None:
+    """Leave the outside-service make tools off the list while no key is
+    attached (``kiln.outside_service_menu``)."""
+    from kiln import outside_service_menu
+
+    outside_service_menu.install(mcp)
+
+
+_install_outside_service_menu()
+
+
 # ---------------------------------------------------------------------------
 # Printer adapter singleton
 # ---------------------------------------------------------------------------
@@ -20224,8 +20235,7 @@ def validate_openscad_code(scad_code: str = "", code: str = "") -> dict:
     """Validate OpenSCAD code without generating geometry.
 
     Compiles the code and returns structured error/warning information
-    with line numbers.  Use this to check code before calling
-    generate_model with OpenSCAD.
+    with line numbers.  Use this to check code before compiling it.
 
     :param scad_code: OpenSCAD source code to validate — the same parameter
         name ``compile_scad`` / ``analyze_scad_code`` / ``tweak_and_compile_scad``

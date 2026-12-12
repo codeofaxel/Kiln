@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kiln import outside_service_menu
 from kiln import plain_words as _plain_words
 from kiln.assumed_bed import REPLY_KEY, plate_for_door, printer_fields
 from kiln.tool_annotations import creates, destructive, read_only
@@ -557,6 +558,18 @@ class _DesignReasoningToolsPlugin:
                     "Have the AI write OpenSCAD code, then compile it locally."
                 )
                 confidence = "high"
+            elif not outside_service_menu.key_attached():
+                # No outside 3D service is attached, so none is suggested:
+                # the keyless make is the whole answer.
+                approach = "openscad"
+                approach_reason = (
+                    "Write the OpenSCAD for this shape and compile it locally. "
+                    "Sculpted shapes take more care: build them from blended "
+                    "primitives and check the preview from every side."
+                    if is_organic
+                    else "Write OpenSCAD for the design, then compile it locally."
+                )
+                confidence = "medium" if is_organic else "low"
             elif is_organic:
                 approach = "meshy"
                 approach_reason = (
@@ -631,7 +644,7 @@ class _DesignReasoningToolsPlugin:
                 recommendations["suggested_workflow"] = [
                     "1. Write OpenSCAD code for the design",
                     "2. validate_openscad_code(code) \u2014 check for errors",
-                    "3. generate_model(code, provider='openscad') \u2014 compile",
+                    "3. compile_scad(scad_code) \u2014 compile",
                     "4. analyze_mesh_geometry(file) \u2014 verify printability",
                     "5. optimize_print_orientation(file) \u2014 if needed",
                     "6. estimate_print_time(file) \u2014 check time/filament",
