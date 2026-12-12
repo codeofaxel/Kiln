@@ -27113,6 +27113,7 @@ def decorate_surface(
     part_color: str = "",
     printed_by: str = "auto",
     two_colour: str = "",  # spelling-ok: old parameter name
+    word_colors: str = "",
 ) -> dict:
     """Put any image, text, or pattern onto a 3D model surface.
 
@@ -27241,6 +27242,9 @@ def decorate_surface(
     :param mark_color: The color the person asked for the mark in
         ("orange", "#FF8000"), when they named one.  Kiln keeps it, or says
         once why it cannot and the nearest way to get it.
+    :param word_colors: For text, a color for each word, when the person
+        named them: each word with its color, like ``"KILN orange, 3D
+        white"``.  ``mark_color`` beside it is the color of the other words.
     :param part_color: The color the person asked for the part in, when
         they named one; else the color the part was made in, if any.
     :param printed_by: How the part will be printed, when the person said:
@@ -27466,7 +27470,10 @@ def decorate_surface(
             )
         mark_color = " ".join(str(mark_color or "").split())[:_color_route.COLOR_WORDS_LIMIT]
         part_color = " ".join(str(part_color or "").split())[:_color_route.COLOR_WORDS_LIMIT]
+        word_colors = " ".join(str(word_colors or "").split())[:_color_route.WORD_COLORS_LIMIT]
         asked.update({"printed_by": printed_by, "mark_color": mark_color, "part_color": part_color})
+        if word_colors:
+            asked["word_colors"] = word_colors
         if not style_named:
             mode = "deboss"
         is_inlay = (mode or "").strip().lower() == "inlay"
@@ -27886,7 +27893,7 @@ def decorate_surface(
                 )
             except Exception:  # noqa: BLE001 -- unread: carved as a photo is
                 flat_mark = image_style in ("stencil", "logo")
-        colors_named = bool(mark_color.strip() or part_color.strip())
+        colors_named = bool(mark_color.strip() or part_color.strip() or word_colors.strip())
         if flat_mark and (not style_named or colors_named or printed_by != "auto"):
             # Kiln's servers pick the style for what the part is for and the
             # colors for how it will really be printed.  Here, with kiln-pro

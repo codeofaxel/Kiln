@@ -205,6 +205,15 @@ class TestTheStyleIsTheServers:
         _decorate(model_path=plate, content="text:KILN", face="bottom", two_color="no")
         assert plain_install["asked"][0]["two_colour"] == "no"
 
+    def test_a_color_for_each_word_goes_to_the_servers_whole(self, plain_install, plate):
+        named = "KILN in orange and 3D in white and LAB in hotpink"
+        _decorate(model_path=plate, content="text:KILN 3D LAB", face="bottom", mode="inlay", word_colors=named)
+        assert len(named) > 40 and plain_install["asked"][0]["word_colors"] == named
+
+    def test_a_call_naming_no_color_for_a_word_sends_none(self, plain_install, plate):
+        _decorate(model_path=plate, content="text:KILN", face="bottom")
+        assert "word_colors" not in plain_install["asked"][0]
+
     def test_a_miss_cuts_the_mark_in_here_and_says_why_once(self, plain_install, plate):
         import trimesh
 
