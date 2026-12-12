@@ -1143,17 +1143,22 @@ def _fitted_by_make_or_model(adapter: Any) -> bool:
         return False
 
 
-def keep_catalog_word(model: str, word: str) -> None:
+def keep_catalog_word(model: str, word: str, *, find: Any = False) -> None:
     """Keep the catalog's word about a printer MODEL on this computer,
     with when it was told (:mod:`kiln._pro_camera_bridge` is the one
     writer).  About a model, not a machine, so it is keyed by the model
-    as the person spelled it.  Never raises."""
+    as the person spelled it.  *find*, when given, is what the catalog said
+    about where the model's camera answers on the network: a mapping, or
+    ``None`` for "nowhere of its own".  Never raises."""
     key = str(model or "").strip().lower()
     if not key or not word:
         return
     try:
         store = _read_store() or {"machines": {}}
-        store.setdefault("camera_words", {})[key] = {"word": str(word), "at": _now_iso()}
+        row: dict[str, Any] = {"word": str(word), "at": _now_iso()}
+        if find is None or isinstance(find, dict):
+            row["find"] = dict(find) if find else None
+        store.setdefault("camera_words", {})[key] = row
         _write_store(store)
     except Exception:  # noqa: BLE001 -- not kept costs one more ask later
         logger.debug("catalog camera word not kept", exc_info=True)
@@ -1171,6 +1176,24 @@ def catalog_word_on_record(model: str) -> tuple[str, float] | None:
             return None
         age = _seconds_since(str(row.get("at") or ""))
         return row["word"], (float("inf") if age is None else max(0.0, age))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def catalog_find_on_record(model: str) -> tuple[dict[str, Any] | None, float] | None:
+    """``(where the model's camera answers or None, seconds since told)``
+    for *model*, or ``None`` when this computer was never told either way.
+    Never raises."""
+    key = str(model or "").strip().lower()
+    if not key:
+        return None
+    try:
+        row = (_read_store().get("camera_words") or {}).get(key)
+        if not isinstance(row, dict) or "find" not in row:
+            return None
+        find = row["find"] if isinstance(row["find"], dict) else None
+        age = _seconds_since(str(row.get("at") or ""))
+        return (dict(find) if find else None), (float("inf") if age is None else max(0.0, age))
     except Exception:  # noqa: BLE001
         return None
 
@@ -1199,7 +1222,14 @@ def look(adapter: Any) -> PlateLook:
     """
     camera = camera_of(adapter)
     if camera is None:
-        return PlateLook(False, None, why="this printer has no camera Kiln can read, and none is registered for it")
+        why = "this printer has no camera Kiln can read, and none is registered for it"
+        try:
+            from kiln import camera_find
+
+            found_how = camera_find.pointer(adapter, door="tool")
+        except Exception:  # noqa: BLE001 -- the reason stands without the pointer
+            found_how = ""
+        return PlateLook(False, None, why=f"{why}. {found_how}".rstrip(". ") if found_how else why)
     try:
         frame = adapter.get_snapshot()
     except Exception as exc:  # noqa: BLE001

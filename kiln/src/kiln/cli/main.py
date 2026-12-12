@@ -9855,6 +9855,47 @@ def level(
 # ---------------------------------------------------------------------------
 
 
+def _stream_check_nearby(adapter: Any, printer_name: str | None, nearby: dict[str, Any], *, said: bool) -> None:
+    """Show what the camera check found beside the printer; at a terminal, ask about each and keep on a yes."""
+    from kiln import camera_find
+    from kiln.cli_command import kiln_command
+
+    if said:
+        click.echo("")
+    click.echo(nearby["summary"])
+    fresh = [row for row in nearby["found"] if not row.get("saved_for")]
+    if not fresh:
+        click.echo(f"Next step: {nearby['next_step']}")
+        return
+    addon = nearby.get("camera_addon")
+    if isinstance(addon, dict) and addon.get("message"):
+        click.echo(addon["message"])
+    for row in fresh:
+        if row.get("picture"):
+            click.echo(f"  {row['address']}: a picture from it is saved at {row['picture']}")
+        else:
+            click.echo(f"  {row['address']}: Kiln could not save a picture from it.")
+    if not _sharing_confirmable():
+        click.echo(
+            f"Look at each picture, then run `{kiln_command('stream --check')}` at a terminal "
+            "to keep the one that shows this printer's plate."
+        )
+        return
+    for row in fresh:
+        if not row.get("picture"):
+            continue
+        if not click.confirm(f"Open {row['picture']}. Does it show this printer's plate?", default=False):
+            continue
+        try:
+            kept = camera_find.keep_for(adapter, printer_name, row["address"], by=camera_find.BY_PERSON)
+        except camera_find.NotKept as exc:
+            click.echo(str(exc))
+            continue
+        click.echo(f"Saved as {kept['printer']}'s camera. `{kiln_command('snapshot')}` now shows its picture.")
+        return
+    click.echo("Kiln saved nothing.")
+
+
 @cli.command("stream")
 @click.option("--port", default=8081, type=int, help="Local port for stream server.")
 @click.option("--stop", "do_stop", is_flag=True, help="Stop active stream.")
@@ -9894,23 +9935,36 @@ def stream(ctx: click.Context, port: int, do_stop: bool, do_check: bool, json_mo
                 sys.exit(1)
 
             adapter = _get_adapter_from_ctx(ctx)
-            if not has_camera_check(adapter):
+            from kiln import camera_find, plate_state
+
+            nearby = None
+            if plate_state.camera_of(adapter) != "printer":
+                nearby = camera_find.look_beside(adapter, ctx.obj.get("printer"), door="cli")
+            if not has_camera_check(adapter) and nearby is None:
                 click.echo(format_error(NO_CAMERA_CHECK_MESSAGE, code="NO_CAMERA_CHECK", json_mode=json_mode))
                 sys.exit(1)
-            results = run_camera_checks(adapter, printer_name=ctx.obj.get("printer"))
-            summary, next_step = summarize_camera_checks(results, adapter, door="cli")
-            checks = [result.to_dict() for result in results]
+            checks: list[dict[str, Any]] = []
+            summary, next_step = (nearby["summary"], nearby["next_step"]) if nearby else ("", None)
+            if has_camera_check(adapter):
+                results = run_camera_checks(adapter, printer_name=ctx.obj.get("printer"))
+                summary, next_step = summarize_camera_checks(results, adapter, door="cli")
+                checks = [result.to_dict() for result in results]
             if json_mode:
                 data = {"checks": checks, "summary": summary, "next_step": next_step}
+                if nearby is not None:
+                    data["nearby"] = nearby
                 click.echo(_json.dumps({"status": "success", "data": data}, indent=2))
-            else:
-                for check in checks:
-                    click.echo(f"{check['probe_id']}: {check['result']}  {check['url']}")
-                    click.echo(f"  {check['detail']}")
-                    click.echo(f"  Where this address comes from: {check['basis']}")
+                return
+            for check in checks:
+                click.echo(f"{check['probe_id']}: {check['result']}  {check['url']}")
+                click.echo(f"  {check['detail']}")
+                click.echo(f"  Where this address comes from: {check['basis']}")
+            if checks or nearby is None:
                 click.echo(summary)
                 if next_step:
                     click.echo(f"Next step: {next_step}")
+            if nearby is not None:
+                _stream_check_nearby(adapter, ctx.obj.get("printer"), nearby, said=bool(checks))
             return
 
         if do_stop:

@@ -17413,10 +17413,19 @@ def printer_snapshot(
 
         image_data = adapter.get_snapshot()
         if image_data is None:
+            from kiln import camera_find
+
             return _error_dict(
-                "This printer has no camera Kiln can read. A camera you point at "
-                "the bed yourself can be added with `register_printer` "
-                "(`camera_snapshot_url` or `camera_stream_url`).",
+                " ".join(
+                    part
+                    for part in (
+                        "This printer has no camera Kiln can read.",
+                        camera_find.pointer(adapter, door="tool"),
+                        "A camera you point at the bed yourself can be added with `register_printer` "
+                        "(`camera_snapshot_url` or `camera_stream_url`).",
+                    )
+                    if part
+                ),
                 code="NO_WEBCAM",
             )
 
@@ -17879,6 +17888,7 @@ def webcam_stream(
     printer_name: str | None = None,
     action: str = "status",
     port: int = 8081,
+    camera_address: str | None = None,
 ) -> dict:
     """Control the local live-video relay for the print monitor.
 
@@ -17901,10 +17911,23 @@ def webcam_stream(
     ``check_available: true``; ``action="check"`` then looks at what that
     printer's likely camera addresses actually serve.
 
+    Some printers' cameras are a device of their own on the network, not
+    reached through the printer.  For one of those, ``"check"`` also looks
+    beside the printer and replies with ``nearby``: ``found`` (each camera's
+    ``address`` and a ``picture`` saved from it, or the name of the printer
+    it is already ``saved_for``), a ``summary`` and a ``next_step``.  Kiln
+    cannot tell whose camera it found: show the person each picture and ask
+    whether it shows this printer's plate.  ``action="keep"`` with
+    ``camera_address`` saves one as this printer's camera, only after they
+    say yes; it is then read by ``look_at_plate``, ``printer_snapshot`` and
+    every other picture reader.  When nothing is found, ``next_step`` says
+    what the person turns on first.
+
     Args:
         printer_name: Target printer.  Omit for the default printer.
-        action: One of ``"start"``, ``"stop"``, ``"status"``, or
-            ``"check"``.  ``"check"`` runs only when asked: it tries each
+        camera_address: For ``"keep"``: one ``address`` from ``nearby``.
+        action: One of ``"start"``, ``"stop"``, ``"status"``, ``"check"``
+            or ``"keep"``.  ``"check"`` runs only when asked: it tries each
             address this printer type's camera is known to answer on, on
             the printer's own host, with one GET each (a printer that gives
             out its camera address on request is asked for it first, as a
@@ -17942,15 +17965,55 @@ def webcam_stream(
             )
 
             adapter = _get_registry().get(printer_name) if printer_name else _get_adapter()
+            from kiln import camera_find, plate_state
+
+            nearby = None
+            if plate_state.camera_of(adapter) != "printer":
+                nearby = camera_find.look_beside(adapter, printer_name, door="tool")
             if not has_camera_check(adapter):
-                return _error_dict(NO_CAMERA_CHECK_MESSAGE, code="NO_CAMERA_CHECK")
+                if nearby is None:
+                    return _error_dict(NO_CAMERA_CHECK_MESSAGE, code="NO_CAMERA_CHECK")
+                return {
+                    "success": True,
+                    "checks": [],
+                    "summary": nearby["summary"],
+                    "next_step": nearby["next_step"],
+                    "nearby": nearby,
+                }
             results = run_camera_checks(adapter, printer_name=printer_name)
             summary, next_step = summarize_camera_checks(results, adapter, door="tool")
-            return {
+            reply = {
                 "success": True,
                 "checks": [result.to_dict() for result in results],
                 "summary": summary,
                 "next_step": next_step,
+            }
+            if nearby is not None:
+                reply["nearby"] = nearby
+            return reply
+
+        if action == "keep":
+            from kiln import camera_find
+            from kiln.runtime_env import is_hosted_multitenant
+
+            if is_hosted_multitenant():
+                return _error_dict(camera_find.LOCAL_ONLY, code="LOCAL_ONLY")
+            if not (camera_address or "").strip():
+                return _error_dict(
+                    "Say which camera to keep: `camera_address` is one address the camera check found.",
+                    code="VALIDATION_ERROR",
+                )
+            adapter = _get_registry().get(printer_name) if printer_name else _get_adapter()
+            try:
+                kept = camera_find.keep_for(adapter, printer_name, camera_address, by=camera_find.BY_AGENT)
+            except camera_find.NotKept as exc:
+                return _error_dict(str(exc), code="CAMERA_NOT_KEPT")
+            return {
+                "success": True,
+                "kept": kept,
+                "message": (
+                    f"Saved as {kept['printer']}'s camera. `look_at_plate` and `printer_snapshot` now show its picture."
+                ),
             }
 
         if action == "start":
@@ -17994,7 +18057,7 @@ def webcam_stream(
             return reply
 
         return _error_dict(
-            f"Unknown action {action!r}. Use 'start', 'stop', 'status', or 'check'.",
+            f"Unknown action {action!r}. Use 'start', 'stop', 'status', 'check' or 'keep'.",
             code="BAD_REQUEST",
         )
     except PrinterNotFoundError:
