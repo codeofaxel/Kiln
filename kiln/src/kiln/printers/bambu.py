@@ -1685,11 +1685,11 @@ class BambuAdapter(PrinterAdapter):
 
     def _chamber_lookup_model(self) -> str | None:
         """The catalog id the chamber-sensor fact is looked up by."""
-        declared = getattr(self, "_printer_model", "")
-        if declared:
-            return declared
-        family = _BAMBU_MODEL_FAMILIES.get(getattr(self, "_serial", "")[:3].upper())
-        return f"bambu_{family}" if family else None
+        return self._known_model()
+
+    def _known_model(self) -> str | None:
+        """The model declared for this printer, else the one its serial number names."""
+        return getattr(self, "_printer_model", "") or model_of_serial(getattr(self, "_serial", ""))
 
     def _identity_families(self) -> tuple[str | None, str | None, str]:
         """``(serial_family, mqtt_family, product_name)``."""
@@ -3544,6 +3544,7 @@ class BambuAdapter(PrinterAdapter):
             TEXTURED_PLATE,
             BambuPrintSettings,
             build_bambu_3mf,
+            model_for_print_file,
             multi_nozzle_print_package,
         )
 
@@ -3591,7 +3592,7 @@ class BambuAdapter(PrinterAdapter):
             source_3mf_path=source_3mf_path,
             stl_paths=stl_paths,
             resume_mode=resume_mode,
-            printer_model=self._printer_model,
+            printer_model=model_for_print_file(self._printer_model, model_of_serial(self._serial)),
             quiet_start=quiet_start,
             lift_floor_mm=lift_floor_mm,
         )

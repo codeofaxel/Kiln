@@ -408,6 +408,30 @@ def _no_own_sequence(model: str) -> NoOwnSequenceError:
     )
 
 
+class NoPrinterModelError(SlicerError, ValueError):
+    """A print for a Bambu printer whose model Kiln does not know, which
+    Kiln will not package: one printer is never started or finished on
+    another's sequence.  ``code`` is the door's error code."""
+
+    code = "NO_PRINTER_MODEL"
+
+
+def model_for_print_file(declared: str | None, from_serial: str | None) -> str:
+    """The printer model a print file is packaged for: the one *declared*
+    for the printer, else the one its serial number names (*from_serial*).
+
+    :raises NoPrinterModelError: neither is known.
+    """
+    model = str(declared or "").strip() or str(from_serial or "").strip()
+    if not model:
+        raise NoPrinterModelError(
+            "Kiln has not packaged this print, because it doesn't know which Bambu Lab model this "
+            "printer is and it never starts one printer on another's routine. Nothing was sent to "
+            "the printer. Tell Kiln the model with the `set_printer_model` tool, then send the print again."
+        )
+    return model
+
+
 def _start_gcode_choice(
     printer_model: str | None,
     nozzle_diameter: float | str | None = 0.4,

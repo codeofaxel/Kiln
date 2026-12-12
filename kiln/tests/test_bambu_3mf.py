@@ -2598,3 +2598,52 @@ class TestTheLayerEachLayerIsOn:
             gcode = zf.read("Metadata/plate_1.gcode").decode("utf-8")
         start = gcode.index(";LAYER_CHANGE")
         assert _layer_lines(gcode[start:], "M991 S0 P") == ["M991 S0 P0", "M991 S0 P1", "M991 S0 P2"]
+
+
+class TestThePrintersOwnDoorKnowsItsModel:
+    """The printer's own connection packages a print for the model declared
+    for it, else the model its serial number names, and packages nothing
+    when it knows neither: one printer is never started on another's."""
+
+    _BODY = "G28\n;LAYER_CHANGE\n;Z:0.2\nG1 X10 Y10 Z0.2 F3000\nG1 X30 Y10 E1.5 F1200\n"
+
+    def _wrap(self, tmp_path, serial, **kwargs):
+        from kiln.printers.bambu import BambuAdapter
+
+        gcode = tmp_path / "part.gcode"
+        gcode.write_text(self._BODY)
+        adapter = BambuAdapter("192.0.2.1", "code", serial, **kwargs)
+        with patch.object(BambuAdapter, "active_filament_color", return_value=None):
+            return adapter.wrap_gcode_as_3mf(str(gcode))
+
+    def _start_of(self, path):
+        import zipfile
+
+        with zipfile.ZipFile(path) as zf:
+            return zf.read("Metadata/plate_1.gcode").decode()
+
+    @staticmethod
+    def _names_its_machine(model):
+        """The line of *model*'s own start sequence that names the machine."""
+        from kiln.printers.bambu_3mf import _start_gcode_choice
+
+        return next(line for line in _start_gcode_choice(model, 0.4)[0].splitlines() if "machine" in line.lower())
+
+    def test_the_serial_number_names_the_model_when_none_is_declared(self, tmp_path):
+        packed = self._start_of(self._wrap(tmp_path, "00M00A000000001"))
+        own, a1s = self._names_its_machine("bambu_x1c"), self._names_its_machine("bambu_a1")
+        assert own != a1s and own in packed and a1s not in packed
+
+    def test_the_declared_model_is_the_one_used(self, tmp_path):
+        packed = self._start_of(self._wrap(tmp_path, "00M00A000000001", printer_model="bambu_a1"))
+        assert self._names_its_machine("bambu_a1") in packed
+        assert self._names_its_machine("bambu_x1c") not in packed
+
+    def test_a_printer_of_no_known_model_gets_no_file(self, tmp_path):
+        from kiln.printers.bambu_3mf import NoPrinterModelError
+
+        with pytest.raises(NoPrinterModelError) as refused:
+            self._wrap(tmp_path, "ZZZ00A000000001")
+        assert refused.value.code == "NO_PRINTER_MODEL"
+        assert "Nothing was sent to the printer" in str(refused.value)
+        assert not list(tmp_path.glob("*.3mf"))
