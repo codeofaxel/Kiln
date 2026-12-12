@@ -322,8 +322,8 @@ _KEEP_STEP = {
 }
 
 
-def describe(search: Search, route: Route, *, door: str) -> tuple[str, str]:
-    """A search's ``summary`` and ``next_step``, in the words of *door* (``"tool"`` or ``"cli"``)."""
+def describe(search: Search, route: Route, *, door: str, own: str = "") -> tuple[str, str]:
+    """A search's ``summary`` and ``next_step``, in the words of *door* (``"tool"`` or ``"cli"``); *own* is the printer searched for."""
     if search.why == "not_local":
         return (
             "This printer's saved address is not one on a home or office network, so Kiln did not look beside it for a camera.",
@@ -345,6 +345,9 @@ def describe(search: Search, route: Route, *, door: str) -> tuple[str, str]:
             f"Kiln cannot tell whose {'they are' if many else 'it is'}: a person has to look."
         )
         return summary + locked, _KEEP_STEP[door]
+    mine = [f for f in taken if own and f.saved_for == own]
+    if mine:
+        return f"{asked} and its saved camera answered at {mine[0].address}. Nothing needs changing.{locked}", ""
     if taken:
         said = "; ".join(f"{f.address} is already saved as {f.saved_for}'s camera" for f in taken)
         summary = f"{asked} and found no camera that is not already saved ({said})."
@@ -438,7 +441,7 @@ def look_beside(adapter: Any, printer_name: str | None, *, door: str) -> dict[st
         return {"asked": 0, "found": [], "summary": f"{why}.", "next_step": _by_hand(door), **served_answer.fields(miss)}
     name, host = _saved(printer_name, adapter)
     search = find_near(host, route)
-    summary, next_step = describe(search, route, door=door)
+    summary, next_step = describe(search, route, door=door, own=name)
     found: list[dict[str, Any]] = []
     cut = 0
     for camera in search.found:

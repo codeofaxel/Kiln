@@ -432,6 +432,14 @@ class TestTheKeepDoor:
             reply = door.webcam_stream(printer_name=_PRINTER, action="keep", camera_address="127.0.0.1")
         assert reply["error"]["code"] == "CAMERA_NOT_KEPT" and "already saved as other's camera" in reply["error"]["message"]
 
+    def test_a_later_check_finds_the_kept_camera_and_asks_for_nothing(self, door, served, beside, cutter):
+        with _Camera("video") as cam:
+            served(cam.port)
+            door.webcam_stream(printer_name=_PRINTER, action="keep", camera_address="127.0.0.1")
+            reply = door.webcam_stream(printer_name=_PRINTER, action="check")
+        assert reply["nearby"]["found"][0]["saved_for"] == _PRINTER
+        assert "its saved camera answered at 127.0.0.1" in reply["summary"] and reply["next_step"] == ""
+
     def test_keep_names_an_address(self, door, served):
         served(554)
         reply = door.webcam_stream(printer_name=_PRINTER, action="keep")

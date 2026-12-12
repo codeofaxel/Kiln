@@ -9865,7 +9865,8 @@ def _stream_check_nearby(adapter: Any, printer_name: str | None, nearby: dict[st
     click.echo(nearby["summary"])
     fresh = [row for row in nearby["found"] if not row.get("saved_for")]
     if not fresh:
-        click.echo(f"Next step: {nearby['next_step']}")
+        if nearby["next_step"]:
+            click.echo(f"Next step: {nearby['next_step']}")
         return
     addon = nearby.get("camera_addon")
     if isinstance(addon, dict) and addon.get("message"):
