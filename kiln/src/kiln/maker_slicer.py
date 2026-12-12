@@ -442,22 +442,45 @@ def slicer_for_file_routines(
     return _one_nozzle_routines(nozzles, current, profile, FILE_KEYS)
 
 
-def maker_slicer_for_own_start(nozzles: Any, current: Any, *, printer: str | None) -> Any | None:
-    """The installed maker's slicer a slice for *printer* is made with in
-    place of *current*, when Kiln holds no start of that printer's own and
-    its record names the routines its maker's slicer writes the file with.
-    ``None`` when *current* already is that slicer, it is not installed, or
-    Kiln holds the printer's start.  Never raises."""
+def maker_writes_whole_file(nozzles: Any, slicer_id: str) -> bool:
+    """Whether the record *nozzles* says a slice made with the slicer
+    *slicer_id* is one that slicer writes whole: it is the maker's slicer the
+    record names, and the record names the routines the file opens or ends
+    with (:data:`FILE_KEYS`).  Never raises."""
+    raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
+    asked = raw.get("routines") if isinstance(raw, Mapping) else None
+    return isinstance(asked, Mapping) and asked.get(FILE_KEYS) is not None and raw.get("name") == slicer_id
+
+
+def own_start_from_maker(nozzles: Any, printer: str | None) -> bool:
+    """Whether a slice for *printer* has to be one its maker's slicer writes
+    whole: Kiln holds no start of that printer's own, and its record names
+    the routines its maker's slicer writes the file with.  Never raises."""
     try:
         from kiln.printers.bambu_3mf import holds_own_sequences
 
         raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
-        asked = raw.get("routines") if isinstance(raw, Mapping) else None
-        if not isinstance(asked, Mapping) or asked.get(FILE_KEYS) is None or raw.get("name") not in _KNOWN:
+        name = raw.get("name") if isinstance(raw, Mapping) else None
+        if name not in _KNOWN or not maker_writes_whole_file(nozzles, name):
+            return False
+        return holds_own_sequences(printer) is False
+    except Exception:  # noqa: BLE001 -- a record that cannot be judged is not the maker's whole file
+        logger.debug("maker's whole file for the printer not judged", exc_info=True)
+        return False
+
+
+def maker_slicer_for_own_start(nozzles: Any, current: Any, *, printer: str | None) -> Any | None:
+    """The installed maker's slicer a slice for *printer* is made with in
+    place of *current*, when Kiln holds no start of that printer's own and
+    its record names the routines its maker's slicer writes the file with
+    (:func:`own_start_from_maker`).  ``None`` when *current* already is that
+    slicer, it is not installed, or Kiln holds the printer's start.  Never
+    raises."""
+    try:
+        if not own_start_from_maker(nozzles, printer):
             return None
-        if holds_own_sequences(printer) is not False or is_slicer(raw["name"], current):
-            return None
-        return _find(raw["name"])
+        name = nozzles["maker_slicer"]["name"]
+        return None if is_slicer(name, current) else _find(name)
     except Exception:  # noqa: BLE001 -- a slicer that cannot be judged is never swapped in
         logger.debug("maker's slicer for the printer's own start not judged", exc_info=True)
         return None

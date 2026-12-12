@@ -710,7 +710,9 @@ def _routines(routines: Mapping[str, str] | None, machine: Mapping[str, Any]) ->
     return out
 
 
-def plate_temperatures(settings: Mapping[str, Any], maker: Any = None) -> dict[str, list[str]]:
+def plate_temperatures(
+    settings: Mapping[str, Any], maker: Any = None, *, maker_values: bool = False,
+) -> dict[str, list[str]]:
     """The filament preset's bed temperature for each build plate, by setting
     name (``cool_plate_temp``, ``cool_plate_temp_initial_layer``, ...).
 
@@ -721,6 +723,9 @@ def plate_temperatures(settings: Mapping[str, Any], maker: Any = None) -> dict[s
     must not be printed on keeps the maker's 0 on both of its settings,
     whichever plate it is, so no usable temperature is written there and the
     slicer's own check of the chosen plate still has the maker's mark.
+    With *maker_values*, a plate the maker states a temperature for gets
+    the maker's, and Kiln's one value stays only where the maker states
+    none: the slice whose whole file the maker's slicer writes.
     """
     out: dict[str, list[str]] = {}
     bed = settings.get("bed_temperature")
@@ -730,6 +735,14 @@ def plate_temperatures(settings: Mapping[str, Any], maker: Any = None) -> dict[s
             out[f"{plate}_temp"] = _as_list(str(bed))
         if bed_first is not None:
             out[f"{plate}_temp_initial_layer"] = _as_list(str(bed_first))
+    if maker_values:
+        for plate, (theirs, theirs_first) in (getattr(maker, "plates", None) or {}).items():
+            if plate not in _PLATE_TYPES:
+                continue
+            if theirs:
+                out[f"{plate}_temp"] = [f"{theirs:g}"]
+            if theirs_first:
+                out[f"{plate}_temp_initial_layer"] = [f"{theirs_first:g}"]
     for plate in getattr(maker, "unsupported", ()) or ():
         out[f"{plate}_temp"] = ["0"]
         out[f"{plate}_temp_initial_layer"] = ["0"]
@@ -747,6 +760,7 @@ def settings_to_orca_presets(
     routines: Mapping[str, str] | None = None,
     makers: Sequence[Any] | None = None,
     bed_type_name: str | None = None,
+    maker_plate_values: bool = False,
 ) -> OrcaPresets:
     """Translate Kiln's flat PrusaSlicer settings into Orca presets.
 
@@ -983,7 +997,9 @@ def settings_to_orca_presets(
     filament[_FILAMENT_MAX_VOLUMETRIC_SPEED] = [f"{min(limits):g}" if limits else "0"]
 
     slot_makers = list(makers or ())
-    filament.update(plate_temperatures(settings, slot_makers[0] if slot_makers else None))
+    filament.update(
+        plate_temperatures(settings, slot_makers[0] if slot_makers else None, maker_values=maker_plate_values)
+    )
     if bed_type_name:
         process["curr_bed_type"] = bed_type_name
 
@@ -1033,7 +1049,8 @@ def settings_to_orca_presets(
         slot.update(own[i - 1])
         if len(slot_makers) >= 2:
             maker = slot_makers[i - 1] if i <= len(slot_makers) else None
-            slot.update({k: v for k, v in plate_temperatures(settings, maker).items() if k not in served_filament})
+            for_slot = plate_temperatures(settings, maker, maker_values=maker_plate_values)
+            slot.update({k: v for k, v in for_slot.items() if k not in served_filament})
         slot["name"] = f"{name}_filament_{i}"
         slot["filament_colour"] = [str(color)]  # spelling-ok: slicer key
         slot["filament_is_support"] = ["0"]
@@ -1078,6 +1095,7 @@ def write_orca_presets(
     routines: Mapping[str, str] | None = None,
     makers: Sequence[Any] | None = None,
     bed_type_name: str | None = None,
+    maker_plate_values: bool = False,
 ) -> OrcaPresets:
     """Serialize *settings* to preset files in *out_dir*.
 
@@ -1096,6 +1114,7 @@ def write_orca_presets(
         routines=routines,
         makers=makers,
         bed_type_name=bed_type_name,
+        maker_plate_values=maker_plate_values,
     )
     os.makedirs(out_dir, mode=0o700, exist_ok=True)
 

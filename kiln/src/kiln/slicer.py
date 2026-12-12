@@ -2339,6 +2339,8 @@ def _slice_with_orca(
             nozzles=nozzles,
             routines=routines,
             makers=getattr(plate, "makers", None),
+            # The maker's slicer writes this whole file: its plates' temperatures are the maker's too.
+            maker_plate_values=whole_file,
             bed_type_name=(
                 plate.setting_name("bambu_studio" if is_slicer("bambu_studio", slicer) else "orcaslicer")
                 if plate is not None else None

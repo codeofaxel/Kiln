@@ -19,7 +19,7 @@ from unittest.mock import patch
 import pytest
 
 from kiln import slicer_profiles
-from kiln.maker_slicer import FILE_KEYS, maker_slicer_for_own_start
+from kiln.maker_slicer import FILE_KEYS, MakerFilament, maker_slicer_for_own_start, maker_writes_whole_file
 from kiln.printers.bambu_3mf import (
     NoOwnSequenceError,
     build_bambu_3mf,
@@ -27,6 +27,7 @@ from kiln.printers.bambu_3mf import (
     print_package_path_for,
 )
 from kiln.slicer import slice_file
+from kiln.slicer_orca import plate_temperatures
 
 from .test_maker_slicer import _SETTINGS, _plate, _preset_bundle, _prusa, _studio
 from .test_maker_slicer import _slicer_that_writes as _prusa_that_writes
@@ -142,3 +143,51 @@ class TestWithoutTheMakersSlicer:
         with pytest.raises(NoOwnSequenceError):
             build_bambu_3mf(_BODY, str(out), printer_model=_PRINTER)
         assert not out.exists()
+
+
+#: One filament as its maker states it: a temperature of its own for two
+#: plates, one plate ruled out, and nothing said about the rest.
+_MAKERS = MakerFilament(
+    slicer="bambu_studio", vendor="Invented", preset="Generic PLA", version="1.2", filament_type="PLA",
+    plates={"cool_plate": (35.0, 38.0), "textured_plate": (55.0, 55.0), "eng_plate": (0.0, 0.0)},
+)
+
+
+class TestItsPlatesAreTheMakersToo:
+    """Kiln has one bed temperature and the maker's slicer one per plate.
+    In a file the maker's slicer writes whole, each plate the maker states a
+    temperature for carries the maker's, in place of Kiln's one value."""
+
+    _KILNS = {"bed_temperature": "60", "first_layer_bed_temperature": "65"}
+
+    def test_each_plate_the_maker_states_carries_the_makers(self):
+        out = plate_temperatures(self._KILNS, _MAKERS, maker_values=True)
+        assert (out["cool_plate_temp"], out["cool_plate_temp_initial_layer"]) == (["35"], ["38"])
+        assert (out["textured_plate_temp"], out["textured_plate_temp_initial_layer"]) == (["55"], ["55"])
+
+    def test_a_plate_the_maker_rules_out_stays_ruled_out(self):
+        out = plate_temperatures(self._KILNS, _MAKERS, maker_values=True)
+        assert (out["eng_plate_temp"], out["eng_plate_temp_initial_layer"]) == (["0"], ["0"])
+
+    def test_a_plate_the_maker_says_nothing_about_keeps_kilns(self):
+        out = plate_temperatures(self._KILNS, _MAKERS, maker_values=True)
+        assert (out["hot_plate_temp"], out["hot_plate_temp_initial_layer"]) == (["60"], ["65"])
+
+    def test_any_other_slice_keeps_kilns_one_value(self):
+        out = plate_temperatures(self._KILNS, _MAKERS)
+        assert (out["cool_plate_temp"], out["textured_plate_temp"]) == (["60"], ["60"])
+        assert out["eng_plate_temp"] == ["0"]
+
+    def test_the_whole_file_slice_hands_the_slicer_the_makers(self, tmp_path):
+        seen: dict = {}
+        with patch("kiln.maker_slicer.maker_filament", return_value=_MAKERS):
+            _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen)
+        filament = seen["filaments"][0]
+        assert (filament["cool_plate_temp"], filament["cool_plate_temp_initial_layer"]) == (["35"], ["38"])
+        assert filament["textured_plate_temp"] == ["55"]
+
+    def test_which_slices_those_are(self):
+        assert maker_writes_whole_file(_RECORD, "bambu_studio") is True
+        assert maker_writes_whole_file(_RECORD, "orcaslicer") is False
+        assert maker_writes_whole_file({**_RECORD, "maker_slicer": {"name": "bambu_studio"}}, "bambu_studio") is False
+        assert maker_writes_whole_file(None, "bambu_studio") is False
