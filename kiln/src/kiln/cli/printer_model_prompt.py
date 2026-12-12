@@ -60,6 +60,7 @@ _BAMBU_PREFIX_SUGGESTIONS: dict[str, str] = {
     "239": "bambu_h2d_pro",
     "31B": "bambu_h2c",
     "32X": "bambu_h3c",
+    "331": "bambu_p3c",
     "20P": "bambu_x2d",
 }
 

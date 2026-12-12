@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from kiln.cli.printer_model_prompt import suggest_bambu_model
 from kiln.motion_facts import motion_facts_for
 from kiln.multi_material import KILN_DRIVEN_CHANGERS
 from kiln.printer_profile_ids import map_printer_hint_to_profile_id
@@ -20,6 +21,7 @@ from kiln.printers.bambu import (
     _PORT6000_FAMILIES,
     _RTSPS_FAMILIES,
     _SD_CARD_FAMILIES,
+    model_of_serial,
 )
 
 DATA = Path(__file__).resolve().parents[1] / "src" / "kiln" / "data"
@@ -53,7 +55,10 @@ def test_the_p3c_is_not_mistaken_for_its_siblings():
     assert map_printer_hint_to_profile_id("p1s") == "bambu_p1s"
 
 
-def test_the_p3c_is_found_by_model_id_and_name():
+def test_the_p3c_is_found_by_serial_prefix_model_id_and_name():
+    assert suggest_bambu_model("33100A000000001") == "bambu_p3c"
+    assert model_of_serial("33100A000000001") == "bambu_p3c"
+    assert _BAMBU_MODEL_FAMILIES["331"] == "p3c"
     assert _BAMBU_MODEL_FAMILIES["N11"] == "p3c"
     assert _BAMBU_MODEL_FAMILIES["Bambu Lab P3C"] == "p3c"
 

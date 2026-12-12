@@ -886,6 +886,7 @@ _BAMBU_MODEL_FAMILIES: dict[str, str] = {
     "26A": "a2l",
     "31B": "h2c",
     "32X": "h3c",
+    "331": "p3c",
     "094": "h2d",
     "239": "h2d_pro",
     "093": "h2s",
