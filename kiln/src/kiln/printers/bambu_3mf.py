@@ -320,8 +320,14 @@ def _load_model_template(filename: str) -> str:
 
 
 def _normalize_model(printer_model: str | None) -> str:
-    """Normalize a declared printer model id for registry lookup."""
-    return (printer_model or "").strip().lower()
+    """Normalize a declared printer model id for registry lookup.  A Bambu
+    model named without its maker ("x1c") reads as that model's id."""
+    model = (printer_model or "").strip().lower()
+    if model and not model.startswith("bambu_") and (
+        f"bambu_{model}" in _MODEL_END_GCODE_FILES or f"bambu_{model}" in OWN_START_FROM_MAKER_SLICER
+    ):
+        return f"bambu_{model}"
+    return model
 
 
 def _nozzle_key(nozzle_diameter: float | str | None) -> str:
@@ -370,6 +376,38 @@ def start_sequence_motion(
     return motion or None
 
 
+#: Printers whose start and end are written by their maker's slicer, on the
+#: person's computer, with the slice: Kiln holds none for them.
+OWN_START_FROM_MAKER_SLICER: frozenset[str] = frozenset({"bambu_p3c"})
+
+
+def holds_own_sequences(printer_model: str | None) -> bool | None:
+    """Whether Kiln holds a start and an end of this Bambu printer's own.
+    ``None`` for no model, or one that is not a Bambu printer's id."""
+    model = _normalize_model(printer_model)
+    if not model.startswith("bambu_"):
+        return None
+    return model in _MODEL_END_GCODE_FILES and any(m == model for m, _n in _MODEL_START_GCODE_FILES)
+
+
+class NoOwnSequenceError(SlicerError, ValueError):
+    """A print for a named Bambu printer that Kiln will not package: Kiln
+    holds no start or end sequence of that printer's own, and one printer is
+    never started or finished on another's.  ``code`` is the door's error
+    code."""
+
+    code = "NO_OWN_START_SEQUENCE"
+
+
+def _no_own_sequence(model: str) -> NoOwnSequenceError:
+    return NoOwnSequenceError(
+        f"Kiln has not packaged this print, because it has no start routine of this printer's own "
+        f"(`{model}`) and it never starts one printer on another's. Nothing was sent to the printer. "
+        "Slice the part again with Bambu Studio installed and up to date, and Kiln sends the file "
+        "Bambu Studio makes, which carries the printer's own start."
+    )
+
+
 def _start_gcode_choice(
     printer_model: str | None,
     nozzle_diameter: float | str | None = 0.4,
@@ -394,16 +432,8 @@ def _start_gcode_choice(
             )
         return _load_model_template(_MODEL_START_GCODE_FILES[(model, captured)]), model, captured
 
-    if model and ("start", model, nozzle) not in _fallback_warned:
-        _fallback_warned.add(("start", model, nozzle))
-        logger.warning(
-            "No start gcode for %s at a %s nozzle (no start sequence is captured for %s) — "
-            "using the Bambu A1 sequence, which is flavored for the A1: its bed coordinates, "
-            "purge and calibration moves, including moves to negative X with the soft "
-            "endstops disabled.  The print will be wrapped and can start, but the startup "
-            "sequence is not this model's own.",
-            model, nozzle or "unknown", model,
-        )
+    if model:
+        raise _no_own_sequence(model)
     return _load_a1_start_gcode(), "bambu_a1", "0.4"
 
 
@@ -433,12 +463,8 @@ def _select_end_gcode(printer_model: str | None) -> tuple[str, str]:
     if filename is not None:
         return _load_model_template(filename), model
 
-    if model and ("end", model) not in _fallback_warned:
-        _fallback_warned.add(("end", model))
-        logger.warning(
-            "No end gcode template for %s — using the Bambu A1 end sequence.",
-            model,
-        )
+    if model:
+        raise _no_own_sequence(model)
     return _load_model_template(_MODEL_END_GCODE_FILES["bambu_a1"]), "bambu_a1"
 
 

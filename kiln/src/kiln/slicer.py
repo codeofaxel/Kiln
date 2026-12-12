@@ -2215,8 +2215,14 @@ def _slice_with_orca(
     part_path: str | None = None,
     plate: Any = None,
     figure: str | None = None,
+    whole_file: bool = False,
 ) -> SliceResult:
     """Slice through the BambuStudio/OrcaSlicer command line.
+
+    *whole_file* says the slicer writes the whole print, its start and end
+    included (:func:`kiln.maker_slicer.slicer_for_file_routines`): the print
+    package it makes with the slice is kept, as it is for more than one
+    nozzle.
 
     *figure* is the figure the filament preset weighs the print by, marked
     on the sliced file (:func:`_record_slice`).
@@ -2342,7 +2348,7 @@ def _slice_with_orca(
         cmd += ["--load-filaments", ";".join(presets.filament_paths)]
         if filament_map:
             cmd += ["--filament-map-mode", "Manual", "--filament-map", ",".join(str(n) for n in filament_map)]
-        if nozzles and is_slicer("bambu_studio", slicer):
+        if (nozzles or whole_file) and is_slicer("bambu_studio", slicer):
             # The slicer writes the print package for this slice beside it.
             cmd += ["--export-3mf", _SLICER_PACKAGE_NAME]
 
@@ -2519,7 +2525,7 @@ def _slice_with_orca(
             _write_head_lines(out_file, [SLOT_COLORS_LINE + ",".join(slot["from"] for slot in sources)])
         made_package: str | None = None
         written = Path(work_dir, _SLICER_PACKAGE_NAME)
-        if nozzles and written.is_file():
+        if (nozzles or whole_file) and written.is_file():
             made_package = out_file + ".made.3mf"
             shutil.move(str(written), made_package)
 
@@ -3141,6 +3147,15 @@ def _slice_file(
             slicer = alt
             multicolor_switched = True
 
+    # A printer whose start Kiln does not hold starts on its maker's own,
+    # which its maker's slicer alone writes: an unnamed slicer gives way.
+    if several is None and instead is None and slicer_path is None and slots_needed < 2:
+        from kiln.maker_slicer import maker_slicer_for_own_start
+
+        own_start = maker_slicer_for_own_start(nozzle_record_of(profile), slicer, printer=_printer_id_of(profile))
+        if own_start is not None:
+            slicer = own_start
+
     # A slice for one nozzle carries the printer's own routines the record
     # names for it when the slicer making it is the printer's maker's; made
     # by any other slicer it carries none, and the reply says what adds them.
@@ -3224,6 +3239,8 @@ def _slice_file(
             carrying = with_file_routines(slicer_profile, named.routines)
             if carrying != slicer_profile:
                 slicer_profile, file_routines = carrying, named
+        elif named is not None and slicer_cli_family(slicer) == _CLI_BAMBU:
+            file_routines = named
     # Supports, decided at the same place: a caller's statement (a stated
     # support_material, or their own profile) is read and kept.
     # A project keeps the supports its person saved in it.
@@ -3372,6 +3389,7 @@ def _slice_file(
             project_switched=project_switched,
             filament=filament, nozzle=nozzle, supports=supports, layer=layer,
             nozzles=nozzles, filament_map=asked_map, several=several, maker=maker, prepare=prepare,
+            whole_file=file_routines if slicer_cli_family(slicer) == _CLI_BAMBU else None,
             plate=plate,
         )
 
@@ -3886,6 +3904,7 @@ def _slice_decided(
     prepare: Any = None,
     plate: Any = None,
     project_switched: bool = False,
+    whole_file: Any = None,
 ) -> SliceResult:
     """Run the slicer on *sliced_input* with everything :func:`_slice_file`
     decided; *input_abs* is the part as the caller named it.  *plate* is the
@@ -3919,7 +3938,11 @@ def _slice_decided(
                 # Named only for a slice for more than one nozzle, and for one
                 # carrying the printer's own routines read from its maker's slicer.
                 **({"nozzles": nozzles, "filament_map": filament_map} if nozzles else {}),
-                **({"routines": chosen.routines} if chosen is not None else {}),
+                **(
+                    {"routines": {**getattr(chosen, "routines", {}), **getattr(whole_file, "routines", {})}}
+                    if chosen is not None or whole_file is not None else {}
+                ),
+                **({"whole_file": True} if whole_file is not None else {}),
                 **({"part_path": sliced_input} if prepare is not None else {}),
                 **({"plate": plate} if plate is not None else {}),
                 figure=filament.figure or None,

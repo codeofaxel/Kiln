@@ -442,6 +442,27 @@ def slicer_for_file_routines(
     return _one_nozzle_routines(nozzles, current, profile, FILE_KEYS)
 
 
+def maker_slicer_for_own_start(nozzles: Any, current: Any, *, printer: str | None) -> Any | None:
+    """The installed maker's slicer a slice for *printer* is made with in
+    place of *current*, when Kiln holds no start of that printer's own and
+    its record names the routines its maker's slicer writes the file with.
+    ``None`` when *current* already is that slicer, it is not installed, or
+    Kiln holds the printer's start.  Never raises."""
+    try:
+        from kiln.printers.bambu_3mf import holds_own_sequences
+
+        raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
+        asked = raw.get("routines") if isinstance(raw, Mapping) else None
+        if not isinstance(asked, Mapping) or asked.get(FILE_KEYS) is None or raw.get("name") not in _KNOWN:
+            return None
+        if holds_own_sequences(printer) is not False or is_slicer(raw["name"], current):
+            return None
+        return _find(raw["name"])
+    except Exception:  # noqa: BLE001 -- a slicer that cannot be judged is never swapped in
+        logger.debug("maker's slicer for the printer's own start not judged", exc_info=True)
+        return None
+
+
 def with_file_routines(profile: str | None, routines: Mapping[str, str]) -> str | None:
     """The settings file *profile* carrying *routines* (the printer's own,
     from :func:`slicer_for_file_routines`) in place of Kiln's.

@@ -1037,6 +1037,9 @@ _RTSPS_FAMILIES: frozenset[str] = frozenset(
 #: Models whose camera is the port-6000 JPEG feed.
 _PORT6000_FAMILIES: frozenset[str] = frozenset({"a1", "a1_mini", "a2l", "p1p", "p1s"})
 
+#: Models whose maker has not said which camera they have: the printer's own report is the only word.
+_CAMERA_DOOR_UNSTATED: frozenset[str] = frozenset({"p3c"})
+
 _LIVEVIEW_OFF = (
     "This printer last said LAN Only Liveview is off, so Kiln can't read its camera. "
     "Turn on LAN Only Liveview on the printer's screen, then try again."
