@@ -155,7 +155,7 @@ def test_a_file_whose_note_says_its_colors_were_folded_is_held_until_the_person_
     assert held["reason"].startswith("plate.gcode has 3 colors and was sliced to print in one color. Kiln did not start it.")
 
     def after_the_choice() -> object:
-        print_gate.print_in_one_color()
+        print_gate.answer_one_color(False)
         return print_gate._colors_flattened_verdict(str(gcode), "plate.gcode", None)
 
     assert contextvars.copy_context().run(after_the_choice) is None

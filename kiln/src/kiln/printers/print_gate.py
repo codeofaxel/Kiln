@@ -1753,7 +1753,7 @@ def unfinished_note() -> str:
 
 
 #: Set for a call whose person chose to print a file of several colors in
-#: the one color it was sliced for (:func:`print_in_one_color`).
+#: the one color it was sliced for (:func:`answer_one_color`).
 _ONE_COLOR: ContextVar[bool] = ContextVar("kiln_print_gate_one_color", default=False)
 
 #: A file of several colors sliced into fewer, started with nobody saying
@@ -1764,20 +1764,13 @@ COLORS_FLATTENED_CODE = "COLORS_FLATTENED"
 def answer_one_color(use_ams: Any) -> None:
     """The feed a door was given, read as the person's answer to the
     colors-flattened hold: an explicit false (``use_ams`` false, ``--no-ams``)
-    is their word to print in one color (:func:`print_in_one_color`); a true
-    or "auto" is a choice of feed, not of one color, and answers nothing.
-    Every door that takes a feed calls this before the start, so its own
-    feed is the answer: a later call's true or "auto" takes back an earlier
-    false."""
+    is their word to print in one color, so such a file prints as it was
+    sliced and the print's record says they agreed
+    (:func:`_colors_flattened_verdict`); a true or "auto" is a choice of
+    feed, not of one color, and answers nothing.  Every door that takes a
+    feed calls this before the start, so its own feed is the answer: a
+    later call's true or "auto" takes back an earlier false."""
     _ONE_COLOR.set(use_ams is False or str(use_ams).lower().strip() in ("false", "no", "off", "0"))
-
-
-def print_in_one_color() -> None:
-    """The person said, for this call's print, to print it in one feed
-    (``use_ams`` set to false), so a file of several colors sliced into
-    fewer prints as it was sliced, and the print's record says they agreed
-    (:func:`_colors_flattened_verdict`)."""
-    _ONE_COLOR.set(True)
 
 
 def _colors_flattened_verdict(job_path: str, file_name: str, plate_number: int | None) -> dict[str, Any] | None:

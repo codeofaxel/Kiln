@@ -295,7 +295,7 @@ def test_a_file_sliced_into_fewer_colors_is_held_at_the_start_until_the_person_s
     import contextvars
 
     def chosen() -> object:
-        print_gate.print_in_one_color()
+        print_gate.answer_one_color(False)
         return print_gate._colors_flattened_verdict(gcode, Path(gcode).name, None)
 
     assert contextvars.copy_context().run(chosen) is None
