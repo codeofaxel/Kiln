@@ -2972,7 +2972,13 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     # A recovery onto the part still on the plate is asked about every time:
     # a part can lift off the bed as it cools, so no standing window answers
     # for it (kiln.plate_state.start_hold holds it without this print's yes).
-    on_plate = await asyncio.to_thread(_recovery_plate_line, file_value, printer_name)
+    # The person is shown the plate before they answer: one look, used by
+    # every question below and by the refusal that follows one.
+    from kiln.plate_state import note_recovery_look, recovery_look
+
+    recovery = await asyncio.to_thread(functools.partial(recovery_look, file_value, printer_name=printer_name))
+    note_recovery_look(recovery)
+    on_plate = recovery.for_the_person() if recovery is not None else None
     # What the print itself is, said in the question: an experimental print,
     # and one the owner said to print anyway, are asked about every time too
     # (kiln.experimental_print).
@@ -3021,6 +3027,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     if not can_ask:
         return await _offer_screen_code(
             tool_name, file_value, aimed, ctx, hook_path=hook_path, fallback=NOT_ASKED_HOST_CANNOT, states=states,
+            on_plate=recovery.check_line() if recovery is not None else None,
         )
 
     offer_window, offer_fleet = dialog_offers()
@@ -3082,6 +3089,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     _audit(tool_name, "consent_dialog_unavailable", details={"file": file_value, "detail": answer.detail})
     return await _offer_screen_code(
         tool_name, file_value, aimed, ctx, hook_path=None, fallback=f"unavailable:{answer.detail}", states=states,
+        on_plate=recovery.check_line() if recovery is not None else None,
     )
 
 
@@ -3367,7 +3375,7 @@ def _sha256_if_local(file_value: str) -> str:
 
 async def _offer_screen_code(
     tool_name: str, file_value: str, aimed: str, ctx: Any, *, hook_path: str | None, fallback: str,
-    states: dict[str, Any] | None = None,
+    states: dict[str, Any] | None = None, on_plate: str | None = None,
 ):
     """The screen door: show a code for this print on this machine's
     screen and record that nobody has answered yet, so the refusal can
@@ -3381,16 +3389,19 @@ async def _offer_screen_code(
     refusal can name the page where a person answers it.  *states* are
     the facts of what the print itself is
     (:func:`kiln.print_consent.what_the_print_states`), said on the banner
-    and sent for the account's card, whose server says them the same way."""
+    and sent for the account's card, whose server says them the same way.
+    *on_plate* is what a person checks before they say yes to a recovery
+    onto the part still on the plate, said on the banner beside them."""
     if _hosted_now():
         return note_not_asked(fallback)
     from kiln.print_consent import print_rows_of
 
     file_sha256 = _sha256_if_local(file_value)
     printer_label = _printer_label_for_a_person(aimed)
+    rows = {**print_rows_of(states), **({"part_on_the_plate": on_plate} if on_plate else {})}
     shown = screen_code.issue(
         tool=tool_name, file_name=file_value, file_sha256=file_sha256,
-        printer_name=aimed, host=_host_label(ctx), printer_label=printer_label, rows=print_rows_of(states),
+        printer_name=aimed, host=_host_label(ctx), printer_label=printer_label, rows=rows,
     )
     outcome = shown.get("outcome")
     if outcome == screen_code.SHOWN:
@@ -4474,25 +4485,6 @@ def _no_yes_at_home(tool_name: str, name: str, aimed: str) -> str:
     return f"{ready} A yes {doors}{always}"
 
 
-def _recovery_plate_line(file_value: str, printer_name: str | None) -> str | None:
-    """The line a person is shown when *file_value* is a recovery Kiln made
-    for the print still on the plate (:func:`kiln.resume_provenance.recovery_on_plate`),
-    else ``None``.  Never raises."""
-    try:
-        from kiln.plate_state import pretty_job_name
-        from kiln.resume_provenance import recovery_on_plate
-
-        record = recovery_on_plate(file_value, printer_name=printer_name)
-    except Exception:  # noqa: BLE001 -- unreadable is not a recovery
-        return None
-    if record is None:
-        return None
-    return (
-        f"This picks {pretty_job_name(record.job)} up again on the part still on the plate. A part "
-        "can lift off the bed as it cools: check it is still stuck down before you say yes."
-    )
-
-
 def _said_go(
     tool_name: str, file_name: str, printer_name: str | None, *, is_resume: bool = False,
 ) -> tuple[Any, str, Any]:
@@ -4544,7 +4536,10 @@ def _changed_part_error(tool_name: str, file_name: str) -> dict | None:
 
 
 def _no_yes_error(tool_name: str, file_name: str, preview_token: str | None, aimed: str) -> dict:
-    """The refusal for a print nobody said go to."""
+    """The refusal for a print nobody said go to.  For a recovery onto the
+    part still on the plate it carries the look the person is shown before
+    they say yes (:func:`kiln.plate_state.recovery_look`), for the agent to
+    show them while their yes is asked for at the screen or the account."""
     from kiln import print_signoff
 
     if block := _changed_part_error(tool_name, file_name):
@@ -4552,8 +4547,18 @@ def _no_yes_error(tool_name: str, file_name: str, preview_token: str | None, aim
     if preview_token:
         # The token is left unspent: it is still good for the call that
         # carries the yes.
-        return _error_dict(_no_yes_message(tool_name, file_name, aimed), code="PREVIEW_NOT_CONFIRMED")
-    return _error_dict(print_signoff.not_confirmed_message(tool_name), code="PREVIEW_NOT_CONFIRMED")
+        message = _no_yes_message(tool_name, file_name, aimed)
+    else:
+        message = print_signoff.not_confirmed_message(tool_name)
+    from kiln.plate_state import recovery_look
+
+    recovery = recovery_look(file_name, printer_name=aimed)
+    if recovery is None:
+        return _error_dict(message, code="PREVIEW_NOT_CONFIRMED")
+    return _error_dict(
+        f"{message} {recovery.check_line()} {recovery.for_the_agent()}", code="PREVIEW_NOT_CONFIRMED",
+        extra=recovery.fields(),
+    )
 
 
 def _no_yes_before_sending(
@@ -17413,10 +17418,19 @@ def printer_snapshot(
 
         image_data = adapter.get_snapshot()
         if image_data is None:
+            from kiln import camera_find
+
             return _error_dict(
-                "This printer has no camera Kiln can read. A camera you point at "
-                "the bed yourself can be added with `register_printer` "
-                "(`camera_snapshot_url` or `camera_stream_url`).",
+                " ".join(
+                    part
+                    for part in (
+                        "This printer has no camera Kiln can read.",
+                        camera_find.pointer(adapter, door="tool"),
+                        "A camera you point at the bed yourself can be added with `register_printer` "
+                        "(`camera_snapshot_url` or `camera_stream_url`).",
+                    )
+                    if part
+                ),
                 code="NO_WEBCAM",
             )
 
@@ -17879,6 +17893,7 @@ def webcam_stream(
     printer_name: str | None = None,
     action: str = "status",
     port: int = 8081,
+    camera_address: str | None = None,
 ) -> dict:
     """Control the local live-video relay for the print monitor.
 
@@ -17901,10 +17916,23 @@ def webcam_stream(
     ``check_available: true``; ``action="check"`` then looks at what that
     printer's likely camera addresses actually serve.
 
+    Some printers' cameras are a device of their own on the network, not
+    reached through the printer.  For one of those, ``"check"`` also looks
+    beside the printer and replies with ``nearby``: ``found`` (each camera's
+    ``address`` and a ``picture`` saved from it, or the name of the printer
+    it is already ``saved_for``), a ``summary`` and a ``next_step``.  Kiln
+    cannot tell whose camera it found: show the person each picture and ask
+    whether it shows this printer's plate.  ``action="keep"`` with
+    ``camera_address`` saves one as this printer's camera, only after they
+    say yes; it is then read by ``look_at_plate``, ``printer_snapshot`` and
+    every other picture reader.  When nothing is found, ``next_step`` says
+    what the person turns on first.
+
     Args:
         printer_name: Target printer.  Omit for the default printer.
-        action: One of ``"start"``, ``"stop"``, ``"status"``, or
-            ``"check"``.  ``"check"`` runs only when asked: it tries each
+        camera_address: For ``"keep"``: one ``address`` from ``nearby``.
+        action: One of ``"start"``, ``"stop"``, ``"status"``, ``"check"``
+            or ``"keep"``.  ``"check"`` runs only when asked: it tries each
             address this printer type's camera is known to answer on, on
             the printer's own host, with one GET each (a printer that gives
             out its camera address on request is asked for it first, as a
@@ -17942,15 +17970,55 @@ def webcam_stream(
             )
 
             adapter = _get_registry().get(printer_name) if printer_name else _get_adapter()
+            from kiln import camera_find, plate_state
+
+            nearby = None
+            if plate_state.camera_of(adapter) != "printer":
+                nearby = camera_find.look_beside(adapter, printer_name, door="tool")
             if not has_camera_check(adapter):
-                return _error_dict(NO_CAMERA_CHECK_MESSAGE, code="NO_CAMERA_CHECK")
+                if nearby is None:
+                    return _error_dict(NO_CAMERA_CHECK_MESSAGE, code="NO_CAMERA_CHECK")
+                return {
+                    "success": True,
+                    "checks": [],
+                    "summary": nearby["summary"],
+                    "next_step": nearby["next_step"],
+                    "nearby": nearby,
+                }
             results = run_camera_checks(adapter, printer_name=printer_name)
             summary, next_step = summarize_camera_checks(results, adapter, door="tool")
-            return {
+            reply = {
                 "success": True,
                 "checks": [result.to_dict() for result in results],
                 "summary": summary,
                 "next_step": next_step,
+            }
+            if nearby is not None:
+                reply["nearby"] = nearby
+            return reply
+
+        if action == "keep":
+            from kiln import camera_find
+            from kiln.runtime_env import is_hosted_multitenant
+
+            if is_hosted_multitenant():
+                return _error_dict(camera_find.LOCAL_ONLY, code="LOCAL_ONLY")
+            if not (camera_address or "").strip():
+                return _error_dict(
+                    "Say which camera to keep: `camera_address` is one address the camera check found.",
+                    code="VALIDATION_ERROR",
+                )
+            adapter = _get_registry().get(printer_name) if printer_name else _get_adapter()
+            try:
+                kept = camera_find.keep_for(adapter, printer_name, camera_address, by=camera_find.BY_AGENT)
+            except camera_find.NotKept as exc:
+                return _error_dict(str(exc), code="CAMERA_NOT_KEPT")
+            return {
+                "success": True,
+                "kept": kept,
+                "message": (
+                    f"Saved as {kept['printer']}'s camera. `look_at_plate` and `printer_snapshot` now show its picture."
+                ),
             }
 
         if action == "start":
@@ -17994,7 +18062,7 @@ def webcam_stream(
             return reply
 
         return _error_dict(
-            f"Unknown action {action!r}. Use 'start', 'stop', 'status', or 'check'.",
+            f"Unknown action {action!r}. Use 'start', 'stop', 'status', 'check' or 'keep'.",
             code="BAD_REQUEST",
         )
     except PrinterNotFoundError:

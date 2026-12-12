@@ -5,6 +5,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+- **Kiln now asks your AI to pass along your request when it makes a part.**
+
 ### Fixed
 - **Kiln finds your slicer however you installed it.**
 

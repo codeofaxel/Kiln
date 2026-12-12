@@ -221,10 +221,29 @@ def plate_wait_sentence(
 ) -> str:
     """What a job waiting for a plate says, in one breath: what is there, that this file is next, and the one thing that starts it."""
     name = label or _file_label(file_name)
-    from kiln.plate_state import PLATE_CHANGED_CODE
+    from kiln.plate_state import PLATE_CHANGED_CODE, RECOVERY_NEEDS_A_YES_CODE, RECOVERY_PART_GONE_CODE
 
     if code == LOOK_FIRST_CODE:
         return _look_first_sentence(name, printers[0] if printers else "the printer", camera, moved or {})
+    if code == RECOVERY_NEEDS_A_YES_CODE:
+        # Only the person's own yes starts a recovery onto its part; clearing
+        # the plate drops it, so the way out is never "take it off".
+        where = printers[0] if printers else "the printer"
+        job = state.parts_named() if state is not None else "the last print"
+        see = " Kiln can show you the plate through the printer's camera first (look_at_plate)." if camera else ""
+        return (
+            f"{_cap(name)} picks {job} up again on the part still on {where}'s plate, and a queued start is not "
+            f"your yes to that: a part can lift off the bed as it cools, so it waits for you. Check the part is "
+            f"still stuck down, then start {name} again and say yes to it yourself. If the part has come off, "
+            f"print {job} again from the start instead.{see}"
+        )
+    if code == RECOVERY_PART_GONE_CODE:
+        where = printers[0] if printers else "the printer"
+        return (
+            f"{_cap(name)} picks a stopped print up again on its part, and Kiln's record no longer has that part "
+            f"on {where}'s plate, so {name} will not start: on an empty plate it would print in the air. Print the "
+            "part again from the start instead."
+        )
 
     if code == PLATE_CHANGED_CODE and beside:
         where = printers[0] if printers else "the printer"
@@ -1404,8 +1423,8 @@ class JobScheduler:
                 rest = [job for job in candidates if not _moved(job)]
                 return rest[0] if rest else None
             return candidates[0]
-        if not state.occupied and not any(_moved(job) for job in candidates):
-            return candidates[0]
+        # Asked on a clear plate too: a recovery whose part is gone is held
+        # there (plate_state.start_hold), and the answer is kept per plate.
         version = (str(state.since or ""), plate_state.fingerprint(state))
         startable = None
         held: list[str] = []

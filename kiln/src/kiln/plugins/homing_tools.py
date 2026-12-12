@@ -432,6 +432,12 @@ def look_at_plate(
     you cannot tell, say ``occupied`` -- the person is then the one who
     decides.
 
+    A recovery held with ``RECOVERY_NEEDS_A_YES`` (a file that picks a
+    stopped print up again on its part) carries a frame too, and that one is
+    for the person: show it to them.  Only their own yes to the print starts
+    it; no answer here does.  ``seen="clear"`` there says the part is gone,
+    and the recovery is dropped: the print starts over from the beginning.
+
     When the PERSON tells you the bed is clear -- typed to you in a chat,
     after a refusal that says a part is on it -- pass their words exactly
     as ``person_says``.  They have to say it flatly ("bed clear", "the
@@ -526,6 +532,9 @@ def look_at_plate(
                 'say seen="clear" if the bed is empty, or seen="occupied" if anything is on it.',
                 code="INVALID_INPUT", extra={"plate": before.to_dict()},
             )
+        # A recovery waiting on the part is dropped by a look that sees the
+        # plate empty (the record no longer holds its part), never started.
+        dropped = plate_state.recoveries_waiting(adapter, before) if seen == plate_state.SEEN_CLEAR else []
         # An agent is calling this tool, so an agent is what did the looking.
         # A person's own statement has its own doors (`kiln plate clear`,
         # plate_clear=true on home_axes or park_head, their words passed as
@@ -558,6 +567,8 @@ def look_at_plate(
                 f"A print planned beside {state.parts_named()} can start now; any other print waits until the "
                 "plate is cleared."
             )
+        if dropped:
+            answer["next"] = plate_state.recoveries_dropped_sentence(dropped, before)
         return answer
     except Exception as exc:
         _logger.exception("Unexpected error in look_at_plate")
@@ -596,6 +607,7 @@ def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str
             code="PLATE_WORD_NOT_CONFIRMED", extra={"plate": state.to_dict()},
         )
     direct = answered == plate_state.WORD_CONFIRMED
+    before, dropped = state, plate_state.recoveries_waiting(adapter, state)
     plate_state.mark_clear(
         adapter,
         plate_state.SAID_DIRECTLY if direct else plate_state.SAID_IN_CHAT,
@@ -627,6 +639,9 @@ def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str
         # second start from here would race it.
         answer["next_up"] = up
         answer["next"] = f"The bed is on record as clear. {up['sentence']} Tell the person; do not start it again."
+    if dropped:
+        up_line = f" {answer['next_up']['sentence']} Tell the person; do not start it again." if "next_up" in answer else ""
+        answer["next"] = plate_state.recoveries_dropped_sentence(dropped, before) + up_line
     return answer
 
 

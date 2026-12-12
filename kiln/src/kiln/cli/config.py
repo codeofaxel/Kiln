@@ -456,6 +456,11 @@ _IDENTITY_KEYS: tuple[str, ...] = (*_STATED_IDENTITY_KEYS, *_MACHINE_ID_KEYS)
 #: snapshot URL beside a kept stream URL could describe two cameras.
 _CAMERA_KEYS: tuple[str, ...] = ("camera_snapshot_url", "camera_stream_url")
 
+#: How a saved camera came to be kept, when Kiln found it and a person said
+#: yes (:mod:`kiln.camera_find`).  It describes that one camera, so a save
+#: that replaces the camera takes it away.
+CAMERA_KEPT_FIELD = "camera_kept"
+
 
 class PrinterNameTaken(ValueError):
     """A save would put a different machine under a name already saved.
@@ -968,7 +973,7 @@ def save_printer(
         match = _match_saved_printer(name, printers, existing, cleaned_host, identity)
         base = match.entry
         if any(key in entry for key in _CAMERA_KEYS):
-            for key in _CAMERA_KEYS:
+            for key in (*_CAMERA_KEYS, CAMERA_KEPT_FIELD):
                 base.pop(key, None)
         if printer_type == "usb" and baudrate is not None:
             base.pop("baudrate", None)
@@ -1002,6 +1007,50 @@ def save_printer(
         machine_identity=machine_identity if "machine_id" in entry else None,
         answered=answered,
     )
+
+
+def saved_cameras(*, config_path: Path | None = None) -> dict[str, tuple[str, ...]]:
+    """Each saved printer that has a camera of the person's, and that camera's addresses."""
+    raw = _read_config_file(config_path or get_config_path())
+    printers = raw.get("printers")
+    out: dict[str, tuple[str, ...]] = {}
+    for name, entry in (printers.items() if isinstance(printers, dict) else ()):
+        if not isinstance(entry, dict):
+            continue
+        urls = tuple(str(entry[key]) for key in _CAMERA_KEYS if entry.get(key))
+        if urls:
+            out[str(name)] = urls
+    return out
+
+
+def set_printer_camera(
+    name: str,
+    *,
+    stream_url: str,
+    kept: dict[str, Any],
+    config_path: Path | None = None,
+) -> Path:
+    """Save *stream_url* as the saved printer *name*'s camera, with how it came to be kept.
+
+    Replaces that entry's camera addresses and writes *kept* under
+    :data:`CAMERA_KEPT_FIELD`; nothing else in the entry changes.  Raises
+    :class:`ValueError` when no printer of that name is saved or the address
+    is not a camera address.  Returns the path to the config file.
+    """
+    from kiln.printers.base import validate_external_camera_url
+
+    cleaned = validate_external_camera_url(stream_url, what="camera_stream_url")
+    path = config_path or get_config_path()
+    raw = _read_config_file(path)
+    printers = raw.get("printers")
+    if not isinstance(printers, dict) or not isinstance(printers.get(name), dict):
+        raise ValueError(f"Printer {name!r} is not saved, so Kiln has nowhere to keep its camera.")
+    for key in _CAMERA_KEYS:
+        printers[name].pop(key, None)
+    printers[name]["camera_stream_url"] = cleaned
+    printers[name][CAMERA_KEPT_FIELD] = dict(kept)
+    _write_config_file(path, raw)
+    return path
 
 
 def set_printer_model(

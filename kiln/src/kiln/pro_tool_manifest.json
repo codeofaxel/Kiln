@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-11T08:45:33.210682+00:00",
+  "generated": "2026-12-12T07:23:04.857592+00:00",
   "tool_count": 417,
   "categories": {
     "product_generators": {
@@ -3781,6 +3781,12 @@
             "title": "Goal Id",
             "type": "string",
             "description": "The saved goal's id from ``design_session``, so this make is recorded against the goal and checked against it. Empty when there is no goal."
+          },
+          "idea": {
+            "default": "",
+            "title": "Idea",
+            "type": "string",
+            "description": "What the person asked for, in a short sentence of their own words.  With no ``goal_id``, Kiln keeps it as what the object is, as ``design_session`` does.  Leave it empty rather than guess."
           }
         },
         "required": [
@@ -7304,6 +7310,12 @@
             "type": "string",
             "description": "The saved goal's id from ``design_session``, so this make is recorded against the goal and checked against it. Empty when there is no goal."
           },
+          "idea": {
+            "default": "",
+            "title": "Idea",
+            "type": "string",
+            "description": "What the person asked for, in a short sentence of their own words.  With no ``goal_id``, Kiln keeps it as what the object is, as ``design_session`` does.  Leave it empty rather than guess."
+          },
           "make_room_for": {
             "default": "",
             "title": "Make Room For",
@@ -7404,6 +7416,12 @@
             "title": "Goal Id",
             "type": "string",
             "description": "The saved goal's id from ``design_session``, so this make is recorded against the goal and checked against it. Empty when there is no goal."
+          },
+          "idea": {
+            "default": "",
+            "title": "Idea",
+            "type": "string",
+            "description": "What the person asked for, in a short sentence of their own words.  With no ``goal_id``, Kiln keeps it as what the object is, as ``design_session`` does.  Leave it empty rather than guess."
           }
         },
         "required": [
@@ -22828,6 +22846,12 @@
             "type": "boolean",
             "description": "Set true only after the person says pieces that rest on each other and close a hollow belong together, such as a box meant to come out sealed.  Kiln then joins them into one part with the hollow inside, and ``fixed`` says so.  Pieces that do not touch are not joined. Never set together with ``separate_parts``."
           },
+          "idea": {
+            "default": "",
+            "title": "Idea",
+            "type": "string",
+            "description": "What the person asked for, in a short sentence of their own words, when this model belongs to no saved goal yet.  Kiln keeps it as what the object is, as ``design_session`` does.  Leave it empty rather than guess."
+          },
           "turn": {
             "default": "",
             "title": "Turn",
@@ -30228,6 +30252,12 @@
             "default": null,
             "title": "Printer Id",
             "description": "The registered printer that will print this part.  Its nozzle width sets the smallest motif the relief keeps and its layer height the shallowest relief that prints; both are read from the printer's recorded nozzle (else its model's stock nozzle) and its slicer profile. Unset or unknown: 0.4mm / 0.2mm assumed, and the plan says so."
+          },
+          "idea": {
+            "default": "",
+            "description": "What the person asked for, in a short sentence of their own words, when this model belongs to no saved goal yet. Kiln keeps it as what the object is, as design_session does. Leave it empty rather than guess.",
+            "title": "Idea",
+            "type": "string"
           }
         },
         "required": [

@@ -22,6 +22,10 @@ to what it can see and, last, to asking the person.  :func:`why_unanswered`
 says which of the four served causes it was (:mod:`kiln.served_answer`),
 so a signed-out person can be told that signing in would have answered.
 
+The same answer may say where the model's camera answers when it is a
+device of its own on the owner's network (:func:`stream_route`); a door
+that looks for such a camera asks here and nowhere else.
+
 With kiln-pro installed here the word is read locally and nothing is asked.
 """
 
@@ -64,7 +68,10 @@ __all__ = [
     "UNKNOWN_FRESH_FOR_S",
     "WIRE_TOOL",
     "catalog_word",
+    "kept_route",
     "kept_word",
+    "last_miss",
+    "stream_route",
     "why_unanswered",
 ]
 
@@ -144,20 +151,98 @@ def catalog_word(model: object) -> str | None:
         if age_s <= (UNKNOWN_FRESH_FOR_S if word == UNKNOWN else FRESH_FOR_S):
             _last_miss.pop(key, None)
             return word
-    served = _served_word(key)
+    served = _served(key)
     if served is not None:
-        try:
-            from kiln import plate_state
-
-            plate_state.keep_catalog_word(key, served)
-        except Exception:  # noqa: BLE001 -- not kept costs one more ask later
-            logger.debug("camera word not kept", exc_info=True)
-        return served
+        _keep(key, *served)
+        return served[0]
     return kept[0] if kept is not None else None
 
 
-def _served_word(key: str) -> str | None:
-    """The hosted word, or ``None`` with why in :data:`_last_miss`."""
+def _keep(key: str, word: str, find: dict[str, Any] | None) -> None:
+    try:
+        from kiln import plate_state
+
+        plate_state.keep_catalog_word(key, word, find=find)
+    except Exception:  # noqa: BLE001 -- not kept costs one more ask later
+        logger.debug("camera word not kept", exc_info=True)
+
+
+def kept_route(model: object) -> dict[str, Any] | None:
+    """Where this computer was last told *model*'s camera answers on the
+    network, however long ago, or ``None``.  Never asks Kiln's servers."""
+    key = _model_key(model)
+    if not key:
+        return None
+    try:
+        return _route(importlib.import_module(LOCAL_MODULE).find_block(key))
+    except (ImportError, AttributeError):
+        pass
+    except Exception:  # noqa: BLE001 -- a local read that fails knows nothing
+        logger.debug("local camera route unreadable", exc_info=True)
+    try:
+        from kiln import plate_state
+
+        kept = plate_state.catalog_find_on_record(key)
+    except Exception:  # noqa: BLE001 -- an unreadable record knows nothing
+        return None
+    return kept[0] if kept else None
+
+
+def stream_route(model: object) -> dict[str, Any] | None:
+    """Where *model*'s camera answers when it is a device of its own on the
+    owner's network: ``scheme``, ``port``, ``path`` and ``switch_on`` (the
+    sentence about what its owner turns on first), or ``None`` for a model
+    with no such camera or no answer (:func:`why_unanswered` says which).
+
+    Read from kiln-pro when it is installed here; else what this computer
+    was told while that is fresh; else the served answer, which is then
+    kept; else what it was told however long ago.  Never raises.
+    """
+    key = _model_key(model)
+    if not key:
+        return None
+    try:
+        find_block = importlib.import_module(LOCAL_MODULE).find_block
+    except (ImportError, AttributeError):
+        pass
+    else:
+        _last_miss.pop(key, None)
+        try:
+            return _route(find_block(key))
+        except Exception:  # noqa: BLE001 -- a local read that fails knows nothing
+            logger.debug("local camera route unreadable", exc_info=True)
+            return kept_route(key)
+    kept = None
+    try:
+        from kiln import plate_state
+
+        kept = plate_state.catalog_find_on_record(key)
+    except Exception:  # noqa: BLE001
+        kept = None
+    if kept is not None and kept[1] <= FRESH_FOR_S:
+        _last_miss.pop(key, None)
+        return kept[0]
+    served = _served(key)
+    if served is not None:
+        _keep(key, *served)
+        return served[1]
+    return kept[0] if kept is not None else None
+
+
+def _route(find: Any) -> dict[str, Any] | None:
+    """*find* when it has the four parts in their types, else ``None``."""
+    if not isinstance(find, dict):
+        return None
+    scheme, port, path, said = (find.get(k) for k in ("scheme", "port", "path", "switch_on"))
+    if not isinstance(scheme, str) or isinstance(port, bool) or not isinstance(port, int):
+        return None
+    if not isinstance(path, str) or not isinstance(said, str) or not said.strip():
+        return None
+    return {"scheme": scheme, "port": port, "path": path, "switch_on": said.strip()}
+
+
+def _served(key: str) -> tuple[str, dict[str, Any] | None] | None:
+    """The hosted ``(word, where its camera answers or None)``, or ``None`` with why in :data:`_last_miss`."""
     global _service_down_until, _service_down_miss
     from kiln.served_answer import Miss, classify_answer, classify_transport_error
 
@@ -182,7 +267,7 @@ def _served_word(key: str) -> str | None:
     word = answer.get("word") if isinstance(answer, dict) and answer.get("success") else None
     if word in WORDS:
         _last_miss.pop(key, None)
-        return str(word)
+        return str(word), _route(answer.get("find"))
     miss = classify_answer(answer) or Miss("unanswered", detail="an answer with no word in it")
     if isinstance(answer, dict) and answer.get("code") == "SERVER_UNREACHABLE":
         _service_down_until = time.monotonic() + SERVICE_BACKOFF_S
@@ -197,6 +282,13 @@ def why_unanswered(model: object) -> str:
     when it was answered (or never asked)."""
     miss = _last_miss.get(_model_key(model))
     return str(getattr(miss, "cause", "") or "") if miss is not None else ""
+
+
+def last_miss(model: object) -> Any:
+    """The :class:`kiln.served_answer.Miss` that left the last ask for
+    *model* without an answer, or ``None`` when it was answered (or never
+    asked)."""
+    return _last_miss.get(_model_key(model))
 
 
 def _reset_for_tests() -> None:

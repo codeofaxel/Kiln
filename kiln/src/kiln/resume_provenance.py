@@ -41,7 +41,10 @@ plate.  The printer is not paused then, so it is a new print (the person's
 yes, the preview, the safety gate), and :func:`recovery_on_plate` is what lets
 it start onto that part: the plate holds exactly the job the file was made
 for, and the person said yes to this print itself
-(:func:`kiln.plate_state.start_hold`).
+(:func:`kiln.plate_state.start_hold`).  Once the plate record stops holding
+that part (seen or said empty, or another print in its place) the recovery
+loses it for good (:func:`drop_recoveries`): the file is still known as Kiln's
+(:func:`made_here`), and it never starts again.
 
 Records live in this process's memory, so only Kiln's own code writes one;
 a restart forgets them, and a resume started after a restart is asked about
@@ -77,9 +80,11 @@ __all__ = [
     "SOURCE_KEY",
     "ResumeRecord",
     "digest_for_upload",
+    "drop_recoveries",
     "file_sha256",
     "forget_printer_names",
     "made_for_paused_job",
+    "made_here",
     "not_recorded_sentence",
     "note_raw_commands",
     "note_sent",
@@ -169,6 +174,10 @@ class ResumeRecord:
     #: under on its machine, with nothing saved over since, each with the
     #: SHA-256 of the bytes Kiln sent under it.
     uploaded_as: dict[str, str] = field(default_factory=dict)
+    #: The plate record no longer holds the part this file picks up again
+    #: (:func:`drop_recoveries`): never again a recovery onto a part, a part
+    #: of the same name printed since included.
+    part_gone: bool = False
 
     def is_recent(self, now: float | None = None) -> bool:
         return 0 <= (now if now is not None else time.time()) - self.made_at <= RECENT_SECONDS
@@ -395,9 +404,10 @@ def recovery_on_plate(file_name: str, *, adapter: Any = None, printer_name: str 
 
     The file must be the printer-side name a recorded file was uploaded
     under through Kiln, with nothing saved over it, and still held by a
-    printer that can hand it back; the record must be recent; and Kiln's
-    plate record must hold exactly the job the file was made for, and no
-    other part.  Never raises."""
+    printer that can hand it back; the record must be recent and must not
+    have lost its part (:func:`drop_recoveries`); and Kiln's plate record
+    must hold exactly the job the file was made for, and no other part.
+    Never raises."""
     try:
         adapter = _resolve(adapter, printer_name)
     except Exception:  # noqa: BLE001
@@ -408,9 +418,58 @@ def recovery_on_plate(file_name: str, *, adapter: Any = None, printer_name: str 
         return None
     for record in records_for(adapter):
         sent = record.uploaded_as.get(name)
-        if sent and record.job == on_plate and _printer_still_holds(adapter, file_name, sent):
+        if sent and record.job == on_plate and not record.part_gone and _printer_still_holds(adapter, file_name, sent):
             return record
     return None
+
+
+def made_here(file_name: str, *, adapter: Any = None, printer_name: str | None = None) -> ResumeRecord | None:
+    """The record that makes *file_name* a resume file Kiln made for a print
+    on this machine, whatever the plate and the printer say now, or ``None``.
+
+    The file must be the printer-side name a recorded file was uploaded
+    under through Kiln, with nothing saved over it, still held by a printer
+    that can hand it back, and recent.  A recovery whose part is gone is
+    still Kiln's file: it is held for that (:func:`kiln.plate_state.start_hold`),
+    never started as a new print.  Never raises."""
+    try:
+        adapter = _resolve(adapter, printer_name)
+    except Exception:  # noqa: BLE001
+        return None
+    name = _name(file_name)
+    if not name:
+        return None
+    for record in records_for(adapter):
+        sent = record.uploaded_as.get(name)
+        if sent and _printer_still_holds(adapter, file_name, sent):
+            return record
+    return None
+
+
+def drop_recoveries(adapter: Any, jobs: Any, *, machine: str = "") -> int:
+    """The plate record of *adapter*'s machine (or of *machine*, its key)
+    no longer holds the parts of *jobs* (printer-side names), or no longer
+    names them: every recovery made there for one of them loses its part
+    for good (:attr:`ResumeRecord.part_gone`), so it never starts onto a
+    part again, one of the same name printed since included.  Kiln's plate
+    record calls this on every write that takes a part off it or unnames it
+    (:func:`kiln.plate_state.mark_clear`, a look that saw the plate empty,
+    another print in its place, a print not kept).  Returns how many records
+    lost their part.  Never raises."""
+    names = {_name(job) for job in jobs or () if _name(job)}
+    if not names:
+        return 0
+    try:
+        machine = machine or _machine(adapter)
+    except Exception:  # noqa: BLE001 -- no machine, no record of it
+        return 0
+    dropped = 0
+    with _lock:
+        for record in _records:
+            if record.machine == machine and record.job in names and not record.part_gone:
+                record.part_gone = True
+                dropped += 1
+    return dropped
 
 
 #: The yes a person gives for one print, in person: the host's dialog, a
