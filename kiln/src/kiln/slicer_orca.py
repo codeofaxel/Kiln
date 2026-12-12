@@ -189,7 +189,19 @@ _PROCESS_SCALAR: dict[str, str] = {
     # How far the first layer's outline is pulled in against its spread on
     # the bed, in mm; the same name and meaning in all three slicers.
     "elefant_foot_compensation": "elefant_foot_compensation",
+    # Ironing's flow, a share of a normal layer's, and the gap between its
+    # passes in mm.  Whether a surface is ironed at all is ``_ironing_type``.
+    "ironing_flowrate": "ironing_flow",
+    "ironing_spacing": "ironing_spacing",
 }
+
+# PrusaSlicer switches ironing on with ``ironing`` and names the surfaces
+# with ``ironing_type``; Orca says both in its one ``ironing_type``, where
+# IRONING_OFF is off.  With the switch on and no surfaces named, PrusaSlicer
+# irons every top surface.
+IRONING_OFF = "no ironing"
+_IRONING_SWITCH, _IRONING_TYPE = "ironing", "ironing_type"
+_IRONING_DEFAULT_TYPE = "top"
 
 # PrusaSlicer's one XY size compensation grows the whole part outward by the
 # value: outer contours move out by it, and the walls of a hole move into the
@@ -212,6 +224,7 @@ _PROCESS_SPEED: dict[str, str] = {
     "top_solid_infill_speed": "top_surface_speed",
     "gap_fill_speed": "gap_infill_speed",
     "small_perimeter_speed": "small_perimeter_speed",
+    "ironing_speed": "ironing_speed",
 }
 
 # PrusaSlicer key -> Orca key on the FILAMENT preset.  Orca stores every
@@ -374,7 +387,50 @@ def in_prusaslicer_spelling(settings: Mapping[str, str]) -> dict[str, str]:
         if home not in out:
             spelled[home] = key
             out[home] = value
-    return out
+    return _ironing_in_prusaslicer_spelling(out)
+
+
+def _switched_on(value: Any) -> bool | None:
+    """A switch setting as a bool, ``None`` when it is not one."""
+    text = str(value).strip().lower()
+    return True if text in {"1", "true"} else False if text in {"0", "false"} else None
+
+
+def _ironing_in_prusaslicer_spelling(settings: dict[str, str]) -> dict[str, str]:
+    """*settings* with Orca's one ``ironing_type`` said PrusaSlicer's way:
+    surfaces named with no switch stated switch ironing on, and Orca's
+    IRONING_OFF is the switch off with no surfaces named, a value
+    PrusaSlicer's ``ironing_type`` does not have.  A switch stated on beside
+    IRONING_OFF raises :class:`SpellingConflict`."""
+    kind = settings.get(_IRONING_TYPE)
+    if kind is None:
+        return settings
+    if kind.strip().lower() != IRONING_OFF:
+        return settings if _IRONING_SWITCH in settings else {**settings, _IRONING_SWITCH: "1"}
+    if _switched_on(settings.get(_IRONING_SWITCH)):
+        raise SpellingConflict(
+            f"The slicer settings say {_IRONING_SWITCH} = {settings[_IRONING_SWITCH]} and "
+            f"{_IRONING_TYPE} = {kind}, which disagree, so they were refused and nothing was sliced. "
+            "Say whether to iron once."
+        )
+    return {
+        (_IRONING_SWITCH if key == _IRONING_TYPE else key): ("0" if key == _IRONING_TYPE else value)
+        for key, value in settings.items()
+        if key != _IRONING_SWITCH
+    }
+
+
+def _ironing_type(settings: Mapping[str, str]) -> str | None:
+    """Orca's ``ironing_type`` for what *settings* say about ironing, or
+    ``None`` when they say nothing: the switch decides when it is stated,
+    else the surfaces named stand as written."""
+    kind = str(settings.get(_IRONING_TYPE, "")).strip()
+    switch = _switched_on(settings.get(_IRONING_SWITCH, ""))
+    if switch is False:
+        return IRONING_OFF
+    if switch is True:
+        return kind if kind and kind.lower() != IRONING_OFF else _IRONING_DEFAULT_TYPE
+    return kind or None
 
 
 # Orca types its build plates and keeps a temperature per plate, where
@@ -924,6 +980,10 @@ def settings_to_orca_presets(
         for key in _ACCELERATION_CLAMP_LIMITS:
             if key not in settings:
                 machine[key] = [ceiling, ceiling]
+
+    ironing = _ironing_type(settings)
+    if ironing is not None:
+        process[_IRONING_TYPE] = ironing
 
     if "sparse_infill_pattern" in process:
         pattern = process["sparse_infill_pattern"]
