@@ -1238,7 +1238,7 @@ def _reading(value: Any) -> float | None:
 
 
 def _printer_model_word(printer_name: str | None) -> str | None:
-    """The catalogue model word of the printer the failure names (the one fact about the printer a plan is allowed to carry), or ``None``."""
+    """The catalog model word of the printer the failure names (the one fact about the printer a plan is allowed to carry), or ``None``."""
     if not printer_name:
         return None
     try:

@@ -1,13 +1,8 @@
 """A modified machine resolves to a CURATED number, or to the stock one.
 
-A curated profile describes a printer as shipped.  A modification describes
-one person's machine.  Before this existed the only way to say "my hotend is
-upgraded" was to type a ceiling into a local file, which meant the enforced
-number was whatever the user believed rather than anything Kiln had vetted.
-
-The variant block closes that: the operator selects a NAME and Kiln supplies
-the number.  These tests pin the four properties that make the escape hatch
-unnecessary, and therefore safe to have deleted:
+A curated profile describes a printer as shipped; a modification describes
+one person's machine.  The operator selects a variant NAME and Kiln supplies
+the curated number.  These tests pin four properties:
 
 1. Selecting a variant yields exactly the curated variant number.
 2. An undeclared, unknown, or stale-labelled machine yields the BASE number —
@@ -47,14 +42,14 @@ def local_store(monkeypatch):
 
 
 # The session fixture's synthetic printer with one curated variant
-# (``tests/fixtures/printer_catalogue_test.json``).  The real rows, and the
-# real variants with their preconditions, are kiln-pro's catalogue and are
-# pinned there (``tests/test_printer_catalogue.py``,
-# ``tests/test_printer_catalogue_numbers.py``); what is tested here is the
+# (``tests/fixtures/printer_catalog_test.json``).  The real rows, and the
+# real variants with their preconditions, are kiln-pro's catalog and are
+# pinned there (``tests/test_printer_catalog.py``,
+# ``tests/test_printer_catalog_numbers.py``); what is tested here is the
 # resolution, which needs a row with a variant in it.
 _PRINTER = "kilntest_variants"
 _VARIANT = "allmetal_kit_reflashed"
-#: A separately catalogued prefix relative of ``_PRINTER`` with no variant.
+#: A separately cataloged prefix relative of ``_PRINTER`` with no variant.
 _SIBLING = "kilntest_variants_se"
 
 
@@ -162,12 +157,9 @@ class TestAnUndeclaredMachineGetsTheConservativeNumber:
         """The CR-10 case: a near relative is NOT the machine that got upgraded.
 
         Carrying the VARIANT across that edge would claim the owner's upgrade
-        is fitted to a machine they do not own (the vendor compatibility
-        lists for the real upgrade explicitly exclude the later CR-10
-        revisions).  A relative with no row of its own does not take the
-        base row's ceiling either: a name that names no printer
-        is held to the generic floor, never another machine's limits by
-        prefix, and the floor is below the base ceiling.
+        is fitted to a machine they do not own.  A relative with no row of
+        its own is held to the generic floor, never another machine's limits
+        by prefix, and the floor is below the base ceiling.
         """
         sp.select_printer_variant(_PRINTER, _VARIANT)
         assert sp.get_profile(_PRINTER).variant == _VARIANT
@@ -180,7 +172,7 @@ class TestAnUndeclaredMachineGetsTheConservativeNumber:
             assert got.max_hotend_temp == floor <= sp._cache[_PRINTER].max_hotend_temp
 
         # A relative that IS separately curated keeps its own numbers and is
-        # likewise untouched by the neighbour's declaration.
+        # likewise untouched by the neighbor's declaration.
         sibling = sp.get_profile(_SIBLING)
         assert sibling.id == _SIBLING
         assert sibling.variant is None
@@ -239,7 +231,7 @@ class TestTheOldFilenameStillLoads:
         sp.select_printer_variant(_PRINTER, _VARIANT)
 
         assert sp._LOCAL_OVERRIDE_FILE.exists()
-        # The legacy file is left alone; saving is not a licence to delete.
+        # The legacy file is left alone; saving is not a license to delete.
         assert sp._LEGACY_OVERRIDE_FILE.exists()
         written = json.loads(sp._LOCAL_OVERRIDE_FILE.read_text(encoding="utf-8"))
         assert written[sp._VARIANT_SELECTION_KEY][_PRINTER] == _VARIANT
@@ -290,7 +282,7 @@ class TestNothingCanExceedTheCuratedVariant:
         assert got.max_volumetric_flow == base.max_volumetric_flow
         assert got.max_feedrate == base.max_feedrate
 
-    def test_tightening_below_a_variant_is_still_honoured(self, local_store):
+    def test_tightening_below_a_variant_is_still_honored(self, local_store):
         sp.select_printer_variant(_PRINTER, _VARIANT)
         sp.add_community_profile(_PRINTER, self._override(max_hotend_temp=205.0), confirmed=True)
         assert sp.get_profile(_PRINTER).max_hotend_temp == 205.0

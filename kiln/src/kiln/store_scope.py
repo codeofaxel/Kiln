@@ -32,7 +32,7 @@ A second way to be a fragment
 -----------------------------
 The split above is about tiers.  A door can also fail to read its OWN
 local store: it answers out of an in-process cache that holds less than
-the file on disk, and the shortfall has nothing to do with licences.
+the file on disk, and the shortfall has nothing to do with licenses.
 ``job_history`` is that case — the queue reloads only non-terminal rows
 at startup, so every job that FINISHED before this server process began
 is in ``~/.kiln/queue.db`` and missing from the answer.  Restart the
@@ -371,9 +371,9 @@ def _tier_from_licensing() -> str | None:
 
 
 def current_tier() -> str:
-    """Return the caller's licence tier as a lowercase string.
+    """Return the caller's license tier as a lowercase string.
 
-    ``kiln.licensing`` answers on every install: kiln-pro's licence where
+    ``kiln.licensing`` answers on every install: kiln-pro's license where
     it is installed, else the plan of the signed-in Kiln account.  Should
     it not answer at all, resolving straight to ``"free"`` is how a paid
     holder gets told a local store is their whole library, so the miss is
@@ -404,7 +404,7 @@ def current_tier() -> str:
 def is_paid_tier(tier: str) -> bool:
     """Return True when *tier* may have a cloud library.
 
-    Stated as "local-only is the FREE-tier behaviour" rather than as a
+    Stated as "local-only is the FREE-tier behavior" rather than as a
     list of paid tiers: a tier added later gets its cloud half without
     anyone remembering to extend a list here, and a tier customers
     cannot buy is not named in a package they can install.  The same
@@ -483,10 +483,10 @@ def read_cloud_half(
             detail=f"the cloud library read failed ({type(exc).__name__}).",
         )
 
-    return _normalise_cloud_result(raw, store)
+    return _normalize_cloud_result(raw, store)
 
 
-def _normalise_cloud_result(raw: Any, store: LocalStore) -> CloudRead:
+def _normalize_cloud_result(raw: Any, store: LocalStore) -> CloudRead:
     """Turn whatever the seam returned into a :class:`CloudRead`.
 
     An unrecognised shape is an ERROR, not an empty library: guessing

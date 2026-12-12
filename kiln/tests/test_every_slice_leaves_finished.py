@@ -5,7 +5,7 @@ every slicing door meets, the command line's included, so the preview and
 the weight a printer's screen and file list read are written there, before
 any door hands the file on.  A file Kiln wraps for its printer (a Bambu's),
 an estimate's slice, and a slice for a printer the step does not know are
-left as the slicer wrote them.  A colour the part was asked to print in
+left as the slicer wrote them.  A color the part was asked to print in
 stays with the finished file.
 """
 
@@ -116,20 +116,20 @@ def test_an_estimates_slice_is_left_as_the_slicer_wrote_it(part, slicer):
     assert slicer.read_text(encoding="utf-8") == RAW
 
 
-def test_the_colour_asked_for_stays_with_the_finished_file(tmp_path):
+def test_the_color_asked_for_stays_with_the_finished_file(tmp_path):
     path = tmp_path / "part.gcode"
     path.write_text(RAW, encoding="utf-8")
-    dc.record(str(path), dc.ShownColour("red", dc.hex_for("red")))
+    dc.record(str(path), dc.ShownColor("red", dc.hex_for("red")))
     gcode_complete.complete_gcode_for_printer(str(path), "moonraker")
     assert gcode_complete.gcode_thumbnails(path.read_text(encoding="utf-8"))
     kept = dc.read(str(path))
     assert kept is not None and kept.hex6 == dc.hex_for("red")
 
 
-def test_a_finished_copy_keeps_the_colour_too(tmp_path):
+def test_a_finished_copy_keeps_the_color_too(tmp_path):
     path = tmp_path / "part.gcode"
     path.write_text(RAW, encoding="utf-8")
-    dc.record(str(path), dc.ShownColour("blue", dc.hex_for("blue")))
+    dc.record(str(path), dc.ShownColor("blue", dc.hex_for("blue")))
     copy = tmp_path / "copy" / "part.gcode"
     copy.parent.mkdir()
     with mock.patch.object(gcode_complete, "_render_preview", return_value=_png()):

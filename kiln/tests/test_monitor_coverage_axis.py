@@ -127,8 +127,8 @@ def test_the_report_line_is_one_short_line_and_only_with_kiln_pro() -> None:
         assert server._coverage_line_for(None) is None
 
 
-# The A1's real buckets, read from kiln-pro offline for a print Kiln did
-# not start.  The headline for these runs 392 characters.
+# A representative coverage block for a print Kiln did not start, with a long
+# headline.
 _A1_BY_STATUS = {
     "watched": [
         "running out of filament", "a filament tangle",
@@ -292,7 +292,7 @@ def test_a_block_without_a_headline_is_no_block() -> None:
         assert server._coverage_line_for(None) is None
 
 
-def test_the_full_status_read_names_the_catalogue_model() -> None:
+def test_the_full_status_read_names_the_catalog_model() -> None:
     """The hosted monitor door reads the model off this key at either detail
     level — its agent-facing verb only ever polls lite."""
     from unittest.mock import MagicMock

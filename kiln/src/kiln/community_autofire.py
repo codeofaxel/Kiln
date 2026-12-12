@@ -31,20 +31,13 @@ def geometric_signatures_for(printer_file_name: str | None) -> tuple[str, str]:
     """Resolve a printed file to its ``(v1, v2)`` geometric signatures.
 
     The one resolver, for this computer's own history; the signatures are
-    never sent.  It returns the PAIR rather than offering a v1-only twin
-    beside it, so no caller can keep reading the older signature alone.
-
-    Pipeline: printer file name → upload manifest → local source path →
-    :func:`signatures_of_model`; failing that, the record the slice of that
-    file left (:func:`kiln.print_lineage.signatures_for`).  A non-STL source (e.g. a
-    ``.3mf`` from Bambu Studio / a multi-color project) is loaded via trimesh
-    and round-tripped through the same STL path, so a 3MF and an STL of the
-    same model hash IDENTICALLY.  Both signatures are rigid-invariant, so
-    they survive the build-plate transform; v2 is additionally immune to the
-    vertex re-welding a round-trip can introduce (v1's vertex_count is not,
-    which is one of the reasons v2 exists).  Returns ``("", "")`` on any
-    failure (no manifest entry, missing source, unparseable/unsupported
-    file, trimesh absent); a file hash is never substituted.
+    never sent.  It reads the upload manifest's source file through
+    :func:`signatures_of_model`, else the record the slice of that file left
+    (:func:`kiln.print_lineage.signatures_for`).  A 3MF and an STL of the
+    same model give the same signatures, and both survive the build-plate
+    transform.  Returns ``("", "")`` on any failure (no manifest entry,
+    missing source, unparseable/unsupported file, trimesh absent); a file
+    hash is never substituted.
     """
     if not printer_file_name or printer_file_name == "N/A":
         return ("", "")
@@ -84,14 +77,10 @@ def signatures_of_model(source_path: str) -> tuple[str, str]:
         from kiln.print_dna import fingerprint_model
 
         try:
-            # STL fast path — keep the exact native signature so existing
-            # community data stays comparable.  ONLY the parse is guarded:
-            # reading the result must not be able to trigger an expensive
-            # trimesh round-trip that would then report a different answer.
+            # STL: read the signatures directly.  Only the parse is guarded.
             fp = fingerprint_model(source_path)
         except Exception:
-            # Not a parseable STL (e.g. .3mf): load the mesh and round-trip it
-            # through the STL path so the signature matches the STL twin.
+            # Not a parseable STL (e.g. .3mf): load it as a mesh instead.
             return _signatures_via_mesh_load(source_path)
         return (fp.geometric_signature or "", fp.geometric_signature_v2 or "")
     except Exception:
@@ -100,16 +89,11 @@ def signatures_of_model(source_path: str) -> tuple[str, str]:
 
 
 def _signatures_via_mesh_load(source_path: str) -> tuple[str, str]:
-    """Fingerprint a non-STL mesh (3MF / OBJ / PLY / …) by loading it with
-    trimesh and round-tripping through the STL path, so its signatures match
-    the STL of the same model.
+    """Fingerprint a non-STL mesh (3MF / OBJ / PLY / …) so its signatures match the STL of the same model.
 
-    Fail-safe: returns ``("", "")`` on any failure — trimesh absent (optional
-    dep), corrupt/unsupported file, or no geometry — so the caller skips
-    rather than contributing a garbage signature.  trimesh applies the
-    build-plate transform on load; both signatures are rigid-invariant, so a
-    plated 3MF still matches its as-designed STL (only a genuine scale
-    difference diverges, which is correct — it prints differently).
+    Returns ``("", "")`` on any failure (trimesh absent, corrupt or
+    unsupported file, no geometry).  A plated 3MF matches its as-designed
+    STL; a different scale gives different signatures.
     """
     import os as _os
     import tempfile
@@ -188,33 +172,12 @@ def auto_contribute_completion(
 def resolve_adapter_model(adapter: Any) -> str | None:
     """The adapter's model string, via every spelling an adapter actually has.
 
-    ``adapter.get_printer_info()`` is not a method every adapter
-    implements — a call site that relies on it alone gets an
-    AttributeError into a bare except and contributes
-    ``printer_model="unknown"``.  The probe branch resolves exact models
-    where an adapter implements it; the attribute chain stays as the
-    fallback.  One resolver — imported by the heartbeat,
-    the registry fleet view, and every contribution path — so the
-    telemetry, the fleet table, and the community rows can never drift
-    apart about what a printer is.
-
-    Resolution order puts the OWNER'S DECLARATION first: a
-    ``printer_model`` fed from config.yaml outranks any live probe,
-    even for display.  The probe exists to fill the silence left by
-    installs that never declared a model — not to argue with a user
-    who did.  Our mapping tables are fallible (an inference table can
-    confidently name the wrong printer, which is why Kiln does not infer
-    a model); the user's own statement about their own hardware is not.
-
-    A declaration therefore short-circuits: the probe is never called,
-    so this stays free of network I/O on the hot paths that call it
-    per printer per poll (fleet view, heartbeat, community rows).  To
-    compare the two channels deliberately — a stale-config check —
-    call :func:`detect_identity_conflict` instead.
-
-    Only ``str`` values pass: a probe or attribute that yields any
-    other type (a mock, a stray object) must not have its repr
-    laundered into telemetry as a "model".
+    The one resolver used by the heartbeat, the registry fleet view and
+    every contribution path.  The owner's declared ``printer_model`` comes
+    first and, when present, the printer is never probed (no network I/O);
+    otherwise the printer's own report (``get_printer_info``) is used.  To
+    compare the two, call :func:`detect_identity_conflict` instead.  Only
+    ``str`` values pass.
     """
     if adapter is None:
         return None
@@ -227,11 +190,8 @@ def resolve_adapter_model(adapter: Any) -> str | None:
 def _clean(value: Any) -> str | None:
     """A usable model string, or None.
 
-    Only ``str`` survives — a probe or attribute yielding any other
-    type must not have its repr laundered into telemetry as a model.
-    The cap mirrors the heartbeat's per-model limit: some of these
-    strings are device-controlled (M115 MACHINE_TYPE, SDCP names) and
-    a buggy firmware must not stuff a novel into telemetry.
+    Only a non-empty ``str`` survives, stripped and capped at the
+    heartbeat's per-model length.
     """
     if isinstance(value, str):
         value = value.strip()[:60]
@@ -271,22 +231,9 @@ def detect_identity_conflict(adapter: Any) -> IdentityConflict | None:
     and returns an :class:`IdentityConflict` when more than one
     distinct model is claimed, else ``None``.
 
-    Reading the CHANNELS rather than just the probe is what makes this
-    complete.  An adapter with two channels that disagree reports no
-    model at all — correctly, since guessing is the failure this guards
-    against —
-    so a probe-only check would see "no answer" and miss the very case
-    most worth reporting.  Both shapes are caught here:
-
-    * config says A1, the printer says X1C — a stale config, or a
-      wrong table.
-    * no config at all, but the serial prefix says A1 while the
-      firmware says X1C — Kiln's own tables contradict each other,
-      which no amount of user configuration would reveal.
-
-    Deliberately separate from :func:`resolve_adapter_model`, which
-    short-circuits on a declaration and never probes.  This one always
-    probes, so it costs network I/O — call it from a diagnostic (a
+    Catches a config that disagrees with the printer, and two of the
+    printer's own channels that disagree with each other.  This one always
+    probes, so it costs network I/O: call it from a diagnostic (a
     ``kiln doctor`` check), not from a polling loop.
     """
     if adapter is None:

@@ -40,7 +40,7 @@ API = "https://kiln.test"
 #: What the servers answer a quote with (``_rest/fulfillment.py`` → ``handle_quote``).
 QUOTE_REPLY = {
     "success": True,
-    "tell_the_person": ["1 copy of the part in grey PLA: 24.02 USD delivered.", "Customs are yours."],
+    "tell_the_person": ["1 copy of the part in gray PLA: 24.02 USD delivered.", "Customs are yours."],
     "quote": {
         "quote_id": "cc-quote-1", "provider": "craftcloud", "material": "pla-grey", "quantity": 1,
         "unit_price": 16.58, "total_price": 16.58, "currency": "USD", "lead_time_days": 4,
@@ -161,7 +161,7 @@ class TestTheToolsOrderThroughTheServers:
     def test_materials_come_from_the_servers_filtered_as_the_local_door_filters(self, plain_install, servers, tools):
         servers.replies.append(_Resp(200, {"success": True, "provider": "craftcloud", "materials": [
             {"id": "m1", "name": "Nylon 12", "technology": "SLS", "color": "white", "finish": "standard"},
-            {"id": "m2", "name": "PLA", "technology": "FDM", "color": "grey", "finish": "standard"},
+            {"id": "m2", "name": "PLA", "technology": "FDM", "color": "gray", "finish": "standard"},
             {"id": "m3", "name": "Carbonylon", "technology": "SLS", "color": "black", "finish": "standard"},
         ]}))
 
@@ -394,9 +394,9 @@ class TestTheToolsOrderThroughTheServers:
         assert servers.calls == []
 
     def test_a_stale_quote_id_spends_neither_approval(self, plain_install, servers, tools, tmp_path):
-        """The lap's finding: the record checks ran after the two approvals
-        were consumed, so one wrong quote id burned both and the retry with
-        the right id failed PREVIEW_NOT_CONFIRMED."""
+        """The record checks run before either approval is consumed, so a
+        wrong quote id leaves both approvals live and a retry with the right
+        id goes through."""
         from kiln.fulfillment_profiles import issue_shipping_confirmation_token, normalize_shipping_address
         from kiln.preview_gate import get_preview_gate
 
@@ -792,7 +792,7 @@ class TestTheOtherDoors:
         from kiln.cli.main import cli
 
         servers.replies.append(_Resp(200, {"success": True, "provider": "craftcloud", "materials": [
-            {"id": "m2", "name": "PLA", "technology": "FDM", "color": "grey", "finish": "standard"},
+            {"id": "m2", "name": "PLA", "technology": "FDM", "color": "gray", "finish": "standard"},
         ]}))
         out = CliRunner().invoke(cli, ["fulfillment-materials", "--json"])
 

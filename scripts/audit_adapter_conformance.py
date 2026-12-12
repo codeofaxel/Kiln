@@ -7,7 +7,7 @@ Every printer adapter fills the same three dataclasses: ``PrinterState``
 base class enforces that each adapter HAS the methods.  Nothing enforces
 what those methods put IN the objects — a field left at its ``None``
 default is perfectly valid Python, and each adapter's tests are written
-against that adapter's own behaviour, so no test and no reviewer ever
+against that adapter's own behavior, so no test and no reviewer ever
 sees the eight lined up side by side.
 
 That blind spot has now cost twice.

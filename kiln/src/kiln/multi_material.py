@@ -320,7 +320,7 @@ def from_happy_hare(mmu: dict[str, Any], machine: dict[str, Any] | None = None) 
     machine = machine if isinstance(machine, dict) else {}
     statuses = _as_list(mmu.get("gate_status"))
     materials = _as_list(mmu.get("gate_material"))
-    colours = _as_list(mmu.get("gate_color"))
+    colors = _as_list(mmu.get("gate_color"))
     try:
         num_gates = int(mmu.get("num_gates") or machine.get("num_gates") or len(statuses)) or None
     except (TypeError, ValueError):
@@ -335,7 +335,7 @@ def from_happy_hare(mmu: dict[str, Any], machine: dict[str, Any] | None = None) 
         if status < 1:
             continue
         material = str((materials[gate] if gate < len(materials) else None) or "").strip().upper()
-        hex6 = normalize_hex(colours[gate] if gate < len(colours) else None)
+        hex6 = normalize_hex(colors[gate] if gate < len(colors) else None)
         slots.append(Tray(slot=gate, material=material or UNREAD_MATERIAL, hex6=hex6))
 
     warnings: list[str] = []

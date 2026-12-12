@@ -1,17 +1,16 @@
-"""Multicolor-flatten advisory on the slicer tool surface.
+"""Multicolor-flatten note, made by the slice and carried by every door.
 
-A multicolor 3MF — per-object extruder assignments (compose_multicolor_3mf)
-or a painted single object (compose_painted_3mf) — sliced through a
-single-filament configuration prints ENTIRELY in one filament: measured
-with PrusaSlicer's default single-extruder config on a two-color file,
-the output had 0 tool changes and 0.00 mm of second filament.  Before the
-advisory, ``slice_model`` returned a bare green success and the user found
-out at the printer.
+A multicolor 3MF (compose_multicolor_3mf or compose_painted_3mf) sliced
+through a single-filament configuration prints in one filament.  The slice
+itself says so (:func:`kiln.slicer.slice_file` records
+``multicolor_flattened`` and puts the sentence in its message), so every
+door that carries a slice result says it.
 
-These tests cover the detection helpers and the advisory chokepoint in
-``kiln.plugins.slicer_tools``, plus the ``slice_model`` tool wiring (real
-tool, mocked slicer — the house idiom).  The advisory warns and never
-blocks; any detection failure reads as "not multicolor".
+These tests cover the detection helpers, the note
+(``_multicolor_flatten_advisory``, the engine's
+:func:`kiln.slicer.multicolor_flatten_note`), the slice recording it, and
+the ``slice_model`` tool carrying it (real tool, slicer stood in).  The note
+warns and never blocks; any detection failure reads as "not multicolor".
 """
 
 from __future__ import annotations
@@ -32,9 +31,9 @@ from kiln.multicolor_3mf import (
 from kiln.plugins.slicer_tools import (
     _count_gcode_tools,
     _detect_3mf_multicolor,
-    _multicolor_flatten_advisory,
     _profile_filament_slots,
 )
+from kiln.slicer import multicolor_flatten_note as _multicolor_flatten_advisory
 
 # ---------------------------------------------------------------------------
 # Fixture builders
@@ -176,13 +175,11 @@ class TestDetect3mfMulticolor:
         )
 
     def test_sub_triangle_painting_counts_filaments_not_strings(self, tmp_path):
-        """Sub-triangle painting multiplies distinct attribute STRINGS
-        without touching a new filament.  Here three distinct strings —
-        state 1 painted whole ("4"), and two split shapes whose leaves are
-        states 1 and 0 ("041" / "045") — reference two filaments: paint
-        state 1 plus the base filament under the unpainted halves.
-        Counting strings read this as three and warned that a correctly
-        sliced two-filament painting was losing colors."""
+        """Distinct paint encodings are counted by the filaments their leaves
+        reference, not by string.  Here three distinct strings — state 1 painted
+        whole ("4"), and two split shapes whose leaves are states 1 and 0 ("041" /
+        "045") — reference two filaments: paint state 1 and the base filament.
+        """
         path = tmp_path / "split_paint.3mf"
         model = (
             '<?xml version="1.0"?><model><resources><object id="1">'
@@ -250,9 +247,7 @@ class TestProfileFilamentSlots:
         assert _profile_filament_slots(str(tmp_path / "gone.ini")) == 1
 
     def test_bundled_profile_is_single_slot(self):
-        """Pin the premise: Kiln's bundled profiles are single-extruder
-        today, which is exactly the configuration the measured flatten
-        happened under."""
+        """Pin the premise: Kiln's bundled profiles are single-extruder."""
         from kiln.slicer_profiles import resolve_slicer_profile
 
         assert _profile_filament_slots(resolve_slicer_profile("ender3")) == 1
@@ -306,14 +301,15 @@ class TestMulticolorFlattenAdvisory:
         assert block["extruders"] == [1, 2]
         assert block["tool_changes"] == 0
         assert warning is not None
-        assert "ONE filament" in warning
-        assert "0 tool changes" in warning
-        assert "multi_material_print" in warning
+        assert warning.startswith("Sliced in ONE color")
+        assert "the sliced file never changes filament" in warning
+        assert "Starting this print asks first." in warning
 
     def test_warns_on_painted_single_slot(self, tmp_path):
-        """Painted files now carry native paint attributes, so the
-        stronger painted-on evidence (distinct paint filaments) outranks
-        the palette count in the warning wording."""
+        """Painted files carry native paint attributes, so the painted-on evidence
+        (distinct paint filaments) outranks the palette count in the warning
+        wording.
+        """
         block, warning = _multicolor_flatten_advisory(
             _painted_3mf(tmp_path, ["#FF0000", "#FF0000", "#0000FF", None]),
             _single_slot_ini(tmp_path),
@@ -321,7 +317,7 @@ class TestMulticolorFlattenAdvisory:
         )
         assert block is not None
         assert warning is not None
-        assert "painted-on colors" in warning
+        assert "colors painted on" in warning
         assert block["paint_filaments"] == 2
 
     def test_warns_without_gcode_measurement(self, tmp_path):
@@ -399,19 +395,27 @@ def slicer_tools():
 
 class TestSliceModelToolWiring:
     def _slice(self, slicer_tools, tmp_path, input_path: str) -> dict:
-        """Run the real slice_model tool with the slicer binary mocked
-        out (the mock writes toolless gcode, as a single-extruder slice
-        of a multicolor file measurably produces)."""
+        """Run the real slice_model tool with the slicer binary mocked out (the
+        mock writes G-code with no tool changes).
+        """
         from kiln.slicer import SliceResult
 
         gcode = _toolless_gcode(tmp_path)
         ini = _single_slot_ini(tmp_path)
 
         def fake_slice_file(path, **kwargs):
-            return SliceResult(
+            # What slice_file does after the slicer ran: the note, made by
+            # the engine on the file the slicer wrote.
+            from kiln.multicolor_3mf import detect_3mf_multicolor
+            from kiln.slicer import _say_colors_flattened
+
+            made = SliceResult(
                 success=True, output_path=gcode,
                 slicer="prusa-slicer", message="ok",
             )
+            evidence = detect_3mf_multicolor(path) if str(path).endswith(".3mf") else None
+            _say_colors_flattened(made, path, evidence, ini)
+            return made
 
         import kiln.server as _srv
 
@@ -431,7 +435,8 @@ class TestSliceModelToolWiring:
         assert response["success"] is True
         assert response["multicolor_flattened"]["colors_flattened"] is True
         assert response["multicolor_flattened"]["tool_changes"] == 0
-        assert any("ONE filament" in w for w in response["warnings"])
+        assert response["message"].startswith("Sliced in ONE color: this file has 2 colors")
+        assert response["message"].count("Sliced in ONE color") == 1
 
     def test_corrupt_3mf_slices_clean_without_warning(
         self, slicer_tools, tmp_path,
@@ -452,35 +457,57 @@ class TestSliceModelToolWiring:
         assert "warnings" not in response
 
 
-class TestAdvisoryWiredIntoEveryDoor:
-    """All three slicing tools route through the one advisory helper —
-    a per-door reimplementation is how doors drift apart."""
+class TestOnePlaceSaysIt:
+    """The slice makes the note; no door makes its own."""
 
-    def test_all_three_tools_call_the_advisory(self):
-        import kiln.plugins.slicer_tools as mod
+    def test_the_slice_records_the_note_and_says_it(self, tmp_path):
+        from kiln.multicolor_3mf import detect_3mf_multicolor
+        from kiln.slicer import SliceResult, _say_colors_flattened
 
-        tree = ast.parse(Path(mod.__file__).read_text(encoding="utf-8"))
-        callers: set[str] = set()
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for inner in ast.walk(node):
-                if (
-                    isinstance(inner, ast.Call)
-                    and isinstance(inner.func, ast.Name)
-                    and inner.func.id == "_multicolor_flatten_advisory"
-                ):
-                    callers.add(node.name)
-        assert {
-            "slice_model", "reslice_with_overrides", "slice_and_print",
-        } <= callers
+        source = _two_color_3mf(tmp_path)
+        made = SliceResult(success=True, output_path=_toolless_gcode(tmp_path), message="Sliced.")
+        _say_colors_flattened(made, source, detect_3mf_multicolor(source), _single_slot_ini(tmp_path))
+        assert made.multicolor_flattened["colors_in_file"] == 2
+        assert made.multicolor_flattened["tool_changes"] == 0
+        assert made.message.startswith("Sliced in ONE color: this file has 2 colors")
+        assert made.message.endswith("Sliced.")
+        assert made.to_dict()["multicolor_flattened"]["said"] in made.message
+
+    def test_a_slice_that_keeps_its_colors_says_nothing(self, tmp_path):
+        from kiln.multicolor_3mf import detect_3mf_multicolor
+        from kiln.slicer import SliceResult, _say_colors_flattened
+
+        source = _two_color_3mf(tmp_path)
+        g = tmp_path / "two.gcode"
+        g.write_text("T0\nG1 X1 E1\nT1\nG1 X2 E1\n")
+        made = SliceResult(success=True, output_path=str(g), message="Sliced.")
+        _say_colors_flattened(made, source, detect_3mf_multicolor(source), _single_slot_ini(tmp_path))
+        assert made.multicolor_flattened is None and made.message == "Sliced."
+
+    def test_slice_file_makes_the_note_and_no_door_makes_its_own(self):
+        import kiln.plugins.slicer_tools as tools
+        import kiln.slicer as slicer
+
+        def callers(module, name: str) -> set[str]:
+            tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+            found: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for inner in ast.walk(node):
+                        if isinstance(inner, ast.Call) and getattr(inner.func, "id", None) == name:
+                            found.add(node.name)
+            return found
+
+        assert "_slice_file" in callers(slicer, "_say_colors_flattened")  # slice_file's body
+        doors = {"slice_model", "reslice_with_overrides", "slice_and_print"}
+        assert not doors & callers(tools, "multicolor_flatten_note")
+        assert not hasattr(tools, "_multicolor_flatten_advisory")
 
 
 class TestPartialFlattening:
-    """PrusaSlicer clamps gracefully when a painting names more filaments
-    than the config has (measured: 6 paint states on 2 extruders slices
-    exit-0, excess states folded onto the available tools) — so partial
-    loss is as silent as total loss.  Warn whenever colors are LOST."""
+    """Warn whenever a painting names more filaments than the config has slots,
+    whether some or all of its colors are lost.
+    """
 
     def _six_state_3mf(self, tmp_path):
         colors = ["#F72323", "#FF9A1F", "#FFE81F", "#23C34A", "#2366F7", "#8A2BE2"]
@@ -498,8 +525,8 @@ class TestPartialFlattening:
         block, warning = _multicolor_flatten_advisory(path, str(ini), str(g))
         assert block is not None
         assert block["colors_in_file"] == 6
-        assert "6 colors were folded together" in warning
-        assert "only 2 filaments" in warning
+        assert warning.startswith("Sliced in 2 colors: this file has 6")
+        assert "some of its colors print together" in warning
 
     def test_enough_slots_stays_quiet(self, tmp_path):
         path = self._six_state_3mf(tmp_path)
@@ -509,8 +536,7 @@ class TestPartialFlattening:
         assert block is None and warning is None
 
     def test_two_color_two_slot_unchanged(self, tmp_path):
-        """The pre-existing suppression case must not regress: two colors,
-        two slots — nothing lost, nothing said."""
+        """Two colors, two slots: nothing lost, nothing said."""
         path = _painted_3mf_from(
             tmp_path,
             [((0, 0, 0), (10, 0, 0), (5, 10, 0)),

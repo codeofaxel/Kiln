@@ -281,7 +281,7 @@ def _keep(watch: dict[str, Any]) -> None:
 
 
 def _owner_stated_bed(model: str | None) -> tuple[float, float] | None:
-    """A model the catalogue does not know yet: the bed its owner stated on
+    """A model the catalog does not know yet: the bed its owner stated on
     this machine, so what it does is still kept and can teach the record
     that model gets one day."""
     try:

@@ -277,13 +277,7 @@ def _inline_stl_binary_fallback(path: Path) -> dict[str, Any]:
 
 
 class _BuildVolume(NamedTuple):
-    """A resolved build volume and where its numbers came from.
-
-    The provenance has to be resolved HERE because only this function
-    knows which of the two sources answered.  A caller that guessed
-    would be attributing a curated catalogue number to the machine's
-    owner, or the reverse — a false claim is worse than no claim.
-    """
+    """A resolved build volume and where its numbers came from."""
 
     dims: tuple[float, float, float]
     #: Ready-to-append parenthetical, or ``""`` when the number is Kiln's.
@@ -292,26 +286,16 @@ class _BuildVolume(NamedTuple):
 
 def _resolve_build_volume(printer_id: str) -> _BuildVolume | None:
     """The bed :func:`kiln.printers.bed_fit.printer_bed` gives every fit
-    door, with a note saying whose it is when it is not the catalogue's.
+    door, with a note saying whose it is when it is not the catalog's.
 
-    One reader, so this verdict can never call a part fitting against a
-    bed the slice and start gates have never heard of.  A printer Kiln
-    does not know is never measured against the generic profile's bed: a
-    guessed bed calls a 250 mm part too big for a 350 mm machine and a
-    190 mm part fine on a 180 mm one.  No bed is ``None``, and the step
-    says the part was not checked and how the bed is found.
-
-    Worth knowing for ``build_volume`` specifically: unlike the
-    temperature and flow ceilings, it is NOT clamped against curated
-    data, because a bed is not a safety limit that only tightens.  So a
-    bed recorded on this machine can be LARGER than the real one, and the
-    dangerous direction is a model that "fits" a bed only on paper.  That
-    is why the caller attributes the passing verdict too, not just the
-    refusal.
+    A printer Kiln does not know is not checked against a generic bed;
+    with no bed this returns ``None`` and the step says the part was not
+    checked and how the bed is found.  The caller attributes both passing
+    and refusing verdicts to the bed's source.
     """
     try:
         from kiln import safety_profiles as sp
-        from kiln.printers.bed_fit import BED_FROM_CATALOGUE, printer_bed
+        from kiln.printers.bed_fit import BED_FROM_CATALOG, printer_bed
 
         bed = printer_bed(printer_id)
     except Exception:
@@ -319,7 +303,7 @@ def _resolve_build_volume(printer_id: str) -> _BuildVolume | None:
         return None
     if bed is None:
         return None
-    if bed.source == BED_FROM_CATALOGUE:
+    if bed.source == BED_FROM_CATALOG:
         return _BuildVolume(bed.volume, "")
     if bed.source == sp.BED_FROM_OWNER:
         return _BuildVolume(bed.volume, " (owner-set limit, not Kiln-verified)")
@@ -380,19 +364,8 @@ def _compute_readiness_score(
     whose checks all pass scores 100 here whatever
     :func:`kiln.printability.analyze_printability` makes of it.
 
-    Scoring formula:
-        - Start at 100
-        - Each failed check with severity "error":  -25
-        - Each failed check with severity "warning": -10
-        - Each skipped/degraded check (passed=True, severity="warning"): -5
-        - Repair needed (mesh was non-manifold):    -15
-        - Clamp result to [0, 100]
-
-    Checks with ``passed=True`` and ``severity="warning"`` represent steps
-    that were skipped (e.g. analysis module unavailable) or degraded (e.g.
-    fell back to a less accurate method).  The 5-point deduction reflects
-    reduced confidence in the overall assessment when a check could not
-    run at full fidelity.
+    Failed checks, skipped or degraded checks, and a needed mesh repair
+    each lower the tally; the result is clamped to [0, 100].
 
     :returns: (score, breakdown) where breakdown is a list of human-readable
         deduction strings.
@@ -502,14 +475,10 @@ def _max_dim_mm(model_info: dict[str, Any]) -> float:
     """Largest bounding-box dimension in mm, or 0.0 when it is not known.
 
     The measured ``largest_dimension_mm`` comes first: ``dimensions_mm`` is
-    rounded to two decimals for reading, and the units judgement needs the
-    size itself.  Read from the rounded dimensions, a 4 mm part written in
-    metres (0.004) measured 0.0 and was called print-ready without a word
-    about units, and a 50 mm part written in inches (1.9685) was offered back
-    as 50.038 mm.
+    rounded for display, and the units judgement needs the unrounded size.
 
     ``or`` rather than ``dict.get``'s default throughout: a present-but-zero
-    ``x`` must fall through to ``width_mm``, which a default never does.
+    ``x`` falls through to ``width_mm``.
     """
     measured = model_info.get("largest_dimension_mm")
     if isinstance(measured, (int, float)) and measured > 0:
@@ -560,11 +529,7 @@ def _apply_scale(stl_path: str, scale_factor: float) -> tuple[str | None, float]
 
 def _scaled_by_engine(stl_path: str, scale_factor: float) -> tuple[str | None, float]:
     """The rescaled copy of *stl_path* and the factor applied, or ``(None, 0.0)``."""
-    # ``rescale_stl`` is the engine the ``rescale_model`` tool wraps —
-    # imported directly because a registered tool is not an importable
-    # function.  (``from kiln.server import rescale_model`` does not resolve
-    # once the tool lives in a plugin, and a failed import here would land
-    # every call silently on the binary-only inline scaler below.)  The
+    # ``rescale_stl`` is the engine the ``rescale_model`` tool wraps.  The
     # engine handles ASCII and binary STL; an explicit ``output_path`` keeps
     # the write-a-copy contract — the caller's original is never mutated.
     try:
@@ -599,7 +564,7 @@ def _run_material_check(
 
     Checks are bounding-box heuristics — no mesh traversal required.
 
-    :param material: Normalised lowercase material name.
+    :param material: Normalized lowercase material name.
     :param model_info: ``report.model_info`` dict, may contain
         ``dimensions_mm`` with keys x/y/z or width_mm/depth_mm/height_mm.
     """
@@ -843,15 +808,10 @@ def _step_auto_scale(
 
     verdict = _unit_verdict(_max_dim_mm(report.model_info))
 
-    # A size that no unit explains is reported for EVERY format, not just the
-    # one Kiln can rewrite.  The correction below is binary-STL only because
-    # that is what the inline scaler writes; saying nothing about a 3MF whose
-    # size is nonsense would be the format deciding whether the user is told.
-    #
-    # Each of these says the file, as it stands, is not a size any printer
-    # makes — too small for a nozzle, or bigger than every machine Kiln knows
-    # — so the check is an error and the part is not ready.  As a warning it
-    # sat beside "Print-ready" in the same report.
+    # A size that no unit explains is reported for EVERY format; the
+    # correction below is binary-STL only.  Each of these says the file is
+    # not a size any printer makes, so the check is an error and the part
+    # is not ready.
     if verdict.status in ("ambiguous", "oversize", "unexplained"):
         report.checks.append(_CheckResult(
             name="unit_check",
@@ -863,9 +823,8 @@ def _step_auto_scale(
         return input_path, False
 
     if verdict.status == "small":
-        # Passing, info-level: the model is fine and untouched.  Said here
-        # rather than at the bed-fit step so every answer about units comes
-        # from one judgement instead of two rules with different thresholds.
+        # Passing, info-level: the model is fine and untouched.  Every answer
+        # about units comes from this one judgement.
         report.checks.append(_CheckResult(
             name="unit_check",
             passed=True,
@@ -1237,10 +1196,9 @@ def _step_support_assessment(
     printer_ctx: dict[str, Any] | None = None,
     layer_height_mm: float = 0.2,
 ) -> None:
-    """Step 5b: support feasibility assessment."""
-    if not material:
-        return  # Can't assess without material
-
+    """Step 5b: support feasibility assessment.  With no plastic named it
+    says whether supports are needed and whether any would be sealed inside
+    the part; which supports and how they come off are one plastic's."""
     ext = Path(working_path).suffix.lower()
     if ext != ".stl":
         return  # Only STL supported for now
@@ -1259,6 +1217,24 @@ def _step_support_assessment(
             # assessment reads the same engine itself.
             needs_supports=None if decided is _NOT_DECIDED else decided is not None,
         )
+
+        if not (material or "").strip():
+            if assessment.trapped_regions:
+                details, passed, severity = (
+                    f"Sealed hollow inside the part: {len(assessment.trapped_regions)} "
+                    f"support region(s) would print inside it. Supports inside a sealed "
+                    f"hollow can't be removed; they stay inside the part."
+                ), False, "warning"
+            elif assessment.needs_supports:
+                details, passed, severity = (
+                    f"{assessment.overhang_percentage:.0f}% overhangs. Supports recommended."
+                ), True, "info"
+            else:
+                details, passed, severity = "No supports needed.", True, "info"
+            report.checks.append(_CheckResult(
+                name="support_assessment", passed=passed, details=details, severity=severity,
+            ))
+            return
 
         report.model_info["support_assessment"] = assessment.to_dict()
 
@@ -1352,13 +1328,8 @@ def _step_bed_fit(
                 vol_str = f"{build_vol[0]:.0f}x{build_vol[1]:.0f}x{build_vol[2]:.0f}mm"
 
                 if fits:
-                    # The PASSING verdict is attributed too, and for this
-                    # field that matters more than the refusal does: a bed
-                    # is not a safety limit that only tightens, so an
-                    # owner-declared volume is never clamped down to the
-                    # curated one.  A model can therefore "fit" a bed that
-                    # is larger on paper than in the room, and this is the
-                    # only place a reader would ever be told.
+                    # The passing verdict is attributed to the bed's source
+                    # too.
                     report.checks.append(_CheckResult(
                         name="bed_fit",
                         passed=True,
@@ -1396,10 +1367,6 @@ def _step_bed_fit(
             ))
 
     # The units question is answered once, by ``_unit_verdict`` in step 2b.
-    # No second opinion lives here: a second check with its own threshold
-    # and its own "likely cause" (meters are exactly 1000x; a "50-100x
-    # scale factor" is not a unit conversion) is two rules answering one
-    # question with different numbers, which is how the wrong one survives.
 
 
 def _step_material_check(report: _PipelineReport, material: str) -> None:
@@ -1412,21 +1379,30 @@ def _step_material_check(report: _PipelineReport, material: str) -> None:
             report.checks.append(_CheckResult(
                 name="material_check",
                 passed=True,
-                details=f"Material '{material}' not recognised — check skipped",
+                details=f"Material '{material}' not recognized — check skipped",
                 severity="warning",
             ))
 
 
-def _step_estimate(report: _PipelineReport, working_path: str) -> None:
-    """Step 9: print time/cost estimate."""
+def _step_estimate(report: _PipelineReport, working_path: str, material: str) -> None:
+    """Step 9: print time, and the weight and cost in *material*.  A weight
+    and a cost are one plastic's: with none named, the time alone is given."""
+    from kiln.cost_estimator import resolve_material
+
+    profile = resolve_material(material) if material and material.strip() else None
+    if profile is None:
+        _step_estimate_time_alone(report, working_path, unknown=(material or "").strip())
+        return
+    plastic = material.strip().upper()
+    cost_per_gram = profile.cost_per_kg_usd / 1000.0
     _estimate_available = False
     try:
         from kiln.generation.validation import estimate_print_time_from_mesh as _est_fn
 
-        est_result = _est_fn(working_path)
+        est_result = _est_fn(working_path, material=material.strip())
         time_min = int(est_result.get("time_min", 0))
         filament_g = round(float(est_result.get("filament_g", 0)), 1)
-        cost_usd = round(filament_g * _MATERIAL_COST_PER_GRAM, 2)
+        cost_usd = round(filament_g * cost_per_gram, 2)
         report.model_info["estimated_print_time_min"] = time_min
         report.model_info["estimated_filament_g"] = filament_g
         report.model_info["estimated_cost_usd"] = cost_usd
@@ -1443,20 +1419,20 @@ def _step_estimate(report: _PipelineReport, working_path: str) -> None:
         bbox_vol_cm3 = report.model_info.get("bounding_box_volume_cm3", 0.0) or 0.0
         if bbox_vol_cm3 > 0:
             time_min = max(1, int(round(bbox_vol_cm3 * 8)))
-            filament_g = round(bbox_vol_cm3 * _PLA_DENSITY_G_PER_CM3 * _DEFAULT_INFILL_FACTOR, 1)
-            cost_usd = round(filament_g * _MATERIAL_COST_PER_GRAM, 2)
+            filament_g = round(bbox_vol_cm3 * profile.density_g_per_cm3 * _DEFAULT_INFILL_FACTOR, 1)
+            cost_usd = round(filament_g * cost_per_gram, 2)
             report.model_info["estimated_print_time_min"] = time_min
             report.model_info["estimated_filament_g"] = filament_g
             report.model_info["estimated_cost_usd"] = cost_usd
             report.model_info["estimate_source"] = "bounding_box"
-            est_detail = f"~{time_min} min, ~{filament_g}g PLA, ~${cost_usd:.2f} (rough, from bounding box)"
+            est_detail = f"~{time_min} min, ~{filament_g}g {plastic}, ~${cost_usd:.2f} (rough, from bounding box)"
         else:
             time_min = 0
             filament_g = 0.0
             cost_usd = 0.0
             est_detail = "Could not estimate — bounding box dimensions unavailable"
     else:
-        est_detail = f"~{time_min} min, ~{filament_g}g PLA, ~${cost_usd:.2f}"
+        est_detail = f"~{time_min} min, ~{filament_g}g {plastic}, ~${cost_usd:.2f}"
 
     report.checks.append(_CheckResult(
         name="estimate",
@@ -1464,6 +1440,34 @@ def _step_estimate(report: _PipelineReport, working_path: str) -> None:
         details=est_detail,
         severity="info",
     ))
+
+
+def _step_estimate_time_alone(report: _PipelineReport, working_path: str, *, unknown: str = "") -> None:
+    """Step 9 with no plastic to weigh or price: the print time alone.
+    *unknown* is a plastic that was named and Kiln has no weight or price for."""
+    time_min = 0
+    source = ""
+    try:
+        from kiln.generation.validation import estimate_print_time_from_mesh as _est_fn
+
+        time_min = int(_est_fn(working_path).get("time_min", 0))
+    except Exception as exc:  # noqa: BLE001 — an estimate is a courtesy, never a crash
+        report.model_info["estimate_note"] = f"exact estimate unavailable: {_plain_words.said(exc)}"
+        bbox_vol_cm3 = report.model_info.get("bounding_box_volume_cm3", 0.0) or 0.0
+        if bbox_vol_cm3 > 0:
+            time_min = max(1, int(round(bbox_vol_cm3 * 8)))
+            report.model_info["estimate_source"] = "bounding_box"
+            source = " (rough, from bounding box)"
+    if time_min:
+        report.model_info["estimated_print_time_min"] = time_min
+        ask = (
+            f"Kiln has no weight or price for `{unknown}`, so only the time is given."
+            if unknown else "Name a plastic for its weight and cost."
+        )
+        details = f"~{time_min} min{source}. {ask}"
+    else:
+        details = "Could not estimate — bounding box dimensions unavailable"
+    report.checks.append(_CheckResult(name="estimate", passed=True, details=details, severity="info"))
 
 
 # ---------------------------------------------------------------------------

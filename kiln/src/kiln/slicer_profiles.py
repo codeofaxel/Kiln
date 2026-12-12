@@ -2,9 +2,9 @@
 
 The bundled ``slicer_profiles.json`` is a ROSTER: each
 printer's row carries its name, and the tuned PrusaSlicer/OrcaSlicer
-settings a printer slices with are its catalogue record's ``slicer`` block
+settings a printer slices with are its catalog record's ``slicer`` block
 (kiln-pro's, https://kiln3d.com), fetched ONE printer at a time through
-:mod:`kiln._pro_catalogue_bridge` the first time a door asks and parsed into
+:mod:`kiln._pro_catalog_bridge` the first time a door asks and parsed into
 this module's cache -- the same way :mod:`kiln.safety_profiles` takes a
 printer's limits.  The generic ``default`` profile and the multi-material
 add-on table stay bundled whole.  The settings are written to a temporary
@@ -297,7 +297,7 @@ def refuse_unreadable_numbers(settings: Mapping[str, Any]) -> None:
     override door (:func:`one_spelling`), after an Orca spelling has been
     moved under its PrusaSlicer name, so the check reads the keys the
     checks read.  A value is judged by its own key, as written -- never
-    trimmed or otherwise normalised, so a key that is not a setting name
+    trimmed or otherwise normalized, so a key that is not a setting name
     is refused by :func:`refuse_unsafe_settings` and never slips past
     here as the name it resembles: a setting Kiln does not check is
     passed to the slicer as written."""
@@ -535,29 +535,29 @@ def _reset() -> None:
     _loaded = False
 
 
-def _catalogue_here() -> bool:
+def _catalog_here() -> bool:
     try:
-        from kiln.printer_intelligence import catalogue_here
+        from kiln.printer_intelligence import catalog_here
 
-        return catalogue_here()
+        return catalog_here()
     except Exception:  # noqa: BLE001
         return False
 
 
 def _fetch_profile(spelling: str) -> SlicerProfile | None:
-    """The catalogue's profile for *spelling*, parsed into ``_cache``, or
-    ``None`` when the catalogue has no row for it or nothing answered.
+    """The catalog's profile for *spelling*, parsed into ``_cache``, or
+    ``None`` when the catalog has no row for it or nothing answered.
 
     One resolver for every per-printer block
-    (:func:`kiln.printer_intelligence.catalogue_block`): the slicer profile
+    (:func:`kiln.printer_intelligence.catalog_block`): the slicer profile
     lands under the same id the spec sheet and the ceilings did.
     """
     if not spelling or spelling == "default":
         return None
     try:
-        from kiln.printer_intelligence import catalogue_block
+        from kiln.printer_intelligence import catalog_block
 
-        found = catalogue_block(spelling, "slicer")
+        found = catalog_block(spelling, "slicer")
     except Exception:  # noqa: BLE001 -- the bridge never raises; a lookup never fails for it
         logger.debug("slicer profile not fetched", exc_info=True)
         return None
@@ -582,10 +582,8 @@ def _fetch_profile(spelling: str) -> SlicerProfile | None:
 # Profile invariants
 # ---------------------------------------------------------------------------
 
-# The reset PrusaSlicer demands of a relative-E profile, and the form it
-# looks for.  Measured against PrusaSlicer 2.9.4: the check is a
-# whitespace-insensitive, case-insensitive search for "G92 E0" anywhere in
-# layer_gcode, so "G92E0" and "g92 e0" both satisfy it.
+# The reset PrusaSlicer requires in layer_gcode for a relative-E profile,
+# and the form Kiln writes to satisfy it.
 _E_RESET = "G92 E0"
 _E_RESET_NEEDLE = "g92e0"
 
@@ -593,27 +591,14 @@ _E_RESET_NEEDLE = "g92e0"
 def ensure_layer_e_reset(settings: dict[str, str]) -> None:
     """Give a relative-E profile the per-layer E reset, in place.
 
-    PrusaSlicer refuses to slice a Marlin-flavour profile that uses relative
-    extruder addressing without resetting E at every layer.  The refusal is
-    the quiet kind: it writes the reason to stderr, produces no gcode, and
-    still **exits 0** — so the caller sees none of that and reports only
-    "Slicer completed but output file was not created."
+    PrusaSlicer refuses to slice a Marlin-flavor profile that uses relative
+    extruder addressing without resetting E at every layer.  So every door
+    that turns settings into an ``.ini`` gives such a profile a per-layer
+    ``G92 E0`` when it declares no ``layer_gcode`` reset of its own.
 
-    Every bundled Bambu profile sets ``use_relative_e_distances=1`` and
-    ``gcode_flavor=marlin``, but only ``bambu_a1`` and ``bambu_a2l`` declared
-    a ``layer_gcode``.  The other seven — including the P2S — could not slice
-    at all through a bundled profile.  The multi-extruder builder had been
-    carrying its own copy of this rule for the AMS path, which is why an
-    AMS-routed job on those machines sliced while the same printer's ordinary
-    single-material job did not.
-
-    So it lives here instead, applied at every door that turns settings into
-    an ``.ini``: a profile author cannot forget it, and a tenth Bambu profile
-    cannot reintroduce it.
-
-    Absolute-E profiles are deliberately left alone.  A per-layer ``G92 E0``
-    there resets the extruder counter mid-print, and the next absolute E value
-    would extrude the whole layer's filament in one move.
+    Absolute-E profiles are left alone: a per-layer ``G92 E0`` there resets
+    the extruder counter mid-print, and the next absolute E value would
+    extrude the whole layer's filament in one move.
     """
     if str(settings.get("use_relative_e_distances", "0")).strip() != "1":
         return
@@ -629,78 +614,73 @@ def ensure_layer_e_reset(settings: dict[str, str]) -> None:
     settings["layer_gcode"] = f"{_E_RESET}\\n{existing}" if existing else _E_RESET
 
 
-# The warm-up floor, and the form both slicers agree on.
-#
-# Literal temperatures, not placeholders, and that is deliberate.  Kiln authors
-# a profile once in PrusaSlicer's vocabulary and :mod:`kiln.slicer_orca`
-# translates the KEYS -- but it passes G-code VALUES through untouched, so a
-# placeholder is read by whichever slicer runs and the two spell their
-# variables differently.  ``klipper_generic`` is the standing proof: its
-# ``{temperature}`` is a vector in both dialects, and both refuse to slice.
-# A number means the same thing to both.
+# The warm-up floor, written with literal temperatures so the same start
+# sequence means the same thing to every slicer Kiln drives.
 _START_FLOOR_BED = "M190 S{bed}"
 _START_FLOOR_HOME = "G28"
 _START_FLOOR_HOTEND = "M109 S{hotend}"
 
 
+#: The printer setting that states the lines its firmware checks a file by,
+#: written at the top of the print (a line break written ``\\n``).  Kiln's own
+#: key: it is taken out before a slicer reads the settings.
+FILE_CHECKS_KEY = "firmware_file_checks"
+#: The one shape such a line may have: a check command and what it checks
+#: for, a short name in quotes or a number.  Nothing else is ever written.
+_FILE_CHECK_LINE = re.compile(r'M862\.[1-6] P ?(?:"[A-Za-z0-9 .]{1,24}"|[0-9]{1,4}(?:\.[0-9]{1,3})?)')
+_MOST_FILE_CHECKS = 4
+
+
+def file_checks(stated: Any) -> list[str]:
+    """The firmware's file-check lines in *stated* (the
+    :data:`FILE_CHECKS_KEY` setting), each of the one shape allowed; ``[]``
+    when any line is anything else, or there are too many."""
+    lines = [line.strip() for line in str(stated or "").replace("\\n", "\n").split("\n") if line.strip()]
+    if not lines or len(lines) > _MOST_FILE_CHECKS or not all(_FILE_CHECK_LINE.fullmatch(line) for line in lines):
+        return []
+    return lines
+
+
+def split_file_checks(start_gcode: Any) -> tuple[list[str], str]:
+    """``(checks, rest)``: the file-check lines a start routine opens with
+    and the routine after them, as :func:`with_file_checks` joined them."""
+    lines = str(start_gcode or "").split("\\n")
+    checks: list[str] = []
+    while lines and len(checks) < _MOST_FILE_CHECKS and _FILE_CHECK_LINE.fullmatch(lines[0].strip()):
+        checks.append(lines.pop(0).strip())
+    return checks, "\\n".join(lines)
+
+
+def with_file_checks(checks: list[str], start_gcode: str) -> str:
+    """*start_gcode* opened by the firmware's file-check *checks*."""
+    return "\\n".join([*checks, start_gcode]) if checks else start_gcode
+
+
 def _ensure_start_temperatures(settings: dict[str, str]) -> None:
     """Give a profile with no start routine the warm-up floor, in place.
 
-    A profile that declares no ``start_gcode`` leaves the start of the print
-    entirely to the slicer's own defaults, and the two slicers disagree about
-    what those are.  Measured, slicing the same profile through both command
-    lines:
+    A profile that declares no ``start_gcode`` is given a floor that runs
+    before any extrusion: ``M190`` (bed, wait), ``G28``, then ``M109``
+    (hotend, wait).  ``G28`` is part of the floor because a stated
+    ``start_gcode`` replaces the slicer's own homing.
 
-    * PrusaSlicer, marlin flavour, emits ``M190`` (bed, wait), ``M104``
-      (hotend, set), ``G28``, then ``M109`` (hotend, wait) -- safe.  Its
-      reprapfirmware flavour stops short of the ``M109``, so the one RRF
-      profile gained its hotend wait from the floor on BOTH slicers.
-    * OrcaSlicer, for a **klipper**-flavour profile, emits no temperature
-      command at all before the first extrusion.  It homes at line 18 and
-      extrudes at line 39, while ``M104``/``M140`` do not appear until line
-      151.  The machine is asked to push filament through a cold nozzle.
-      At that measurement thirty-one bundled profiles were klipper-flavour --
-      every K1, K2, QIDI, Voron and Ender V3 Kiln ships -- and four more
-      arrived the next day, covered by this floor without being touched.
-    * OrcaSlicer, for a marlin-flavour profile, waits on the bed but only
-      *sets* the hotend, so the first extrusion can begin while the nozzle is
-      still climbing.
+    A profile that states a ``start_gcode``, including the empty string, is
+    left alone; the Bambu profiles rely on this, because
+    :mod:`kiln.printers.bambu_3mf` adds Bambu's own initialization
+    afterwards.
 
-    So the floor is applied to every profile that does not state a start
-    routine, whatever its flavour: the klipper profiles gain the temperature
-    commands they had none of, and the marlin ones gain the hotend wait.
-
-    ``G28`` is part of the floor and must be.  Both slicers stop emitting
-    their own homing move the moment a custom ``start_gcode`` exists, so a
-    floor of ``M190``/``M109`` alone buys a temperature guarantee at the cost
-    of never homing -- the printer would start from wherever it believed it
-    was.  Measured both ways; the three-line form is the one that homes.
-
-    The order is bed to temperature, home, then bring the nozzle up and
-    hold before any extrusion.  It is PrusaSlicer's own order minus one line,
-    deliberately: PrusaSlicer also *sets* the hotend (``M104``) before homing
-    so the nozzle warms during the ``G28``.  The floor omits that, trading a
-    few seconds of overlap for a nozzle that is still cold while it travels
-    over the plate and cannot ooze onto it -- the same bed/home/nozzle
-    sequence most vendor ``PRINT_START`` macros use.
-
-    A profile that *states* a ``start_gcode`` is left alone, including one
-    that states the empty string.  That is not an oversight to be repaired:
-    the nine Bambu profiles set it empty on purpose, because
-    :mod:`kiln.printers.bambu_3mf` injects Bambu's own initialisation into the
-    3MF afterwards, and a floor prepended here would fight it.  Key present is
-    the author speaking; key absent is the author never having been asked.
-
-    This is a floor, not a vendor start routine.  It does not heat a chamber,
-    run a bed mesh, or purge -- those live in the manufacturer's own macro and
-    Kiln cannot know whether the machine in front of it defines one.  What it
-    guarantees is the part that is unsafe to get wrong.
+    The floor does not heat a chamber, run a bed mesh, or purge; it
+    guarantees a homed printer and a nozzle at temperature before the first
+    extrusion.
     """
+    # The lines this printer's firmware checks a file by open the floor; a
+    # start routine the profile states itself is the author's, whole.
+    checks = file_checks(settings.pop(FILE_CHECKS_KEY, ""))
     if "start_gcode" in settings:
         return
     floor = start_floor(settings)
     if floor is not None:
-        settings["start_gcode"] = floor
+        settings["start_gcode"] = with_file_checks(checks, floor)
 
 
 def start_floor(settings: Mapping[str, str]) -> str | None:
@@ -825,7 +805,7 @@ def _ensure_flow_ceiling(settings: dict[str, str], profile_id: str) -> None:
 
     Read through :func:`kiln.safety_profiles.get_profile`, the one door for
     printer limits, so a declared hotend variant or an owner's tightened
-    ceiling is honoured here as everywhere else.  A value the settings state
+    ceiling is honored here as everywhere else.  A value the settings state
     -- a caller's override -- is theirs; a printer with no stated ceiling is
     left without one.
     """
@@ -946,7 +926,7 @@ def _ensure_bed(settings: dict[str, str], profile_id: str, printer_id: str) -> N
     bed whatever the machine's is.  The generic profile is given the bed
     every other door reads for *printer_id* -- a roster printer's rated bed
     on a signed-out install, or the bed its owner stated for a printer the
-    roster does not list -- so the part is centred on the machine's own
+    roster does not list -- so the part is centered on the machine's own
     plate and the print-start gate judges the same edges the slicer drew
     for (a part sliced for the slicer's default bed can be refused at the
     gate for hanging off the real, smaller one).  A tuned
@@ -1022,9 +1002,8 @@ def _fit_nozzle(
 ) -> dict[str, Any] | None:
     """Slice for the nozzle that is fitted, in place, and say which.
 
-    A bundled profile is written for its model's stock nozzle.  A machine
-    with another size fitted was sliced at the stock size anyway: the
-    plastic was laid out for a hole the printer does not have.  The size
+    A bundled profile is written for its model's stock nozzle; a machine
+    with another size fitted is sliced for the size fitted.  The size
     comes from :func:`kiln.assumed_nozzle.nozzle_for_profile` -- the nozzle
     on record for the machine, else the machine's own setting -- and only
     those two replace the profile's: a stock size or a default is the
@@ -1038,11 +1017,9 @@ def _fit_nozzle(
     * the layer heights -- held inside the window the nozzle lays well
       (:func:`_layer_window_mm`); a 0.2 mm layer through a 0.2 mm nozzle
       is not a layer.
-    * the first layer's line width -- no bundled profile states one, and
-      the slicer's own is twice the first layer's height whatever the
-      nozzle: 0.4 mm through a 0.8 mm nozzle (measured).  Where
-      that would be narrower than the nozzle it is set to the slicer's
-      automatic width, like every other line.
+    * the first layer's line width -- no bundled profile states one; where
+      the slicer's own would be narrower than the nozzle it is set to the
+      slicer's automatic width, like every other line.
     * a first-layer line width or spread compensation the profile states
       (:data:`_FIRST_LAYER_NOZZLE_TUNED`) -- tuned for the profile's own
       nozzle (*profile_nozzle_mm*, before any caller override), so a slice
@@ -1322,10 +1299,13 @@ def fitted_record(nozzles: Any, positions: Any) -> dict[str, Any] | None:
 
 def _names_layer_routines(record: Mapping[str, Any]) -> bool:
     """Whether the nozzle record *record* names routines of its maker's
-    slicer for a print for one nozzle (``maker_slicer.routines.layer_keys``)."""
+    slicer for a print for one nozzle (``maker_slicer.routines.layer_keys``,
+    or the list :data:`kiln.maker_slicer.FILE_KEYS` names)."""
+    from kiln.maker_slicer import FILE_KEYS
+
     maker = record.get("maker_slicer")
     routines = maker.get("routines") if isinstance(maker, Mapping) else None
-    return isinstance(routines, Mapping) and isinstance(routines.get("layer_keys"), list)
+    return isinstance(routines, Mapping) and any(isinstance(routines.get(k), list) for k in ("layer_keys", FILE_KEYS))
 
 
 def fitted_size_mm(nozzles: Any) -> float | None:
@@ -1541,6 +1521,28 @@ def printer_nozzles(printer_id: str | None) -> dict[str, Any] | None:
         return None
 
 
+def nozzle_heights(printer_id: str | None) -> dict[int, float] | None:
+    """How tall each nozzle position on *printer_id*'s nozzle record prints,
+    by position number (1 for the first), or ``None`` unless the record
+    states a height for every position.  Never raises."""
+    try:
+        block = _nozzle_block(get_slicer_profile(str(printer_id)).id) if printer_id else None
+        positions = block.get("positions") if block else None
+        if not isinstance(positions, list) or not positions:
+            return None
+        heights: dict[int, float] = {}
+        for number, position in enumerate(positions, start=1):
+            height = position.get("max_height") if isinstance(position, Mapping) else None
+            if isinstance(height, bool) or not isinstance(height, (int, float)) or height <= 0:
+                return None
+            ident = position.get("id")
+            heights[ident if isinstance(ident, int) and not isinstance(ident, bool) else number] = float(height)
+        return heights
+    except Exception:  # noqa: BLE001 -- no heights reads as the printer's own bed
+        logger.debug("nozzle heights of %s unavailable", printer_id, exc_info=True)
+        return None
+
+
 def _nozzle_block(profile_id: str) -> dict[str, Any] | None:
     """The nozzle record of the held profile *profile_id*, whatever it is
     sliced for, or ``None`` when it states none."""
@@ -1594,10 +1596,8 @@ def _apply_printer_invariants(settings: dict[str, str], profile_id: str) -> None
     _ensure_acceleration_coverage(settings, profile_id)
 
 
-#: How thin walls are laid, stated on every profile Kiln writes instead of
-#: left to the slicer that reads it: the slicers Kiln drives do not share a
-#: default, so the same part could keep a thin wall in one and lose it in
-#: another.  The thin-wall check in :mod:`kiln.printability` judges a part
+#: How thin walls are laid, stated on every profile Kiln writes.  The
+#: thin-wall check in :mod:`kiln.printability` judges a part
 #: against this mode, and ``test_printability_matches_the_slicer`` slices
 #: test shapes to hold the two together.  A mode the caller states is kept.
 WALL_MODE: Mapping[str, str] = {
@@ -1643,33 +1643,33 @@ def _apply_profile_invariants(settings: dict[str, str]) -> None:
 def get_slicer_profile(printer_id: str) -> SlicerProfile:
     """Return the slicer profile for *printer_id*.
 
-    Exact among the profiles held, else the catalogue's record (fetched once
-    per printer and held), else -- with no catalogue on this computer to
+    Exact among the profiles held, else the catalog's record (fetched once
+    per printer and held), else -- with no catalog on this computer to
     give a final answer -- the prefix rule over the profiles held, else
     ``"default"``: the generic profile, which is what a roster printer with
     no record in hand slices with.
 
     Args:
-        printer_id: Short identifier (case-insensitive, hyphens normalised).
+        printer_id: Short identifier (case-insensitive, hyphens normalized).
     """
     _load()
-    normalised = printer_id.lower().replace("-", "_").strip()
-    candidates = [normalised]
-    if normalised.startswith("creality_"):
-        candidates.append(normalised.removeprefix("creality_"))
+    normalized = printer_id.lower().replace("-", "_").strip()
+    candidates = [normalized]
+    if normalized.startswith("creality_"):
+        candidates.append(normalized.removeprefix("creality_"))
     for candidate in candidates:
         profile = _cache.get(candidate)
         if profile is not None:
             return profile
 
-    # Not held here: the catalogue's answer, by the roster id when a
+    # Not held here: the catalog's answer, by the roster id when a
     # spelling names one outright (one ask, never one per spelling), else by
     # the spelling itself.
     listed = next((c for c in candidates if c in _roster), None)
     fetched = _fetch_profile(listed or (candidates[0] if candidates else ""))
     if fetched is not None:
         return fetched
-    if not _catalogue_here():
+    if not _catalog_here():
         # No answer (offline, signed out, the service silent): the prefix
         # rule over whatever this process already holds, as before.  With
         # kiln-pro here its "no row" is final (see
@@ -1726,13 +1726,13 @@ def roster_entries() -> list[dict[str, Any]]:
     """One entry per roster printer -- ``id``, ``display_name``, ``tier`` and
     ``slicer`` -- for a listing door.  ``slicer`` (which backend the profile
     is tuned for) is read off the profile where it is in hand and is
-    ``None`` otherwise.  With kiln-pro's catalogue on this computer every
+    ``None`` otherwise.  With kiln-pro's catalog on this computer every
     profile is a dict read away and all are resolved; on an install whose
     records are served, a listing never asks the servers for the whole
     roster -- that is the harvest the per-printer wire exists to prevent.
     """
     _load()
-    resolve_all = _catalogue_here()
+    resolve_all = _catalog_here()
     entries: list[dict[str, Any]] = []
     for key in list_slicer_profiles():
         profile = _cache.get(key)
@@ -1984,7 +1984,7 @@ def start_gcode_override_from_printer(
 
 
 def slicer_profile_to_dict(profile: SlicerProfile) -> dict[str, Any]:
-    """Serialise a :class:`SlicerProfile` to a plain dict for MCP responses.
+    """Serialize a :class:`SlicerProfile` to a plain dict for MCP responses.
 
     The ``expanded_profile`` pointer names the plan and its page only to a
     caller who would buy it, and carries the plan check's own words to one
@@ -2155,107 +2155,6 @@ _PER_EXTRUDER_KEYS: tuple[str, ...] = (
     "retract_lift_above",
     "retract_lift_below",
 )
-
-
-def resolve_multiextruder_profile(
-    printer_id: str,
-    num_extruders: int = 4,
-    *,
-    overrides: dict[str, str] | None = None,
-    printer_name: str | None = None,
-) -> str:
-    """Write a temporary .ini profile for *printer_id* with multi-extruder support.
-
-    Generates a PrusaSlicer-compatible INI that configures the slicer for
-    multi-extruder printing.  Per-extruder settings (nozzle diameter,
-    temperatures, retraction) are repeated *num_extruders* times as
-    semicolon-separated values.
-
-    .. note::
-        ``single_extruder_multi_material`` is intentionally **not** set here.
-        On PrusaSlicer 2.9 CLI, enabling that flag causes the slicer to produce
-        an empty output file (silent failure).  Bambu AMS tool-change sequences
-        (M620/M621) are injected later by :func:`~kiln.printers.bambu_3mf.build_bambu_3mf`.
-
-    The output profile is suitable for slicing a model whose objects carry
-    per-volume extruder assignments (as produced by
-    :func:`~kiln.multicolor_3mf.compose_multicolor_3mf`).  The resulting
-    G-code should then be wrapped with :func:`~kiln.printers.bambu_3mf.build_bambu_3mf`
-    (via the ``wrap_gcode_as_3mf`` tool) to inject the Bambu AMS M620/M621
-    load sequences.
-
-    Args:
-        printer_id: Printer model identifier (e.g. ``"bambu_a1"``).
-        num_extruders: Number of extruder slots (2–4 for AMS).
-        overrides: Optional key-value pairs added after profile merging.
-        printer_name: The machine the slice is for, as for
-            :func:`resolve_slicer_profile`.
-
-    Returns:
-        Absolute path to the generated ``.ini`` file.
-    """
-    if num_extruders < 1 or num_extruders > 16:
-        raise ValueError(f"num_extruders must be 1–16, got {num_extruders}")
-
-    profile = get_slicer_profile(printer_id)
-    merged = dict(profile.settings)
-
-    # Expand per-extruder settings into semicolon-separated arrays.
-    for key in _PER_EXTRUDER_KEYS:
-        if key in merged:
-            merged[key] = ";".join([merged[key]] * num_extruders)
-
-    # Set extruder count.  Do NOT set single_extruder_multi_material=1 —
-    # PrusaSlicer 2.9 CLI silently produces no output with that flag.
-    # Bambu AMS purging is handled by the bambu_3mf wrapping step.
-    merged["extruder_count"] = str(num_extruders)
-
-    if overrides:
-        overrides = one_spelling(overrides)
-        merged.update(overrides or {})
-    model = profile.id if profile.id != "default" else printer_id
-    block = _nozzle_block(profile.id)
-    fit = _fit_nozzle(
-        merged, model, stated=overrides or (), printer_name=printer_name,
-        profile_nozzle_mm=next(iter(_numbers(profile.settings.get("nozzle_diameter"))), None),
-        nozzles=block,
-    )
-    # Setting layer_gcode unconditionally would be right for the Bambu
-    # profiles this builder is used with and wrong for anything with
-    # absolute E.  The shared invariants check before they write.
-    _apply_printer_invariants(merged, profile.id)
-
-    stated = sorted(overrides or ())
-    nozzles = fitted_record(block, (fit or {}).get("positions"))
-    fit_key = _settings_hash(
-        {**merged, _NOZZLE_FIT_MARK: json.dumps(fit, sort_keys=True), **_nozzles_key(nozzles)}
-    )
-    cache_key = _cache_key(f"{profile.id}_mme{num_extruders}:{fit_key}:{','.join(stated)}")
-    if cache_key in _temp_cache and os.path.isfile(_temp_cache[cache_key]):
-        return _temp_cache[cache_key]
-
-    ini_content = _with_nozzles(
-        _with_nozzle_fit(
-            _settings_to_ini(
-                merged,
-                f"{profile.display_name} (AMS {num_extruders}-color)",
-                printer_id=profile.id,
-                stated=stated,
-            ),
-            fit,
-        ),
-        nozzles,
-    )
-
-    path = _write_profile(ini_content, prefix=f"{profile.id}_mme{num_extruders}_")
-    _temp_cache[cache_key] = path
-    logger.debug(
-        "Wrote multi-extruder slicer profile %s×%d → %s",
-        profile.id,
-        num_extruders,
-        path,
-    )
-    return path
 
 
 # ---------------------------------------------------------------------------

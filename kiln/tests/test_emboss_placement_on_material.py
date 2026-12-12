@@ -1,37 +1,15 @@
 """Placed content must land on the PART, not merely inside the face's box.
 
-Two defects, one root, on a frame-shaped product.
+This file pins two things, on faces such as a ring whose window is not
+centered in its outline:
 
-The class of face that exposes them: a ring whose window is not centred
-in its outline, so one rail is deeper than the others.  Its area
-centroid then sits toward the deep rail, away from the middle of its
-outline.  ``generate_emboss_scad`` clamped placement offsets against
-``±height/2`` (i.e. about the OUTLINE's middle) and then applied them
-from ``face["center"]`` (the CENTROID).  The two disagreed by exactly
-the asymmetry: text asked for on the deep rail landed past the outer
-edge and was sheared; text asked for on the thin rail landed in the
-window and carved air.  Every symmetric product was fine, because on a
-disc or a rectangle the two centres are the same point — which is why
-it survived.
-
-The second defect is that even a correct anchor cannot make "inside the
-bounding box" mean "on the part".  A ring's window IS inside its bbox.
-
-So this file pins two things:
-
-1. Placement anchors on ``bbox_center`` — the point the clamp already
-   reasons about — and symmetric faces are unchanged.
+1. Placement anchors on ``bbox_center``, the point the clamp bounds
+   offsets about, and symmetric faces are unchanged.
 2. After every clamp, the content's footprint is ray-cast INTO the body.
-   Carving NOTHING — no material under any of it — is refused
+   Carving NOTHING (no material under any of it) is refused
    (``ContentOffFaceError``); a partial miss is disclosed as a warning.
-   The split is measured, not chosen: a legitimate 40%-open vent grille
-   and text bridging a frame's window both leave 26.7% of the footprint
-   supported, so no threshold above zero can separate a defect from a
-   vented product.  Leaving the face's OUTER edge is a different failure
-   and is already impossible — ``_clamp_offsets`` bounds every offset
-   inside the bbox, which item 1 makes the right box.  The cast is
-   against the whole mesh, not the face's own triangles, so a second
-   line of text landing on the floor a first deboss carved is fine.
+   The cast is against the whole mesh, so a second line of text landing
+   on the floor a first deboss carved is fine.
 
 Meshes are written inline as ASCII STL so the geometry-level tests need
 no OpenSCAD.  Windings are self-corrected against a wanted normal, and
@@ -55,7 +33,7 @@ from kiln.emboss_generator import _rotation_for_normal, generate_emboss_scad
 from kiln.surface_intelligence import resolve_decoratable_face
 
 # Resolved lazily so this file COLLECTS against an engine that predates the
-# fix — the A/B then fails on behaviour, which is the honest failure.
+# fix — the A/B then fails on behavior, which is the honest failure.
 ContentOffFaceError = getattr(_eg, "ContentOffFaceError", AssertionError)
 
 
@@ -82,7 +60,7 @@ needs_openscad = pytest.mark.skipif(
 
 # ---------------------------------------------------------------------
 # The asymmetric ring.  Deliberately synthetic and round: a plate with a
-# window pushed OFF its centre by one number, ``WINDOW_SHIFT``.  Every
+# window pushed OFF its center by one number, ``WINDOW_SHIFT``.  Every
 # other dimension follows from that, so the reader sees the mechanism
 # — one rail deeper than the rest — rather than a measurement.  The
 # centroid offset is computed, not typed; it is the quantity the bug
@@ -279,16 +257,16 @@ def _deboss_floor_bbox(stl_path: str, thickness: float):
 
 
 # =====================================================================
-# 1. Two centres
+# 1. Two centers
 # =====================================================================
-class TestTwoCentres:
+class TestTwoCenters:
     def test_writer_and_resolver_agree_on_the_ring(self, meshes):
         f = resolve_decoratable_face(meshes["asym_ring"], "top")
         assert f["normal"][2] > 0.99
         assert f["width_mm"] == pytest.approx(FRAME_W)
         assert f["height_mm"] == pytest.approx(FRAME_H)
 
-    def test_asymmetric_ring_has_two_different_centres(self, meshes):
+    def test_asymmetric_ring_has_two_different_centers(self, meshes):
         f = resolve_decoratable_face(meshes["asym_ring"], "top")
         # The centroid rides up toward the deep rail; the outline's middle
         # does not move.  The gap between them IS the bug's magnitude.
@@ -297,7 +275,7 @@ class TestTwoCentres:
         assert f["bbox_center"] == pytest.approx((0.0, 0.0, FRAME_T), abs=1e-3)
 
     @pytest.mark.parametrize("name", ["box", "sym_ring", "disc"])
-    def test_symmetric_faces_have_coincident_centres(self, meshes, name):
+    def test_symmetric_faces_have_coincident_centers(self, meshes, name):
         f = resolve_decoratable_face(meshes[name], "top")
         for a, b in zip(f["center"], f["bbox_center"], strict=True):
             assert a == pytest.approx(b, abs=1e-3)
@@ -307,7 +285,7 @@ class TestTwoCentres:
 # 2. The anchor
 # =====================================================================
 class TestPlacementAnchor:
-    def test_offsets_are_applied_from_the_outline_centre(self, meshes, tmp_path):
+    def test_offsets_are_applied_from_the_outline_center(self, meshes, tmp_path):
         f = resolve_decoratable_face(meshes["asym_ring"], "top")
         r = generate_emboss_scad(
             model_path=meshes["asym_ring"], content_info=_text(16), face=f,
@@ -319,7 +297,7 @@ class TestPlacementAnchor:
         assert (tx, ty) == pytest.approx((0.0, 0.0), abs=1e-3)
 
     def test_symmetric_faces_anchor_where_they_always_did(self, meshes, tmp_path):
-        # On a symmetric face both centres coincide, so the anchor cannot
+        # On a symmetric face both centers coincide, so the anchor cannot
         # move.  The ring's text goes on its rail — at (0, 0) it would be
         # in the window, and the material check would (rightly) refuse it.
         for name, oy in (("box", 0.0), ("sym_ring", 61.0 - 5.0)):
@@ -358,7 +336,7 @@ class TestFootprintMustLandOnThePart:
 
     def test_text_too_tall_for_its_rail_is_disclosed(self, meshes, tmp_path):
         f = resolve_decoratable_face(meshes["asym_ring"], "top")
-        # Centred on the rail, but 40 mm of glyph on a 30 mm rail spills
+        # Centered on the rail, but 40 mm of glyph on a 30 mm rail spills
         # into the window.  Most of it still carves, so this is a warning,
         # not a refusal — the same shape a vent grille produces.
         r = generate_emboss_scad(
@@ -375,7 +353,7 @@ class TestFootprintMustLandOnThePart:
         )
         assert os.path.isfile(r["scad_path"])
 
-    def test_edge_to_edge_is_accepted_and_a_fifth_of_a_millimetre_over_is_not(self, meshes):
+    def test_edge_to_edge_is_accepted_and_a_fifth_of_a_millimeter_over_is_not(self, meshes):
         # The primitive, driven directly so the footprint is exact.  Content
         # sized to the rail on purpose (rail text at margin 0)
         # must not be refused for a hair it never had; content that really
@@ -395,7 +373,7 @@ class TestFootprintMustLandOnThePart:
         assert _missed(meshes["box"], f, a, 50.0, 20.0, 24.9, 0.0) == []
 
     def test_content_bridging_the_window_is_seen_not_just_its_corners(self, meshes):
-        # A tall vertical mark centred on the ring: 20 wide, 150 tall.  All
+        # A tall vertical mark centered on the ring: 20 wide, 150 tall.  All
         # four corners land on the rails (deep rail from y=50, thin rail
         # below y=-70), and everything between them is window.  A check
         # that sampled only corners would pass it and carve nothing for
@@ -479,11 +457,7 @@ class TestFootprintMustLandOnThePart:
         )
 
     def test_a_vented_part_warns_and_is_never_refused(self, meshes, tmp_path):
-        """The case that set the threshold.  A 40%-open vent grille leaves
-        exactly as much of the footprint supported (26.7%) as text bridging
-        a frame's window does — measured, on real geometry.  So a vented
-        part must warn and carve, never be refused, and this is the test
-        that fails if anyone later "tightens" the rule to a fraction."""
+        """A 40%-open vent grille must warn and carve, never be refused."""
         f = resolve_decoratable_face(meshes["grille"], "top")
         cov = _coverage(meshes["grille"], f, f["bbox_center"], 60.0, 20.0, 0.0, 0.0)
         assert 0.0 < cov < 0.5, cov
@@ -506,7 +480,7 @@ class TestFootprintMustLandOnThePart:
         # An 80 mm disc's bbox is an 80 mm square; its corners are air.  A
         # 30x20 mark pushed to (24, 24) has its far corner at (39, 34) —
         # inside the square (the offset clamp allows it) and 51.8 mm from
-        # the centre (off the disc).  A logo dragged to a coaster's corner.
+        # the center (off the disc).  A logo dragged to a coaster's corner.
         f = resolve_decoratable_face(meshes["disc"], "top")
         a = f["bbox_center"]
         assert _missed(meshes["disc"], f, a, 30.0, 20.0, 24.0, 24.0)
@@ -584,7 +558,7 @@ class TestCompiledTruth:
             assert mine == pytest.approx(truth, abs=1e-3), f"normal {n}"
 
     def test_rail_text_compiles_onto_the_rail(self, compiled_meshes, tmp_path):
-        """The finding, end to end: text asked for at the deep rail's centre
+        """The finding, end to end: text asked for at the deep rail's center
         is carved there, fully on the rail.  Pre-fix only a sliver at the
         outer edge survived."""
         f = resolve_decoratable_face(compiled_meshes["asym_ring"], "top")

@@ -136,7 +136,7 @@ class TestEvent:
         d["type"] = "hacked"
         d["data"]["extra"] = "injected"
         assert event.type == EventType.FILE_UPLOADED
-        # Note: data dict is shared (shallow), this is expected behaviour.
+        # Note: data dict is shared (shallow), this is expected behavior.
 
 
 # ---------------------------------------------------------------------------
@@ -503,7 +503,7 @@ class TestActorContext:
     orchestrator (e.g. kiln-pro's REST dispatcher) sets it before invoking
     code that publishes events; :class:`EventBus` attaches its current
     value to every event whose ``actor`` is not already set.  This test
-    class pins the contract — bus-level behaviour only; cross-repo
+    class pins the contract — bus-level behavior only; cross-repo
     integration is tested kiln-pro-side.
     """
 

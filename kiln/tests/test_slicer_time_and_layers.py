@@ -3,7 +3,7 @@ the same way, from the same spellings — kiln.gcode.slicer_print_time and
 kiln.gcode.slicer_layer_count.
 
 Coverage: the metadata reader, file details, the cost tool, the print-time
-tool, preflight's cost advisory and the merged multi-colour file, each on
+tool, preflight's cost advisory and the merged multi-color file, each on
 the real spellings of Bambu Studio, OrcaSlicer, PrusaSlicer and Cura.
 """
 

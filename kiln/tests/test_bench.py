@@ -1,14 +1,11 @@
 """Help Kiln get to know your printer: the guided session and what it produces.
 
-The record Kiln judges plate clearance from has blanks for many models --
-a pause or cancel nobody has described, a head nobody has measured -- and
+The record Kiln judges plate clearance from has blanks for many models, and
 a blank is judged at the worst case.  ``printer_bench`` fills them for one
-unit: it prints a coin-sized square, pauses, resumes, cancels and ends it,
-and watches where the head goes; a Klipper or Marlin printer says where
-its head is, a closed-firmware printer's owner answers with a zone number
-and a lift word.  What it produces is an observation per block, numbers
-only, kept on this machine, carried by every placement request for the
-unit, and sent to Kiln under the one telemetry switch.
+unit through a short guided session with its owner.  What it produces is an
+observation per block, numbers only, kept on this machine, carried by every
+placement request for the unit, and sent to Kiln under the one telemetry
+switch.
 
 Pinned here: the zone drawing's numbers; the observation shape and its
 fingerprint; where the documents live and how they ride a request (with
@@ -60,9 +57,7 @@ class _Adapter:
 
     @property
     def snapshot_source(self):
-        # A property, as on a real adapter.  As a method this stand-in kept
-        # the bench's pictures green while every real printer read as having
-        # no camera.
+        # A property, as on a real adapter.
         return "printer" if self._camera else None
 
     def get_snapshot(self):
@@ -119,7 +114,7 @@ class TestTheZones:
     def test_nine_on_the_plate_like_a_keypad_and_sixteen_around_clockwise(self):
         c = BED[0] / 3
         assert bench.zone_rect(1, BED) == pytest.approx((0.0, 2 * c, c, 3 * c))          # back-left
-        assert bench.zone_rect(5, BED) == pytest.approx((c, c, 2 * c, 2 * c))             # centre
+        assert bench.zone_rect(5, BED) == pytest.approx((c, c, 2 * c, 2 * c))             # center
         assert bench.zone_rect(9, BED) == pytest.approx((2 * c, 0.0, 3 * c, c))          # front-right
         assert bench.zone_rect(10, BED) == pytest.approx((-c, 3 * c, 0.0, 4 * c))         # back-left corner, off both edges
         assert bench.zone_rect(16, BED) == pytest.approx((3 * c, c, 4 * c, 2 * c))        # right of the plate, middle
@@ -286,8 +281,8 @@ class TestWhatTheRecordLacks:
         assert bench.refusal_blanks(_verdict(ok=False, code="PLACEMENT_UNKNOWN_PRINTER")) == ["pause", "cancel", "end", "head"]
         assert bench.refusal_blanks(None) == [] and bench.refusal_blanks(_verdict(ok=True)) == []
         # A refusal that rests on a block no session can teach offers nothing.
-        colour = "the print head would hit jar during a filament change (this printer's own filament change motion is not on record, so the worst case is assumed)"
-        assert bench.refusal_blanks(_verdict(ok=False, sentences=[colour], blanks=["filament_change"])) == []
+        color = "the print head would hit jar during a filament change (this printer's own filament change motion is not on record, so the worst case is assumed)"
+        assert bench.refusal_blanks(_verdict(ok=False, sentences=[color], blanks=["filament_change"])) == []
 
     def test_the_offer_names_only_what_is_missing_and_what_it_buys_on_each_plan(self):
         free = bench.gain_sentence("motion", ["pause", "cancel"], "Bambu Lab A1", pro=False)
@@ -302,7 +297,7 @@ class TestWhatTheRecordLacks:
         assert bench.gain_sentence("motion", ["pause", "cancel", "end", "head"], "Creality K1", pro=True) == (
             "A few minutes with a coin-sized test print teaches Kiln how your Creality K1 pauses, cancels and "
             "finishes, and how big its head is, so it can find where a second part fits beside one already on the plate.")
-        # The head alone is two caliper readings: nothing is printed for it.
+        # When only the head is missing, nothing is printed for it.
         assert bench.gain_sentence("motion", ["head"], "Creality K1", pro=False) == (
             "Two measurements with calipers or a ruler teach Kiln how big your Creality K1's head is, so it can tell you whether a "
             "second part fits beside one already on the plate.")
@@ -334,7 +329,7 @@ class TestWhatTheRecordLacks:
         # one is on offer (tests/test_bench_walk.py).
         for gap in ("home", "park"):
             assert bench.lesson_for([gap]) == "walk"
-        # A wipe or a purge is a sequence for the printer to run; a colour
+        # A wipe or a purge is a sequence for the printer to run; a color
         # change is never triggered; no lesson teaches them.
         for gap in ("wipe", "purge", "load", "unload", "filament_change", "quiet_start"):
             assert bench.lesson_for([gap]) is None, gap
@@ -348,16 +343,16 @@ class TestNeverNaggedTwice:
         assert "registration" not in bench.OFFER_DOORS, "adding a printer offers nothing"
         assert bench.may_offer(unit, "first_print") is True and bench.may_offer(unit, "print_beside") is True
         bench.note_offer(unit, door="first_print")
-        # After the first print: once, ever.  A point-of-need door has not offered yet.
+        # The first unasked offer appears as the offer schedule allows.
         assert bench.may_offer(unit, "first_print") is False and bench.may_offer(unit, "print_beside") is True
         bench.note_offer(unit, door="print_beside")
         assert bench.may_offer(unit, "print_beside") is False, "a second refusal the same week is not offered again"
         assert bench.may_offer(unit, "setup_check") is True, "each door meets the person once"
-        # A week on, the same door may offer once more.
+        # Later, the same door may offer again as the schedule allows.
         later = bench.datetime.now(bench.timezone.utc) + timedelta(seconds=bench.OFFER_QUIET_S + 1)
         monkeypatch.setattr(bench, "_age_s", lambda stamp: (later - bench.datetime.fromisoformat(str(stamp))).total_seconds())
         assert bench.may_offer(unit, "print_beside") is True
-        # Any answer ends every unasked offer, at every door.
+        # After an answer, the unasked offers behave as recorded.
         for answer in ("later", "declined", "done"):
             other = answer[:2] * 16
             bench.note_offer(other, answer=answer)
@@ -394,8 +389,7 @@ class TestThePrintersOwnWord:
     def test_klipper_and_marlin_say_where_the_head_is_and_a_bambu_does_not(self):
         class _Moonraker:
             def _get_json(self, path, params=None):
-                # Where the head IS -- never toolhead.position, where the last
-                # queued move ends, which skips a macro's waypoints.
+                # Where the head IS, as the printer reports it now.
                 assert path == "/printer/objects/query" and params == {"motion_report": "live_position"}
                 return {"result": {"status": {"motion_report": {"live_position": [10.0, 20.0, 5.0, 0.0]}}}}
 
@@ -583,7 +577,7 @@ class TestTheConversation:
         assert out["step"] == "pause_zone"                    # asked again, nothing recorded
         out = _step(server, "zone 24")
         assert out["step"] == "pause_lift" and out["options"] == ["barely", "a finger", "a hand span", "a number in mm"]
-        # The height the verdict relies on is the one BEFORE the head moved sideways.
+        # Pins which logged height the verdict relies on.
         assert out["ask"] == ("About how high did it lift when it paused, before it moved sideways: barely, a finger, "
                               "or a hand span?")
         out = _step(server, "a hand span")
@@ -648,7 +642,7 @@ class TestTheConversation:
         left = server.tool._load_session(bench.unit_of(m))
         assert left["lesson"] == "limits" and left["step"] == "limits_intro"
 
-    def test_later_and_no_end_the_session_and_are_honoured(self, server):
+    def test_later_and_no_end_the_session_and_are_honored(self, server):
         _step(server)
         out = _step(server, "later")
         assert out["step"] == "later" and "won't bring it up again" in out["message"]
@@ -703,8 +697,8 @@ class TestTheConversation:
         _step(server, "yes"); _step(server, "yes")
         m.state, m.layer = "printing", 5
         out = _step(server, "started")
-        # Pause sent, park watched, resume sent, way back watched -- no ask;
-        # then the square is cancelled, since the cancel is on record.
+        # The lesson runs through with no ask, and the square is cancelled
+        # because the cancel is on record.
         assert out["step"] == "cancel_quietly" and out["waiting"] is True and server.log == ["pause", "resume", "cancel"]
         out = _step(server)
         assert out["step"] == "clear"
@@ -715,10 +709,8 @@ class TestTheConversation:
         assert doc["points"][0] == [30.0, 30.0, 1.0] and doc["points"][-1] == [-48.0, 180.0, 11.0]
 
     def test_a_printer_that_reports_its_extruder_is_read_from_where_the_head_stopped(self, server, monkeypatch):
-        """The square's last lines, printed after the pause went out, are not
-        the pause: kept, they read as the head crossing the plate at the
-        layer before it ever rose -- the worst case, whatever the printer
-        does.  With the extruder in the log the session leaves them out."""
+        """Readings that belong to the test print are left out of the
+        pause's result."""
         from kiln import plate_state
 
         m = server.machine

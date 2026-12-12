@@ -1,17 +1,9 @@
 """Wrapping multicolor gcode as a Bambu 3MF without losing the colors.
 
-The second half of the multicolor slicing fix, and the door the print
-actually goes through.  ``build_bambu_3mf`` already knew how to declare
-several filaments — nothing told it to: every caller left
-``num_filaments`` at its default, so a gcode with 186 tool changes was
-packaged with ONE filament in ``slice_info.config``, a
-``filament_sequence`` of ``[0]``, and none of the M620/M621 AMS load
-blocks that make a tool change actually swap material.  The toolpath was
-right and everything the printer reads said one color.
-
-The gcode is the authority here — these slicers write
-``; filament_colour = a;b;c`` and one ``T`` per change — so the wrapper
-reads it rather than each caller being asked to pass it down.
+The wrapper reads the filament colors (``; filament_colour = a;b;c``) and
+tool changes the gcode declares, declares that many filaments in
+``slice_info.config`` with a matching ``filament_sequence``, and wraps each
+tool change in its AMS load block.
 """
 
 from __future__ import annotations

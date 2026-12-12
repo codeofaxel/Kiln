@@ -4,15 +4,16 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 import re
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from kiln import step_import
-from kiln.gcode import _MAX_SCAN_BYTES, GCODE_NUMBER, PRINT_START_LINE, axis_value
+from kiln import binary_gcode, step_import
+from kiln.gcode import _MAX_SCAN_BYTES, GCODE_NUMBER, PRINT_START_LINE, axis_value, axis_word_pattern
 from kiln.gcode_metadata import read_member_text, sliced_gcode_member
 from kiln.printers.start_macros import CANNOT_TELL, HOMES, NEVER_HOME, called_word, macro_homing, printer_macros
 from kiln.untrusted_zip import UntrustedZipFile
@@ -46,7 +47,7 @@ def _load_printer_intelligence() -> dict[str, Any]:
     return _printer_intelligence_cache
 
 
-def _normalise_printer_id(printer_id: str) -> str:
+def _normalize_printer_id(printer_id: str) -> str:
     value = printer_id.lower().strip()
     value = re.sub(r"[^a-z0-9]+", "_", value)
     value = re.sub(r"_+", "_", value).strip("_")
@@ -57,15 +58,15 @@ def _printer_id_candidates(printer_id: str | None, *, typos: bool = True) -> lis
     """Spellings to try for *printer_id*; ``typos`` as :func:`kiln.catalog_keys.printer_key_candidates` takes it."""
     if not printer_id:
         return []
-    normalised = _normalise_printer_id(printer_id)
-    if not normalised:
+    normalized = _normalize_printer_id(printer_id)
+    if not normalized:
         return []
 
-    candidates = [normalised]
-    if normalised.startswith("creality_"):
-        candidates.insert(0, normalised.removeprefix("creality_"))
+    candidates = [normalized]
+    if normalized.startswith("creality_"):
+        candidates.insert(0, normalized.removeprefix("creality_"))
 
-    vendor_stripped = normalised
+    vendor_stripped = normalized
     for token in (
         "bambu_lab_",
         "original_prusa_",
@@ -148,7 +149,7 @@ def _rated_build_volume(row: Any) -> tuple[float, float, float] | None:
 
 
 def kit_beds(printer_id: str | None) -> tuple[tuple[float, float, float], ...]:
-    """Every size the maker builds the catalogue row *printer_id* in, when it
+    """Every size the maker builds the catalog row *printer_id* in, when it
     builds more than one (``kit_beds_mm``); ``()`` for a printer of one size.
     Which one a printer is comes from its own configuration or its owner
     (:mod:`kiln.printers.kit_bed`); until then it is held to the smallest."""
@@ -164,7 +165,7 @@ def _kit_size_spelled(candidate: str) -> tuple[str, tuple[float, float, float]] 
     match = _SIZE_SPELLED.match(candidate)
     if match is None:
         return None
-    row = catalogue_printer_id(match.group("base"), typos=False)
+    row = catalog_printer_id(match.group("base"), typos=False)
     size = float(match.group("size"))
     return next(((row, bed) for bed in kit_beds(row) if bed[0] == size), None) if row else None
 
@@ -180,8 +181,8 @@ def _kit_size(row: str, asked: str | None) -> tuple[float, float, float]:
 
 def kit_bed_named(printer_id: str | None, bed: Any) -> tuple[float, float, float] | None:
     """*bed* when it is one of the sizes the maker builds *printer_id*'s
-    catalogue row in (each side within a millimetre), else ``None``."""
-    row = catalogue_printer_id(printer_id, typos=False) if printer_id else None
+    catalog row in (each side within a millimeter), else ``None``."""
+    row = catalog_printer_id(printer_id, typos=False) if printer_id else None
     try:
         wanted = tuple(float(side) for side in bed)
     except (TypeError, ValueError):
@@ -211,12 +212,12 @@ def _bed_words(bed: tuple[float, float, float]) -> str:
 
 
 def build_volume_exact(printer_id: str | None) -> tuple[float, float, float] | None:
-    """The bed for EXACTLY the roster id *printer_id* spells (normalised, never a prefix match and never ``default``): the record's, else the roster's rated bed."""
-    key = _normalise_printer_id(printer_id or "") if printer_id else ""
+    """The bed for EXACTLY the roster id *printer_id* spells (normalized, never a prefix match and never ``default``): the record's, else the roster's rated bed."""
+    key = _normalize_printer_id(printer_id or "") if printer_id else ""
     return _lookup_build_volume_exact(key) if key else None
 
 
-def catalogue_printer_id(printer_id: str | None, *, typos: bool = True) -> str | None:
+def catalog_printer_id(printer_id: str | None, *, typos: bool = True) -> str | None:
     """The roster id *printer_id* spells, or ``None`` -- never ``default``.
 
     ``typos=False`` accepts a spelling of a row (its id, its name, its name
@@ -241,7 +242,7 @@ def no_bed_reason(
 ) -> str:
     """Why *printer_id* has no bed to lay a part out on, as a sentence that names the fix."""
     label = str(printer_id or "").strip()
-    listed = catalogue_printer_id(label) if label else None
+    listed = catalog_printer_id(label) if label else None
     if listed is None:
         tail = f"; {instead}, or use a supported printer model id" if instead else ""
         return (
@@ -250,7 +251,7 @@ def no_bed_reason(
             f"(set_printer_model records it){tail}."
         )
     try:
-        from kiln._pro_catalogue_bridge import unanswered
+        from kiln._pro_catalog_bridge import unanswered
 
         why = unanswered(listed)
     except Exception:  # noqa: BLE001
@@ -287,7 +288,7 @@ def resolve_build_volume(
             sized = _kit_size_spelled(candidate) if candidate not in _load_printer_intelligence() else None
             return (sized[0] if sized else candidate), looked_up
     model = _model_of_named_printer(printer_id)
-    if model and _normalise_printer_id(model) != _normalise_printer_id(printer_id):
+    if model and _normalize_printer_id(model) != _normalize_printer_id(printer_id):
         for candidate in _printer_id_candidates(model):
             looked_up = _lookup_build_volume_exact(candidate)
             if looked_up is not None and kit_beds(candidate):
@@ -325,14 +326,14 @@ def require_build_volume(
 
 
 def owner_stated_build_volume(printer_id: str | None) -> tuple[float, float, float] | None:
-    """The bed its owner stated on this machine for a printer the catalogue has no row for, or ``None``."""
+    """The bed its owner stated on this machine for a printer the catalog has no row for, or ``None``."""
     stated = _owner_stated(printer_id)
     return stated[1] if stated is not None else None
 
 
 def _owner_stated(printer_id: str | None) -> tuple[str, tuple[float, float, float]] | None:
     """``(the key it is saved under, the bed)`` for :func:`owner_stated_build_volume`."""
-    if catalogue_printer_id(printer_id) is not None:
+    if catalog_printer_id(printer_id) is not None:
         return None
     from kiln.catalog_keys import GENERIC_ROWS
     from kiln.safety_profiles import local_printer_build_volume
@@ -344,11 +345,16 @@ def _owner_stated(printer_id: str | None) -> tuple[str, tuple[float, float, floa
     return None
 
 
-# : The bed came from Kiln's catalogue
-BED_FROM_CATALOGUE = "catalogue"
+# : The bed came from Kiln's catalog
+BED_FROM_CATALOG = "catalogue"  # spelling-ok: wire key
 #: A printer built in several sizes whose size Kiln does not know yet: held
 #: to the smallest its maker builds.
 BED_FROM_KIT_SMALLEST = "kit_smallest"
+#: A sliced file held to the height the nozzles it prints with reach.
+BED_FROM_NOZZLES = "nozzles"
+#: The slicers whose files are trusted to raise a printer's height by the
+#: nozzles they name: each places a part only on a nozzle that reaches it.
+_KEEPS_NOZZLE_HEIGHTS = frozenset({"BambuStudio"})
 
 
 @dataclass(frozen=True)
@@ -365,12 +371,14 @@ class PrinterBed:
         """Whose bed it is, as a clause: "the bed this printer's own configuration states"."""
         from kiln import safety_profiles as sp
 
-        if self.source in (BED_FROM_CATALOGUE, sp.BED_FROM_OWNER, sp.BED_FROM_MAKER_SPEC) and kit_beds(self.printer_id):
+        if self.source in (BED_FROM_CATALOG, sp.BED_FROM_OWNER, sp.BED_FROM_MAKER_SPEC) and kit_beds(self.printer_id):
             name = get_printer_display_name(self.printer_id) or self.printer_id
             return (f"the {self.volume[0]:g} mm {name}'s limits as its maker ships it; if this printer was set up "
                     "to reach further, Kiln reads its own settings when it is set up or starts a print")
-        if self.source == BED_FROM_CATALOGUE:
-            return "the bed in Kiln's catalogue"
+        if self.source == BED_FROM_CATALOG:
+            return "the bed in Kiln's catalog"
+        if self.source == BED_FROM_NOZZLES:
+            return "the height the nozzles this file prints with reach"
         if self.source == BED_FROM_KIT_SMALLEST:
             name = get_printer_display_name(self.printer_id) or self.printer_id
             return f"the smallest size the {name} is built in, since Kiln does not know which size this one is"
@@ -398,21 +406,21 @@ def printer_bed(printer_id: str | None) -> PrinterBed | None:
     if not printer_id:
         return None
     for spelling in dict.fromkeys(s for s in (printer_id, _model_of_named_printer(printer_id)) if s):
-        row = catalogue_printer_id(spelling)
+        row = catalog_printer_id(spelling)
         if row is not None and kit_beds(row):
             # Built in several sizes: the size this one is, and where that was said.
-            sized = _kit_size_spelled(_normalise_printer_id(spelling))
+            sized = _kit_size_spelled(_normalize_printer_id(spelling))
             if sized is not None:
-                return PrinterBed(sized[1], row, BED_FROM_CATALOGUE)
+                return PrinterBed(sized[1], row, BED_FROM_CATALOG)
             from kiln.printers.kit_bed import bed_of
 
             kept = bed_of(str(printer_id), row)
             if kept is not None:
                 return PrinterBed(kept[0], row, kept[1], kept[2])
             return PrinterBed(min(kit_beds(row)), row, BED_FROM_KIT_SMALLEST)
-    catalogued = get_build_volume(printer_id)
-    if catalogued is not None:
-        return PrinterBed(catalogued, str(printer_id), BED_FROM_CATALOGUE)
+    cataloged = get_build_volume(printer_id)
+    if cataloged is not None:
+        return PrinterBed(cataloged, str(printer_id), BED_FROM_CATALOG)
     for spelling in dict.fromkeys(s for s in (printer_id, _model_of_named_printer(printer_id)) if s):
         stated = _owner_stated(spelling)
         if stated is None:
@@ -433,24 +441,50 @@ def two_nozzle_bed(printer_id: str | None) -> PrinterBed | None:
     own = printer_bed(printer_id) if rect is not None else None
     if rect is None or own is None or rect[0] != 0 or rect[1] != 0:
         return None
-    return PrinterBed((rect[2], rect[3], own.volume[2]), own.printer_id, BED_FROM_CATALOGUE)
+    return PrinterBed((rect[2], rect[3], own.volume[2]), own.printer_id, BED_FROM_CATALOG)
 
 
 def sliced_file_bed(gcode_path: str | None, printer_id: str | None) -> PrinterBed | None:
     """The bed the sliced file at *gcode_path* is held to: the printer's bed
     for more than one nozzle (:func:`two_nozzle_bed`) when the file was
-    sliced for more than one, else :func:`printer_bed`."""
-    two = two_nozzle_bed(printer_id)
-    if two is not None and gcode_path:
-        from kiln.file_metadata import sliced_gcode_lines
-        from kiln.gcode import slicer_nozzle_diameters, states_several_nozzles
+    sliced for more than one, else :func:`printer_bed`; as tall as the
+    nozzles it states it prints with reach, when their heights are known."""
+    from kiln.slicer_profiles import nozzle_heights
 
-        # Read where a slicer writes its own figures, never the whole file.
-        text = "\n".join(sliced_gcode_lines(gcode_path) or ())
-        stated = slicer_nozzle_diameters(text)
-        if states_several_nozzles(text) or (stated and len(stated[-1]) >= 2):
-            return two
-    return printer_bed(printer_id)
+    bed = printer_bed(printer_id)
+    two = two_nozzle_bed(printer_id)
+    heights = nozzle_heights(printer_id) if bed is not None else None
+    if not gcode_path or (two is None and not heights):
+        return bed
+    from kiln.file_metadata import sliced_gcode_lines
+    from kiln.gcode import slicer_nozzle_diameters, stated_filament_map, states_several_nozzles
+
+    # Read where a slicer writes its own figures, never the whole file.
+    lines = sliced_gcode_lines(gcode_path) or []
+    text = "\n".join(lines)
+    stated = slicer_nozzle_diameters(text)
+    if two is not None and (states_several_nozzles(text) or (stated and len(stated[-1]) >= 2)):
+        bed = two
+    used, _mode = stated_filament_map(lines)
+    if bed is None or not heights or not used or any(n not in heights for n in used):
+        return bed
+    top = min(heights[n] for n in used)
+    if top > bed.volume[2] and not _vouches_for_its_nozzles(lines):
+        return bed
+    if top == bed.volume[2] and len(set(heights.values())) == 1:
+        return bed
+    return replace(bed, volume=(*bed.volume[:2], top), source=BED_FROM_NOZZLES)
+
+
+def _vouches_for_its_nozzles(lines: list[str]) -> bool:
+    """Whether a sliced file's own lines can raise its printer's height:
+    written by a slicer in :data:`_KEEPS_NOZZLE_HEIGHTS`, every nozzle line
+    it carries naming the same nozzles."""
+    from kiln.gcode import slicer_made_by, stated_filament_map
+
+    made = slicer_made_by(lines)
+    stated = {tuple(m) for line in lines if (m := stated_filament_map([line])[0])}
+    return made is not None and made.name in _KEEPS_NOZZLE_HEIGHTS and len(stated) == 1
 
 
 def printer_bed_volume(printer_id: str | None) -> tuple[float, float, float] | None:
@@ -481,7 +515,7 @@ def bed_unknown_sentence(printer_id: str | None, *, what: str = "this part", pri
             'printer_make="<make>"). A Klipper printer\'s bed is read from its own configuration when a '
             "print starts."
         )
-    if catalogue_printer_id(label) is not None:
+    if catalog_printer_id(label) is not None:
         return no_bed_reason(label, instead=None, needed_for=f"check {what} against")
     from kiln.runtime_env import is_hosted_multitenant
 
@@ -503,7 +537,7 @@ def bed_unknown_sentence(printer_id: str | None, *, what: str = "this part", pri
 
 
 def get_printer_display_name(printer_id: str | None) -> str | None:
-    """Catalogue display name for a CANONICAL printer id, or ``None``."""
+    """Catalog display name for a CANONICAL printer id, or ``None``."""
     if not printer_id:
         return None
     entry = _load_printer_intelligence().get(printer_id)
@@ -573,19 +607,224 @@ def _step_bbox(step_path: str) -> dict[str, float] | None:
     return {"x_min": 0.0, "x_max": sx, "y_min": 0.0, "y_max": sy, "z_min": 0.0, "z_max": sz}
 
 
+#: A move word: ``G0``-``G3``, with an optional line number.  ``G10`` and
+#: ``G28`` are other words, never moves.
+_MOVE_WORD = re.compile(r"^(?:N\d+\s*)?G0?([0-3])(?![\d.])", re.IGNORECASE)
+
+#: The words that change how the moves after them read: positioning
+#: (``G90``/``G91``), set position (``G92``), home (``G28``) and the
+#: extruder's mode (``M82``/``M83``).
+_MODE_WORD = re.compile(r"^(?:N\d+\s*)?(G9[012]|G28|M8[23])(?![\d.])", re.IGNORECASE)
+
+#: The move words nearly every line of a sliced file starts with, checked
+#: before the pattern: a height read walks the whole file.
+_PLAIN_MOVES = ("G1 ", "G0 ")
+
+_Z_WORD = axis_word_pattern("Z")
+_E_WORD = axis_word_pattern("E")
+_XY_WORD = axis_word_pattern("XY")
+_XYE_WORD = axis_word_pattern("XYE")
+_ARC_WORDS = axis_word_pattern("XYEIJRP")
+#: The plane an arc turns in (``G17`` XY, ``G18`` XZ, ``G19`` YZ).
+_PLANE_WORD = re.compile(r"^(?:N\d+\s*)?G1([789])(?![\d.])", re.IGNORECASE)
+#: Inches (``G20``) or millimeters (``G21``).
+_UNITS_WORD = re.compile(r"^(?:N\d+\s*)?G2([01])(?![\d.])", re.IGNORECASE)
+#: Arc centers as places (``G90.1``) or as offsets from the arc's start (``G91.1``).
+_CENTERS_WORD = re.compile(r"^(?:N\d+\s*)?G9([01])\.1(?![\d.])", re.IGNORECASE)
+
+
+def _where(said: float | str | None, axis: str) -> float | None:
+    """A position kept as a number, or as the line that last said it."""
+    return axis_value(said, axis) if isinstance(said, str) else said
+
+
+def _arc_extent(
+    start: tuple[float, float], end: tuple[float, float], words: dict[str, str], clockwise: bool,
+) -> list[tuple[float, float]] | None:
+    """The points that bound an arc in the XY plane: its ends and every
+    point where it turns past an axis, from its center (``I``/``J``, offsets
+    from *start*) or its radius (``R``); a ``P`` of extra turns makes it a
+    whole circle.  ``None`` when the words do not describe one arc."""
+    sx, sy = start
+    ex, ey = end
+    try:
+        if "I" in words or "J" in words:
+            cx, cy = sx + float(words.get("I", 0.0)), sy + float(words.get("J", 0.0))
+        elif "R" in words:
+            r = float(words["R"])
+            dx, dy = ex - sx, ey - sy
+            chord = math.hypot(dx, dy)
+            if chord == 0.0 or abs(r) * 2.0 < chord - 1e-9:
+                return None
+            h = math.sqrt(max(r * r - (chord / 2.0) ** 2, 0.0))
+            side = (-1.0 if clockwise else 1.0) * (1.0 if r > 0 else -1.0)
+            cx, cy = (sx + ex) / 2.0 - side * h * dy / chord, (sy + ey) / 2.0 + side * h * dx / chord
+        else:
+            return None
+        radius = math.hypot(sx - cx, sy - cy)
+        if not math.isfinite(radius) or radius == 0.0:
+            return None
+        a0, a1 = math.atan2(sy - cy, sx - cx), math.atan2(ey - cy, ex - cx)
+        sweep = (a0 - a1) if clockwise else (a1 - a0)
+        sweep %= 2.0 * math.pi
+        whole = (sweep < 1e-12 and (sx, sy) == (ex, ey)) or float(words.get("P", 0.0) or 0.0) >= 1.0
+    except (TypeError, ValueError):
+        return None
+    points = [start, end]
+    for quarter in range(4):
+        turn = quarter * math.pi / 2.0
+        past = ((a0 - turn) if clockwise else (turn - a0)) % (2.0 * math.pi)
+        if whole or past <= sweep:
+            points.append((cx + radius * math.cos(turn), cy + radius * math.sin(turn)))
+    return points
+
+#: How many lines the height is followed through, past the footprint's own
+#: window: the top of a print is at the end of its file.
+_HEIGHT_SCAN_LINES = 20_000_000
+
+
+class _LaidHeight:
+    """The highest point a G-code file lays plastic at, read line by line.
+
+    A move lays plastic when it goes somewhere in X or Y while the extruder
+    pushes material forward; a travel, a hop, a retract and the park after
+    the last layer lay none.  The file's modes are followed as it sets them.
+    """
+
+    def __init__(self) -> None:
+        self.z: float | None = None
+        self.relative = False
+        self.e_relative: bool | None = None
+        self.e = 0.0
+        self.top: float | None = None
+
+    def read(self, code: str, *, counts: bool) -> None:
+        line = code.lstrip()
+        if not line or line[0] not in "GgMmNn":
+            return
+        if not line.startswith(_PLAIN_MOVES) and _MOVE_WORD.match(line) is None:
+            self._mode(line)
+            return
+        if "Z" in line or "z" in line:
+            found = _Z_WORD.search(line)
+            if found is not None:
+                z = float(found.group(2))
+                if not self.relative:
+                    self.z = z
+                elif self.z is not None:
+                    self.z += z
+        e_relative = self.relative if self.e_relative is None else self.e_relative
+        # Each move says its own push, so only one that could raise the top is read.
+        if e_relative and (not counts or self.z is None or (self.top is not None and self.z <= self.top)):
+            return
+        found = _E_WORD.search(line)
+        if found is None:
+            return
+        e = float(found.group(2))
+        pushed = e if e_relative else e - self.e
+        if not e_relative:
+            self.e = e
+        if counts and pushed > 0 and self.z is not None and _XY_WORD.search(line) is not None:
+            self.top = self.z if self.top is None else max(self.top, self.z)
+
+    def _mode(self, line: str) -> None:
+        found = _MODE_WORD.match(line)
+        if found is None:
+            return
+        word = found.group(1).upper()
+        if word == "G90":
+            self.relative = False
+        elif word == "G91":
+            self.relative = True
+        elif word == "M82":
+            self.e_relative = False
+        elif word == "M83":
+            self.e_relative = True
+        elif word == "G28":
+            axes = line[found.end():].upper()
+            if "Z" in axes or not any(axis in axes for axis in "XY"):
+                self.z = None  # where Z homes is the machine's; the next absolute Z says
+        else:
+            z, e = axis_value(line, "Z"), axis_value(line, "E")
+            if z is not None:
+                self.z = z
+            if e is not None:
+                self.e = e
+
+
+def _stated_height(gcode_path: str) -> float | None:
+    """The height the slicer wrote into the file (its layer lines, else its
+    header), read where the plate record reads it, or ``None``."""
+    try:
+        from kiln.plate_state import geometry_of
+
+        return geometry_of(gcode_path)[1]
+    except Exception:  # noqa: BLE001 -- the moves still answer
+        logger.debug("No stated height read from %s", gcode_path, exc_info=True)
+        return None
+
+
+#: The last few files read, keyed by the file itself (place, identity, size,
+#: change times): pre-flight, the start gate and the upload scan judge the
+#: same file, and one read of it serves all three.
+_BBOX_READS: dict[tuple[Any, ...], dict[str, Any]] = {}
+_BBOX_READS_KEPT = 8
+
+
 def compute_gcode_bbox(
-    gcode_path: str, *, skip_initial_lines: int = 0, max_lines: int = 200_000
+    gcode_path: str, *, skip_initial_lines: int = 0, max_lines: int | None = None, partial: bool = False,
 ) -> dict[str, Any] | None:
-    """Scan a gcode file for G0/G1 X/Y moves in the PRINT region and return their bbox."""
+    """A gcode file's print region: the X/Y range of its extruding moves
+    (``truncated`` when the read stopped early) and the highest point it lays
+    plastic (``z_max``; ``height_read``, ``height_truncated``).  A file with a
+    move that cannot be measured exactly is ``None``, unless *partial*: then
+    the moves that were measured, marked ``unread``, so a size check still
+    refuses a measured move past the bed's edge."""
     path = Path(gcode_path)
+    try:
+        stat = path.stat()
+        key = (
+            os.path.realpath(path), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
+            skip_initial_lines, max_lines,
+        )
+    except OSError:
+        return None
+    read = _BBOX_READS.get(key)
+    if read is None:
+        read = _read_gcode_bbox(path, skip_initial_lines=skip_initial_lines, max_lines=max_lines)
+        if read is None:
+            return None  # a read that failed is tried again, never remembered
+        while len(_BBOX_READS) >= _BBOX_READS_KEPT:
+            _BBOX_READS.pop(next(iter(_BBOX_READS)))
+        _BBOX_READS[key] = read
+    if read.get("unread") and not partial:
+        return None
+    return dict(read)
+
+
+def _read_gcode_bbox(path: Path, *, skip_initial_lines: int, max_lines: int | None) -> dict[str, Any] | None:
+    """:func:`compute_gcode_bbox`'s read of the file at *path*."""
+    gcode_path = str(path)
     if not path.is_file():
         return None
     x_min = y_min = float("inf")
     x_max = y_max = float("-inf")
     found = False
     truncated = False
+    height_truncated = False
     in_print_region = False
     has_layer_marker = False
+    laid = _LaidHeight()
+    # Where the head is: a number, the line that last said it, or None.  A
+    # move laying plastic that cannot be measured exactly makes the size unread.
+    at_x: float | str | None = None
+    at_y: float | str | None = None
+    xy_plane, inches, centers_placed, unread = True, False, False, False
+
+    def lay(x: float, y: float) -> None:
+        nonlocal x_min, x_max, y_min, y_max, found
+        found = True
+        x_min, x_max, y_min, y_max = min(x_min, x), max(x_max, x), min(y_min, y), max(y_max, y)
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             head = f.read(65536)
@@ -599,55 +838,112 @@ def compute_gcode_bbox(
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             for i, line in enumerate(f):
-                if i > max_lines:
-                    truncated = True
+                if i > _HEIGHT_SCAN_LINES:
+                    height_truncated = truncated = True
                     break
-                if not in_print_region:
-                    stripped = line.strip()
-                    if PRINT_START_LINE.match(stripped):
-                        in_print_region = True
-                    continue
-                if i < skip_initial_lines:
-                    continue
-                if not (line.startswith("G0") or line.startswith("G1")):
+                if not in_print_region and PRINT_START_LINE.match(line.strip()):
+                    in_print_region = True
                     continue
                 code = line.split(";", 1)[0]
-                # Only count moves with extrusion (E) — those are ACTUAL print moves
-                if " E" not in code and "E" not in code.replace("F", ""):
+                counts = in_print_region and i >= skip_initial_lines
+                laid.read(code, counts=counts)
+                if line.startswith(_PLAIN_MOVES):
+                    kind, body = "1", code
+                else:
+                    body = code.strip()
+                    if not body or body[0] not in "GgNn":
+                        continue
+                    move = _MOVE_WORD.match(body)
+                    if move is None:
+                        if (plane := _PLANE_WORD.match(body)) is not None:
+                            xy_plane = plane.group(1) == "7"
+                        elif (units := _UNITS_WORD.match(body)) is not None:
+                            inches = units.group(1) == "0"
+                        elif (centers := _CENTERS_WORD.match(body)) is not None:
+                            centers_placed = centers.group(1) == "0"
+                        elif (mode := _MODE_WORD.match(body)) is not None:
+                            word = mode.group(1).upper()
+                            if word == "G92":
+                                at_x = _where(at_x, "X") if axis_value(body, "X") is None else axis_value(body, "X")
+                                at_y = _where(at_y, "Y") if axis_value(body, "Y") is None else axis_value(body, "Y")
+                            elif word == "G28":
+                                axes = body[mode.end():].upper()
+                                every = not any(a in axes for a in "XY")
+                                at_x = None if every or "X" in axes else at_x
+                                at_y = None if every or "Y" in axes else at_y
+                        continue
+                    kind = move.group(1)
+                if kind in "01" and not laid.relative:
+                    # The common move: where X and Y were said is kept as the
+                    # line, read only if an arc or a relative move needs it.
+                    if "X" in body or "x" in body:
+                        at_x = body
+                    if "Y" in body or "y" in body:
+                        at_y = body
+                    if not counts or ("E" not in body and "e" not in body):
+                        continue
+                    words = {letter.upper(): number for letter, number in _XYE_WORD.findall(body)}
+                    if "E" not in words:
+                        continue
+                    if max_lines is not None and i > max_lines:
+                        truncated = True
+                        continue
+                    if inches:
+                        unread = True
+                        continue
+                    if "X" in words:
+                        found = True
+                        x_min, x_max = min(x_min, float(words["X"])), max(x_max, float(words["X"]))
+                    if "Y" in words:
+                        found = True
+                        y_min, y_max = min(y_min, float(words["Y"])), max(y_max, float(words["Y"]))
                     continue
-                if axis_value(code, "E") is None:
+                # An arc, or a move in relative positioning: where it starts counts.
+                start = (_where(at_x, "X"), _where(at_y, "Y"))
+                words = {letter.upper(): number for letter, number in _ARC_WORDS.findall(body)}
+                if laid.relative:
+                    at_x = None if start[0] is None else start[0] + float(words.get("X", 0.0))
+                    at_y = None if start[1] is None else start[1] + float(words.get("Y", 0.0))
+                else:
+                    at_x = float(words["X"]) if "X" in words else start[0]
+                    at_y = float(words["Y"]) if "Y" in words else start[1]
+                if not counts or "E" not in words:
                     continue
-                xv = axis_value(code, "X")
-                yv = axis_value(code, "Y")
-                if xv is not None:
-                    found = True
-                    v = xv
-                    if v < x_min:
-                        x_min = v
-                    if v > x_max:
-                        x_max = v
-                if yv is not None:
-                    found = True
-                    v = yv
-                    if v < y_min:
-                        y_min = v
-                    if v > y_max:
-                        y_max = v
+                if max_lines is not None and i > max_lines:
+                    truncated = True
+                    continue
+                points = None
+                if kind in "23":
+                    if xy_plane and not centers_placed and None not in start and None not in (at_x, at_y):
+                        points = _arc_extent(start, (at_x, at_y), words, clockwise=kind == "2")
+                elif "X" not in words and "Y" not in words:
+                    continue
+                elif None not in (at_x, at_y):
+                    points = [(at_x, at_y)]
+                if points is None or inches:
+                    unread = True
+                    continue
+                for px, py in points:
+                    lay(px, py)
     except Exception as exc:  # noqa: BLE001
         logger.warning("compute_gcode_bbox failed for %s: %s", gcode_path, exc)
         return None
     if not found:
         return None
+    heights = [h for h in (laid.top, _stated_height(gcode_path)) if h is not None]
     return {
         "x_min": x_min, "x_max": x_max,
         "y_min": y_min, "y_max": y_max,
-        "z_min": 0.0, "z_max": 0.0,
+        "z_min": 0.0, "z_max": max(heights) if heights else 0.0,
+        "height_read": bool(heights),
+        "height_truncated": height_truncated,
         "truncated": truncated,
+        **({"unread": True} if unread else {}),
     }
 
 
 def compute_3mf_bbox(
-    threemf_path: str, *, max_lines: int = 200_000, plate_number: int | None = None
+    threemf_path: str, *, max_lines: int | None = None, plate_number: int | None = None
 ) -> dict[str, Any] | None:
     """Extract embedded gcode from a Bambu .gcode.3mf and compute its XY bounding box from the G0/G1 moves (plate *plate_number*'s when named)."""
     with _plate_gcode_file(threemf_path, plate_number) as gcode_path:
@@ -733,6 +1029,25 @@ def compute_3mf_geometry_bbox(threemf_path: str) -> dict[str, float] | None:
 _FIT_EPSILON_MM = 0.5
 
 
+def _height_words(height: float, bed_z: float, source: str) -> str:
+    """The sentence a part too tall for the printer is told, or ``""``."""
+    if height <= bed_z + _FIT_EPSILON_MM:
+        return ""
+    tall = f"{round(height, 1):g}"
+    if source in ("gcode", "3mf"):
+        return f"The file prints up to {tall} mm high, and this printer builds up to {bed_z:g} mm. "
+    return f"It is {tall} mm tall, and this printer builds up to {bed_z:g} mm. "
+
+
+#: What a person is told when Kiln could not read where a print file's moves
+#: go, or a model's size: the size was not checked, never that it fits.
+MOVES_UNREAD = (
+    "Kiln could not read where all of this file's moves go, so its size was not checked against the "
+    "printer. Check the size in your slicer before you leave it to print."
+)
+MODEL_SIZE_UNREAD = "Kiln could not read this model's size, so it was not checked against the printer."
+
+
 def check_bed_fit(
     bbox: dict[str, float] | None,
     build_volume: tuple[float, float, float] | None,
@@ -751,7 +1066,7 @@ def check_bed_fit(
     if bbox is None:
         result["ok"] = True  # don't block on parse failure
         result["error_code"] = "BBOX_UNKNOWN"
-        result["error_message"] = f"Could not extract bbox from {source}."
+        result["error_message"] = MOVES_UNREAD if source in ("gcode", "3mf", "plate") else MODEL_SIZE_UNREAD
         return result
     if build_volume is None:
         result["ok"] = True  # unknown printer — allow
@@ -774,6 +1089,7 @@ def check_bed_fit(
         result["error_message"] = (
             f"Geometry ({dx:.1f}×{dy:.1f}×{dz:.1f}mm) exceeds the printer's "
             f"build volume ({bed_x:g}×{bed_y:g}×{bed_z:g}mm). "
+            f"{_height_words(dz, bed_z, source)}"
             f"Rescale with rescale_model() or cut it into pieces that fit with split_mesh_to_fit()."
         )
         return result
@@ -788,6 +1104,10 @@ def check_bed_fit(
         and bbox["z_max"] <= bed_z + _FIT_EPSILON_MM
     )
     if on_bed:
+        if bbox.get("unread"):
+            # What was measured is on the bed; the rest of the file was not read.
+            result["error_code"] = "BBOX_UNKNOWN"
+            result["error_message"] = MOVES_UNREAD
         return result  # ok=True
 
     # Off-bed.  Compute the suggested translation.
@@ -875,12 +1195,13 @@ def print_past_the_bed(gcode_path: str | None, build_volume: Any) -> dict[str, A
     """Whether a sliced file prints past the edge of the bed, and whose moves do."""
     if not build_volume or not isinstance(gcode_path, (str, os.PathLike)):
         return None
-    printed = compute_gcode_bbox(gcode_path)
+    printed = compute_gcode_bbox(gcode_path, partial=True)
     if not printed:
         return None
     bed_x, bed_y = float(build_volume[0]), float(build_volume[1])
-    if check_bed_fit(printed, tuple(build_volume), source="gcode")["ok"]:
-        return {"on_bed": True}
+    footprint = {**printed, "z_min": 0.0, "z_max": 0.0}  # the edge of the bed is the question here
+    if check_bed_fit(footprint, tuple(build_volume), source="gcode")["ok"]:
+        return None if printed.get("unread") else {"on_bed": True}
     past = max(
         -float(printed["x_min"]), float(printed["x_max"]) - bed_x,
         -float(printed["y_min"]), float(printed["y_max"]) - bed_y,
@@ -968,7 +1289,9 @@ def _say_what_prints_past_the_bed(fit: dict[str, Any], gcode_path: str | None, b
         return
     fit["part_fits_the_bed"] = True
     fit["printed_past_the_bed"] = list(edge["added"])
-    fit["error_message"] = f"{past_the_bed_sentence(edge)} Kiln won't send extrusion off the plate."
+    box = fit.get("bbox") or {}
+    tall = _height_words(float(box.get("z_max") or 0.0) - float(box.get("z_min") or 0.0), float(build_volume[2]), "gcode")
+    fit["error_message"] = f"{tall}{past_the_bed_sentence(edge)} Kiln won't send extrusion off the plate."
 
 
 # ---------------------------------------------------------------------------
@@ -1007,7 +1330,7 @@ def _fit_on(
             fit["bed_checked"] = False
             fit["error_message"] = bed_unknown_sentence(printer_id)
         return fit
-    if bed.source != BED_FROM_CATALOGUE:
+    if bed.source != BED_FROM_CATALOG:
         fit["bed"] = bed.to_dict()
         if fit["error_code"] in ("EXCEEDS_BED", "OFF_BED_GEOMETRY"):
             fit["error_message"] = f"{fit['error_message']} (Checked against {bed.said}.)"
@@ -1024,8 +1347,27 @@ def _fits_on_another_face(bbox: dict[str, float], build_volume: tuple[float, flo
 def validate_gcode_for_printer(
     gcode_path: str, printer_id: str | None, *, bed: PrinterBed | None = None,
 ) -> dict[str, Any]:
-    """Validate a gcode file's X/Y move range against a printer's bed."""
-    bbox = compute_gcode_bbox(gcode_path)
+    """Validate a gcode file's X/Y move range and height against a printer's
+    bed; a binary G-code file is judged by its unpacked text, and reported
+    unread (``BBOX_UNKNOWN``) when that text cannot be read in full."""
+    with binary_gcode.text_file(gcode_path) as text_path:
+        if text_path is None:
+            fit = _fit_on(None, bed, printer_id, source="gcode")
+            fit["error_message"] = BINARY_GCODE_UNREAD
+            return fit
+        return _validate_gcode_text(text_path, printer_id, bed)
+
+
+#: What a person is told when a binary G-code file's moves cannot be read.
+BINARY_GCODE_UNREAD = (
+    "Kiln could not read the moves in this binary G-code file, so its size was not checked against "
+    "the printer. Check the size in your slicer, or export plain G-code (.gcode) and Kiln checks it."
+)
+
+
+def _validate_gcode_text(gcode_path: str, printer_id: str | None, bed: PrinterBed | None) -> dict[str, Any]:
+    """:func:`validate_gcode_for_printer` for a G-code text file."""
+    bbox = compute_gcode_bbox(gcode_path, partial=True)
     bed = bed or sliced_file_bed(gcode_path, printer_id)
     fit = _fit_on(bbox, bed, printer_id, source="gcode")
     _say_what_prints_past_the_bed(fit, gcode_path, bed.volume if bed is not None else None)
@@ -1042,9 +1384,20 @@ def _check_3mf_plate(
     """:func:`check_bed_fit` on a .gcode.3mf's plate (plate *plate_number*'s when named) against *bed*, else :func:`printer_bed`, its refusal worded by its cause (:func:`_say_what_prints_past_the_bed`)."""
     with _plate_gcode_file(threemf_path, plate_number) as gcode_path:
         bed = bed or sliced_file_bed(gcode_path, printer_id)
-        fit = _fit_on(compute_gcode_bbox(gcode_path) if gcode_path else None, bed, printer_id, source="3mf")
+        bbox = compute_gcode_bbox(gcode_path, partial=True) if gcode_path else _model_size(threemf_path)
+        fit = _fit_on(bbox, bed, printer_id, source="3mf" if gcode_path else "mesh")
         _say_what_prints_past_the_bed(fit, gcode_path, bed.volume if bed is not None else None)
     return fit
+
+
+def _model_size(threemf_path: str) -> dict[str, float] | None:
+    """A model 3MF's size, resting at the origin: with no plate to print,
+    where it sits is the slicer's to decide, how big it is is not."""
+    box = compute_3mf_geometry_bbox(threemf_path)
+    if box is None:
+        return None
+    return {f"{a}_{end}": (box[f"{a}_max"] - box[f"{a}_min"]) if end == "max" else 0.0
+            for a in "xyz" for end in ("min", "max")}
 
 
 #: Fit answers that say the size could not be read, not that the part fails.
@@ -1277,3 +1630,7 @@ def apply_translation_to_stl(
     out = output_path or str(path)
     _write_binary_stl(translated, out)
     return out
+
+
+# Old names, still importable.  spelling-ok: old names
+catalogue_printer_id = catalog_printer_id  # spelling-ok: old name

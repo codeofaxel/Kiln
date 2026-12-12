@@ -27,7 +27,6 @@ from kiln.slicer_profiles import (
     _DATA_FILE,
     get_slicer_profile,
     list_slicer_profiles,
-    resolve_multiextruder_profile,
     resolve_slicer_profile,
     slicer_profile_to_dict,
 )
@@ -54,7 +53,7 @@ class TestGetSlicerProfile:
 
     # The session fixture's synthetic printers (``kilntest_*``) are the full
     # rows here; a real printer's profile is its served record, pinned in
-    # kiln-pro's ``tests/test_printer_catalogue_numbers.py``.
+    # kiln-pro's ``tests/test_printer_catalog_numbers.py``.
 
     def test_a_held_profile_resolves_whole(self) -> None:
         profile = get_slicer_profile("kilntest_open")
@@ -105,7 +104,7 @@ class TestGetSlicerProfile:
         assert profile.id == "kilntest_open"
 
     def test_hyphen_normalization(self) -> None:
-        """A hyphen normalises to an underscore; an underscore in the wrong
+        """A hyphen normalizes to an underscore; an underscore in the wrong
         place matches nothing, exactly or by prefix, and falls to default."""
         assert get_slicer_profile("Kilntest-Open").id == "kilntest_open"
         assert get_slicer_profile("kilntest_o_pen").id == "default"
@@ -238,10 +237,10 @@ class TestSlicerProfilesJSON:
 
     (The session fixture points ``_DATA_FILE`` at a copy carrying the
     synthetic full rows; the shape rules below hold for both.)  That every
-    catalogued printer's record states the required settings and marks a
+    cataloged printer's record states the required settings and marks a
     CFS changer hardware-unverified is pinned beside the records, in
-    kiln-pro's ``tests/test_printer_catalogue.py`` and
-    ``tests/test_printer_catalogue_numbers.py``.
+    kiln-pro's ``tests/test_printer_catalog.py`` and
+    ``tests/test_printer_catalog_numbers.py``.
     """
 
     REQUIRED_SETTINGS_KEYS = [
@@ -337,100 +336,6 @@ class TestProfileSettingsConsistency:
 
 
 # ===================================================================
-# resolve_multiextruder_profile
-# ===================================================================
-
-class TestResolveMultiextruderProfile:
-    @pytest.fixture(autouse=True)
-    def _the_a1_record(self, served_roster_records):
-        """A real printer's profile is its served record."""
-
-    """Tests for resolve_multiextruder_profile() — AMS/MMU INI generation."""
-
-    def test_writes_ini_file(self) -> None:
-        path = resolve_multiextruder_profile("bambu_a1", 2)
-        assert os.path.isfile(path)
-        assert path.endswith(".ini")
-
-    def test_extruder_count_in_ini(self) -> None:
-        path = resolve_multiextruder_profile("bambu_a1", 2)
-        content = Path(path).read_text(encoding="utf-8")
-        assert "extruder_count = 2" in content
-
-    def test_single_extruder_multi_material_not_set(self) -> None:
-        """single_extruder_multi_material must NOT be 1 — PS 2.9 CLI silently
-        produces no output when this flag is enabled."""
-        path = resolve_multiextruder_profile("bambu_a1", 2)
-        content = Path(path).read_text(encoding="utf-8")
-        assert "single_extruder_multi_material = 1" not in content
-
-    def test_layer_gcode_set(self) -> None:
-        """layer_gcode = G92 E0 resets relative extruder counter each layer."""
-        path = resolve_multiextruder_profile("bambu_a1", 2)
-        content = Path(path).read_text(encoding="utf-8")
-        assert "layer_gcode = G92 E0" in content
-
-    def test_nozzle_diameter_expanded(self) -> None:
-        """nozzle_diameter should be repeated N times, semicolon-joined."""
-        path = resolve_multiextruder_profile("bambu_a1", 2)
-        content = Path(path).read_text(encoding="utf-8")
-        assert "nozzle_diameter = 0.4;0.4" in content
-
-    def test_temperature_expanded(self) -> None:
-        path = resolve_multiextruder_profile("bambu_a1", 2)
-        content = Path(path).read_text(encoding="utf-8")
-        # The profile's own temperature, once per extruder.
-        temperature = get_slicer_profile("bambu_a1").settings["temperature"]
-        assert f"temperature = {temperature};{temperature}" in content
-
-    def test_four_extruder_semicolons(self) -> None:
-        path = resolve_multiextruder_profile("bambu_a1", 4)
-        content = Path(path).read_text(encoding="utf-8")
-        assert "extruder_count = 4" in content
-        assert "nozzle_diameter = 0.4;0.4;0.4;0.4" in content
-
-    def test_base_bambu_settings_preserved(self) -> None:
-        """Bambu-critical settings (empty gcode, relative E) must survive."""
-        path = resolve_multiextruder_profile("bambu_a1", 2)
-        content = Path(path).read_text(encoding="utf-8")
-        assert "use_relative_e_distances = 1" in content
-        assert "start_gcode = " in content
-        assert "end_gcode = " in content
-
-    def test_cache_returns_same_path(self) -> None:
-        path1 = resolve_multiextruder_profile("bambu_a1", 2)
-        path2 = resolve_multiextruder_profile("bambu_a1", 2)
-        assert path1 == path2
-
-    def test_different_num_extruders_different_path(self) -> None:
-        path2 = resolve_multiextruder_profile("bambu_a1", 2)
-        path4 = resolve_multiextruder_profile("bambu_a1", 4)
-        assert path2 != path4
-
-    def test_overrides_applied(self) -> None:
-        path = resolve_multiextruder_profile(
-            "bambu_a1", 2, overrides={"layer_height": "0.1"}
-        )
-        content = Path(path).read_text(encoding="utf-8")
-        assert "layer_height = 0.1" in content
-
-    def test_invalid_num_extruders_raises(self) -> None:
-        with pytest.raises(ValueError, match="num_extruders must be"):
-            resolve_multiextruder_profile("bambu_a1", 0)
-
-    def test_num_extruders_too_large_raises(self) -> None:
-        with pytest.raises(ValueError, match="num_extruders must be"):
-            resolve_multiextruder_profile("bambu_a1", 17)
-
-    def test_does_not_mutate_base_profile(self) -> None:
-        """Base profile settings must not be affected by multi-extruder expansion."""
-        base_before = get_slicer_profile("bambu_a1").settings["nozzle_diameter"]
-        resolve_multiextruder_profile("bambu_a1", 2)
-        base_after = get_slicer_profile("bambu_a1").settings["nozzle_diameter"]
-        assert base_before == base_after  # still single value, not expanded
-
-
-# ===================================================================
 # Relative-E profiles must reset E each layer
 # ===================================================================
 
@@ -441,7 +346,7 @@ class TestRelativeExtrusionNeedsLayerReset:
 
     """A relative-E profile with no per-layer E reset does not slice.
 
-    PrusaSlicer refuses such a profile on a Marlin flavour: it writes the
+    PrusaSlicer refuses such a profile on a Marlin flavor: it writes the
     reason to stderr, produces no gcode, and **exits 0**.  Kiln saw a clean
     exit and a missing file, so seven bundled Bambu profiles — the P2S, P1S,
     P1P, X1C, X1E, H2S and A1 mini — reported "Slicer completed but output
@@ -482,12 +387,7 @@ class TestRelativeExtrusionNeedsLayerReset:
         assert "G92 E0" in emitted["layer_gcode"]
 
     def test_absolute_e_profile_gets_no_reset(self) -> None:
-        """The guard that keeps this fix from becoming a worse bug.
-
-        A per-layer ``G92 E0`` under absolute extrusion resets the extruder
-        counter mid-print; the next absolute E value would push a whole
-        layer's filament in one move.
-        """
+        """An absolute-E profile gets no per-layer ``G92 E0``."""
         for pid in ("prusa_mk4", "ender3"):
             settings = get_slicer_profile(pid).settings
             assert str(settings.get("use_relative_e_distances", "0")) != "1"
@@ -506,8 +406,8 @@ class TestRelativeExtrusionNeedsLayerReset:
         assert "M117 layer" in emitted["layer_gcode"]
         assert "G92 E0" in emitted["layer_gcode"]
 
-    def test_alternate_spellings_are_recognised(self) -> None:
-        """Match PrusaSlicer's own normalisation, so we never double the reset."""
+    def test_alternate_spellings_are_recognized(self) -> None:
+        """Match PrusaSlicer's own normalization, so we never double the reset."""
         for spelling in ("G92E0", "g92 e0", "  G92  E0  "):
             emitted = self._ini(
                 resolve_slicer_profile(
@@ -538,17 +438,6 @@ class TestRelativeExtrusionNeedsLayerReset:
         assert path is not None
         assert "G92 E0" in self._ini(path)["layer_gcode"]
 
-    def test_multiextruder_door_is_covered(self) -> None:
-        """The AMS path kept its own copy of this rule; it now shares one."""
-        emitted = self._ini(resolve_multiextruder_profile("bambu_p2s", 2))
-        assert "G92 E0" in emitted["layer_gcode"]
-
-    def test_multiextruder_absolute_e_gets_no_reset(self) -> None:
-        """The AMS builder must not inject the reset unconditionally."""
-        emitted = self._ini(resolve_multiextruder_profile("prusa_mk4", 2))
-        assert "layer_gcode" not in emitted
-
-
 # ===================================================================
 # How thin walls and cracks are sliced is stated, never inherited
 # ===================================================================
@@ -557,11 +446,9 @@ class TestRelativeExtrusionNeedsLayerReset:
 class TestWallModeIsStated:
     """Every profile Kiln writes states how thin walls and cracks are sliced.
 
-    The slicers Kiln drives do not share a default wall generator, so a
-    profile that leaves it out slices one part two ways, and the thin-wall
-    check judges against one of them (:data:`kiln.slicer_profiles.WALL_MODE`,
-    :data:`kiln.slicer_profiles.SLICE_CLOSING_RADIUS_MM`).  The stated values
-    are PrusaSlicer 2.9.4's own defaults, so its slices do not change.
+    (:data:`kiln.slicer_profiles.WALL_MODE`,
+    :data:`kiln.slicer_profiles.SLICE_CLOSING_RADIUS_MM`), so the thin-wall
+    check judges the same slice the slicer makes.
     """
 
     @staticmethod
@@ -584,7 +471,6 @@ class TestWallModeIsStated:
 
         doors = {
             "bundled resolver": resolve_slicer_profile("default"),
-            "multi-extruder builder": resolve_multiextruder_profile("default", 2),
             "override fallback": profile_with_overrides(None, {"layer_height": "0.2"}),
         }
         want = self._wanted()
@@ -613,17 +499,15 @@ class TestWallModeIsStated:
 # the code that makes the claim true.
 _START_GCODE_EXEMPT: dict[str, str] = {
     pid: (
-        "kiln.printers.bambu_3mf injects Bambu's own initialisation into the "
+        "kiln.printers.bambu_3mf injects Bambu's own initialization into the "
         "3MF after slicing; a start routine here would fight it."
     )
     for pid in (
         "bambu_x1c", "bambu_x1e", "bambu_p1s", "bambu_p2s", "bambu_a1",
         "bambu_a2l", "bambu_h2s", "bambu_p1p", "bambu_a1_mini",
-        # bambu_3mf ships no captured template for these five yet, so they
-        # take its documented fallback (the A1 start sequence, reported back
-        # on the result as start_gcode_model).  That fallback still warms up,
-        # which is what this guard is about; carrying a routine here would
-        # fight the injection exactly as it does for the nine above.
+        # bambu_3mf supplies these five printers' start sequence itself
+        # (reported on the result as start_gcode_model), and that sequence
+        # warms up, so the profile carries none.
         "bambu_h2d", "bambu_h2d_pro", "bambu_h2c", "bambu_x2d", "bambu_h3c",
     )
 }
@@ -639,7 +523,7 @@ class TestStartGcodeWarmsUpBeforeExtruding:
 
     A ``start_gcode`` that is a Bambu implementation detail — profiles that
     set it EMPTY so :mod:`kiln.printers.bambu_3mf` can inject Bambu's own
-    initialisation — and not part of the profile contract lets every other
+    initialization — and not part of the profile contract lets every other
     profile omit one with every test passing.
 
     Every bundled profile must carry a start G-code that heats the bed and
@@ -658,7 +542,7 @@ class TestStartGcodeWarmsUpBeforeExtruding:
         return out
 
     def test_every_profile_waits_for_temperature_or_is_exempt(self) -> None:
-        """The guard that would have caught this, and catches printer 63."""
+        """Every profile waits for temperature, or is listed as exempt."""
         offenders: list[str] = []
         for pid in list_slicer_profiles():
             emitted = self._ini(resolve_slicer_profile(pid)).get("start_gcode", "")
@@ -696,17 +580,9 @@ class TestStartGcodeWarmsUpBeforeExtruding:
             assert self._ini(resolve_slicer_profile(pid))["start_gcode"] == ""
 
     def test_no_bundled_start_gcode_uses_a_template_placeholder(self) -> None:
-        """A placeholder means different things to the two slicers.
-
-        ``klipper_generic`` shipped ``EXTRUDER_TEMP={temperature}``, and
-        ``temperature`` is a VECTOR variable in both dialects: PrusaSlicer and
-        OrcaSlicer each refused to slice it — "Referencing a vector variable
-        when scalar is expected" — so the one non-Bambu profile that declared
-        a start routine produced no G-code at all, on either slicer.
-
-        :mod:`kiln.slicer_orca` translates profile KEYS but passes G-code
-        VALUES through untouched, so there is no spelling of a placeholder
-        that is correct on both sides.  Bundled start G-code uses literals.
+        """Bundled start G-code uses literal values, not slicer placeholders:
+        :mod:`kiln.slicer_orca` passes G-code values through untouched, so the
+        same text must be valid for either slicer.
         """
         raw = json.loads(_DATA_FILE.read_text(encoding="utf-8"))
         offenders = [
@@ -731,11 +607,6 @@ class TestStartGcodeWarmsUpBeforeExtruding:
             )
         )["start_gcode"]
         assert "M109 S245" in emitted and "M190 S110" in emitted, emitted
-
-    def test_multiextruder_door_is_covered(self) -> None:
-        """The AMS builder writes an .ini too."""
-        emitted = self._ini(resolve_multiextruder_profile("k1_max", 2))
-        assert "M109" in emitted["start_gcode"]
 
     def test_overrides_door_is_covered(self) -> None:
         """A printer whose model is unmappable still goes through a door."""

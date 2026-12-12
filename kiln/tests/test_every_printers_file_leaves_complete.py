@@ -2,41 +2,16 @@
 
 The Bambu half of this rule is held by ``test_bambu_thumbnail_invariant``:
 a ``.gcode.3mf`` without the tile family its screen draws never leaves.
-Every other family gets the slicer's raw G-code as-is, and what their
-surfaces read was established from the surfaces themselves:
+Every other family gets the slicer's G-code with a thumbnail block and a
+weight in the form its own surface reads (Klipper / Moonraker, OctoPrint,
+PrusaLink, Duet / RepRapFirmware).  Elegoo gets a preview written
+best-effort, whose absence is never a refusal.  A serial (Marlin) upload
+keeps no comment lines, so nothing is refused for a missing preview or
+weight there.
 
-* **Klipper / Moonraker** (Mainsail, Fluidd, and Kiln's Creality adapter,
-  which is Moonraker-backed): Moonraker's metadata parser matches
-  ``(thumbnail(?:_[A-Za-z0-9]+)?) begin([;/\\+=\\w\\s]+?); \\1 end``
-  and refuses a block whose declared size is not the length of its base64;
-  weight comes from ``total filament used [g]`` and ``filament used [g]``.
-  Mainsail's own slicer page asks for ``32x32/PNG,400x300/PNG``.
-* **OctoPrint**: the Slicer Thumbnails plugin matches
-  ``^; thumbnail(?:_JPG)* begin \\d+[x ]\\d+ \\d+`` and stops reading at the
-  first ``G1`` with an ``E`` word, so the block must precede the first
-  extrusion.  Filament figures come from OctoPrint's own pass over the E
-  moves, not from a comment.
-* **PrusaLink**: Prusa's G-code metadata library matches
-  ``; thumbnail_?(QOI|JPG|) begin (dim) (size)`` — plain PNG included —
-  ignores anything under 50x50, and reads ``filament used [g]``.
-* **Duet / RepRapFirmware** looks for
-  ``; thumbnail begin 32x32 2140`` (PNG) and ``ilament used`` in mm.
-* **Elegoo** (SDCP): what the Centauri Carbon's own screen reads could not
-  be established from a source Kiln can cite, so a preview is written
-  best-effort and its absence is never a refusal.
-* **Serial / Marlin**: ``SerialPrinterAdapter.upload_file`` drops every
-  comment line on the way to the SD card, so neither a preview nor a
-  weight survives the trip.  Nothing is refused for their absence.
-
-The format written is PrusaSlicer's own, pinned here against its thumbnail
-emitter (2.9.4)::
-
-    output("\\n;\\n; %s begin %dx%d %d\\n")   # tag, width, height, len(base64)
-    ...                                     # "; " + up to 78 base64 chars
-    output("; %s end\\n;\\n")
-
-Kiln writes the thumbnail block into the sliced file itself after slicing;
-the tests check every printer's file leaves with it.
+Kiln writes the thumbnail block into the sliced file itself after slicing,
+in PrusaSlicer's own format; the tests check every printer's file leaves
+with it.
 """
 
 from __future__ import annotations
@@ -73,8 +48,7 @@ _HEADER = (
     "G28 ; home all axes\n"
 )
 
-#: What PrusaSlicer wrote for a Kiln slice, verbatim from the measured run:
-#: a length, no per-extruder grams line at all, and a zero total.
+#: A fixture sliced file in the shape the weight test expects as input.
 _FOOTER = (
     "M104 S0 ; turn off temperature\n"
     "M84     ; disable motors\n"
@@ -391,9 +365,9 @@ class TestTheCheck:
         assert "could not" in gcode_complete.SURFACES["elegoo"].evidence.lower()
 
     def test_elegoo_gets_a_best_effort_preview_and_is_never_refused(self, tmp_path, preview):
-        """What the Centauri's screen reads could not be cited, so the
-        picture is written anyway — a comment block costs nothing — and
-        its absence is never a refusal, before or after."""
+        """The Centauri's picture is written best-effort, and its absence is
+        never a refusal, before or after.
+        """
         path = raw_gcode(tmp_path)
         assert gcode_complete.gcode_problems(path, "elegoo") == []
         complete(path, "elegoo", preview_png=preview)
@@ -607,7 +581,7 @@ class TestStartByNameDoor:
 
     # A start needs a printer whose bed Kiln knows (a printer with none waits
     # for it), so the two that should start are set up as a
-    # catalogue printer: the subject here is the file, not the bed.
+    # catalog printer: the subject here is the file, not the bed.
 
     def test_a_completed_printer_copy_starts(self, tmp_path, preview):
         path = raw_gcode(tmp_path)
@@ -684,9 +658,9 @@ def _shipped_adapters() -> list[type]:
 
 
 def test_every_shipped_backend_maps_to_a_surface():
-    """A backend Kiln ships must say what its surface reads — including
-    'nothing I can cite'.  An adapter that maps to nothing would upload
-    whatever it was handed without anybody noticing."""
+    """A backend Kiln ships must say what its surface reads, including
+    'nothing I can cite'.
+    """
     adapters = _shipped_adapters()
     assert len(adapters) >= 8, adapters
     unmapped = [

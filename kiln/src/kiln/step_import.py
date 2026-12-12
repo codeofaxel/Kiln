@@ -73,40 +73,15 @@ TESSELLATION_TOLERANCE: float = 0.1
 #: Subprocess timeout in seconds for FreeCAD/Gmsh backends.
 SUBPROCESS_TIMEOUT_S: int = 300
 
-#: The backend Kiln installs on demand: the bare OCCT kernel, NOT full
-#: cadquery.  Two reasons.
-#:
-#: Coverage — ``cadquery-ocp`` publishes wheels for cp310–cp314 on macOS
-#: (arm64 + x86_64), Linux (x86_64 + aarch64) and Windows, i.e. every Python
-#: and platform Kiln supports (``requires-python = ">=3.11"``).  That is why
-#: it, and not FreeCAD, is the backend we can install FOR somebody: pip works
-#: on every machine that runs Kiln, with no package manager, no GUI
-#: installer, no admin password.
-#:
-#: Size — all three numbers measured on disk, not estimated:
-#:
-#:   pip install cadquery            1163 MB  (vtk 619, ocp 228, llvmlite 131,
-#:                                             casadi 130, numba 27, ezdxf 21…)
-#:   pip install cadquery-ocp         848 MB  (kernel + vtk 619 — the plain
-#:                                             kernel HARD-REQUIRES vtk==9.6.2
-#:                                             and won't even import without
-#:                                             it: its .so links
-#:                                             libvtkWrappingPythonCore)
-#:   pip install cadquery-ocp-novtk   228 MB  ← this one
-#:
-#: Everything past the kernel serves cadquery's visualization and solver
-#: features, which STEP→mesh conversion never calls.  ``-novtk`` is the same
-#: kernel build without the VTK linkage.  Nobody should download a gigabyte to
-#: open one STEP file.
+#: The backend Kiln installs on demand: the OCCT kernel package
+#: ``cadquery-ocp-novtk``, which pip can install on every Python and
+#: platform Kiln supports.
 PIP_BACKEND = "cadquery-ocp-novtk"
 
 #: The kernel versions Kiln's own kernel code has been RUN against, oldest to
-#: the ceiling: CI's cad-kernel job runs the kernel tests on both ends.  A
-#: kernel major renames calls (8.0 did), and code written against
-#: one version stops at its first import on the next -- so the install is
-#: held to what has been run, and the ceiling moves when CI is green on the
-#: version above it.  ``pyproject.toml``'s ``step`` extra states the same
-#: range; a test holds the two together.
+#: the ceiling: CI's cad-kernel job runs the kernel tests on both ends, and
+#: the install is held to that range.  ``pyproject.toml``'s ``step`` extra
+#: states the same range; a test holds the two together.
 KERNEL_RANGE = ">=7.9,<8.1"
 
 #: What ``kiln install-step-backend`` and the printed remedy install.
@@ -399,24 +374,14 @@ class TessellationBound:
 class SourceTopology:
     """What the CAD kernel saw, counted before tessellation erased it.
 
-    STL has no topology at all — it is a bag of triangles — so the question
-    "did this file declare a SOLID, or only the surfaces around one?" is
-    answerable exactly once, in the kernel, and never again downstream.  A
-    reader that welds coincident vertices reconstructs a closed mesh from
-    either one, which is why the mesh cannot be asked afterwards.
+    Says whether the file declared a SOLID, or only the surfaces around one;
+    a surface export is the user's to know about, and the fix lives in their
+    CAD tool.
 
-    Recorded because the two are genuinely different files with the same
-    triangles, and the difference is the user's to know: a surface export is
-    usually an accident of the export dialog, and the fix lives in their CAD
-    tool rather than in mesh repair.
-
-    **This is not a printability verdict, and must not be read as one.**
-    Measured on this module's own fixtures: a compound of the six loose faces
-    of a box reports zero solids here and still tessellates to a watertight
-    mesh of the correct volume, byte-identical to the solid's.  Surfaces that
-    meet still mesh into a printable part; the file simply never said they
-    should.  Whether the RESULT is printable is the mesh layer's question,
-    asked of the mesh.
+    **This is not a printability verdict, and must not be read as one.**  A
+    file with zero solids may still mesh into a closed, printable part;
+    whether the RESULT is printable is the mesh layer's question, asked of
+    the mesh.
     """
 
     solids: int
@@ -444,38 +409,15 @@ class SourceTopology:
 class ExactGeometry:
     """What the CAD kernel measures on the user's OWN file, before triangles.
 
-    Every size number Kiln otherwise reports about a CAD part is measured off
-    a mesh Kiln generated from it, which makes the answer a property of the
-    converter as much as of the part — the same file can measure differently
-    on two machines.  These numbers do not move.
-    They come from the analytic B-rep — the surfaces the engineer actually
-    drew — so they match what their CAD package says, and a user can check.
-
-    Measured on this module's own fixtures: a 72x46x11 plate with 9 mm and
-    14 mm through-holes has an analytic volume of 34038.8918 mm3.  The kernel
-    reads it back to within 4e-13 %; the mesh Kiln converts it to reads
-    34039.8800 mm3, out by 0.0029 %.  Small, and not zero — and it is the
-    kind of number a machinist checks against their own model.
+    The numbers come from the analytic B-rep, so they match what the user's
+    CAD package reports.
 
     **Always returned, never ``None``** — :attr:`available` carries the
-    answer instead, with :attr:`reason` next to it.  A report that has to
-    explain why a band is missing cannot do it from an absent object, and
-    the two states a caller must tell apart (no kernel installed vs. a file
-    the kernel refused) are both reasons rather than gaps.
+    answer instead, with :attr:`reason` next to it, so "no kernel installed"
+    and "a file the kernel refused" are both reasons rather than gaps.
 
-    **Units are millimetres, whatever the file declares.**  Verified against
-    an inch-declared fixture (``CONVERSION_BASED_UNIT('INCH')``, coordinates
-    written in inches): OCCT's reader normalises on transfer, so a 1 inch
-    cube reads back as 25.4 mm and 16387.064 mm3.  No unit guess is involved
-    here, which is the point — Kiln's mesh pipeline elsewhere INFERS units
-    from overall size, and that inference cannot be right for every part.
-
-    A caution for anyone extending this: the file's DECLARED unit is not
-    readable from ``SI_UNIT`` in the header.  The same inch fixture carries
-    ``SI_UNIT(.MILLI.,.METRE.)`` as its base unit with the inch layered on
-    top as a ``CONVERSION_BASED_UNIT``, so a text scan for ``SI_UNIT``
-    reports an inch part as millimetres.  Nothing here reads it, and nothing
-    should read it that way.
+    **Units are millimeters, whatever the file declares.**  This module does
+    not read the declared unit from the file header.
     """
 
     available: bool
@@ -655,9 +597,9 @@ class StepImportResult:
     """
 
     part_colors: list[str | None] = field(default_factory=list)
-    """Per-part ``#RRGGBB`` colours (or ``None``), same order as names.
+    """Per-part ``#RRGGBB`` colors (or ``None``), same order as names.
 
-    Only the OCCT kernel reads a STEP's colours; on FreeCAD, gmsh or
+    Only the OCCT kernel reads a STEP's colors; on FreeCAD, gmsh or
     cadquery every entry is ``None``.
     """
 
@@ -799,7 +741,7 @@ def _test_run_cache_dir() -> Path:
 _STEP_MESH_STAMP = b"Created by Kiln from STEP | kiln3d.com"
 
 #: The provenance line :func:`_write_3mf` puts in every model it writes, which
-#: is how the same check recognises a 3MF of its own.
+#: is how the same check recognizes a 3MF of its own.
 _3MF_CREATED_BY = ' <metadata name="CreatedBy">Kiln — kiln3d.com</metadata>\n'
 
 
@@ -898,7 +840,7 @@ def step_converted_from(mesh_path: str) -> str | None:
         try:
             converted, _note = ensure_mesh_path(str(candidate))
             # Both in Kiln's frame, or a glTF beside its STEP compares
-            # sideways and is never recognised as the same part.
+            # sideways and is never recognized as the same part.
             theirs = load_mesh(converted, force="mesh").extents
             ours = load_mesh(mesh_path, force="mesh").extents
         except Exception:  # noqa: BLE001 -- an unreadable candidate is no source
@@ -1011,13 +953,7 @@ def _find_freecad_cmd() -> list[str] | None:
     The search also covers standard application install locations, so a
     normally-installed FreeCAD is found even when nothing is on PATH.
 
-    A path is added here only when it has been run and measured.  The reason
-    is asymmetric cost: :func:`convert_step_to_stl` re-raises
-    :class:`StepImportError` from a detected backend instead of falling
-    through to the next one, so a hopeful guess does not merely fail to help
-    — it takes a machine that converts fine via the OCCT kernel today and
-    breaks it.  An honest gap costs a user one install; a wrong path costs
-    them a working feature.
+    Only paths known to run FreeCAD's command line are listed.
     """
     for name in _FREECAD_CONSOLE_NAMES:
         if found := shutil.which(name):
@@ -1097,7 +1033,7 @@ def _ocp_available() -> bool:
     three different packages provide it (``cadquery-ocp-novtk``,
     ``cadquery-ocp``, and full ``cadquery`` transitively), and a user who
     already has any of them should just work.  See :data:`PIP_BACKEND` for
-    which one we install and the measured reason why.
+    which one Kiln installs.
     """
     return _module_installed("OCP")
 
@@ -1167,7 +1103,7 @@ def _convert_via_freecad(
     Names come from FreeCAD's assembly-aware importer, which labels each part
     as the file names it (a repeat placement gets FreeCAD's own ``001``
     suffix); on a build without that importer every part is named after the
-    file.  FreeCAD reports no colours and no topology here.
+    file.  FreeCAD reports no colors and no topology here.
     """
     if isinstance(freecad_cmd, str):
         # A str is a Sequence[str], so splatting one would spell the command
@@ -1213,17 +1149,10 @@ def _convert_via_gmsh(
 
     Each volume is written from its own boundary surfaces, so two parts
     that touch stay two closed meshes.  Names are the labels gmsh imports
-    for its volumes (measured on gmsh 4.15.2: a part's own name, a repeat
-    placement under the same name); colours are not read.
+    for its volumes; colors are not read.
 
-    Density is bounded by :data:`_GMSH_CURVATURE_ELEMENTS`: gmsh is asked for
-    126 elements per full circle, which measures out at roughly R/700 of
-    chordal sag — 0.067 mm on a 150 mm sphere, against 0.0068 mm from the
-    OCCT kernel and 0.162 mm from the FreeCAD path, all three measured on
-    the same sphere.  Before that bound existed this backend meshed at
-    whatever the installed gmsh derived from the model's bounding box: 330
-    triangles and over 3 mm of sag on that sphere, differing per machine
-    with nothing in the result to say so.
+    Density is bounded by :data:`_GMSH_CURVATURE_ELEMENTS`, so the mesh's
+    fineness does not depend on the installed gmsh's own defaults.
 
     Raises:
         RuntimeError: the installed gmsh will not accept a density bound.
@@ -1253,13 +1182,8 @@ def _convert_via_gmsh(
         os.unlink(script_path)
 
     if result.returncode == _GMSH_UNBOUNDABLE_EXIT:
-        # A plain RuntimeError on purpose.  convert_step_to_stl re-raises
-        # StepImportError without trying anything else, and an un-boundable
-        # gmsh is precisely the case where the NEXT backend is the better
-        # answer — so raising the ordinary kind lets the existing
-        # fall-through carry it there.  Without this, bounding gmsh would
-        # turn a working pre-4.7 install into a hard failure even on a
-        # machine with the OCCT kernel sitting right behind it.
+        # A plain RuntimeError on purpose, so convert_step_to_stl falls
+        # through to the next backend instead of stopping here.
         raise RuntimeError(
             "gmsh is too old to be told a mesh density "
             "(needs Mesh.MeshSizeFromCurvature, gmsh 4.7+)"
@@ -1268,11 +1192,8 @@ def _convert_via_gmsh(
     return _parts_from_result(_parse_kiln_result(result, "Gmsh"))
 
 
-#: Tessellation bounds, set from what the print pipeline can express rather
-#: than from any library's default.  Linear deflection caps chordal sag in
-#: mm, below the slicer's G-code resolution, so the mesh is never the
-#: bottleneck; angular deflection (radians) bounds small features, where the
-#: linear bound relaxes first.  Both bounds are passed to every kernel backend
+#: Tessellation bounds.  Linear deflection caps chordal sag in mm; angular
+#: deflection (radians) bounds small features.  Both bounds are passed to every kernel backend
 #: (OCP here, cadquery in :func:`_convert_via_cadquery`) so backend choice
 #: never changes density.
 _OCP_LINEAR_DEFLECTION = 5e-3
@@ -1302,15 +1223,10 @@ _KERNEL_BOUND = TessellationBound(
     angular=_OCP_ANGULAR_DEFLECTION,
 )
 #: Gmsh, in the only unit gmsh accepts.  Reads :data:`_GMSH_CURVATURE_ELEMENTS`
-#: rather than restating it, so the recorded bound and the bound actually set
-#: on the mesher are the same number by construction and cannot drift apart.
-#:
-#: Deliberately NOT restated as a chordal deflection, even though the constant
-#: is derived from the kernel's angular bound.  The derivation predicts sag of
-#: R/3217; measurement puts it near R/700 — 2.9x optimistic — because
-#: ``MeshSizeFromCurvature`` is a target for a surface mesh, not the exact
-#: per-circle segment count the kernel's angular deflection resolves to.
-#: Recording a chord figure here would publish the prediction as the promise.
+#: rather than restating it, so the recorded bound and the bound set on the
+#: mesher are the same number by construction.  It is recorded only in that
+#: unit, because ``MeshSizeFromCurvature`` is a surface-mesh target rather
+#: than an exact per-circle segment count.
 _GMSH_BOUND = TessellationBound(
     kind="elements_per_circle",
     elements_per_circle=_GMSH_CURVATURE_ELEMENTS,
@@ -1321,18 +1237,14 @@ _GMSH_BOUND = TessellationBound(
 #
 # XCAF is OCCT's document layer — STEPCAFControl_Reader reads the same file
 # as the plain STEPControl_Reader but ALSO keeps the assembly tree, names and
-# colours.  The tree is walked down to its leaves: an assembly's components
-# are visited at their own placement, composed with their parents', so one
-# part placed twice is two parts, each where the assembly put it.  Reading
-# only the top-level ("free") labels, as this once did, hands back an
-# assembly as ONE shape under the assembly's name -- six parts, one mesh.
-# Each leaf then splits by solid (see _BackendParts for the rule).
+# colors.  The tree is walked down to its leaves, each at its placement
+# composed with its parents', so one part placed twice comes back as two
+# parts.  Each leaf then splits by solid (see _BackendParts for the rule).
 #
-# Colours nested deeper than the per-part level (a sub-face painted
-# differently inside one part) are out of scope here and fall back to the
-# part's own colour, then to the nearest enclosing assembly's.
+# Colors nested below the per-part level fall back to the part's own color,
+# then to the nearest enclosing assembly's.
 #
-# Colours are looked up per shape.
+# Colors are looked up per shape.
 _OCP_PARTS_SCRIPT_TEMPLATE = r'''
 import json, os, sys
 
@@ -1475,7 +1387,7 @@ outputs, names, colors, solid = [], [], [], []
 
 
 def visit(label, location, fallback_name, instance_color, inherited_color):
-    # An instance's own colour wins over its part's, and that over the
+    # An instance's own color wins over its part's, and that over the
     # enclosing assembly's.
     color = instance_color or label_color(label) or inherited_color
     if shape_tool.IsAssembly_s(label):
@@ -1528,31 +1440,17 @@ def _convert_via_ocp(
 ) -> _BackendParts:
     """Use the OCCT kernel to convert STEP → one STL per part, in a child interpreter.
 
-    The one kernel reader behind both the plain door and the colour-aware
+    The one kernel reader behind both the plain door and the color-aware
     one: it walks the assembly tree, so it hands back each part with its
-    name, colour and placement (:data:`_OCP_PARTS_SCRIPT_TEMPLATE`).
+    name, color and placement (:data:`_OCP_PARTS_SCRIPT_TEMPLATE`).
 
     The same kernel cadquery wraps, called without the wrapper.  Preferred
     over :func:`_convert_via_cadquery` when both are present: it skips
     cadquery's heavy import for an identical mesh.
 
-    Runs OUT OF PROCESS, like the FreeCAD and gmsh backends, and for the
-    same two reasons — both of which bite hardest on the hosted API box:
-
-    1. **It can be timed out.**  Tessellation is a C++ call inside a
-       compiled extension.  Python cannot interrupt one: no exception is
-       raised at a bytecode boundary, and ``signal.alarm`` only fires on the
-       main thread while the API serves from worker threads.  In process, a
-       pathological STEP wedges that thread until the machine is restarted.
-       A child gets ``SUBPROCESS_TIMEOUT_S`` and a clean kill.
-    2. **It can't take the server's memory with it.**  A dense assembly can
-       tessellate into gigabytes; in the child that is one dead process and
-       a clear error, in process it is the OOM killer taking every in-flight
-       job with it (which this deploy has already survived once, from an
-       OpenSCAD boolean).
-
-    The cost is one interpreter start (~0.3 s) per conversion, which the
-    other two backends already pay and a CAD import can afford.
+    Runs OUT OF PROCESS, like the FreeCAD and gmsh backends, so a
+    conversion gets ``SUBPROCESS_TIMEOUT_S`` and a clean kill, and a dense
+    assembly's memory is the child's alone.
     """
     script = _OCP_PARTS_SCRIPT_TEMPLATE.format(
         step_path=str(step_path),
@@ -1608,10 +1506,8 @@ def _convert_via_cadquery(
         faces=len(result.faces().vals()),
     )
 
-    # Same tessellation bounds as the OCP backend — see the constants above.
-    # cadquery's own export defaults (tolerance=0.1, angularTolerance=0.1 —
-    # verified against its source) are coarser on the linear axis
-    # than our bound; passing ours keeps density identical across backends.
+    # Same tessellation bounds as the OCP backend — see the constants above —
+    # so density is identical across backends.
     _tess = {
         "tolerance": _OCP_LINEAR_DEFLECTION,
         "angularTolerance": _OCP_ANGULAR_DEFLECTION,
@@ -1718,7 +1614,7 @@ def _parts_from_result(
 ) -> _BackendParts:
     """A child script's KILN_RESULT, as the parts every backend hands back.
 
-    Names and colours are blank where a script did not send them: naming an
+    Names and colors are blank where a script did not send them: naming an
     unnamed part happens in ONE place
     (:func:`~kiln.threemf_parser.unique_object_names`), so every door reports
     the same "Part 1" instead of each growing its own fallback.
@@ -1757,21 +1653,21 @@ def _write_3mf(
     parts: list[dict[str, Any]],
     out_path: str,
 ) -> list[str]:
-    """Write parts as a core-spec 3MF with per-object colour and name.
+    """Write parts as a core-spec 3MF with per-object color and name.
 
     ``parts``: dicts with ``stl_path`` (binary STL), ``name``, and ``color``
-    (``#RRGGBB`` or ``None``).  Colour rides the core spec's
+    (``#RRGGBB`` or ``None``).  Color rides the core spec's
     ``<basematerials>`` + ``displaycolor``, referenced object-level via
     ``pid``/``pindex`` — the one encoding Kiln's own
     :mod:`kiln.threemf_parser`, BambuStudio, and PrusaSlicer all read.  A
-    part without a colour gets no ``pid`` and renders in each viewer's
+    part without a color gets no ``pid`` and renders in each viewer's
     default, which is honest: the STEP didn't say.
 
     Names are made unique before they are written
-    (:func:`~kiln.threemf_parser.unique_object_names`) — colour is addressed
+    (:func:`~kiln.threemf_parser.unique_object_names`) — color is addressed
     per object by name downstream, and a STEP whose bodies share one (two
     instances of the same part, or unnamed bodies that both degrade to their
-    shape type) would otherwise cost the file every colour it carries.
+    shape type) would otherwise cost the file every color it carries.
     Returns the names as written, in part order, so the caller can report
     what is actually in the file.
 
@@ -1812,7 +1708,7 @@ def _write_3mf(
     for obj_index, part in enumerate(parts):
         obj_id = obj_index + 2  # id 1 is the basematerials group
         # The same cleanup every published STL gets (_publish_outputs): a
-        # coloured part's rounded corner is closed too.
+        # colored part's rounded corner is closed too.
         from kiln.cad_kernel import drop_collapsed_facets
 
         drop_collapsed_facets(part["stl_path"])
@@ -1973,23 +1869,16 @@ def _exact_unavailable(reason: str) -> ExactGeometry:
 def read_exact_geometry(path: str) -> ExactGeometry:
     """Measure a CAD file with the kernel — no tessellation anywhere in it.
 
-    The answer to "how big is this part, really?"  Everything else Kiln
-    reports about a CAD part's size is measured off triangles Kiln made,
-    which makes it a fact about the converter as much as about the part.
-    This is the file's own geometry, and it is what the user's CAD package
-    will agree with.
+    The file's own geometry, which is what the user's CAD package will
+    agree with.
 
-    Runs OUT OF PROCESS for the reasons :func:`_convert_via_ocp` documents
-    at length — a compiled kernel call cannot be interrupted from Python and
-    a pathological file must not take a server worker or its memory with it.
-    The result is cached beside the mesh cache, keyed on file content alone
+    Runs OUT OF PROCESS, as :func:`_convert_via_ocp` does.  The result is cached beside the mesh cache, keyed on file content alone
     (these numbers do not depend on any tessellation setting), so the second
     door to ask about a file pays nothing.
 
     Never raises for a bad input: a file the kernel refuses, a machine with
     no kernel, and a path that is not CAD at all each come back as
-    ``available=False`` with a reason.  A caller composing a report needs the
-    reason more than it needs an exception.
+    ``available=False`` with a reason.
 
     :param path: A ``.step`` / ``.stp`` file.  Anything else is answered
         honestly rather than attempted — mesh formats carry no analytic
@@ -2007,11 +1896,8 @@ def read_exact_geometry(path: str) -> ExactGeometry:
         # fixes: this one is a missing backend, the other is the file.
         #
         # Worded for whoever is reading it, via the same surface check the
-        # conversion refusal uses.  A hosted caller has no shell to run an
-        # install in, so handing them one is a dead end dressed up as help —
-        # the mistake this module already fixed once for `install_help`, and
-        # easy to re-introduce because the local wording reads fine from a
-        # laptop.
+        # conversion refusal uses: a hosted caller is never handed an
+        # install command.
         from kiln.runtime_env import is_hosted_multitenant
 
         if is_hosted_multitenant():
@@ -2189,17 +2075,11 @@ def surface_model_note(topology: SourceTopology | None) -> str | None:
     """The one sentence Kiln says about a CAD file that declared no solid.
 
     ``None`` when there is nothing to say — a real solid, or a backend that
-    could not look.  Lives here, alone, because the note is the part that
-    would otherwise be retyped per door and drift into the stronger claim
-    each time.
+    could not look.  Every door says this one sentence.
 
-    It deliberately does NOT say "not printable".  That claim is false on
-    measured fixtures (see :class:`SourceTopology`), and a false refusal
-    told to an engineer whose file works is worse than saying nothing: it
-    costs them a re-export they did not need and the trust to believe the
-    next warning.  What is always true is what it reports — the file
-    declared surfaces and no solid — and where the fix lives if that was an
-    accident.
+    It does NOT say "not printable" (see :class:`SourceTopology`): it
+    reports that the file declared surfaces and no solid, and where the fix
+    lives if that was an accident.
     """
     if topology is None or not topology.is_surface_model:
         return None
@@ -2381,29 +2261,15 @@ def ensure_mesh_path(
 
     _freecad_argv = _find_freecad_cmd()
     backend_fingerprint = (
-        # Joined to a string so the slot keeps the shape it has always had:
-        # a machine with no FreeCAD still fingerprints to "" and keeps every
-        # entry it holds, exactly as before.  A machine where FreeCAD is now
-        # FOUND does change key — which is the correct outcome, not a cost.
-        # Its cached meshes were cut by a different backend (measured on one
-        # sphere: 150,970 triangles from the kernel against 8,000 from
-        # FreeCAD), so serving them under the new backend would answer with
-        # the old converter's geometry forever.
+        # Joined to a string: a machine with no FreeCAD fingerprints to "".
+        # A machine where FreeCAD is found changes key, because its cached
+        # meshes were cut by a different backend.
         shlex.join(_freecad_argv) if _freecad_argv else "",
-        # The gmsh slot carries its density bound, not merely "is it here".
-        # An entry written before gmsh was bounded holds a mesh cut at
-        # whatever that machine's gmsh derived from the bounding box, and a
-        # key that cannot tell the two apart would keep serving it forever —
-        # the fix would land and no repeat caller would ever see it.
-        # Folding the bound in HERE rather than into the tuple below is what
-        # keeps the invalidation aimed: a machine with no gmsh on PATH
-        # fingerprints to "" exactly as before and keeps every entry it has.
+        # The gmsh slot carries its density bound, not merely "is it here";
+        # a machine with no gmsh on PATH fingerprints to "".
         f"gmsh@{_GMSH_CURVATURE_ELEMENTS}" if _find_gmsh_cmd() else "",
-        # The kernel slot says what its meshes are free of, not merely that
-        # it is here: an entry written before collapsed facets were dropped
-        # (kiln.cad_kernel.drop_collapsed_facets) holds a rounded part that
-        # reads as an open surface, and a key that cannot tell the two apart
-        # would serve it for as long as the temp dir lives.
+        # The kernel slot says what its meshes are free of
+        # (kiln.cad_kernel.drop_collapsed_facets), not merely that it is here.
         "occt-no-collapsed-facets" if _ocp_available() else False,
         _cadquery_available(),
     )
@@ -2414,34 +2280,16 @@ def ensure_mesh_path(
     ).hexdigest()
     cache_dir = _conversion_cache_dir()
     cached = cache_dir / f"{key}.stl"
-    # The record rides WITH the cached mesh, in a sidecar beside it.  Without
-    # one, a cache hit would return no record at all — so the same file would
-    # report how it was made the first time and shrug every time after, which
-    # is worse than never reporting it: a caller cannot tell "not from CAD"
-    # from "converted, but this run happened to be a hit."
+    # The record rides WITH the cached mesh, in a sidecar beside it, so a
+    # cache hit returns the same record as a fresh conversion.
     cached_record = cached.with_suffix(".json")
 
     if cached.is_file():  # noqa: SIM102 — see below; each `if` has its own reason
-        # The miss path creates output_dir on the way through
-        # (_validate_output_dir); the hit path never did, so a caller naming
-        # a directory that does not exist yet got a mesh on the first call
-        # and a FileNotFoundError on every one after — the same call
-        # succeeding or failing purely on whether something else had already
-        # converted those bytes.
-        # A hit is only a hit for what the CALLER asked for.  Entries cached
-        # before this sidecar existed carry a mesh and no record, and the key
-        # is content + tessellation settings with no format version — so they
-        # are indistinguishable from current entries and would answer "not
-        # from CAD" for those files forever.  Measured on one developer
-        # machine the morning after the record shipped: 135 cached meshes, 5
-        # sidecars.  The hosted box hides this (its temp dir goes at every
-        # redeploy); a laptop and a CI runner keep the cache for months, so
-        # the people most likely to see it are the ones converting the same
-        # parts over and over.
-        #
-        # Falling through re-converts that file ONCE and writes the sidecar,
-        # after which it is a hit again.  Callers that never wanted a record
-        # keep the fast path untouched.
+        # The hit path creates output_dir, as the miss path does.
+        # A hit is only a hit for what the CALLER asked for: an entry with a
+        # mesh and no record falls through to a fresh conversion for a
+        # caller that asked for a record, which writes the sidecar.  Callers
+        # that never wanted a record keep the fast path.
         if not with_record or cached_record.is_file():
             Path(output_dir).mkdir(parents=True, exist_ok=True)
             # Named and guarded exactly as a fresh conversion would be.
@@ -2758,8 +2606,8 @@ def _finish_conversion(
     The ONE write plan, whatever backend ran and whatever door called:
 
     - ``merge`` → every part fused into one STL;
-    - ``"3mf"``, or ``"auto"`` with more than one part or any colour → one
-      3MF, an object per part with its name, colour and position;
+    - ``"3mf"``, or ``"auto"`` with more than one part or any color → one
+      3MF, an object per part with its name, color and position;
     - otherwise → one STL per part (one STL for a single part).
 
     Each part is judged on its OWN mesh before anything is fused: parts that
@@ -2824,8 +2672,8 @@ def _finish_conversion(
 
     stem = validated_path.stem
     if merge:
-        # Asked for one STL, so one STL -- even of a single coloured part,
-        # which "auto" would otherwise write as a 3MF to keep its colour.
+        # Asked for one STL, so one STL -- even of a single colored part,
+        # which "auto" would otherwise write as a 3MF to keep its color.
         if len(paths) > 1:
             fused = Path(paths[0]).parent.parent / "fused.stl"
             _fuse_stls(paths, fused)
@@ -2878,16 +2726,16 @@ def convert_step(
 ) -> StepImportResult:
     """Convert a STEP file, choosing the output format by what it CARRIES.
 
-    STL by format cannot hold colour or part identity.  When the STEP has
-    either — a coloured part, or an assembly of several parts — flattening
+    STL by format cannot hold color or part identity.  When the STEP has
+    either — a colored part, or an assembly of several parts — flattening
     to one STL silently throws away information the engineer put there.  So:
 
-    - ``"auto"`` (default): colour or several parts present → one 3MF with
-      an object per part, carrying its name, position and colour (readable
+    - ``"auto"`` (default): color or several parts present → one 3MF with
+      an object per part, carrying its name, position and color (readable
       by Kiln's own preview, BambuStudio, and PrusaSlicer); a plain single
       solid → STL, exactly as before.  Every backend splits a file into its
-      parts; only the OCCT kernel also reads colours, so on a FreeCAD/gmsh
-      install the 3MF arrives with names and positions and no colours.
+      parts; only the OCCT kernel also reads colors, so on a FreeCAD/gmsh
+      install the 3MF arrives with names and positions and no colors.
     - ``"stl"``: :func:`convert_step_to_stl`.
     - ``"3mf"``: force 3MF even for a plain part.
 
@@ -2932,7 +2780,7 @@ def convert_step(
         warnings: list[str] = []
         if _ocp_available():
             # The kernel first here, whatever outranks it for plain STL:
-            # it is the one backend that reads a STEP's colours.
+            # it is the one backend that reads a STEP's colors.
             parts = _convert_via_ocp(validated_path, scratch)
             conversion = MeshConversion(
                 backend="occt-xcaf", bound=_KERNEL_BOUND, source=parts.topology
@@ -3108,13 +2956,8 @@ def resolve_mesh_input(
     """Hand this any model path; get back something a mesh tool can read.
 
     :func:`ensure_mesh_path` is the door.  This is the door plus the three
-    ways it can fail, worded once — because the wording is the part that was
-    being retyped.  Every tool that had grown CAD support had also grown its
-    own copy of the same try/except: a ``NoBackendError`` branch that
-    remembers to attach ``exc.remedy``, a catch-all for a corrupt file, and
-    (in the tools that thought of it) an ``ImportError`` branch for a kiln3d
-    too old to convert at all.  Fifteen lines each, and the tools that got it
-    slightly different are the ones that told a user something unhelpful.
+    ways it can fail (no backend, a corrupt file, a kiln3d too old to
+    convert), worded once for every tool.
 
     A tool adopts CAD support in three lines::
 

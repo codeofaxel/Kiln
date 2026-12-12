@@ -3,7 +3,7 @@
 Kiln's servers send, with a static-safe grade's minimum wall, why that wall
 is a floor where they have the sentence (``note`` on the figure).  On an
 install without kiln-pro (stood in here, with a sentence and a figure no
-catalogue plastic has) the design validator says it with a wall under the
+catalog plastic has) the design validator says it with a wall under the
 floor, and the OpenSCAD parameter check says it in its reply.  A note too
 long to be a sentence is not kept.
 """

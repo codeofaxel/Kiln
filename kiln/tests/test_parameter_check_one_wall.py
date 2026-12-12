@@ -6,7 +6,7 @@ two walls the design validator checks: the plastic's own recommended wall
 where Kiln's servers gave one, the general figure otherwise.  A warning says
 whether a figure is the plastic's own or the general one, never calling a
 general figure the plastic's, and the reply says why a figure is general.
-The server is stood in here with figures no catalogue plastic has.
+The server is stood in here with figures no catalog plastic has.
 """
 
 from __future__ import annotations

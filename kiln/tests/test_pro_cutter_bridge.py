@@ -2,7 +2,7 @@
 
 Pinned here:
   - the sliced file's own ``total filament change`` line is read (Bambu Studio
-    and Orca write it in the footer); a single-colour file with no line plans
+    and Orca write it in the footer); a single-color file with no line plans
     zero changes; an unreadable file is ``None``, never zero;
   - the three reports reach the local counter when kiln-pro is importable,
     the hosted wire otherwise, and nothing when neither answers -- and none
@@ -39,7 +39,7 @@ class TestReadingTheFile:
         path = _gcode(tmp_path, "G28\n" * 50 + "; total filament used [g] = 0.00\n; total filament change = 167\n; filament_change_length = 10\n")
         assert bridge.planned_cuts_in_file(path) == 167
 
-    def test_a_single_colour_file_plans_no_change(self, tmp_path):
+    def test_a_single_color_file_plans_no_change(self, tmp_path):
         path = _gcode(tmp_path, "; total filament weight [g] : 3.89\n; change_filament_gcode = M620 S[next_extruder]A\nG1 X10\n")
         assert bridge.planned_cuts_in_file(path) == 0
 
@@ -53,9 +53,8 @@ class TestReadingTheFile:
         assert bridge.planned_cuts_in_file(path) == 12
 
     def test_an_orca_footer_further_from_the_end_is_still_read(self, tmp_path):
-        # OrcaSlicer writes these about 590 lines from the end; a longer
-        # settings block pushes them further.  A 600-line tail window read
-        # "no changes planned, no grams" once they passed it.
+        # The footer lines are found wherever they fall, however long the
+        # settings block after them.
         body = (
             "G1 X1 Y1 E.05\n" * 3000
             + "; filament used [g] = 32.93, 1.74\n; total filament used [g] = 34.67\n"
@@ -167,7 +166,7 @@ class TestTheReports:
         assert {k: v for k, v in payload.items() if k != "dedupe_key"} == {"printer_model": "bambu_a1", "planned_cuts": 9, "grams": 40.0}
         assert payload["dedupe_key"].startswith(f"start:a1:{path}:")
 
-    def test_a_single_colour_start_with_no_grams_reports_nothing(self, tmp_path, local_counter):
+    def test_a_single_color_start_with_no_grams_reports_nothing(self, tmp_path, local_counter):
         bridge.record_print_cuts("a1", _gcode(tmp_path, "G1 X1\n"))
         assert local_counter.calls == []
 

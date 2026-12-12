@@ -98,20 +98,16 @@ def test_no_material_named_is_none():
     """Nothing to warn about is still nothing to say.
 
     An empty material is the caller having no material at all — distinct from
-    a material we do not recognise, which now gets the generic floor below.
+    a material we do not recognize, which gets the generic floor below.
     """
     assert di.get_skin_contact_floor("") is None
     assert di.get_skin_contact_floor("   ") is None
 
 
 def test_unknown_material_gets_the_floor_never_silence():
-    """An unrecognised material must NOT return nothing.
-
-    This reverses the previous contract deliberately.  Returning ``None``
-    made the caller skip the whole skin-contact block, and a worn part with
-    no warning reads as "no concern" when the truth is "untested" — the one
-    direction a safety floor must never fail in.  Thirteen materials shipped
-    in v1.2.0 were silent this way.
+    """An unrecognised material gets the generic floor, never nothing: a
+    worn part with no caution reads as "no concern" when the truth is
+    "untested", the one direction a safety floor must never fail in.
     """
     floor = di.get_skin_contact_floor("unobtanium")
     assert floor is not None
@@ -134,23 +130,23 @@ def test_non_material_key_never_yields_a_pseudo_record():
 def test_filled_grades_never_answer_softer_than_the_filler_family():
     """A filled grade must never carry LESS concern than its filler's record.
 
-    cf_pla resolving to plain PLA understates a fibre hazard.  The guard is
+    cf_pla resolving to plain PLA understates a fiber hazard.  The guard is
     deliberately written against the ANSWER rather than the mechanism:
-    whether these grades are served by inheritance from the fibre record or
+    whether these grades are served by inheritance from the fiber record or
     by curated records of their own, the property that matters — never
     softer than the filler — has to hold either way.
     """
     rank = {"untested": 0, "elevated": 1, "high": 2, "not_applicable": 3}
-    fibre = di.get_skin_contact_floor("cf_nylon")
-    assert fibre is not None
+    fiber = di.get_skin_contact_floor("cf_nylon")
+    assert fiber is not None
 
     for mid in ("cf_pla", "cf_petg", "petg_cf", "pet_cf"):
         floor = di.get_skin_contact_floor(mid)
         assert floor is not None, mid
         assert not floor.is_uncharacterized, mid
-        assert rank[floor.concern_level] >= rank[fibre.concern_level], (
-            f"{mid} answers {floor.concern_level!r} against the fibre record's "
-            f"{fibre.concern_level!r} — a fibre-filled grade must not be the "
+        assert rank[floor.concern_level] >= rank[fiber.concern_level], (
+            f"{mid} answers {floor.concern_level!r} against the fiber record's "
+            f"{fiber.concern_level!r} — a fiber-filled grade must not be the "
             "softer answer"
         )
 

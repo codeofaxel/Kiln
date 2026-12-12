@@ -37,6 +37,8 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    may_send_again,
+    not_sent_again,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.safe_motion import build_firmware_resume_positioning
@@ -529,6 +531,7 @@ class OctoPrintAdapter(PrinterAdapter):
         last_exc: Exception | None = None
 
         for attempt in range(self._retries):
+            cause: Exception | None = None
             try:
                 response = self._session.request(
                     method,
@@ -576,12 +579,14 @@ class OctoPrintAdapter(PrinterAdapter):
                 )
 
             except Timeout as exc:
+                cause = exc
                 last_exc = PrinterError(
                     f"The printer took longer than {self._timeout:g}s to answer. It may be off or busy.",
                     cause=exc,
                     detail=f"{method} {path} (try {attempt + 1} of {self._retries})",
                 )
             except ReqConnectionError as exc:
+                cause = exc
                 last_exc = PrinterError(
                     f"Kiln couldn't reach OctoPrint at {self._host}.",
                     cause=exc,
@@ -595,6 +600,9 @@ class OctoPrintAdapter(PrinterAdapter):
                     cause=exc,
                     detail=f"{method} {path}",
                 ) from exc
+
+            if not may_send_again(method, cause):
+                raise not_sent_again(last_exc) from cause
 
             # Exponential backoff: 1 s, 2 s, 4 s, ...
             if attempt < self._retries - 1:

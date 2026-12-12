@@ -1167,7 +1167,7 @@ _RED_PART = _part_model(
 class TestModelPartsViaProductionPath:
     """Every MakerWorld download keeps its meshes in ``3D/Objects/*.model``
     and reaches them through ``p:path``; a reader that only opens the root
-    model sees an empty plate and renders without part colours."""
+    model sees an empty plate and renders without part colors."""
 
     def test_component_in_other_part_is_followed(self, tmp_path: Path) -> None:
         path = _make_3mf(tmp_path, _BAMBU_ROOT, parts={_PART: _RED_PART})
@@ -1236,7 +1236,7 @@ class TestModelPartsViaProductionPath:
     def test_sidecar_color_on_the_assembly_reaches_its_part(
         self, tmp_path: Path
     ) -> None:
-        """The slicer sidecar keys colour by the ROOT object's id; the mesh
+        """The slicer sidecar keys color by the ROOT object's id; the mesh
         in the part inherits it through the assembly."""
         part = _part_model(
             f"""\
@@ -1261,7 +1261,7 @@ class TestModelPartsViaProductionPath:
 
     def test_object_placed_twice_is_one_segment(self, tmp_path: Path) -> None:
         """Two build items placing one object are two instances of ONE
-        geometry — the colour reader describes objects, not placements."""
+        geometry — the color reader describes objects, not placements."""
         root = _root_model(
             f"""\
     <object id="2" type="model">
@@ -1293,7 +1293,7 @@ class TestModelPartsViaProductionPath:
         self, tmp_path: Path
     ) -> None:
         """A painted MakerWorld model carries its ``paint_color`` attributes
-        in the part, not the root — the byte scan that turns away colourless
+        in the part, not the root — the byte scan that turns away colorless
         files must look there too."""
         part = _part_model(
             f"""\

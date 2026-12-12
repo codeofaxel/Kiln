@@ -2235,7 +2235,7 @@ def _after_change(
 
     ``auto_push``: each branch in *changed* (design id to branch ids) pushed
     to the account when automatic saving is on, through :func:`push`, so a
-    lock and everything else a push honours apply.  ``auto_push_offer``: the
+    lock and everything else a push honors apply.  ``auto_push_offer``: the
     one-time word that automatic saving exists, when *offer_due*, the
     account allows it and the person has never set it.  Neither is added
     when there is nothing to say.  ``account_save_offer``: for a version

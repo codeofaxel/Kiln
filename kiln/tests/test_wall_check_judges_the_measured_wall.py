@@ -6,7 +6,7 @@ it) and the recommended wall (a warning below it), whatever the analysis
 counted as thin at its own threshold.  The reported thickness is the measured
 one, never the required one.  On an install without kiln-pro, signed out,
 the general figures judge the wall; signed in, the plastic's served figures
-do (stood in here with figures no catalogue plastic has).
+do (stood in here with figures no catalog plastic has).
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ pytest.importorskip("manifold3d")  # trimesh's boolean backend builds the cups
 
 DOOR = "validate_design_for_requirements"
 WANTS = "a desk cup that holds pens"
-#: A stand-in recommended wall no catalogue plastic has.
+#: A stand-in recommended wall no catalog plastic has.
 STAND_IN_MM = 1.9
 
 

@@ -2,10 +2,8 @@
 
 Every door that recommends or swaps a material for something that will hold
 food, touch a mouth or feed a pet drops the materials the catalog rates not
-food safe.  Until 1.5.0 each of the three doors below imported that filter from
-kiln-pro and skipped it when kiln-pro was absent, which is every customer's
-install: a cereal container was offered ABS.  These tests run each door with
-kiln-pro made unimportable, so they measure the install customers have.
+food safe.  These tests run each door with kiln-pro made unimportable, so
+they measure the install customers have.
 """
 
 from __future__ import annotations
@@ -197,8 +195,8 @@ class TestTheDetector:
 
 
 def test_a_long_brief_is_read_in_linear_time():
-    """The word in front of each match is found by a backward scan: a regex
-    over the whole prefix took seconds per match on a 20,000-letter brief."""
+    """The word in front of each match is found by a backward scan, so a long
+    brief is checked in time proportional to its length."""
     import time
 
     from kiln.material_safety import use_case_implies_food_contact

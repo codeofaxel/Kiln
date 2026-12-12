@@ -2,9 +2,9 @@
 
 The printer's screen reads ``Metadata/slice_info.config``: the plate's
 ``<metadata key="weight">`` (grams, two decimals) and each
-``<filament ... used_m="…" used_g="…">`` (metres and grams, two decimals).
+``<filament ... used_m="…" used_g="…">`` (meters and grams, two decimals).
 Kiln writes the plate weight as the sum of per-filament grams and ``used_m``
-in metres, so the printer's tile shows the print's weight rather than 0.00.
+in meters, so the printer's tile shows the print's weight rather than 0.00.
 
 Grams come from the slicer when it knew them, else from its length
 times the filament cross-section times the material's density, and when
@@ -164,7 +164,7 @@ class TestGramsFromEMoves:
         assert usage.grams[0] == pytest.approx(2.98, abs=0.005)
         assert usage.source == "e_moves"
 
-    def test_absolute_e_and_g92_resets_are_honoured(self):
+    def test_absolute_e_and_g92_resets_are_honored(self):
         body = "M82\nG1 X1 E5\nG1 X2 E12\nG92 E0\nG1 X3 E3\n"
         usage = bambu_3mf.filament_usage_from_gcode(body)
         assert usage.mm == pytest.approx((15.0,))
@@ -372,9 +372,8 @@ class TestEMovesCountLikeTheSlicer:
         assert usage.mm == (pytest.approx(615.0),)
 
     def test_a_wipe_retract_and_its_prime_are_not_plastic(self):
-        # OrcaSlicer retracts part-way while wiping (E-.32 on a travel),
-        # finishes the retract, then primes E.8 before the next wall.
-        # Signed sums netted +0.48 of that as filament.
+        # A wipe-retract followed by a prime before the next wall counts as
+        # no filament used.
         body = "M83\nG1 X10 Y10 E5\nG1 X11 Y10 E-.32\nG1 E-.48 F1800\nG1 E.8 F1800\nG1 X20 Y10 E5\n"
         usage = bambu_3mf.filament_usage_from_gcode(body)
         assert usage.mm == (pytest.approx(10.0),)

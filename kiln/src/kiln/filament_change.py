@@ -10,10 +10,9 @@ the first layer above :data:`after_mm`, the height the first color ends
 at, whatever layer height the slice used.
 
 The lines written are the ones the file names, checked against a short list
-of stops a printer honours (:data:`_STOP_WORDS`), a screen message and a
-Klipper printer's wait before it switches itself off; a file naming anything
-else gets no stop, so nothing else is ever written into a print this way.
-Nothing here raises.
+of lines this module accepts (:data:`_STOP_WORDS` and the patterns beside
+it); a file naming anything else gets no stop, so nothing else is ever
+written into a print this way.  Nothing here raises.
 """
 
 from __future__ import annotations
@@ -22,7 +21,6 @@ import json
 import logging
 import os
 import re
-import zipfile
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -36,12 +34,10 @@ VERSION = 1
 _MARK = "; kiln filament change"
 #: The stops a written change may use, as each family's firmware takes them.
 _STOP_WORDS = frozenset({"M600", "M601", "M400 U1", "PAUSE", "M0", "M25", "M226"})
-#: The other lines a change may carry: a message on the printer's screen,
-#: and how long a Klipper printer waits before it switches itself off.
+#: The other lines a change may carry, besides the stop itself.
 _MESSAGE = re.compile(r"^M117 [A-Za-z0-9 .,'()#:+-]{1,40}$")
 _IDLE_TIMEOUT = re.compile(r"^SET_IDLE_TIMEOUT TIMEOUT=([0-9]{1,5})$")
-#: The shortest and longest wait a file may set, in seconds: a printer left
-#: hot while nobody comes is switched off within the hour.
+#: The shortest and longest wait a file may set, in seconds.
 _IDLE_TIMEOUT_S = (60, 3600)
 _MAX_LINES = 6
 
@@ -86,8 +82,10 @@ def part_with_change(
         )
         if not made.get("success"):
             return {"error": f"the print file could not be written ({made.get('error')})"}
-        with zipfile.ZipFile(made["output_path"], "a") as zf:
-            zf.writestr(MEMBER, json.dumps(note, sort_keys=True))
+        from kiln.untrusted_zip import replace_member
+
+        if not replace_member(made["output_path"], MEMBER, json.dumps(note, sort_keys=True)):
+            return {"error": "the print file could not take the filament change"}
         return {"output_3mf": made["output_path"]}
     except Exception as exc:  # noqa: BLE001 -- the carved part still stands
         logger.debug("filament change file not written for %s", stl_path, exc_info=True)

@@ -114,7 +114,7 @@ class TestEveryPlanIsToldWhatThePrinterRuns:
         # Upgrade-needing filaments are not "runs on its stock hotend".
         assert not any(table[m]["status"] == "needs_upgrade" for m in runs["materials"])
 
-    def test_the_sentence_names_families_not_the_catalogue(self, plain_install, account, servers):
+    def test_the_sentence_names_families_not_the_catalog(self, plain_install, account, servers):
         account(None)
         summary = _refuse()["runs_here"]["summary"]
         assert summary.startswith("On its stock hotend this printer runs PLA, PETG"), summary
@@ -125,7 +125,7 @@ class TestEveryPlanIsToldWhatThePrinterRuns:
         """No record in hand (signed out): the printer is held to the generic
         floor, and the refusal lists what the FLOOR runs, said as such --
         never a dead end, never the floor passed off as this printer's own."""
-        from kiln import _pro_catalogue_bridge as bridge
+        from kiln import _pro_catalog_bridge as bridge
         from kiln import design_intelligence as di
         from kiln import printer_intelligence as pi
         from kiln import safety_profiles as sp

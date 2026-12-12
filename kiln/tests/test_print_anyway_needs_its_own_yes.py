@@ -263,10 +263,10 @@ class TestTheRowsAreKilnsOwnWords:
         {"printed": 1, "slicer": "Bambu Studio", "need": "update", "floor": "2.0; nothing to see"},
         {"printed": 1, "because": "it is fine"},
     ])
-    def test_colours_facts_that_do_not_check_say_nothing(self, facts):
-        from kiln.maker_slicer_notes import colours_row
+    def test_colors_facts_that_do_not_check_say_nothing(self, facts):
+        from kiln.maker_slicer_notes import colors_row
 
-        assert colours_row(facts) is None
+        assert colors_row(facts) is None
 
     def test_a_word_that_is_not_an_owners_word_says_no_row_at_all(self):
         assert experimental_print.word_rows({

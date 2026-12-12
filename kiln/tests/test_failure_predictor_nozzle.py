@@ -53,7 +53,7 @@ class TestTheFloorFollowsTheNozzle:
         result = predict_print_failures(_plate(tmp_path, 3.0), min_wall_mm=2.0, nozzle_mm=0.6)
         assert (result["min_wall_mm"], result["min_wall_basis"]) == (2.0, "stated")
 
-    def test_a_one_millimetre_wall_is_thin_for_a_wide_nozzle_only(self, tmp_path):
+    def test_a_one_millimeter_wall_is_thin_for_a_wide_nozzle_only(self, tmp_path):
         plate = _plate(tmp_path, 1.0)
         assert "thin_walls" not in _types(predict_print_failures(plate, nozzle_mm=0.4))
         assert "thin_walls" in _types(predict_print_failures(plate, nozzle_mm=0.6))

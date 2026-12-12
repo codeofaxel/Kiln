@@ -14,12 +14,12 @@ way :mod:`kiln.arrival` keeps where a file came from:
   range by Kiln's servers, :mod:`kiln._pro_assembly_bridge`), so the stage
   can play the joint and show the pose where its parts meet;
 * :func:`shift_block` moves the block with the geometry when the stage
-  centres it on the plate (:func:`kiln.stage_plate.stand_on_plate`), and
+  centers it on the plate (:func:`kiln.stage_plate.stand_on_plate`), and
   :func:`withhold` keeps the record while saying why it cannot be played.
 
 THE BLOCK (``kiln.joints.v1``)
 ------------------------------
-Coordinates are millimetres, Z up, in the frame of the geometry the block
+Coordinates are millimeters, Z up, in the frame of the geometry the block
 travels with: on the stage payload, the frame of ``bbox`` (the plate step
 moves both by one offset); beside a served file, that file's own frame.  A
 renderer turns an axis point exactly as it turns a vertex of that geometry,
@@ -43,7 +43,7 @@ one's run of triangles in ``moving.spans``, ``[first, count]`` in the file's
 own triangle order); every other part stays.  A hinge or gear turns ``pose``
 degrees about the line through ``axis_point_mm`` along ``axis_direction``,
 right-handed; a
-slider moves ``pose`` millimetres along it; a ball swings ``pose`` degrees
+slider moves ``pose`` millimeters along it; a ball swings ``pose`` degrees
 about the line through ``axis_point_mm`` along ``swing_axis`` (the direction
 its sweep found the parts meet first, otherwise the direction read first).
 A renderer copies the spans' triangles out rather than moving shared

@@ -1,15 +1,11 @@
-"""The layer height a part was designed in, kept beside it and honoured at the slice.
+"""The layer height a part was designed in, kept beside it and honored at the slice.
 
 A photo relief is sculpted in whole layers (``levels = depth / layer
 height``), and ``decorate_surface`` says which layer height it was made
-for; a slice door that prints the part at whatever layer the profile
-happens to carry ignores that.  Nearly every bundled profile states none,
-so the slicer's own default would decide: a 1.6 mm relief designed as eight
-0.2 mm levels, sliced at 0.3 mm, prints as six with the terraces between
-them merged.
+for.
 
-So the make writes the layer height beside the part (``<file>.layer.json``,
-bound to the file's bytes like the colour and arrival notes), the copies a
+The make writes the layer height beside the part (``<file>.layer.json``,
+bound to the file's bytes like the color and arrival notes), the copies a
 slice door makes of the part carry it, and :func:`ensure_profile_layer`
 reads it inside :func:`kiln.slicer.slice_file` -- the one place every
 slicing door funnels through, where the filament and the supports are
@@ -30,11 +26,9 @@ The rule, in order:
 * otherwise the designed layer is written into the profile, as Kiln's own
   layer, replaceable by the next slice of another part.
 
-When Kiln writes the designed layer it also picks the first layer, inside
-the window the nozzle lays, that puts the part's top on a layer boundary:
-a relief is cut in whole layers down from the top, and a top that falls
-between layers prints one layer short with every terrace shifted.  A first
-layer the caller stated is theirs and is kept.
+When Kiln writes the designed layer it may also set the first layer,
+within what the fitted nozzle lays, so the relief prints in its designed
+levels; a first layer the caller stated is theirs and is kept.
 
 The note is kept on a part's saved versions too (:func:`keep_on_record`,
 under :data:`RECORD_KEY` in the version's provenance), so a version
@@ -267,7 +261,7 @@ def read(file_path: str | None) -> DesignedLayer | None:
 
 
 def carry(from_path: str | None, to_path: str | None) -> None:
-    """Give *to_path* the note of *from_path*: a centred, placed or laid-out
+    """Give *to_path* the note of *from_path*: a centered, placed or laid-out
     copy of the part is designed in the same layers as the part."""
     if not from_path or not to_path or os.path.abspath(from_path) == os.path.abspath(to_path):
         return
@@ -571,9 +565,7 @@ def _first_layer_on_top(
     """The first layer that puts a *part_mm* top on a *layer_mm* boundary,
     inside the *window* the nozzle lays; and, when there is none, why.
 
-    ``(None, "")`` when the profile's own first layer already does it.  Of
-    the first layers that do, the one nearest the profile's own (or, when
-    it states none, nearest the layer) is chosen, the thicker on a tie.
+    ``(None, "")`` when the profile's own first layer already does it.
     """
     if current is not None:
         rest = (part_mm - current) / layer_mm

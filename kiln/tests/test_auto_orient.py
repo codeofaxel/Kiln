@@ -1138,11 +1138,9 @@ class TestOrientationScoringSeam:
 
 
 class TestTheFloorKeepsAPartSteady:
-    """On the bed-contact floor every flat face of a block scores the same, so
-    a tall pillar's upright pose tied with lying down and, listed first, won:
-    auto_orient_model kept it standing and check_stability's high wobble risk
-    came with no turn to lay it flat.  Between equal scores the lower part
-    now ranks first."""
+    """On the bed-contact floor, a tall pillar is laid flat rather than left
+    standing.
+    """
 
     def test_a_tall_pillar_is_laid_down(self, tmp_path, monkeypatch):
         _hide_scorer(monkeypatch)

@@ -318,18 +318,6 @@ def test_a_nudge_says_only_its_caution_to_someone_whose_plan_includes_it(caller,
     assert STILL_SAID[door] in said if STILL_SAID[door] else said == ""
 
 
-@pytest.mark.parametrize("kind", ("signed_out", "smaller_plan", *OWNERS, "holds_it"))
-def test_encryption_status_on_this_machine_names_no_plan(caller, kind):
-    """No plan makes this machine encrypt the G-code it stores, so its answer
-    sells none, to anyone."""
-    from kiln.plugins.enterprise_tools import _encryption_not_installed
-
-    caller(kind, owns="enterprise")
-    message = _encryption_not_installed()["message"]
-    assert message.startswith("G-code encryption at rest is not installed on this machine")
-    assert "pricing" not in message and "Kiln Enterprise" not in message, message
-
-
 @pytest.mark.parametrize("kind", SOLD + OWNERS)
 def test_a_second_live_watch(caller, monkeypatch, kind):
     import kiln.registry as registry

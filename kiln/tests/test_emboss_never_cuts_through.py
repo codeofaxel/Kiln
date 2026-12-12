@@ -29,7 +29,7 @@ from kiln.surface_intelligence import resolve_decoratable_face
 
 class _NeverRaised(Exception):
     """Stands in for the refusal on an engine that predates it, so this file
-    collects there and the A/B fails on behaviour, not on an import."""
+    collects there and the A/B fails on behavior, not on an import."""
 
 
 DebossTooDeepError = getattr(_eg, "DebossTooDeepError", _NeverRaised)
@@ -263,7 +263,7 @@ class TestRefusesWhatWouldCutThrough:
 
 
 # ---------------------------------------------------------------------
-# Behaviour, through the door every text-bearing product generator uses
+# Behavior, through the door every text-bearing product generator uses
 # ---------------------------------------------------------------------
 def _recess_floor_mm(stl_path: str, top_z: float) -> float:
     """How much part is left under the deepest recess: the lowest

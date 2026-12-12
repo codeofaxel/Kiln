@@ -31,6 +31,7 @@ SRC = Path(output_paths.__file__).resolve().parent
 #: ``file::function`` -> why a direct ``gettempdir()`` there is not a save
 #: location for a caller's result.
 NOT_A_SAVE_LOCATION = {
+    "serve_siblings.py::_notes_dir": "where each running `kiln serve` on this machine notes the home it serves, for its siblings; machine-wide by design, never a caller's result",
     "output_paths.py::kiln_temp_dir": "the one place the machine's temp folder is the default",
     "output_paths.py::_temp_root": "checks where a caller-named path may point",
     "output_paths.py::_name_reason": "checks where a caller-named path may point",

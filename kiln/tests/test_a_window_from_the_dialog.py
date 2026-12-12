@@ -1,20 +1,10 @@
 """A person gives their agent a standing window from the approval dialog,
 without a terminal — and the agent still cannot give itself one.
 
-The window feature landed with one door: ``kiln consent window --for 2h``,
-refused unless a person is at a terminal.  Honest, and unusable by anyone
-who never opens a terminal.  The owner's objection, verbatim: "the normie
-should be able to give their agent a consent window inline without
-touching a terminal."
-
-The constraint that has to survive: a window is opened by a PERSON through
-a door the agent does not hold.  The second door is the dialog the host
-already draws before a print.  Its answer comes back through MCP's
-elicitation channel — the server sends ``elicitation/create`` to the
-CLIENT and only the client's JSON-RPC response answers it; the agent's
-only channel to this server is ``tools/call`` — so a "yes, and for the
-next 2 hours" picked there is the person's, and can open a window.  What
-is pinned here:
+A window is opened by a PERSON through a door the agent does not hold: the
+terminal command, or the approval dialog the host draws before a print,
+whose answer comes back through MCP's elicitation channel.  What is pinned
+here:
 
 * the dialog offers this print / the next 2 hours / the rest of today /
   no, and nothing wider or longer — several printers and the fleet stay
@@ -30,10 +20,6 @@ is pinned here:
   is open, so nobody is left in a window they cannot see the edge of;
 * a host that cannot show a dialog is named plainly at the refusal, so
   the agent tells the person instead of promising a dialog it cannot show.
-
-A/B: every test here fails on the tree before this change (8e11faf3) in
-the direction that matters — the dialog offered no window, and a window
-could be opened at a terminal only.
 """
 
 from __future__ import annotations
@@ -163,10 +149,8 @@ class _Host:
 
 class _NeverAsks(_Host):
     """A host that must not be asked.  It RECORDS being asked rather than
-    raising: ``ask_user_to_confirm`` swallows a host's exception as "could
-    not ask", so a raise here would be read as unavailable and the test
-    would pass for the wrong reason (measured on the pre-change tree).
-    Tests assert ``asked == []`` after the call."""
+    raising, because ``ask_user_to_confirm`` reads a host's exception as
+    "could not ask".  Tests assert ``asked == []`` after the call."""
 
     def __init__(self):
         super().__init__(action="decline")
@@ -288,7 +272,7 @@ class TestTheDialog:
 
             _validate_elicitation_schema(schema)
 
-    def test_where_a_window_cannot_be_honoured_none_is_offered(self, monkeypatch):
+    def test_where_a_window_cannot_be_honored_none_is_offered(self, monkeypatch):
         """The hosted server keeps no windows.  A dialog that offered one
         there would be a choice that silently shrinks to one print."""
         monkeypatch.setenv("KILN_HOSTED_MULTITENANT", "1")
@@ -507,7 +491,7 @@ class TestATypedLength:
         ("2d", "at most 24 hours"),
         ("0m", "longer than nothing"),
     ])
-    def test_a_length_kiln_cannot_honour_is_told_in_the_moment_and_the_yes_stands(self, typed, words, audits):
+    def test_a_length_kiln_cannot_honor_is_told_in_the_moment_and_the_yes_stands(self, typed, words, audits):
         """The person said yes to THIS print unambiguously; the window part
         failed.  The print goes ahead, no window exists, and the result
         line says so with what to type next time — not the next dialog."""
@@ -583,7 +567,7 @@ class TestEveryPrinter:
                 _Host(CHOICE_THIS_PRINT, typed="3h", where=WHERE_EVERY_PRINTER))
         assert consent_windows.covering("workshop").scope == consent_windows.SCOPE_FLEET
 
-    def test_below_the_fleet_tier_every_printer_is_not_on_the_form_and_not_honoured(self, audits):
+    def test_below_the_fleet_tier_every_printer_is_not_on_the_form_and_not_honored(self, audits):
         """A host that sends it anyway is off the form: not a yes to anything."""
         _, granted = _obtain(
             "start_print", {"file_name": "jar.stl", "printer_name": "garage"},
@@ -740,7 +724,7 @@ class TestTheHostedStore:
         monkeypatch.setenv("KILN_HOSTED_MULTITENANT", "1")
         try:
             import kiln.licensing as lic
-        except ImportError:  # a plain install has no licence module, and reads as free already
+        except ImportError:  # a plain install has no license module, and reads as free already
             lic = None
         if lic is not None:
             monkeypatch.setattr(lic, "get_tier", lambda: "free", raising=False)
@@ -1027,7 +1011,7 @@ class TestRevokeAndStatusInline:
 
     def test_the_line_rides_the_real_result_object(self):
         """Through the lowlevel wrapper, with the request shape the SDK
-        hands it — the one attach path measured to work."""
+        hands it."""
         from kiln.mcp_compat import MCP_SDK_MAJOR, wrap_call_tool_result
 
         _obtain("start_print", {"file_name": "jar.stl", "printer_name": "garage"}, _Host(CHOICE_NEXT_TWO_HOURS))

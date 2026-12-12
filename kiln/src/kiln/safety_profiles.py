@@ -60,9 +60,7 @@ _LOCAL_DIR = Path.home() / ".kiln"
 _LOCAL_OVERRIDE_FILE = _LOCAL_DIR / "local_printer_overrides.json"
 
 #: The file's former name.  Still READ so existing installs lose nothing;
-#: never written.  The old name claimed the file was
-#: shared with everyone when it never left the disk, which is the kind of
-#: name a future engineer wires federation to by mistake.
+#: never written.
 _LEGACY_OVERRIDE_FILE = _LOCAL_DIR / "community_profiles.json"
 
 #: Reserved key inside the local file holding ``{profile_id: variant_id}``.
@@ -172,8 +170,8 @@ _local_overrides_loaded: bool = False
 #: ``{profile_id: display_name}`` for every printer the bundled file LISTS.
 #: The bundled file is a roster: which printers exist and what they are
 #: called.  A printer's limits are kiln-pro's, one record per printer,
-#: fetched through :mod:`kiln._pro_catalogue_bridge` the first time a door
-#: asks and parsed into ``_cache`` under the catalogue's own id.  A roster
+#: fetched through :mod:`kiln._pro_catalog_bridge` the first time a door
+#: asks and parsed into ``_cache`` under the catalog's own id.  A roster
 #: row never becomes a profile on its own -- a profile with no limits in it
 #: would be a ceiling nobody set.  Only the generic ``default`` row (and a
 #: test fixture's rows) carry limits in the bundled file.
@@ -197,12 +195,12 @@ _LOCK_FILE = _LOCAL_DIR / "locked_profiles.json"
 _locks_loaded: bool = False
 
 
-def _normalise(name: str) -> str:
+def _normalize(name: str) -> str:
     """Canonical form of a printer identifier: lowercase, underscores.
 
     One helper rather than the same three chained string calls at each door,
     so a profile ID, an override key and a variant selection can never
-    disagree about what ``Ender-3`` normalises to.
+    disagree about what ``Ender-3`` normalizes to.
     """
     return name.lower().replace("-", "_").strip()
 
@@ -227,7 +225,7 @@ def _owner_stated_fields(data: dict[str, Any]) -> tuple[str, ...]:
     return tuple(f for f in _OWNER_STATEABLE_FIELDS if data.get(f) is not None)
 
 
-#: Where the bed of a printer outside the catalogue can come from, as an
+#: Where the bed of a printer outside the catalog can come from, as an
 #: override records it: the printer's own configuration (its axis travel),
 #: the maker's published spec confirmed by the printer's owner, a slicer
 #: project saved with the printer chosen, or the owner's own statement.
@@ -281,7 +279,7 @@ def _parse_profiles(
 
     *roster_into*, when given, collects the rows that carry a name and no
     limits -- the BUNDLED file's rows, whose limits live in kiln-pro's
-    catalogue.  Only the bundled load passes it: an override row with no
+    catalog.  Only the bundled load passes it: an override row with no
     ``max_hotend_temp`` is malformed.
 
     Keys beginning with ``_`` are metadata, not printers, and are skipped —
@@ -363,7 +361,7 @@ def _load() -> None:
 
 
 def _override_file_to_read() -> Path | None:
-    """The local override file to read, honouring the legacy name.
+    """The local override file to read, honoring the legacy name.
 
     The current name wins when both exist; the legacy name is read as-is so
     an install that never writes again keeps working forever.  Nothing is
@@ -400,7 +398,7 @@ def _load_local_overrides() -> None:
     could affect another's ``max_hotend_temp`` — an Ender-3's bundled
     260 °C exists because of its PTFE-lined hotend, and a stranger's
     500 °C is a fume-and-fire claim that ``validate_gcode`` would then
-    honour.  The same argument applies to a variant SELECTION: which hotend
+    honor.  The same argument applies to a variant SELECTION: which hotend
     is fitted is a fact about one person's machine, and on a shared box it
     is a fact about somebody else's.
 
@@ -443,7 +441,7 @@ def _load_local_overrides() -> None:
     if isinstance(selections, dict):
         for profile_id, variant_id in selections.items():
             if isinstance(profile_id, str) and isinstance(variant_id, str):
-                _variant_selections[_normalise(profile_id)] = variant_id.strip()
+                _variant_selections[_normalize(profile_id)] = variant_id.strip()
 
     # An older file may carry `hardware_modified: true`.  Selecting a curated
     # variant is the only way to exceed a curated ceiling, so the key does
@@ -497,16 +495,14 @@ def _resolve_variant(base: SafetyProfile, variant_id: str | None) -> SafetyProfi
     """Apply a CURATED variant to a curated base profile.
 
     This is the one place in the module where a limit may come out HIGHER
-    than the bundled base, and it is why the escape hatch it replaced could
-    be deleted.  The operator supplies a NAME; every number comes from
+    than the bundled base.  The operator supplies a NAME; every number comes from
     ``safety_profiles.json``, vetted and cited the same way the base numbers
     are.  There is no code path from a user-supplied value to this function.
 
     An unrecognised variant resolves to the BASE profile, not to an error and
     not to nothing.  A machine whose declared variant Kiln no longer curates
     (a renamed entry, a downgrade, a typo) must still print under the
-    conservative as-shipped ceiling — silently dropping the limit because the
-    label went stale is the failure this module exists to prevent.
+    conservative as-shipped ceiling; a stale label never drops the limit.
 
     Fields the variant does not restate are inherited from the base, so a
     curated variant only has to say what physically changed.
@@ -558,7 +554,7 @@ def _selected_variant(profile_id: str) -> str | None:
     Keyed on the exact curated profile ID and nothing looser — see
     :func:`_curated_resolved` for why that matters.
     """
-    return _variant_selections.get(_normalise(profile_id))
+    return _variant_selections.get(_normalize(profile_id))
 
 
 # ---------------------------------------------------------------------------
@@ -592,9 +588,9 @@ def _clamp_to_curated(
     PTFE-lined hotend tolerates before it off-gasses.
 
     So the merge is directional.  An override value that is more
-    conservative than the curated one is honoured, because a user
+    conservative than the curated one is honored, because a user
     tightening their own machine's limits is exactly what this file is
-    for.  A value that is less conservative is discarded in favour of
+    for.  A value that is less conservative is discarded in favor of
     the curated number.  That makes exceeding a curated safety limit
     structurally impossible rather than merely disallowed, whatever path
     the value arrived by — this tool, a hand-edited file, or any future
@@ -671,9 +667,9 @@ def _clamp_override(
     for one that is not held.
 
     The curated record when it is held.  Otherwise, for an override whose
-    OWN key -- or the spelling that reached it -- names a CATALOGUE printer
+    OWN key -- or the spelling that reached it -- names a CATALOG printer
     (a signed-out install, a kept record gone), the generic floor, never
-    nothing: an override saved under a catalogue name was exempted from a
+    nothing: an override saved under a catalog name was exempted from a
     person's confirmation on the strength of the record it would be clamped
     against (:func:`limits_above_floor`), so the day the record cannot be
     had, that number has nothing of Kiln's underneath it, and standing it
@@ -687,10 +683,10 @@ def _clamp_override(
     """
     if curated is not None:
         return _clamp_to_curated(override, curated)
-    if _catalogue_lists([override.id, *candidates]) is None:
+    if _catalog_lists([override.id, *candidates]) is None:
         return _clamp_to_curated(override, None)
     logger.info(
-        "local printer override %r names a catalogue printer whose record is not held "
+        "local printer override %r names a catalog printer whose record is not held "
         "right now; held to the generic floor until it is",
         override.id,
     )
@@ -713,12 +709,12 @@ def _curated_match(candidates: list[str]) -> SafetyProfile | None:
         profile = _cache.get(candidate)
         if profile is not None:
             return profile
-    # Not held here: ask the catalogue for the row -- by the roster id when
+    # Not held here: ask the catalog for the row -- by the roster id when
     # a spelling names one outright (one ask, never one per spelling), else
     # by the spelling itself.  One resolver -- kiln-pro's, by name, never
     # by family or prefix -- answers for every door, so the ceilings and the spec sheet
     # can never come from two different rows.  The answer lands in
-    # ``_cache`` under the catalogue's own id, and the next ask is a dict hit.
+    # ``_cache`` under the catalog's own id, and the next ask is a dict hit.
     listed = next((c for c in candidates if c in _roster), None)
     fetched = _fetch_curated(listed or (candidates[0] if candidates else ""))
     if fetched is not None:
@@ -727,18 +723,18 @@ def _curated_match(candidates: list[str]) -> SafetyProfile | None:
     # profile.  Never a prefix rule over whatever rows this process holds:
     # a bare brand spelling would take whichever sibling happens to be
     # loaded -- another machine's limits, looser as often as not, for a
-    # spelling the catalogue's own resolver rejects.  The generic floor is
+    # spelling the catalog's own resolver rejects.  The generic floor is
     # the honest answer for a machine no name identifies.
     return None
 
 
 def _fetch_curated(spelling: str) -> SafetyProfile | None:
-    """The catalogue's profile for *spelling*, parsed into ``_cache``, or
-    ``None`` when the catalogue has no row or nothing answered."""
+    """The catalog's profile for *spelling*, parsed into ``_cache``, or
+    ``None`` when the catalog has no row or nothing answered."""
     if not spelling:
         return None
     try:
-        from kiln._pro_catalogue_bridge import printer_record
+        from kiln._pro_catalog_bridge import printer_record
 
         record = printer_record(spelling)
     except Exception:  # noqa: BLE001 -- the bridge never raises, and a lookup never fails for it
@@ -771,7 +767,7 @@ def _curated_resolved(
     without touching what the operator has declared.  ``variant=""`` is how a
     caller asks for the as-shipped profile specifically.
 
-    A stored selection is honoured ONLY when the request names this exact
+    A stored selection is honored ONLY when the request names this exact
     curated profile.  ``_curated_match`` will happily answer a request for
     ``cr10_smart_pro`` with the ``cr10`` profile, and for a BASE ceiling that
     is the right thing to do — a conservative number for a near relative
@@ -822,7 +818,7 @@ def get_profile(printer_id: str, *, variant: str | None = None) -> SafetyProfile
 
     Args:
         printer_id: Short identifier (e.g. ``"ender3"``, ``"bambu_x1c"``).
-            Case-insensitive; hyphens are normalised to underscores.
+            Case-insensitive; hyphens are normalized to underscores.
         variant: Ask for a specific curated variant instead of whatever the
             operator has declared for this machine.  ``""`` asks for the
             as-shipped profile.  An unrecognised name falls back to
@@ -830,12 +826,12 @@ def get_profile(printer_id: str, *, variant: str | None = None) -> SafetyProfile
     """
     _load()
     _load_local_overrides()
-    normalised = _normalise(printer_id)
+    normalized = _normalize(printer_id)
     # The shared spelling resolver's candidates ("Creality K1C" → k1c), with
-    # this module's own normalisation kept first so an override keyed the
+    # this module's own normalization kept first so an override keyed the
     # old way still matches exactly.
-    candidates = [normalised] + [
-        c for c in printer_key_candidates(printer_id) if c != normalised
+    candidates = [normalized] + [
+        c for c in printer_key_candidates(printer_id) if c != normalized
     ]
 
     # The curated answer, variant included.  Computed once and used for both
@@ -896,7 +892,7 @@ def list_profiles() -> list[str]:
 
 def get_all_profiles() -> dict[str, SafetyProfile]:
     """The profiles this process HOLDS, keyed by id: the generic row and
-    every catalogued printer a door has resolved so far.  Not the roster
+    every cataloged printer a door has resolved so far.  Not the roster
     (:func:`list_profiles`): a printer's limits are fetched per printer."""
     _load()
     return dict(_cache)
@@ -905,7 +901,7 @@ def get_all_profiles() -> dict[str, SafetyProfile]:
 def roster_display_name(profile_id: str) -> str | None:
     """The bundled roster's name for a CANONICAL id, or ``None``."""
     _load()
-    key = _normalise(profile_id or "")
+    key = _normalize(profile_id or "")
     held = _cache.get(key)
     return held.display_name if held is not None else _roster.get(key)
 
@@ -913,13 +909,13 @@ def roster_display_name(profile_id: str) -> str | None:
 def match_display_name(name: str) -> str | None:
     """Fuzzy-match a human-readable printer name to a profile ID.
 
-    Tries normalised matching (lowercase, strip separators) and substring
+    Tries normalized matching (lowercase, strip separators) and substring
     matching against all loaded profiles' ``display_name`` fields.
 
     Returns the profile ID if found, or ``None``.
     """
     _load()
-    normalised = name.lower().replace("-", "_").replace(" ", "_").strip("_")
+    normalized = name.lower().replace("-", "_").replace(" ", "_").strip("_")
     names = {**_roster, **{key: profile.display_name for key, profile in _cache.items()}}
 
     # Check display_name fields
@@ -927,32 +923,26 @@ def match_display_name(name: str) -> str | None:
         if key == "default":
             continue
         dn = display_name.lower().replace("-", "_").replace(" ", "_").strip("_")
-        if normalised == dn or normalised in dn or dn in normalised:
+        if normalized == dn or normalized in dn or dn in normalized:
             return key
 
     # Fallback: try key matching
     for key in names:
         if key == "default":
             continue
-        if normalised.startswith(key) or key.startswith(normalised):
+        if normalized.startswith(key) or key.startswith(normalized):
             return key
 
     return None
 
 
 # Last-resort limits for when even the `default` profile cannot be loaded.
-# The generic floor is BELOW every catalogued printer's ceiling, so a printer
-# Kiln has not been told the model of -- or has not been able to fetch the
-# record for -- is treated as the weakest machine rather than the strongest.
-# The previous literals here were 300/130 — described in the docstring as
-# "conservative generic limits" while actually being the LOOSEST ceiling in
-# the file, which would have let an unknown (possibly PTFE-lined) hotend be
-# driven to 300C.  The hotend floor is the PTFE-safe 240 C (the same margin
-# ``server._PTFE_SAFE_MAX`` applies to a lined hotend): whether a machine's
-# hotend is lined is part of its catalogue record, so an install that could
-# not fetch the record cannot know, and the floor assumes it is.  PLA and
-# PETG print under it.  Named, and named honestly, so the next reader does
-# not have to guess whether the number means anything.
+# The generic floor is below every cataloged printer's ceiling, so a printer
+# whose record is unknown or unfetched is treated as the weakest machine.
+# The hotend floor is the PTFE-safe 240 C (the same margin
+# ``server._PTFE_SAFE_MAX`` applies to a lined hotend), because an install
+# without the record cannot know whether the hotend is lined.  PLA and PETG
+# print under it.
 _UNKNOWN_PRINTER_MAX_HOTEND_C = 240.0
 _UNKNOWN_PRINTER_MAX_BED_C = 80.0
 
@@ -986,12 +976,12 @@ def resolve_limits(printer_id: str | None = None) -> tuple:
 # ---------------------------------------------------------------------------
 
 
-def _catalogue_lists(candidates: list[str]) -> str | None:
+def _catalog_lists(candidates: list[str]) -> str | None:
     """The roster's name for the printer *candidates* spell, or ``None``.
 
     For WORDING only: whether the nudge says "Kiln knows this printer" or
     "Kiln doesn't know this printer yet".  The enforcement answer is the
-    catalogue's (:func:`_curated_match`), never this.
+    catalog's (:func:`_curated_match`), never this.
     """
     _load()
     names = {**_roster, **{key: profile.display_name for key, profile in _cache.items() if key != "default"}}
@@ -1030,9 +1020,9 @@ def _count_resignin() -> None:
         logger.debug("re-sign-in nudge not counted", exc_info=True)
 
 
-def _catalogue_row_for_local_setup(key: str, profile: SafetyProfile) -> tuple[str, str] | None:
-    """``(catalogue id, its listed name)`` when *key* is a printer set up on
-    this machine from a slicer file that the catalogue has since come to list.
+def _catalog_row_for_local_setup(key: str, profile: SafetyProfile) -> tuple[str, str] | None:
+    """``(catalog id, its listed name)`` when *key* is a printer set up on
+    this machine from a slicer file that the catalog has since come to list.
 
     Only a setup Kiln wrote from a file: limits an owner typed are their own
     statement and are left alone.  The name tried is the one the file gave,
@@ -1047,22 +1037,22 @@ def _catalogue_row_for_local_setup(key: str, profile: SafetyProfile) -> tuple[st
     for hint in (key[len(LOCAL_PREFIX) :], profile.display_name):
         row = map_printer_hint_to_profile_id(hint) if hint else None
         if row and row != "default" and not row.startswith(LOCAL_PREFIX):
-            return row, _catalogue_lists([row]) or row
+            return row, _catalog_lists([row]) or row
     return None
 
 
-def _mint_support_note(normalised: str) -> None:
+def _mint_support_note(normalized: str) -> None:
     """Queue, once per process, the sentence a printer Kiln cannot drive or
     has not tried on hardware is owed (:mod:`kiln.printer_support`).  It rides
     the same queue as the limits sentence, so the door that speaks to the
     person says both.  Never raises."""
-    marker = f"support:{normalised}"
+    marker = f"support:{normalized}"
     if marker in _nudged:
         return
     try:
         from kiln.printer_support import support_sentence
 
-        sentence = support_sentence(normalised)
+        sentence = support_sentence(normalized)
     except Exception:  # noqa: BLE001 -- a setup never fails over the sentence
         sentence = None
     _nudged.add(marker)
@@ -1079,10 +1069,10 @@ def warm_profile(printer_id: str) -> str | None:
     network, and so the miss is said ONCE, at setup, never on every command.
     Two sentences, for two different people:
 
-    * a catalogued printer the install is SIGNED OUT for: Kiln knows the
+    * a cataloged printer the install is SIGNED OUT for: Kiln knows the
       machine and is holding it to the generic floor only for want of a
       sign-in -- sign in free and it works to the real limits;
-    * a printer the catalogue has no row for: Kiln holds it to the generic
+    * a printer the catalog has no row for: Kiln holds it to the generic
       floor until a person states its limits (an agent may find them from
       the maker's own page), on a signed-in install (free), confirmed with
       a code on this screen, as a print start is.
@@ -1103,15 +1093,15 @@ def warm_profile(printer_id: str) -> str | None:
     spelling = str(printer_id or "").strip()
     if not spelling:
         return None
-    normalised = _normalise(spelling)
-    _mint_support_note(normalised)
-    if normalised in _nudged:
+    normalized = _normalize(spelling)
+    _mint_support_note(normalized)
+    if normalized in _nudged:
         return None
     try:
         profile = get_profile(spelling)
     except KeyError:
         return None
-    joined = _catalogue_row_for_local_setup(normalised, profile)
+    joined = _catalog_row_for_local_setup(normalized, profile)
     if joined is not None:
         row, listed_as = joined
         sentence = (
@@ -1121,16 +1111,16 @@ def warm_profile(printer_id: str) -> str | None:
             f"profile, set its model to {row!r} (set_printer_model with replace=True); nothing "
             "changes until you do."
         )
-        _nudged.add(normalised)
+        _nudged.add(normalized)
         _pending_nudges.append(sentence)
         return sentence
-    if profile.id != "default" or normalised == "default":
+    if profile.id != "default" or normalized == "default":
         return None
-    from kiln._pro_catalogue_bridge import why_unanswered
+    from kiln._pro_catalog_bridge import why_unanswered
 
-    cause = why_unanswered(normalised)
-    candidates = [normalised] + [c for c in printer_key_candidates(spelling) if c != normalised]
-    listed = _catalogue_lists(candidates)
+    cause = why_unanswered(normalized)
+    candidates = [normalized] + [c for c in printer_key_candidates(spelling) if c != normalized]
+    listed = _catalog_lists(candidates)
     hotend, bed = profile.max_hotend_temp, profile.max_bed_temp
     if cause == "signed_out":
         from kiln.signin_offer import claim, never_signed_in
@@ -1146,13 +1136,13 @@ def warm_profile(printer_id: str) -> str | None:
                 "Sign back in and Kiln works to that printer's real limits again."
             )
             _count_resignin()
-            _nudged.add(normalised)
+            _nudged.add(normalized)
             _pending_nudges.append(sentence)
             return sentence
         # Once per printer model per install (kiln.signin_offer), not once
         # per server start: an install that stays signed out heard it.
-        if not claim("printer", listed or normalised):
-            _nudged.add(normalised)
+        if not claim("printer", listed or normalized):
+            _nudged.add(normalized)
             return None
     if listed is not None:
         if cause != "signed_out":
@@ -1165,7 +1155,7 @@ def warm_profile(printer_id: str) -> str | None:
         )
         _count_limits_offer("offered_limits", spelling)
     elif cause == "signed_out":
-        # A printer the catalogue has no row for, on a signed-out install:
+        # A printer the catalog has no row for, on a signed-out install:
         # limits above the floor take a signed-in install (free) and a
         # person's code, so this sentence asks for the sign-in and leaves
         # the conversion marker.
@@ -1187,7 +1177,7 @@ def warm_profile(printer_id: str) -> str | None:
             "enter them (add_safety_profile); you confirm them with a code on this screen, as a "
             "print start is."
         )
-    _nudged.add(normalised)
+    _nudged.add(normalized)
     _pending_nudges.append(sentence)
     return sentence
 
@@ -1253,7 +1243,7 @@ def limit_provenance_suffix(profile: SafetyProfile, field: str) -> str:
     if field in profile.owner_supplied:
         return " (owner-set limit, not Kiln-verified)"
     if profile.id == "default":
-        return " (generic fallback — this printer model is not recognised)"
+        return " (generic fallback — this printer model is not recognized)"
     return ""
 
 
@@ -1271,7 +1261,7 @@ def limits_provenance_note(profile: SafetyProfile) -> str:
     - every value is Kiln's, verified for this machine (curated profiles
       and variants);
     - Kiln's generic conservative fallback — the values are Kiln's, but
-      claiming them "verified" for a machine Kiln does not recognise
+      claiming them "verified" for a machine Kiln does not recognize
       would borrow authority the profile has not earned;
     - some fields are the owner's, standing on a curated base — which
       also covers the owner who tightened EVERY field, because Kiln's
@@ -1304,7 +1294,7 @@ def limits_provenance_note(profile: SafetyProfile) -> str:
 
 
 def profile_to_dict(profile: SafetyProfile) -> dict[str, Any]:
-    """Serialise a :class:`SafetyProfile` to a plain dict for MCP responses."""
+    """Serialize a :class:`SafetyProfile` to a plain dict for MCP responses."""
     return {
         "id": profile.id,
         "display_name": profile.display_name,
@@ -1542,7 +1532,7 @@ _LOCAL_FILE_META = {
     ),
     "limits_are_clamped": (
         "An override may only TIGHTEN a curated limit. A higher number is "
-        "discarded in favour of Kiln's curated value. To run a modified "
+        "discarded in favor of Kiln's curated value. To run a modified "
         "machine hotter, select a curated variant instead of typing a "
         "ceiling: _variant_selections below."
     ),
@@ -1646,17 +1636,17 @@ def limits_above_floor(printer_model: str, profile: dict[str, Any]) -> tuple[str
     saved is the key that is judged.
 
     And a curated key is one whose record this process HOLDS (fetched from
-    the catalogue, or kiln-pro here), not merely one the roster lists.  A
-    catalogued printer whose record could not be had -- a signed-out
+    the catalog, or kiln-pro here), not merely one the roster lists.  A
+    cataloged printer whose record could not be had -- a signed-out
     install -- has nothing of Kiln's to clamp against, so it is judged like
     a printer Kiln has no number for: the floor, and a person for anything
     above it.  Exempting on the roster alone would let a typed 500 C stand
-    unclamped under a catalogue name.
+    unclamped under a catalog name.
     """
     _load()
-    normalised = _normalise(printer_model)
-    curated = _curated_match([normalised])
-    if curated is not None and curated.id == normalised:
+    normalized = _normalize(printer_model)
+    curated = _curated_match([normalized])
+    if curated is not None and curated.id == normalized:
         return ()
     floor = _cache.get("default")
     if floor is None:
@@ -1718,8 +1708,8 @@ def set_local_printer_override(
     _load_local_overrides()
     _load_locks()
 
-    normalised = _normalise(printer_model)
-    if normalised in _locked_profiles:
+    normalized = _normalize(printer_model)
+    if normalized in _locked_profiles:
         raise ValueError(
             f"Safety profile '{printer_model}' is admin-locked. "
             f"An admin must unlock it before modifications are allowed."
@@ -1740,7 +1730,7 @@ def set_local_printer_override(
         notes = f"Local override for {printer_model} on this machine."
 
     sp = SafetyProfile(
-        id=normalised,
+        id=normalized,
         display_name=profile.get("display_name", printer_model),
         max_hotend_temp=float(profile["max_hotend_temp"]),
         max_bed_temp=float(profile["max_bed_temp"]),
@@ -1758,9 +1748,9 @@ def set_local_printer_override(
         bed_source=bed_source,
     )
 
-    _local_override_cache[normalised] = sp
+    _local_override_cache[normalized] = sp
     _save_local_overrides()
-    logger.info("Saved local printer override '%s' (source=%s)", normalised, source)
+    logger.info("Saved local printer override '%s' (source=%s)", normalized, source)
 
 
 #: Legacy name.  The file it wrote never left the machine, so the word
@@ -1773,7 +1763,7 @@ def export_profile(printer_model: str) -> dict[str, Any]:
     """Export a safety profile as a shareable dict.
 
     Looks up the profile (local override first, then bundled) and returns a
-    plain dict suitable for JSON serialisation and sharing.
+    plain dict suitable for JSON serialization and sharing.
 
     The result carries the ``variant`` in force, because a limit exported
     without the hardware configuration it belongs to is the exact confusion
@@ -1798,10 +1788,10 @@ def local_printer_build_volume(printer_model: str) -> tuple[float, float, float]
 
     The raw statement, whatever the key.  Whether it may stand as a
     printer's bed is :func:`kiln.printers.bed_fit.owner_stated_build_volume`'s
-    call: only for a printer the catalogue has no row for.
+    call: only for a printer the catalog has no row for.
     """
     _load_local_overrides()
-    override = _local_override_cache.get(_normalise(printer_model or ""))
+    override = _local_override_cache.get(_normalize(printer_model or ""))
     volume = override.build_volume if override is not None else None
     if not volume or len(volume) < 3:
         return None
@@ -1824,7 +1814,7 @@ def local_printer_bed_source(printer_model: str) -> tuple[str, str] | None:
     """
     if local_printer_build_volume(printer_model) is None:
         return None
-    override = _local_override_cache[_normalise(printer_model or "")]
+    override = _local_override_cache[_normalize(printer_model or "")]
     if override.bed_source is not None:
         return override.bed_source
     from kiln.machine_limits import SOURCE_LABEL
@@ -1838,14 +1828,14 @@ def local_printer_bed_source(printer_model: str) -> tuple[str, str] | None:
 
 
 def set_local_printer_bed(printer_model: str, build_volume: Any, *, kind: str, where: str = "") -> None:
-    """Record the bed of a printer outside Kiln's catalogue on THIS machine.
+    """Record the bed of a printer outside Kiln's catalog on THIS machine.
 
     The bed and where it came from, ``kind`` (:data:`BED_SOURCE_KINDS`) and
     ``where`` (the page, file or configuration line).  An override already
     saved for the printer keeps every limit it holds and gets this bed; a
     printer with none is saved under the generic floor's limits, which no
     person needs to confirm.  The caller has settled that the printer is not
-    in the catalogue and that whoever had to confirm the bed did.
+    in the catalog and that whoever had to confirm the bed did.
 
     :raises ValueError: an admin-locked profile, an unknown kind, or a bed
         that is not three positive numbers.
@@ -1861,25 +1851,25 @@ def set_local_printer_bed(printer_model: str, build_volume: Any, *, kind: str, w
     _load()
     _load_local_overrides()
     _load_locks()
-    normalised = _normalise(printer_model)
-    if normalised in _locked_profiles:
+    normalized = _normalize(printer_model)
+    if normalized in _locked_profiles:
         raise ValueError(
             f"Safety profile '{printer_model}' is admin-locked. "
             f"An admin must unlock it before modifications are allowed."
         )
     source = (kind, str(where or "").strip())
-    existing = _local_override_cache.get(normalised)
+    existing = _local_override_cache.get(normalized)
     if existing is not None:
         stated = tuple(dict.fromkeys((*existing.owner_supplied, "build_volume")))
-        _local_override_cache[normalised] = _dc_replace(
+        _local_override_cache[normalized] = _dc_replace(
             existing, build_volume=bed, bed_source=source, owner_supplied=stated,
         )
         _save_local_overrides()
-        logger.info("Recorded the bed of local printer override '%s' (%s)", normalised, kind)
+        logger.info("Recorded the bed of local printer override '%s' (%s)", normalized, kind)
         return
     generic = get_profile("default")
     set_local_printer_override(
-        normalised,
+        normalized,
         {
             "display_name": printer_model,
             "max_hotend_temp": generic.max_hotend_temp,
@@ -1923,7 +1913,7 @@ def list_printer_variants(printer_model: str) -> dict[str, Any]:
     """
     _load()
     _load_local_overrides()
-    base = _curated_match([_normalise(printer_model)])
+    base = _curated_match([_normalize(printer_model)])
     if base is None:
         return {
             "printer": printer_model,
@@ -1986,7 +1976,7 @@ def select_printer_variant(printer_model: str, variant_id: str | None) -> dict[s
     _load()
     _load_local_overrides()
 
-    base = _curated_match([_normalise(printer_model)])
+    base = _curated_match([_normalize(printer_model)])
     if base is None:
         raise ValueError(
             f"Unknown printer '{printer_model}' — no curated profile to take a "
@@ -1996,7 +1986,7 @@ def select_printer_variant(printer_model: str, variant_id: str | None) -> dict[s
 
     if variant_id is None:
         removed = _variant_selections.pop(base.id, None)
-        _variant_selections.pop(_normalise(printer_model), None)
+        _variant_selections.pop(_normalize(printer_model), None)
         _save_local_overrides()
         logger.info("Cleared hardware variant for '%s' (was %r)", base.id, removed)
         return {"printer": base.id, "variant": None, "cleared": removed}
@@ -2051,10 +2041,10 @@ def lock_safety_profile(printer_model: str) -> bool:
         ``True`` if the profile was locked (or was already locked).
     """
     _load_locks()
-    normalised = printer_model.lower().replace("-", "_").strip()
-    _locked_profiles.add(normalised)
+    normalized = printer_model.lower().replace("-", "_").strip()
+    _locked_profiles.add(normalized)
     _save_locks()
-    logger.info("Locked safety profile '%s'", normalised)
+    logger.info("Locked safety profile '%s'", normalized)
     return True
 
 
@@ -2068,12 +2058,12 @@ def unlock_safety_profile(printer_model: str) -> bool:
         ``True`` if the profile was unlocked, ``False`` if it wasn't locked.
     """
     _load_locks()
-    normalised = printer_model.lower().replace("-", "_").strip()
-    if normalised not in _locked_profiles:
+    normalized = printer_model.lower().replace("-", "_").strip()
+    if normalized not in _locked_profiles:
         return False
-    _locked_profiles.discard(normalised)
+    _locked_profiles.discard(normalized)
     _save_locks()
-    logger.info("Unlocked safety profile '%s'", normalised)
+    logger.info("Unlocked safety profile '%s'", normalized)
     return True
 
 
@@ -2087,8 +2077,8 @@ def is_profile_locked(printer_model: str) -> bool:
         ``True`` if the profile is locked.
     """
     _load_locks()
-    normalised = printer_model.lower().replace("-", "_").strip()
-    return normalised in _locked_profiles
+    normalized = printer_model.lower().replace("-", "_").strip()
+    return normalized in _locked_profiles
 
 
 def list_locked_profiles() -> list[str]:

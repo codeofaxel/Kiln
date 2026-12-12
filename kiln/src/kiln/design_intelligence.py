@@ -4,9 +4,8 @@ Gives agents structured knowledge about materials, design patterns, and
 manufacturing constraints so they can reason about what makes a design
 *good* — not just generate geometry.
 
-The knowledge base is domain-extensible: FDM desktop printing today,
-construction / medical / CNC tomorrow.  Same query interface, different
-data files.
+The knowledge base is organized by domain: one query interface, one set
+of data files per domain.
 
 Public API:
     get_material_profile      — full property sheet for a material
@@ -43,14 +42,14 @@ logger = logging.getLogger(__name__)
 _DATA_DIR = Path(__file__).parent / "data" / "design_knowledge"
 #: The printer capability roster.  Each printer's row is its id and
 #: display name; the capability profile itself is the printer's
-#: catalogue record's ``design`` block, fetched one printer at a time
-#: through :mod:`kiln._pro_catalogue_bridge` (see :func:`get_printer_design_profile`).
+#: catalog record's ``design`` block, fetched one printer at a time
+#: through :mod:`kiln._pro_catalog_bridge` (see :func:`get_printer_design_profile`).
 #: The generic ``default`` row stays whole, as the floor.  Named on its own
 #: so the test suite can point the loader at a copy carrying synthetic rows.
 _PRINTER_PROFILES_FILE = _DATA_DIR / "printer_profiles.json"
 #: The printer-to-material compatibility floor.  It holds only the
-#: generic ``default`` row; a catalogued printer's own row is its
-#: catalogue record's ``compat`` block, fetched one printer at a time (see
+#: generic ``default`` row; a cataloged printer's own row is its
+#: catalog record's ``compat`` block, fetched one printer at a time (see
 #: :func:`check_printer_material_compatibility`).  Named on its own for the
 #: same reason as the file above.
 _COMPAT_FILE = _DATA_DIR / "printer_material_compatibility.json"
@@ -115,16 +114,10 @@ def _merge_pro_overlay_if_available(
 def _engineering_overlay_loaded(kind: str = "materials") -> bool:
     """Probe whether one kiln-pro engineering overlay actually merged.
 
-    Used by free-tier-honest consumer tools (``troubleshoot_print_issue``,
-    the ``troubleshoot_printer`` MCP wrapper) to attach an ``upgrade_hint``
-    field when the response shape is shallow because the overlay didn't
-    merge — so a free user (or an agent acting on their behalf) sees an
-    honest "here's where to find the depth" signal instead of an empty
-    array with no context.
-
-    The default retains the historical materials probe. Consumer tools pass
-    their own table kind so checking an upgrade hint never reads an unrelated
-    private dataset.
+    Used by consumer tools (``troubleshoot_print_issue``, the
+    ``troubleshoot_printer`` MCP wrapper) to attach an ``upgrade_hint``
+    field when the overlay didn't merge.  Consumer tools pass their own
+    table kind.
 
     Returns False when kiln-pro is absent, the license is invalid, the caller's
     tier has not earned this table, the network is past the offline-grace
@@ -185,16 +178,8 @@ _TIER_OF_PRODUCT: dict[str, str] = {name: tier for tier, name in _TIER_PRODUCT_N
 def _upgrade_product_name(kind: str) -> str:
     """Which Kiln product actually carries the depth withheld for *kind*.
 
-    Upgrade copy that says "Kiln Pro" everywhere holds only while every
-    gate is Pro-band — and one is not.  A ``skin_contact`` record
-    carries Business- and Enterprise-band depth, so it is withheld from a free
-    caller AND from a paying Pro one; hardcoded copy would tell that Pro
-    customer to buy the tier they are already on.
-
-    kiln-pro is the half that withheld the depth, so it is the half that knows
-    what would return it.  Absent (a free / public install), erroring, or
-    unable to name a tier, fall back to the generic product rather than
-    guessing: a wrong tier in upgrade copy is worse than a vague one.
+    Asked of kiln-pro; absent (a free / public install), erroring, or
+    unable to name a tier, it falls back to the generic product name.
     """
     try:
         from kiln_pro.hosted_intelligence import (  # type: ignore[import-not-found]
@@ -211,11 +196,8 @@ def _upgrade_product_name(kind: str) -> str:
     return _TIER_PRODUCT_NAMES.get(tier.strip().lower(), _DEFAULT_UPGRADE_PRODUCT)
 
 
-# Shared tail for :func:`unestablished_caution`.  Says where the missing depth
-# lives without implying the answer is knowable only by paying — the caution
-# itself already told the user what to do.  ``{product}`` is resolved per
-# caller by :func:`_upgrade_product_name`, so the tail names the tier that
-# really has the notes instead of assuming Pro.
+# Shared tail for :func:`unestablished_caution`: where the missing depth
+# lives.  ``{product}`` is resolved per caller by :func:`_upgrade_product_name`.
 _UNESTABLISHED_TAIL = (
     "{product} carries the curated notes for this. See https://kiln3d.com/pricing"
 )
@@ -239,22 +221,7 @@ def unestablished_caution(
 ) -> str:
     """The honest answer when a caution's only source could not be read.
 
-    A ``.get(field, <empty>)`` over a table whose curated cautions live in a
-    kiln-pro overlay cannot tell two very different things apart: *we looked
-    and there is nothing to warn about*, and *we could not read the thing
-    that would have warned us*.  Both arrive as an empty value, the caution
-    silently becomes nothing, and no branch anywhere notices — which reads to
-    the user as a clearance.  SILENCE IS NOT AN ACCEPTABLE ANSWER, the same
-    reason :func:`get_skin_contact_floor` returns an explicit uncharacterized
-    floor instead of ``None``.
-
-    THERE ARE THREE STATES, NOT TWO, and conflating the last two is how this
-    function stayed silent on the case it was written for.  "Did the table
-    merge?" is a question about the TABLE, and a table answers yes on the
-    strength of whichever entities it does describe — so an entity it says
-    nothing about got ``""``, this function's own signal for a real, checked
-    silence.  A bare engineering figure then reads as a clearance nobody
-    issued, and it reads that way for every caller, not just the free one.
+    Three states:
 
       1. The table could not be read (absent, or this caller's tier has not
          earned it) -> the caution, pointing at the tier that has the depth.
@@ -262,8 +229,7 @@ def unestablished_caution(
          caution, saying plainly that nobody has written one.  Pass
          ``curated_entry_exists=False``.
       3. The table was read, this entity IS curated, and the field is still
-         empty -> ``""``.  Someone looked and had nothing to add; speaking
-         over that would be dishonest in the other direction.
+         empty -> ``""``.
 
     Callers pass the plain-English statement of what could not be
     established; this adds the shared pointer to where that depth lives.
@@ -279,7 +245,7 @@ def unestablished_caution(
     :param curated_entry_exists: Whether the merged table has an entry for the
         entity being asked about, from
         :func:`curated_entry_exists` at the call site.  ``None`` keeps the
-        table-level behaviour, for callers whose overlay is keyed by something
+        table-level behavior, for callers whose overlay is keyed by something
         the entity id alone cannot address (a material PAIR, a nested block).
     :param table_read: Whether the table was read for this caller, when the
         answer itself says so (an answer from Kiln's servers states whether
@@ -304,15 +270,9 @@ def curated_entry_exists(overlay_kind: str, entity_id: str) -> bool:
     """Whether the curated overlay this caller was served has an entry for one
     entity.
 
-    The RECORD-level twin of :func:`_engineering_overlay_loaded`, which is
-    TABLE-level.  Presence of an entry is the test, not presence of any
-    particular field inside it: an entity somebody curated and chose to write
-    no note for is a real checked silence (state 3 above), while an entity the
-    curated source has never heard of is not.
-
-    False whenever the overlay is unreadable, so a caller that asks this first
-    still lands in state 1 rather than mislabelling an entitlement refusal as
-    an uncurated entity.
+    The record-level twin of :func:`_engineering_overlay_loaded`: presence
+    of an entry is the test, not of any field inside it.  False whenever the
+    overlay is unreadable.
     """
     return _get_kb().has_private_overlay_entry(overlay_kind, entity_id)
 
@@ -323,12 +283,7 @@ def curated_entry_exists(overlay_kind: str, entity_id: str) -> bool:
 # Keyed by the overlay kind whose depth is missing, because that kind is what
 # decides ``{product}`` — see :func:`_upgrade_product_name`.
 _UPGRADE_HINT_TEMPLATES: dict[str, str] = {
-    # Deliberately does NOT mention safety notes.  Those ship free at every
-    # tier — a dust mask, a respirator, "uncured epoxy is a skin sensitizer" —
-    # so listing them here told a free user their protective-equipment guidance
-    # was behind the paywall when they already had it.  A paywall that
-    # overstates itself costs more trust than the sale is worth, and on safety
-    # guidance it is the wrong claim to make at all.
+    # Does NOT mention safety notes: those ship free at every tier.
     "post_processing": (
         "{product} adds checked steps for annealing (baking a finished print "
         "in an oven to make it tougher) and the trade-offs of each way to "
@@ -363,8 +318,7 @@ def _upgrade_hint(kind: str) -> str:
 
 
 # The default rendering of each hint: what a public-only install shows, and
-# what any caller falls back to when no tier can be named.  Byte-identical to
-# the copy that shipped before the product name was allowed to vary.
+# what any caller falls back to when no tier can be named.
 _UPGRADE_HINT_POST_PROCESSING = _UPGRADE_HINT_TEMPLATES["post_processing"].format(
     product=_DEFAULT_UPGRADE_PRODUCT
 )
@@ -374,10 +328,8 @@ _UPGRADE_HINT_ENVIRONMENT = _UPGRADE_HINT_TEMPLATES["environment_compatibility"]
 # Free-tier bonding nudge: shown when a recommended material carries the
 # public common-knowledge `hard_to_bond` floor flag but no overlay depth (so no
 # precise verdict).  States the risk and points at the paid fix without
-# telling the user to abandon gluing.  `{name}` = material display name.
-# The withheld depth is the materials overlay's own `bonding` block, so
-# `{product}` resolves against that kind rather than naming a tier outright:
-# copy that hardcodes one cannot follow the gate if the band ever moves.
+# telling the user to abandon gluing.  `{name}` = material display name;
+# `{product}` resolves against the materials overlay kind.
 _BONDING_FLOOR_WARNING = "{name} bonds poorly with common glues."
 _BONDING_FLOOR_NUDGE = (
     "{product} names the adhesive "
@@ -388,16 +340,13 @@ _BONDING_FLOOR_NUDGE = (
 def load_pro_overlay_or_empty(kind: str) -> dict[str, Any]:
     """Load a kiln-pro parameter-bag overlay, or ``{}`` on any failure.
 
-    Public modules that need PARAMETER overlays — orientation scoring
-    weights, structural thresholds, scorecard deduction rules,
-    printability judgment tables — call this and branch on whether
-    the returned dict is empty:
+    Public modules that need a parameter overlay call this and branch on
+    whether the returned dict is empty:
 
     - ``{}`` → no overlay loaded (kiln-pro not installed, no license,
       network down past the grace window, or unknown kind).  Caller
       uses its safe defaults.
-    - non-empty → overlay loaded successfully.  Caller uses the
-      curated values inside.
+    - non-empty → overlay loaded successfully.
 
     Unlike :func:`_merge_pro_overlay_if_available`, this helper does
     not deep-merge — parameter overlays aren't entity-keyed; they're
@@ -494,10 +443,8 @@ class MaterialProfile:
     design_limits: dict[str, Any] = field(default_factory=dict)
     use_case_ratings: dict[str, Any] = field(default_factory=dict)
     agent_guidance: list[str] = field(default_factory=list)
-    # kiln-pro adhesive-intelligence reverse-link: how hard this material
-    # is to glue (bonding_difficulty / primer_required / recommended_primer
-    # / compatible_adhesive_chemistries / bonding_note).  Present only when
-    # the overlay merged (Pro+); empty for free tier.  See bonding_caveat().
+    # kiln-pro adhesive guidance for this material.  Present only when the
+    # overlay merged (Pro+); empty for free tier.  See bonding_caveat().
     bonding: dict[str, Any] = field(default_factory=dict)
     # What a slicer must be told for this material whatever the printer:
     # the melt-rate ceiling and the part fan's range.  A floor every tier
@@ -518,12 +465,9 @@ class MaterialProfile:
 
         Two tiers, by what the merged ``bonding`` block carries:
 
-        * **Pro** (overlay supplied a ``bonding_difficulty``): a precise
-          caveat that fires on ``hard``/``very_hard`` — never on
-          ``primer_required`` alone, so a flexible material like TPU (hard
-          to bond because rigid glue peels off, not because it needs a
-          primer) still warns.  The ``bonding_note`` carries the how-to and
-          ``recommend_adhesive`` has the full per-adhesive matrix.
+        * **Pro** (the overlay grades the material's bonding): a precise
+          caveat for a material it grades hard to bond, with the overlay's
+          how-to note; ``recommend_adhesive`` gives the per-adhesive detail.
         * **Free** (only the public common-knowledge ``hard_to_bond`` floor
           flag, no precise verdict): a generic nudge that states the risk
           and points at the paid fix.
@@ -897,7 +841,7 @@ class BrandFilamentProfile:
     """Brand-specific filament profile with printing parameters.
 
     The names come from the public roster (``materials.json``, each family's
-    ``brand_profiles``); the figures are the family's catalogue record,
+    ``brand_profiles``); the figures are the family's catalog record,
     served one material at a time through :mod:`kiln._pro_material_bridge`.
     A profile whose figures could not be had (signed out, offline) carries
     its names and ``None`` for every figure -- :meth:`has_figures` says
@@ -969,26 +913,14 @@ class _DesignKnowledgeBase:
         self._troubleshooting: dict[str, dict[str, Any]] = {}
         self._printer_compatibility: dict[str, dict[str, Any]] = {}
         self._skin_contact: dict[str, dict[str, Any]] = {}
-        # Each table's ``_meta`` block, keyed by table attribute.  The tables
-        # themselves drop every underscore key (that rule keeps metadata and
-        # paid-tier fields out of the merged material dicts), so curated
-        # table-level policy —
-        # which is legitimately public — would otherwise be unreachable.
+        # Each table's ``_meta`` block, keyed by table attribute (the tables
+        # themselves drop every underscore key).
         self._table_meta: dict[str, dict[str, Any]] = {}
         #: Overlay kind -> ``(the overlay payload that was merged, the merged
-        #: table)``.  Two questions live in this class and they have different
-        #: lifetimes.  WHAT DATA EXISTS is the same for every caller — the same
-        #: JSON files, the same merge — so it is decoded and merged once.
-        #: WHETHER A CALLER MAY READ the curated half is a question about the
-        #: caller, so :meth:`_table` asks it on every read.
-        #:
-        #: Keeping the payload OBJECT rather than a "merged already" flag is
-        #: what keeps those two apart: the merge is reused exactly as long as it
-        #: is still the same data, and re-merges by itself when kiln-pro serves
-        #: this kind differently per caller — a field-level tier projection
-        #: hands back a different object, which this comparison notices.
+        #: table)``.  The merge is reused while the payload is the same object;
+        #: whether a caller may read it is asked on every read (:meth:`_table`).
         self._merged: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
-        #: ``(the overlay merged, the catalogue rows version, the table)`` for
+        #: ``(the overlay merged, the catalog rows version, the table)`` for
         #: :attr:`printer_compatibility`, whose base grows as printers' records
         #: are fetched, so it is rebuilt when either changes.
         self._compat_cache: tuple[dict[str, Any] | None, int, dict[str, Any]] | None = None
@@ -1042,20 +974,9 @@ class _DesignKnowledgeBase:
     ) -> dict[str, Any]:
         """Return one table at the depth THIS caller is entitled to, right now.
 
-        ``kiln_pro.data_overlays.load_overlay`` is the authority on that and is
-        asked on every read, because it is the thing that knows the answer per
-        caller: it owns whether the overlay exists at all, whether the calling
-        tool declared this kind, and whether this caller's tier has earned it.
-        Public Kiln deliberately re-implements none of that — it asks, and it
-        degrades to the public floor on a no.
-
-        Asking every time is cheap: kiln-pro caches the payload for the
-        process, so a repeat ask is a dict lookup plus the entitlement check,
-        never a re-fetch.  What must not happen after the ask is the merged
-        table being written back over the public one behind a "merged already"
-        flag — then the first read of the process decides what every later
-        read gets.  The merge is done once per payload; its result is kept
-        beside the public floor, never on top of it.
+        ``kiln_pro.data_overlays.load_overlay`` is asked on every read and
+        decides per caller; on a no this returns the public floor.  The
+        merged result is kept beside the public floor, never written over it.
         """
         self._load()
         public_data: dict[str, Any] = getattr(self, attr)
@@ -1121,7 +1042,7 @@ class _DesignKnowledgeBase:
     @property
     def printer_compatibility(self) -> dict[str, dict[str, Any]]:
         """The rows this process can answer from: the bundled floor (the
-        generic ``default`` row) plus every printer whose catalogue record is
+        generic ``default`` row) plus every printer whose catalog record is
         in hand, its ``compat`` block as its row.  The private notes are
         merged onto those rows only: a printer with no verdict in hand gets
         no row, so it resolves to the floor rather than to a row of notes
@@ -1137,7 +1058,7 @@ class _DesignKnowledgeBase:
         if cached is not None and cached[0] is overlay and cached[1] == version:
             return cached[2]
         base: dict[str, Any] = dict(self._printer_compatibility)
-        base.update(_pi.held_catalogue_blocks("compat"))
+        base.update(_pi.held_catalog_blocks("compat"))
         if overlay is not None:
             notes = {key: value for key, value in overlay.items() if key in base}
             base = _deep_merge_dicts(base, notes)
@@ -1214,7 +1135,7 @@ def _inheritance_candidates(
     Derived from the material id's own tokens against the curated
     ``_meta.family_inheritance.token_families`` map, so a NEW grade inherits
     with no code change: ``petg_esd`` yields ``petg``, ``cf_pla`` yields the
-    fibre record (and plain PLA), and the caller takes the most restrictive.
+    fiber record (and plain PLA), and the caller takes the most restrictive.
     """
     families = ((meta.get("family_inheritance") or {}).get("token_families") or {})
     tokens = [t for t in re.split(r"[^a-z0-9]+", material_id.lower()) if t]
@@ -1257,7 +1178,7 @@ def get_skin_contact_floor(material_id: str) -> SkinContactFloor | None:
     meta = kb.skin_contact_meta
     mid = (material_id or "").lower().strip()
     # No material named at all is a different condition from a material we do
-    # not recognise: the caller has nothing to warn about, so there is nothing
+    # not recognize: the caller has nothing to warn about, so there is nothing
     # to say.  Only an actual unrecognised material gets the generic floor.
     if not mid:
         return None
@@ -1730,7 +1651,7 @@ def basic_material_answer(requirements_text: str, max_hotend_temp_c: Any, miss: 
 
 
 def _material_record(material_id: str) -> dict[str, Any] | None:
-    """ONE material's catalogue record -- its brand figures -- through
+    """ONE material's catalog record -- its brand figures -- through
     :mod:`kiln._pro_material_bridge`, or ``None`` (no row, or a miss the
     bridge words).  Never raises."""
     try:
@@ -1753,7 +1674,7 @@ def _figures_unanswered(material_id: str) -> str | None:
 
 def brand_figures_unanswered(parent_material: str) -> str | None:
     """Why a family's brand figures could not be had, as a clause, or
-    ``None`` when they were (or the family has no catalogue row)."""
+    ``None`` when they were (or the family has no catalog row)."""
     return _figures_unanswered(parent_material)
 
 
@@ -1783,7 +1704,7 @@ def get_brand_filament_profile(profile_id: str) -> BrandFilamentProfile | None:
     """Get a specific brand filament profile by ID.
 
     The roster says which family the profile belongs to; the family's
-    catalogue record supplies the figures (one material, one record).
+    catalog record supplies the figures (one material, one record).
 
     :param profile_id: Profile key (e.g. ``"bambu_pla_basic"``, ``"prusament_petg"``).
     """
@@ -1815,9 +1736,9 @@ def list_brand_filament_profiles(
     kb = _get_kb()
     results: list[BrandFilamentProfile] = []
     try:
-        from kiln._pro_material_bridge import available as _catalogue_here
+        from kiln._pro_material_bridge import available as _catalog_here
 
-        every_family = _catalogue_here()
+        every_family = _catalog_here()
     except Exception:  # noqa: BLE001
         every_family = False
     for mid, mat_data in sorted(kb.materials.items()):
@@ -2136,7 +2057,7 @@ def _derive_manufacturer(printer_id: str, display_name: str) -> str:
 # Fallback estimates for printers without a curated printer_profiles.json
 # record. Input-shaping machines (CoreXY / modern fast bedslingers) get a
 # tighter tolerance and higher default speed than open-loop bedslingers.
-# A printer's own catalogue record overrides all of these.
+# A printer's own catalog record overrides all of these.
 _DERIVED_SPEED_WITH_IS_MM_S = 250
 _DERIVED_SPEED_DEFAULT_MM_S = 150
 _DERIVED_TOLERANCE_WITH_IS_MM = 0.15
@@ -2188,7 +2109,7 @@ def _design_profile_from_intel(
 def _is_full_design_row(data: Any) -> bool:
     """A bundled row a profile can be built from -- one that states its
     envelope (the generic row; a fixture's rows).  A roster row (id and
-    name) never is: its profile is the catalogue record's."""
+    name) never is: its profile is the catalog record's."""
     return isinstance(data, dict) and isinstance(data.get("build_volume_mm"), dict)
 
 
@@ -2201,7 +2122,7 @@ def _profile_from_design_row(
     resolved_from: str = "curated",
 ) -> PrinterDesignProfile:
     """One capability profile from a design row: a bundled full row, or a
-    catalogue record's ``design`` block (the same keys, the printer's own
+    catalog record's ``design`` block (the same keys, the printer's own
     ``display_name`` and ``manufacturer`` riding along)."""
     return PrinterDesignProfile(
         printer_id=printer_id,
@@ -2242,7 +2163,7 @@ def _all_design_profiles(*, resolve_roster: bool | None = None) -> dict[str, Pri
 
     Three sources, in rising precedence: a profile DERIVED from each spec
     sheet this process holds (``printer_intelligence``'s full rows -- the
-    generic row, a fixture's, every record fetched); the catalogue records'
+    generic row, a fixture's, every record fetched); the catalog records'
     own ``design`` blocks, with the kiln-pro ``agent_notes`` overlay the
     bundled roster row carries for that id merged on; and the bundled FULL
     rows (the generic ``default`` row, a fixture's).  Every other roster
@@ -2251,7 +2172,7 @@ def _all_design_profiles(*, resolve_roster: bool | None = None) -> dict[str, Pri
 
     *resolve_roster* says whether to FETCH the record of every roster
     printer not yet held.  Left ``None`` it is decided by where the records
-    are: with kiln-pro's catalogue on this computer each is a dict read
+    are: with kiln-pro's catalog on this computer each is a dict read
     away and the whole roster is resolved; on an install whose records are
     served, a listing never asks the servers for every printer on the roster
     -- that is the harvest the per-printer wire exists to prevent -- and a
@@ -2271,12 +2192,12 @@ def _all_design_profiles(*, resolve_roster: bool | None = None) -> dict[str, Pri
 
     bundled = _get_kb().printers
     if resolve_roster is None:
-        resolve_roster = _pi.catalogue_here()
+        resolve_roster = _pi.catalog_here()
     if resolve_roster:
         for pid in bundled:
             if pid != "default" and not _is_full_design_row(bundled[pid]):
-                _pi.catalogue_block(pid, "design", exact=True)
-    for pid, block in _pi.held_catalogue_blocks("design").items():
+                _pi.catalog_block(pid, "design", exact=True)
+    for pid, block in _pi.held_catalog_blocks("design").items():
         overlay_notes = bundled.get(pid, {}).get("agent_notes") if isinstance(bundled.get(pid), dict) else None
         profiles[pid] = _profile_from_design_row(pid, block, agent_notes=list(overlay_notes or []))
 
@@ -2295,7 +2216,7 @@ def _all_design_profiles(*, resolve_roster: bool | None = None) -> dict[str, Pri
 def get_printer_design_profile(printer_id: str) -> PrinterDesignProfile | None:
     """Get design capabilities for a specific printer.
 
-    Covers every supported printer: the printer's own catalogue record
+    Covers every supported printer: the printer's own catalog record
     (fetched once through the bridge and held), a bundled full row, or a
     profile derived from a spec sheet this process holds.  A roster printer
     whose record this install cannot get is answered with the generic floor
@@ -2308,7 +2229,7 @@ def get_printer_design_profile(printer_id: str) -> PrinterDesignProfile | None:
     if not key:
         return None
     if key != "default" and not _is_full_design_row(_get_kb().printers.get(key)):
-        _pi.catalogue_block(key, "design", exact=True)  # one printer: fetch it
+        _pi.catalog_block(key, "design", exact=True)  # one printer: fetch it
     return _all_design_profiles(resolve_roster=False).get(key)
 
 
@@ -2408,27 +2329,15 @@ def find_public_design_templates(use_case: str) -> list[dict[str, Any]]:
 #       named parameters and renders to a printable STL through
 #       ``generate_from_template``.
 #
-# Discovery read only the first file, so the parametric library was
-# unreachable from every search door: ``find_design_templates`` could not
-# return one, and its own docstring examples ("enclosure", "gear train",
-# "battery cover") each resolved to a PATTERN id that
-# ``generate_from_template`` rejects with NOT_FOUND.  Both libraries earn
-# their place — they answer different questions — but a caller has to be
-# able to tell them apart, so the merged search below labels every result
-# with whether it can be generated and what to call next.
-#
-# The pattern library's public projection is deliberately narrow (see
-# ``_build_design_template``: the orientation LABEL is public, the reason
-# for it is not).  Nothing here widens it — the parametric library is a
-# second source alongside it, never a new view onto it.
+# The merged search below reads both libraries and labels every result
+# with whether it can be generated and what to call next.  It does not
+# widen the pattern library's public projection (``_build_design_template``).
 
 _GENERATABLE_TEMPLATES_PATH = (
     Path(__file__).parent / "data" / "design_templates.json"
 )
 
-# Words that carry no signal in a use-case query.  Without this, "a case
-# for my pi" scores every template that happens to say "for" in its
-# description.
+# Words that carry no signal in a use-case query.
 _TEMPLATE_STOPWORDS = frozenset({
     "a", "an", "and", "any", "are", "as", "at", "be", "by", "can", "for",
     "from", "get", "has", "have", "i", "in", "is", "it", "its", "make",
@@ -2458,10 +2367,7 @@ def _generatable_template_summary(
 ) -> dict[str, Any]:
     """Project one parametric template to its discovery summary.
 
-    Parameters are summarised by NAME, UNIT and DEFAULT rather than
-    omitted, because the whole reason to reach for this library is that
-    the user brought their own dimensions — an agent that cannot see
-    which dimensions a template accepts cannot offer it.
+    Parameters are summarized by NAME, UNIT and DEFAULT.
     """
     params = data.get("parameters") or {}
     return {
@@ -2515,14 +2421,8 @@ def _query_terms(query: str) -> list[str]:
 
 
 def _matches_word(term: str, words: frozenset[str]) -> bool:
-    """True when a query term hits one of ``words`` at a word boundary.
-
-    Plain substring matching looked fine and was not: "bin" matched the
-    CATEGORY "plumbing", and "gear train" ranked drain_strainer level
-    with gear_spur because "strainer" contains "train".  Matching whole
-    words with a shared-prefix allowance keeps the stems that matter
-    ("bin"/"bins", "bracket"/"brackets") and drops the accidents.
-    """
+    """True when a query term hits one of ``words`` as a whole word, allowing
+    a shared prefix so plurals such as "bins" still match."""
     for word in words:
         if word == term or word.startswith(term):
             return True
@@ -2539,12 +2439,7 @@ def _words(*parts: str) -> frozenset[str]:
 
 
 def _score_generatable(summary: dict[str, Any], terms: list[str]) -> int:
-    """Score one parametric template against the query terms.
-
-    Weighted by where the term landed: an id or display-name hit means
-    the user named the part, a category hit means they named its job,
-    and a description hit is the weakest evidence of the three.
-    """
+    """Score one parametric template against the query terms; higher means a better match."""
     ident = _words(summary["template_id"], str(summary["display_name"]))
     category = _words(str(summary["category"]))
     description = _words(str(summary["description"]))
@@ -2568,7 +2463,7 @@ def score_generatable_design_templates(
 ) -> list[tuple[float, dict[str, Any]]]:
     """Score every matching parametric template, best match first.
 
-    Returns ``(score, summary)`` pairs with the score normalised to
+    Returns ``(score, summary)`` pairs with the score normalized to
     (0, 1].  The one scorer behind every template-search surface —
     ``find_design_templates``, ``search_design_templates``, and the
     approach recommender all rank with this, so a template findable on
@@ -2893,7 +2788,7 @@ def get_design_constraints(
     # 2. Recommend material (unless overridden)
     recommendation: MaterialRecommendation | None = None
     material_basic: dict[str, Any] | None = None
-    # The limits of a named plastic the catalogue cannot place, read through
+    # The limits of a named plastic the catalog cannot place, read through
     # the one helper every check reads (which says once when Kiln's design
     # limits cannot place it either).
     unplaced_limits = None
@@ -3014,7 +2909,7 @@ def get_design_constraints(
             for key, value in plastic.design_limits().items():
                 combined_rules[f"material_{key}"] = value
     elif unplaced_limits is not None and unplaced_limits.known:
-        # Kiln's design limits placed a name the catalogue could not: the
+        # Kiln's design limits placed a name the catalog could not: the
         # plastic's own limits, as for a recommended one.
         for key, value in unplaced_limits.design_limits().items():
             combined_rules[f"material_{key}"] = value
@@ -3180,18 +3075,15 @@ def check_printer_material_compatibility(
     from kiln import printer_intelligence as _pi
 
     kb = _get_kb()
-    # The spelling is resolved against the ROSTER first, never against the
-    # rows this process happens to hold: on a server answering many people,
-    # what one asked earlier must not change what "voron" means to the next.
-    # Spelling first ("Creality K1C", "creality_k1c", "K1-C" → k1c), then a
-    # prefix match, then the generic profile — and the report SAYS which,
-    # because a K1C answered from ``default`` was told ASA needs an
-    # enclosure it already has, and nothing marking the answer as generic.
+    # The spelling is resolved against the ROSTER, never against rows this
+    # process happens to hold: spelling first ("creality_k1c", "K1-C" → k1c),
+    # then a prefix match, then the generic profile, and the report says
+    # which, so an answer from the generic profile is marked as generic.
     resolved = _compat_roster_key(printer_id)
     if resolved is None:
-        # Off the roster: the catalogue may still know the exact spelling.
+        # Off the roster: the catalog may still know the exact spelling.
         spelling = (printer_id or "").lower().replace("-", "_").strip()
-        if spelling and spelling != "default" and _pi.catalogue_block(spelling, "compat", exact=True):
+        if spelling and spelling != "default" and _pi.catalog_block(spelling, "compat", exact=True):
             resolved = (spelling, "exact")
     compat_data = None
     printer_key = ""
@@ -3199,12 +3091,12 @@ def check_printer_material_compatibility(
     if resolved is not None:
         printer_key, resolved_from = resolved
         if printer_key != "default":
-            # The printer's own row is its catalogue record: fetch it once
+            # The printer's own row is its catalog record: fetch it once
             # (kiln-pro here, else Kiln's servers, kept on this computer for
             # a week).  No record in hand, or a record with no verdicts in it
             # -- signed out, offline, an older server -- and the generic row
             # answers.
-            _pi.catalogue_block(printer_key, "compat", exact=True)
+            _pi.catalog_block(printer_key, "compat", exact=True)
         compat_data = kb.printer_compatibility.get(printer_key)
     if compat_data is None:
         compat_data = kb.printer_compatibility.get("default")
@@ -3269,7 +3161,7 @@ def compat_floor_reason(printer_id: str) -> dict[str, str] | None:
     """For a printer on the roster that a compatibility check answered from
     the generic floor, what to tell the person, said once per answer:
     ``{"roster_id", "line"}`` plus ``"why_generic"`` (the served cause, see
-    :func:`kiln._pro_catalogue_bridge.why_unanswered`) and ``"why_code"``
+    :func:`kiln._pro_catalog_bridge.why_unanswered`) and ``"why_code"``
     when the printer's record could not be had.  ``None`` for a printer the roster does not
     list -- that one gets the "no profile" sentence instead.
     """
@@ -3279,7 +3171,7 @@ def compat_floor_reason(printer_id: str) -> dict[str, str] | None:
     roster_id = resolved[0]
     floor = "This answer comes from the generic floor, not from this printer"
     try:
-        from kiln import _pro_catalogue_bridge as _bridge
+        from kiln import _pro_catalog_bridge as _bridge
 
         cause = _bridge.why_unanswered(roster_id)
         miss = _bridge.last_miss(roster_id)

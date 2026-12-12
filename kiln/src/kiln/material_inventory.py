@@ -299,7 +299,7 @@ def fleet_scope_verdict(feature: str) -> dict[str, Any] | None:
 
     * **Tier unresolvable** (``kiln.licensing`` absent — public Kiln with
       no kiln-pro) → treated as FREE, the most restrictive cap.  Fails
-      CLOSED, so a missing licence module can never unlock a paid view.
+      CLOSED, so a missing license module can never unlock a paid view.
     * **Registry unreadable / any unexpected error** → allowed.  Fails
       OPEN, because a broken registry is our fault and must never be the
       reason a user cannot see their own materials.
@@ -440,7 +440,7 @@ def _history_rows(db: Any) -> list[dict[str, Any]]:
 
 def summarize(spools: list[dict[str, Any]], loaded: list[dict[str, Any]]) -> list[FleetMaterialSummary]:
     """Per-material totals over *spools* and *loaded* rows: stock in grams,
-    spool count, the printers it is loaded on, its colours."""
+    spool count, the printers it is loaded on, its colors."""
     agg: dict[str, dict[str, Any]] = {}
 
     def _bucket(mt: str) -> dict[str, Any]:
@@ -627,7 +627,7 @@ def restock(
 ) -> list[RestockSuggestion]:
     """Materials that run out within 30 days at their current use, critical
     first, each with a store search link built from its spool's brand and
-    colour."""
+    color."""
     rate_map = {h.material_type: h.daily_rate_grams for h in history}
     suggestions: list[RestockSuggestion] = []
     for s in summaries:
@@ -879,7 +879,7 @@ def plan_jobs_for_one_machine(
 
     Each job: ``file_name``, ``material_type``, ``required_grams``, optional
     ``color``.  A job is taken when the first-tool spool is that material
-    and has enough left after the jobs before it; a colour asked for and
+    and has enough left after the jobs before it; a color asked for and
     matched is said.
     """
     if not jobs:
@@ -896,11 +896,11 @@ def plan_jobs_for_one_machine(
         required = job.get("required_grams", 0.0)
         preferred = job.get("color")
         if slot is not None and (slot.get("material_type") or "").upper() == mt and capacity >= required:
-            colour_match = not preferred or (slot.get("color") or "").lower() == preferred.lower()
+            color_match = not preferred or (slot.get("color") or "").lower() == preferred.lower()
             remaining_after = round(capacity - required, 2)
             reason = f"Has {mt} loaded with {capacity:.0f}g remaining"
-            if colour_match and preferred:
-                reason += f" (colour match: {preferred})"
+            if color_match and preferred:
+                reason += f" (color match: {preferred})"
             out.append(FleetAssignment(
                 job_file=file_name,
                 recommended_printer=slot["printer_name"],
@@ -1087,7 +1087,7 @@ def _served_only(question: str, db: Any, *, feature: str, params: dict[str, Any]
         if not offer.covered:
             refused: dict[str, Any] = {"success": False, "code": "PLAN_REQUIRED", "error": offer.words}
             if offer.buying:
-                refused["sells"] = SERVED_QUESTIONS[question]
+                refused["upgrade_hint"] = SERVED_QUESTIONS[question]
             return None, refused
     from kiln import _pro_fleet_materials_bridge as bridge
 
@@ -1128,18 +1128,20 @@ def spool_tracking(db: Any, *, days: int, tool: str, src: str = "agent") -> dict
     Kiln Business, what the plan adds; a paying caller Kiln cannot confirm,
     the plan check's own words, never sold the plan.
     """
+    from kiln.served_answer import read_refusal
     from kiln.tiers_and_terms import claim_once, upgrade_link
 
     answer, refused = inventory_answer("spools", db, feature="Spool tracking", days=days)
     if refused is None:
         return {"spool_tracking": answer}
-    if refused.get("code") not in ("PLAN_REQUIRED", "ACCOUNT_REQUIRED"):
-        return {"spool_tracking_note": refused.get("error")}
+    said = read_refusal(refused)
+    if said.code not in ("PLAN_REQUIRED", "ACCOUNT_REQUIRED"):
+        return {"spool_tracking_note": said.words()}
     if not claim_once(f"{tool}:spool_tracking"):
         return {}
-    if refused.get("sells"):
+    if refused.get("upgrade_hint"):
         return {"spool_tracking_note": SPOOL_TRACKING_LINE.format(link=upgrade_link(tool, src))}
-    return {"spool_tracking_note": refused["error"]} if refused.get("error") else {}
+    return {"spool_tracking_note": said.said} if said.said else {}
 
 
 #: The questions one named printer answers for itself, on every plan.

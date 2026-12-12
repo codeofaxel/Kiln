@@ -47,7 +47,7 @@ class TestLockUnlock:
         assert "ender3" in locked
         assert "bambu_x1c" in locked
 
-    def test_normalisation(self):
+    def test_normalization(self):
         lock_safety_profile("Ender-3")
         assert is_profile_locked("ender_3") is True
 

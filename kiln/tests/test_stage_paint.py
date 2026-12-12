@@ -56,10 +56,8 @@ def _look() -> "stage_paint._Look":
 def probe(tmp_path: Path) -> str:
     """The calibration part: a coaster-like disc with a raised notch.
 
-    Same construction the reference statistics were recorded against —
-    trimesh primitives, 45 mm disc, 40 mm notch standing proud so hidden
-    -surface resolution is exercised (the notch VANISHED under the
-    disc's cap triangles in the painter's-algorithm prototype).
+    Trimesh primitives: a 45 mm disc and a 40 mm notch standing proud, so
+    hidden-surface resolution is exercised.
     """
     trimesh = pytest.importorskip("trimesh")
     cyl = trimesh.creation.cylinder(radius=45, height=8, sections=96)
@@ -102,7 +100,7 @@ def _model_mask(a: np.ndarray) -> np.ndarray:
     The painter fills its backdrop with exactly ``_BG``, so anything else
     is part; three pixels of erosion drop the anti-aliased rim.  A tone
     threshold cannot do this job on the views that need it most: a part
-    painted too dark sits right on the backdrop's colour and falls out
+    painted too dark sits right on the backdrop's color and falls out
     of its own measurement.
     """
     from PIL import ImageFilter
@@ -136,11 +134,11 @@ def test_opt_out_env_disables_the_painter(
     assert _render(probe, tmp_path) is None
 
 
-def test_a_non_hex_colour_declines(probe: str, tmp_path: Path) -> None:
+def test_a_non_hex_color_declines(probe: str, tmp_path: Path) -> None:
     assert _render(probe, tmp_path, color="tomato") is None
 
 
-def test_a_hex_colour_tints_the_model(probe: str, tmp_path: Path) -> None:
+def test_a_hex_color_tints_the_model(probe: str, tmp_path: Path) -> None:
     views = _render(probe, tmp_path, color="#cc3311")
     a = _img(views)
     # model pixels: bright and warm; the tint must actually arrive
@@ -196,7 +194,7 @@ def test_shares_the_photograph_backends_pose_mapping() -> None:
 
 def test_the_painter_keeps_no_stage_number() -> None:
     """The stage's look lives in the served document and nowhere in this
-    repository: not a colour, not a lamp, not a gradient stop.  The one
+    repository: not a color, not a lamp, not a gradient stop.  The one
     hex the module may spell is pure white, three's own AmbientLight
     default.  A transcribed copy of the recipe drifts behind the stage
     without a test noticing, so none may exist here.
@@ -206,9 +204,9 @@ def test_the_painter_keeps_no_stage_number() -> None:
 
     src = inspect.getsource(stage_paint)
     hexes = {h.lower() for h in re.findall(r"0x[0-9A-Fa-f]{6}\b|#[0-9A-Fa-f]{6}\b", src)}
-    assert hexes <= {"#ffffff"}, f"stage colours spelled in the painter: {sorted(hexes)}"
-    assert not re.search(r"rgba?\(\s*\d", src), "a plate or sky colour is spelled in the painter"
-    for name in ("_LIGHTS", "_ENV_STOPS", "_AMBIENT", "_PLATE_BASE", "_GRID_CENTRE", "_BLOOM_STRENGTH"):
+    assert hexes <= {"#ffffff"}, f"stage colors spelled in the painter: {sorted(hexes)}"
+    assert not re.search(r"rgba?\(\s*\d", src), "a plate or sky color is spelled in the painter"
+    for name in ("_LIGHTS", "_ENV_STOPS", "_AMBIENT", "_PLATE_BASE", "_GRID_CENTER", "_BLOOM_STRENGTH"):
         assert not hasattr(stage_paint, name), f"the painter grew a copy of the recipe: {name}"
 
 
@@ -239,7 +237,7 @@ def test_the_painting_follows_the_document(
     probe: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Change the document, and the painting changes with it: a brighter
-    key lifts the part, a different stage colour is the backdrop painted.
+    key lifts the part, a different stage color is the backdrop painted.
     A painter holding its own numbers paints both documents the same."""
     first = _img(_render(probe, tmp_path / "first"))
     rig = dict(_stage_stub.RIG, key=dict(_stage_stub.RIG["key"], intensity=_stage_stub.RIG["key"]["intensity"] * 2))
@@ -292,8 +290,8 @@ def test_a_flat_environment_convolves_to_itself(
     """The convolution's own arithmetic, with no browser in sight.
 
     Both kernels are normalized weighted averages of the surrounding
-    radiance, so an environment of one constant colour must come back as
-    that colour from every direction — whatever the lobe.  It catches a
+    radiance, so an environment of one constant color must come back as
+    that color from every direction — whatever the lobe.  It catches a
     mis-set measure or a normalization slip, which a tone comparison
     would only ever show as "a bit dark"."""
     stage_paint._deps()
@@ -335,7 +333,7 @@ def test_a_face_turned_to_the_bounce_card_catches_it() -> None:
 def test_a_dark_parts_studio_reflection_follows_its_gloss(view_deg: float) -> None:
     """three's split sum for a dielectric: the reflection's base is 0.04
     times the specular intensity and its grazing value the specular
-    intensity itself.  With no diffuse colour the studio's reflection is
+    intensity itself.  With no diffuse color the studio's reflection is
     proportional to the gloss, seen head-on and at a grazing view alike."""
     look = _studio_only()
     normal = np.array([[0.0, 0.0, 1.0]])
@@ -355,11 +353,11 @@ def test_a_stills_studio_turns_with_its_camera(tmp_path: Path) -> None:
     trimesh.creation.box(extents=(20.0, 20.0, 20.0)).export(cube)
     opening = _look().opening_az
 
-    def paint(az: float, colour: str) -> np.ndarray:
-        out = tmp_path / f"{az:.0f}{colour.strip('#')}"
+    def paint(az: float, color: str) -> np.ndarray:
+        out = tmp_path / f"{az:.0f}{color.strip('#')}"
         views = try_paint_stage_views(
             str(cube), [("v", "v")], {"v": (60.0, 0.0, az)},
-            output_dir=str(out), width=400, height=300, color=colour,
+            output_dir=str(out), width=400, height=300, color=color,
         )
         assert views, "the painter declined"
         return _img(views)
@@ -388,26 +386,24 @@ def test_the_environment_is_brightest_overhead_and_lit_underneath() -> None:
     # Underneath, the environment is the only light there is: it must be
     # worth at least half the flat ambient beside it, which three spreads
     # through the Lambert BRDF's 1/PI.
-    _colour, ambient = look.ambient
+    _color, ambient = look.ambient
     assert look.studio * down > 0.5 * ambient / np.pi
 
 
 def test_hidden_surfaces_resolve_the_notch_stays_visible(
     probe: str, tmp_path: Path
 ) -> None:
-    """The painter's-algorithm prototype drew the disc cap OVER the notch
-    standing on it (a face large relative to the scene sorts by a
-    centroid that misrepresents it locally).  The z-buffer must keep the
-    notch's shadowed side walls visible: dark model pixels well below
-    the cap tone, inside the model silhouette."""
+    """Hidden surfaces resolve per pixel: the notch's shadowed side walls
+    stay visible as dark model pixels well below the cap tone, inside the
+    model silhouette."""
     a = _img(_render(probe, tmp_path))
-    grey = a.mean(axis=2)
-    model = grey > 90
-    cap = float(grey[model].mean())
+    gray = a.mean(axis=2)
+    model = gray > 90
+    cap = float(gray[model].mean())
     ys, xs = np.nonzero(model)
     cy, cx = int(ys.mean()), int(xs.mean())
-    centre = grey[cy - 60 : cy + 60, cx - 90 : cx + 90]
-    assert (centre < cap - 25).any(), "notch side walls lost to mis-ordering"
+    center = gray[cy - 60 : cy + 60, cx - 90 : cx + 90]
+    assert (center < cap - 25).any(), "notch side walls lost to mis-ordering"
 
 
 def test_bottom_view_shows_no_plate(probe: str, tmp_path: Path) -> None:
@@ -417,7 +413,7 @@ def test_bottom_view_shows_no_plate(probe: str, tmp_path: Path) -> None:
         output_dir=str(tmp_path / "o"), width=800, height=600,
     )
     a = _img(views)
-    # The model sits centred; from below, the four corners can hold
+    # The model sits centered; from below, the four corners can hold
     # nothing but page background -- a visible plate would lay grid
     # lines through them.  (Checking corners rather than every
     # non-model pixel keeps the model's anti-aliased halo out of the
@@ -494,10 +490,8 @@ def _orange(a: np.ndarray) -> np.ndarray:
 
 def test_small_parts_keep_the_plate_near_plane_clip(tmp_path: Path) -> None:
     """A 30mm part orbits the camera ~60mm out, which puts the 256mm
-    plate's near corners BEHIND the camera.  The first cut skipped the
-    whole plate when any corner failed the depth test -- a small part
-    rendered against bare backdrop with no bed, no grid, no ember cross
-    (Adam caught it in a showcase).  The plate must clip, not vanish."""
+    plate's near corners BEHIND the camera.  The plate must clip at the
+    camera, not vanish: bed, grid and ember cross still appear."""
     trimesh = pytest.importorskip("trimesh")
     disc = trimesh.creation.cylinder(radius=15, height=4, sections=64)
     disc.apply_translation([0, 0, 2])
@@ -511,7 +505,7 @@ def test_small_parts_keep_the_plate_near_plane_clip(tmp_path: Path) -> None:
     assert int(_orange(a).sum()) > 300, "ember cross missing: plate was culled"
 
 
-def test_plate_texture_centre_cross_uses_js_rounding() -> None:
+def test_plate_texture_center_cross_uses_js_rounding() -> None:
     """The canvas puts the cross at Math.round(25/2)=13; Python's
     banker's round(12.5)=12 shifted it a full cell."""
     stage_paint._deps()
@@ -525,11 +519,9 @@ def test_plate_texture_centre_cross_uses_js_rounding() -> None:
 
 
 def test_plate_orientation_matches_the_photograph(tmp_path: Path, probe: str) -> None:
-    """The marker experiment, pinned: at the steep pose the KILN stamp's
-    densest orange cluster landed in the LEFT half of the browser
-    photograph (recorded at x~100 of 800).  The painted plate
-    must keep that orientation -- a mirrored texture axis passes every
-    symmetric-part test and quietly ships a flipped bed."""
+    """The painted plate keeps the browser stage's texture orientation: at
+    the steep pose the KILN stamp sits in the left half of the still, so a
+    mirrored texture axis fails here."""
     views = try_paint_stage_views(
         probe, [("steep", "s")], {"steep": (30, 0, 70)},
         output_dir=str(tmp_path / "o"), width=800, height=600,
@@ -548,14 +540,7 @@ def test_every_dependency_the_painter_needs_is_a_core_dependency() -> None:
     """The painter's soft imports must be declared, or it is inert on install.
 
     ``_deps()`` returns None when any of numpy, Pillow or trimesh is missing,
-    and declining is silent by design -- the caller just gets the OpenSCAD
-    look.  So an undeclared dependency does not fail anywhere; the feature
-    simply never runs, for everyone who installed the documented way.
-
-    That shipped: on 1.4.1 Pillow was only in the ``emboss`` extra, so a clean
-    ``pip install kiln3d`` rendered ``renderer="openscad"`` and installing
-    Pillow alone flipped the same call to ``renderer="stage_paint"``.  numpy
-    and trimesh had each been promoted to core for this identical reason.
+    and declining is silent, so each must be a core dependency.
     """
     import re
 
@@ -600,15 +585,15 @@ def test_plate_off_paints_no_bed(probe: str, tmp_path: Path) -> None:
     )
     def off_model_variation(a: np.ndarray) -> float:
         # Everything darker than the model: backdrop + plate region.
-        grey = a.mean(axis=2)
-        region = a[grey < 90]
+        gray = a.mean(axis=2)
+        region = a[gray < 90]
         return float(region.std(axis=0).max())
 
     assert off_model_variation(no_plate) < off_model_variation(with_plate)
     # And absolutely: the bed-less ground is flat backdrop (gradient-free
     # within a couple of counts), which no grid line survives.
-    grey = no_plate.mean(axis=2)
-    ground = no_plate[grey < 90]
+    gray = no_plate.mean(axis=2)
+    ground = no_plate[gray < 90]
     assert ground.std(axis=0).max() < 3.0, "plate chrome leaked into ground"
 
 
@@ -845,13 +830,13 @@ def test_the_prepass_and_the_rasterizer_agree_on_cost(probe: str, tmp_path: Path
 
 
 # ---------------------------------------------------------------------------
-# A painted part is painted in its own colours
+# A painted part is painted in its own colors
 # ---------------------------------------------------------------------------
 #
-# The painter paints the stage's own payload, colours included.  Reading
+# The painter paints the stage's own payload, colors included.  Reading
 # files with trimesh instead would never see a 3MF's paint, so
 # visualize_model would skip it for every painted part and a machine with
-# no usable browser would show people the grey per-face render.
+# no usable browser would show people the gray per-face render.
 
 
 _RED, _BLUE = "#F72323", "#2366F7"
@@ -884,7 +869,7 @@ def _hue_counts(a: np.ndarray) -> tuple[int, int, int]:
     return red, blue, green
 
 
-def test_a_painted_part_is_painted_in_its_own_colours(painted_cube: str, tmp_path: Path) -> None:
+def test_a_painted_part_is_painted_in_its_own_colors(painted_cube: str, tmp_path: Path) -> None:
     red, blue, _green = _hue_counts(_img(_render(painted_cube, tmp_path)))
     assert red > 2000, "the red top never reached the pixels"
     assert blue > 2000, "the blue sides never reached the pixels"
@@ -900,16 +885,16 @@ def test_the_bottom_view_shows_the_paint_underneath(painted_cube: str, tmp_path:
     )
     a = _img(views)
     h, w = a.shape[:2]
-    centre = a[h // 2 - 20: h // 2 + 20, w // 2 - 20: w // 2 + 20].reshape(-1, 3).mean(axis=0)
-    r, g, b = centre
-    assert r > 1.5 * g and r > 1.5 * b, f"the underside reads {centre.round()}, not red"
+    center = a[h // 2 - 20: h // 2 + 20, w // 2 - 20: w // 2 + 20].reshape(-1, 3).mean(axis=0)
+    r, g, b = center
+    assert r > 1.5 * g and r > 1.5 * b, f"the underside reads {center.round()}, not red"
 
 
-def test_the_parts_own_colours_outrank_a_requested_colour(painted_cube: str, tmp_path: Path) -> None:
-    """The stage document's rule: a filament colour the caller assumed
-    yields to the colours the user made."""
+def test_the_parts_own_colors_outrank_a_requested_color(painted_cube: str, tmp_path: Path) -> None:
+    """The stage document's rule: a filament color the caller assumed
+    yields to the colors the user made."""
     red, blue, green = _hue_counts(_img(_render(painted_cube, tmp_path, color="#00ff00")))
-    assert green == 0, "a requested colour painted over the part's own"
+    assert green == 0, "a requested color painted over the part's own"
     assert red > 2000 and blue > 2000
 
 
@@ -957,23 +942,23 @@ def test_front_door_paints_a_painted_part_in_the_stage_look(
     assert red > 1000 and blue > 1000
 
 
-def test_a_painted_part_whose_colours_miss_the_payload_keeps_its_colours(
+def test_a_painted_part_whose_colors_miss_the_payload_keeps_its_colors(
     painted_cube: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """When the paint does not survive into the stage payload, the part in
-    one colour would be the wrong picture: the painter declines and the
-    per-face renderer draws the real colours instead."""
+    one color would be the wrong picture: the painter declines and the
+    per-face renderer draws the real colors instead."""
     from kiln import local_stage, stage_still
     from kiln.model_visualizer import visualize_model
 
     real = local_stage._payload_for_mesh
 
-    def colourless(*a, **k):
+    def colorless(*a, **k):
         payload = real(*a, **k)
         payload.pop("vertex_colors", None)
         return payload
 
-    monkeypatch.setattr(local_stage, "_payload_for_mesh", colourless)
+    monkeypatch.setattr(local_stage, "_payload_for_mesh", colorless)
     monkeypatch.setattr(stage_still, "try_render_stage_views", lambda *a, **k: None)
     r = visualize_model(
         painted_cube, angles=["isometric"], output_dir=str(tmp_path / "o"), share_link=False,
@@ -1039,7 +1024,7 @@ def test_a_60gon_joins_its_seams_and_keeps_its_rims() -> None:
     lying BETWEEN the two facets (each 3 degrees off the radial) -- not
     exactly radial, because the mean is per triangle, as three's is, and
     here one facet brings two triangles to a ring vertex and its
-    neighbour one.  At the rim, where wall meets cap at 90 degrees, the
+    neighbor one.  At the rim, where wall meets cap at 90 degrees, the
     cap keeps a straight up or down normal instead of rounding the edge."""
     stage_paint._deps()
     v, f, n_wall = _prism(60)
@@ -1069,13 +1054,13 @@ def test_a_round_wall_paints_without_facet_steps(tmp_path: Path) -> None:
         str(src), [("front", "f")], {"front": (90.0, 0.0, 0.0)},
         output_dir=str(tmp_path / "o"), width=800, height=600,
     )
-    grey = _img(views).mean(axis=2)
-    wall = grey > 100
+    gray = _img(views).mean(axis=2)
+    wall = gray > 100
     ys, _xs = np.nonzero(wall)
     mid = int(np.median(ys))
     band = slice(mid - 25, mid + 25)
     cols = np.nonzero(wall[band].all(axis=0))[0]
-    profile = grey[band, cols.min() + 10:cols.max() - 10].mean(axis=0)
+    profile = gray[band, cols.min() + 10:cols.max() - 10].mean(axis=0)
     assert np.abs(np.diff(profile)).max() < 2.0
 
 
@@ -1145,10 +1130,8 @@ def _paint(src: str, tmp_path: Path, label: str, rot) -> np.ndarray:
 def test_concurrent_paints_never_rasterize_two_views_at_once(
     probe: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A view's raster peaks near 0.8 GB, and a server paints for several
-    callers (and several angles) on parallel threads.  Two at once run a
-    2 GB host out of memory and the kernel kills the server,
-    so however many threads ask, the raster runs one at a time."""
+    """A server paints for several callers (and several angles) on parallel
+    threads; however many threads ask, the raster runs one view at a time."""
     import threading
     import time as _time
 

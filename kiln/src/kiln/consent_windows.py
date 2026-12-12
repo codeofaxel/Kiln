@@ -23,7 +23,7 @@ What a window is:
 * **Scoped.**  One printer, a named list, or the fleet.  A person names
   it; nothing defaults to "everything".  The dialog door opens for the
   one printer the print was aimed at, or for every printer when the
-  person chose that on a form that offered it — offered, and honoured,
+  person chose that on a form that offered it — offered, and honored,
   on the tier that runs several printers at once only.  A named list is
   the terminal command's.
 * **Timed.**  It has an ``until``.  A person can extend it; nothing
@@ -254,14 +254,14 @@ def _fleet_tier_allows() -> bool:
     """Whether this install's tier runs more than one printer at once.
 
     The same read the print gate's fleet-concurrency check makes: the
-    licence's printer cap.  Absent kiln-pro the cap is one, so a plain
+    license's printer cap.  Absent kiln-pro the cap is one, so a plain
     install answers False without guessing.  Never raises.
     """
     try:
         from kiln.licensing import get_tier, max_printers_for_tier
 
         return int(max_printers_for_tier(get_tier()) or 1) > 1
-    except Exception:  # noqa: BLE001 — no licence module, no fleet
+    except Exception:  # noqa: BLE001 — no license module, no fleet
         return False
 
 
@@ -285,7 +285,7 @@ def always_allow_is_yours() -> bool:
     starts again if it comes back.
 
     One read, the same one every gate makes (``kiln.licensing.get_tier``):
-    the licence where kiln-pro is installed, else the plan of the account
+    the license where kiln-pro is installed, else the plan of the account
     signed in on this machine (``kiln signin``) while that sign-in stands;
     one the server refused grants nothing.  Never raises."""
     try:
@@ -448,7 +448,7 @@ class Window:
                 scope = ()
             source = str(raw.get("source") or SOURCE_TERMINAL)
             machine = str(raw.get("machine") or "").strip()
-            # No end is honoured only as the whole of what open_always
+            # No end is honored only as the whole of what open_always
             # writes: marked, with no ``until``, through a person-only
             # door, for one printer, with the machine on record.  Anything
             # short of that is an ordinary record whose ``until`` is
@@ -822,34 +822,34 @@ def bed_camera(printer_name: str | None) -> str:
         return CAMERA_YES
     if plate_state.camera_of(adapter) is None:
         return CAMERA_NO
-    # Kiln's catalogue knows, for the models it lists, whether each ships
+    # Kiln's catalog knows, for the models it lists, whether each ships
     # with a camera.  Asked once here (the answer is kept on this computer);
     # with no answer the rest goes on as if the model were not listed.
-    word = _catalogue_camera_word(adapter)
+    word = _catalog_camera_word(adapter)
     if word == camera_words.FITTED:
         return CAMERA_YES
     plate_state.look(adapter)  # a real picture is remembered by the look itself
     if plate_state.knows_a_camera(adapter) is not None:
         return CAMERA_YES
-    # No picture.  A model the catalogue says has no camera, and that shows
+    # No picture.  A model the catalog says has no camera, and that shows
     # none, has none: nothing to ask.  Anything else -- one its maker sells a
-    # camera for, one the catalogue does not know -- is the person's to say.
+    # camera for, one the catalog does not know -- is the person's to say.
     return CAMERA_NO if word == camera_words.NONE else CAMERA_UNSURE
 
 
-def _catalogue_camera_word(adapter: Any) -> str | None:
-    """The catalogue's word for this adapter's declared model, or ``None``
+def _catalog_camera_word(adapter: Any) -> str | None:
+    """The catalog's word for this adapter's declared model, or ``None``
     when no model is declared or nothing answered.  Never raises."""
     try:
         from kiln import _pro_camera_bridge
 
-        return _pro_camera_bridge.catalogue_word(adapter.camera_catalogue_model())
+        return _pro_camera_bridge.catalog_word(adapter.camera_catalog_model())
     except Exception:  # noqa: BLE001 -- no word is no knowledge
         return None
 
 
 def signing_in_would_tell(printer_name: str | None) -> bool:
-    """Whether Kiln had to leave the catalogue out for this printer only
+    """Whether Kiln had to leave the catalog out for this printer only
     because nobody is signed in -- so the person can be told that signing
     in (free) lets Kiln look their model up instead of asking.  Never
     raises."""
@@ -858,7 +858,7 @@ def signing_in_would_tell(printer_name: str | None) -> bool:
         from kiln import _pro_camera_bridge
 
         adapter = _srv._resolve_adapter(str(printer_name or "").strip())
-        return _pro_camera_bridge.why_unanswered(adapter.camera_catalogue_model()) == "signed_out"
+        return _pro_camera_bridge.why_unanswered(adapter.camera_catalog_model()) == "signed_out"
     except Exception:  # noqa: BLE001
         return False
 
@@ -936,7 +936,7 @@ def _bed_check_for(name: str, told_no_camera: bool) -> str:
 def _write_always(machines: dict[str, str], bed_checks: dict[str, str]) -> list[Window]:
     """Write one always-allow entry per ``{name: machine}``, all or none.
     The one writer; each door does its own guarding BEFORE calling this.
-    An entry already on for a machine is closed in favour of the new one,
+    An entry already on for a machine is closed in favor of the new one,
     so there is one per machine and it says who last turned it on."""
     now = _now()
     by = local_identity()
@@ -1237,12 +1237,12 @@ def mirror_account_always(*, grant_id: str, printer_name: str, set_by: str, set_
 
 def settle_copy_bed_check(window_id: str, printer_name: str | None) -> Window | None:
     """Decide, once, what an account copy says about the bed -- at a start,
-    where Kiln may look and may ask its catalogue.
+    where Kiln may look and may ask its catalog.
 
     The account page told the person that without a camera Kiln cannot
     check the bed.  Here is where it is known which this printer is: no
     camera when its connection cannot carry a picture and none is
-    registered beside it, or when Kiln's catalogue says the model has none
+    registered beside it, or when Kiln's catalog says the model has none
     and no picture comes back (:func:`bed_camera`).  Where Kiln is unsure
     there is nobody at this door to ask, so the copy is one that looks,
     and asks when it cannot see.  A copy already decided, a terminal

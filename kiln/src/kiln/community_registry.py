@@ -198,10 +198,8 @@ def aggregate_community_records(
 ) -> CommunityInsight:
     """Aggregate a list of print record dicts into a CommunityInsight.
 
-    The one aggregator for this shape.  Local history and the hosted
-    community aggregate both reduce through it, so an answer means the
-    same thing and carries the same fields wherever it was computed.
-    A failure a machine fault or an outside cause stopped says nothing about
+    The one aggregator for this shape: every insight it returns carries
+    the same fields.  A failure a machine fault or an outside cause stopped says nothing about
     the print and is left out (:func:`kiln.failure_vocabulary.pooled_row_is_about_the_print`).
     """
     from kiln.failure_vocabulary import pooled_row_is_about_the_print

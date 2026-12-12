@@ -1,6 +1,6 @@
 """The TOOL layer forwards the printer's bed to the 3MF composers.
 
-``test_painted_3mf_bed_placement.py`` proves the ENGINE centres an
+``test_painted_3mf_bed_placement.py`` proves the ENGINE centers an
 off-plate model on whichever plate it is told about.  This file proves the
 doors users actually call TELL it — the half a green engine suite cannot
 see.  Five doors reach the composers:
@@ -9,7 +9,7 @@ see.  Five doors reach the composers:
 * ``auto_color_by_height`` / ``auto_color_by_region`` — no printer at all
 * ``multi_material_print`` / ``multi_color_copies`` — arranged FOR the
   printer's bed, then composed against the 256 default, so a layout packed
-  for a different bed was re-centred onto a plate the machine does not have
+  for a different bed was re-centered onto a plate the machine does not have
 
 Placement is measured from the emitted 3MF's own build transforms via
 ``compute_3mf_geometry_bbox`` — the number the slicer reads — with a
@@ -62,7 +62,7 @@ def _no_auth(_scope: str) -> None:
     return None
 
 
-def _centre_xy(threemf_path: str) -> tuple[float, float]:
+def _center_xy(threemf_path: str) -> tuple[float, float]:
     bbox = compute_3mf_geometry_bbox(threemf_path)
     assert bbox is not None, "composed 3MF carries no placeable geometry"
     return (
@@ -108,9 +108,9 @@ class TestComposeToolForwardsTheBed:
         finally:
             os.unlink(stl)
         assert result.get("success") is True, result.get("error")
-        cx, cy = _centre_xy(result["output_path"])
+        cx, cy = _center_xy(result["output_path"])
         assert cx == pytest.approx(90.0, abs=0.5), (
-            f"centred at x={cx:.1f} — 90 is the middle of the A1 mini's "
+            f"centered at x={cx:.1f} — 90 is the middle of the A1 mini's "
             "180mm bed, 128 means the printer never reached the composer"
         )
         assert cy == pytest.approx(90.0, abs=0.5)
@@ -128,10 +128,10 @@ class TestComposeToolForwardsTheBed:
         finally:
             os.unlink(stl)
         assert result.get("success") is True, result.get("error")
-        cx, _cy = _centre_xy(result["output_path"])
+        cx, _cy = _center_xy(result["output_path"])
         assert cx == pytest.approx(128.0, abs=0.5)
 
-    def test_explicit_plate_dims_set_the_centre(self):
+    def test_explicit_plate_dims_set_the_center(self):
         stl = _write_stl(_off_plate_box())
         try:
             with patch("kiln.server._check_auth", side_effect=_no_auth):
@@ -145,7 +145,7 @@ class TestComposeToolForwardsTheBed:
         finally:
             os.unlink(stl)
         assert result.get("success") is True, result.get("error")
-        cx, cy = _centre_xy(result["output_path"])
+        cx, cy = _center_xy(result["output_path"])
         assert cx == pytest.approx(150.0, abs=0.5)
         assert cy == pytest.approx(100.0, abs=0.5)
 
@@ -166,7 +166,7 @@ class TestColorToolsForwardTheBed:
             os.unlink(stl)
         assert result["success"] is True, result.get("error")
         assert result.get("multicolor_3mf"), result.get("compose_3mf_error")
-        cx, cy = _centre_xy(result["multicolor_3mf"])
+        cx, cy = _center_xy(result["multicolor_3mf"])
         assert cx == pytest.approx(90.0, abs=0.5)
         assert cy == pytest.approx(90.0, abs=0.5)
 
@@ -180,7 +180,7 @@ class TestColorToolsForwardTheBed:
             os.unlink(stl)
         assert result["success"] is True, result.get("error")
         assert result.get("multicolor_3mf"), result.get("compose_3mf_error")
-        cx, _cy = _centre_xy(result["multicolor_3mf"])
+        cx, _cy = _center_xy(result["multicolor_3mf"])
         assert cx == pytest.approx(128.0, abs=0.5)
 
     def test_by_region_zone_path_composes_onto_the_named_bed(self):
@@ -196,7 +196,7 @@ class TestColorToolsForwardTheBed:
             os.unlink(stl)
         assert result["success"] is True, result.get("error")
         assert result.get("multicolor_3mf"), result.get("compose_3mf_error")
-        cx, cy = _centre_xy(result["multicolor_3mf"])
+        cx, cy = _center_xy(result["multicolor_3mf"])
         assert cx == pytest.approx(90.0, abs=0.5)
         assert cy == pytest.approx(90.0, abs=0.5)
 
@@ -212,7 +212,7 @@ class TestColorToolsForwardTheBed:
             os.unlink(stl)
         assert result["success"] is True, result.get("error")
         assert result.get("multicolor_3mf"), result.get("compose_3mf_error")
-        cx, cy = _centre_xy(result["multicolor_3mf"])
+        cx, cy = _center_xy(result["multicolor_3mf"])
         assert cx == pytest.approx(90.0, abs=0.5)
         assert cy == pytest.approx(90.0, abs=0.5)
 
@@ -265,7 +265,7 @@ class TestArrangeThenComposeDoors:
         assert recorder.kwargs is not None, "the door never reached the composer"
         assert recorder.kwargs.get("printer_id") == "bambu_a1_mini", (
             "arranged for the A1 mini's bed but composed without it — the "
-            "composer would re-centre the layout on its 256 default"
+            "composer would re-center the layout on its 256 default"
         )
 
     def test_multi_material_print_composes_for_the_arranged_bed(self):
@@ -330,8 +330,8 @@ class TestArrangeThenComposeDoors:
         assert recorder.kwargs.get("printer_id") == "bambu_a1_mini"
 
 
-class TestComposeSaysWhetherColoursAreLoaded:
-    """compose_multicolor_3mf chooses part colours, so it carries the advisory."""
+class TestComposeSaysWhetherColorsAreLoaded:
+    """compose_multicolor_3mf chooses part colors, so it carries the advisory."""
 
     def _compose(self, monkeypatch, reply):
         from kiln import server
@@ -339,8 +339,8 @@ class TestComposeSaysWhetherColoursAreLoaded:
 
         seen: dict[str, Any] = {}
 
-        def fake(colours, *, printer_name=None, adapter=None):
-            seen["colours"] = list(colours)
+        def fake(colors, *, printer_name=None, adapter=None):
+            seen["colours"] = list(colors)
             seen["printer_name"] = printer_name
             return reply
 
@@ -361,7 +361,7 @@ class TestComposeSaysWhetherColoursAreLoaded:
             os.unlink(mark)
         return result, seen
 
-    def test_part_colours_are_checked(self, monkeypatch):
+    def test_part_colors_are_checked(self, monkeypatch):
         result, seen = self._compose(monkeypatch, {"verdict": "mismatch", "message": "No red loaded."})
         assert result["success"] is True, result.get("error")
         assert [c["state"] for c in result["colour_availability"]["colours"]] == ["missing", "missing"]

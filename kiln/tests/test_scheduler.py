@@ -1080,7 +1080,7 @@ class TestSmartPrinterRouting:
         mock_persistence.suggest_printer_for_outcome.assert_not_called()
 
     def test_rank_printers_reorders_by_success_rate(self, queue, registry, event_bus):
-        """Printers are reordered so the best success rate comes first."""
+        """Printers are reordered according to the routing ranking."""
         mock_persistence = MagicMock()
         mock_persistence.suggest_printer_for_outcome.return_value = [
             {"printer_name": "printer-b", "total_prints": 10, "successes": 9, "success_rate": 0.9},
@@ -1097,7 +1097,7 @@ class TestSmartPrinterRouting:
         assert result == ["printer-b", "printer-a"]
 
     def test_rank_printers_unknown_printers_last(self, queue, registry, event_bus):
-        """Printers without history sort after those with history."""
+        """Printers the ranking does not cover keep a defined place in the order."""
         mock_persistence = MagicMock()
         mock_persistence.suggest_printer_for_outcome.return_value = [
             {"printer_name": "printer-b", "total_prints": 5, "successes": 4, "success_rate": 0.8},
@@ -1285,18 +1285,10 @@ class TestAutoOutcomeRecording:
     ):
         """A cancel at the printer's touchscreen must not publish as success.
 
-        Reading "watched printing, now IDLE" as the machine's testimony that
-        the print finished, and federating it, is wrong: IDLE is not
-        testimony.  Every adapter folds a clean finish, a cancel and an
-        untouched printer into that one value, so a print stopped at the
-        machine would land in the community pool as proof the settings
-        worked.
-
-        ``last_job_result`` carries what IDLE threw away. Named ending →
-        believed. No ending named (OctoPrint flags, RRF object model) → still
-        recorded as success for the user's own history, but NOT federated,
-        because contributing is a claim about the model and only the machine
-        gets to make it.
+        ``last_job_result`` names how the print ended: a named ending is
+        recorded as given; with no ending named, the outcome is recorded as
+        success for the user's own history but is not shared with the
+        community pool.
         """
         mock_persistence = MagicMock()
         mock_persistence.get_print_outcome.return_value = None
@@ -1482,10 +1474,7 @@ class TestAutoOutcomeRecording:
 class TestOutcomeHonesty:
     """An idle printer proves a WATCHED job ended cleanly — nothing more.
 
-    The scheduler once recorded 'success' for any active job whose printer
-    went idle: a job that failed to start, or was cancelled at the
-    touchscreen, was laundered into a success row and fed proven-settings.
-    These tests pin the honest mapping and the determined_by stamp.
+    These tests pin the outcome mapping and the determined_by stamp.
     """
 
     def _scheduler_with_db(self, queue, registry, event_bus, tmp_path):
@@ -1625,16 +1614,9 @@ class TestOutcomeHonesty:
 
 
 class TestSchedulerFederation:
-    """A scheduler-resolved verdict reaches the community pool, the same
-    parity the reconcile path has.  The scheduler settles
-    exactly the rows the adapter layer could not attribute; without this
-    wire those resolutions stop at the local DB, and queue-managed prints
-    are missing from the shared corpus.
-
-    Only MACHINE testimony federates: watched-printing→idle (success) and a
-    printer error observed mid-watch (failed).  The queue's own words —
-    stuck-timeout guess, unknown, cancelled, error on a never-watched job —
-    contribute nothing; a guessed sample poisons a geometry-keyed corpus.
+    """A scheduler-resolved verdict reaches the community pool, as the
+    reconcile path's do.  Only outcomes the scheduler observed directly are
+    contributed; these tests pin which states are excluded.
     """
 
     def _scheduler_with_db(
@@ -1680,9 +1662,8 @@ class TestSchedulerFederation:
             connected=True, state=PrinterStatus.PRINTING
         )
         scheduler.tick()  # the scheduler SEES the job printing
-        # The machine NAMES its ending. Federating is a claim about the model,
-        # so it takes the machine's word — a bare IDLE, which is also what a
-        # touchscreen cancel produces, is not enough and no longer qualifies.
+        # The machine reports how the print ended; only an ending the
+        # printer itself names is federated.
         adapter.get_state.return_value = PrinterState(
             connected=True,
             state=PrinterStatus.IDLE,
@@ -2021,8 +2002,7 @@ class TestWatchedPrintIsNeverGivenUp:
         self, queue, registry, event_bus,
     ):
         """Reads that raise for a day: one JOB_NO_CONTACT, a note that says
-        the print may still be running, and the job is still open.  The
-        old code logged the error every poll and never said a word."""
+        the print may still be running, and the job is still open."""
         scheduler, adapter, job_id, clock = self._watched_print(queue, registry, event_bus)
         adapter.get_state.side_effect = PrinterError("connection refused")
         assert _run_silent(scheduler, clock, hours=24, step_minutes=60) == []

@@ -1,56 +1,30 @@
 """Track which mesh faces a decoration carve actually created.
 
-The deboss/emboss pipeline constructs the cut geometry, so at compile
-time it knows exactly which output triangles exist only because of the
-decoration (recess floors and side-walls, or raised emboss geometry).
-Until now that knowledge was discarded the moment the boolean finished,
-and painting had to re-derive it by geometric guessing — crease-angle
-segmentation cannot tell a recess FLOOR from an untouched surface ISLAND
-enclosed by the same crease edges, which is how a debossed logo with a
-closed outline gets "filled in" when its region is painted.
-
-This module records the answer instead of guessing it later:
+The carve records which output triangles it created (recess floors and
+side-walls, or raised emboss geometry), so painting targets exactly those
+faces and never an enclosed, untouched patch of surface.
 
 ``compute_decoration_faces``
-    Diff the decorated mesh against the pre-carve mesh.  Two passes:
-
-    1. *Hash pass* — triangles preserved verbatim by the boolean (the
-       Manifold backend keeps every non-intersected input triangle
-       bit-identical; CGAL jitters in the last decimals, which the
-       rounding tolerance absorbs) are original surface, full stop.
-    2. *Distance pass* — a triangle that is new-by-hash is either real
-       carve geometry or an original-surface fragment the boolean merely
-       re-triangulated around the cut.  Fragments still LIE ON the old
-       surface, so the centroid's distance to the pre-carve mesh decides:
-       on-surface (≤ eps) → fragment, off-surface (> eps) → decoration.
-
-    The distance pass is what protects enclosed islands: an untouched
-    patch of wall surrounded by carved strokes sits at distance ~0 and is
-    never claimed as decoration, no matter how the boolean re-triangulated
-    it.
+    Diff the decorated mesh against the pre-carve mesh and return the faces
+    that exist only because of the decoration, split into floors and walls.
 
 ``record_decoration_faces``
     Compute the diff and persist it in a ``<mesh>.decoration_faces.json``
     sidecar next to the decorated mesh, keyed to the mesh file's sha256 so
-    staleness is detectable.  Best-effort by design: it must never break a
-    carve that already succeeded.
+    staleness is detectable.  Best-effort: it never breaks a carve that
+    already succeeded.
 
 ``load_decoration_faces``
     Read a sidecar back and verify the mesh hash.  A mismatch is a loud
-    refusal — painting the wrong faces silently is the exact failure this
-    module exists to end.
+    refusal, never a silent paint of the wrong faces.
 
 ``record_paint_event``
     Painting's write-back: after the recorded faces are painted, the
-    sidecar gains a ``painted`` block (color, target, output 3MF), so the
-    record tells the whole story — carved, then painted what color.
+    sidecar gains a ``painted`` block (color, target, output 3MF).
 
 The single caller is :func:`kiln.emboss_generator.compile_embossed_model`,
-the one chokepoint every decoration door in both repos already funnels
-through (``decorate_surface``, ``apply_decoration``, preset apply,
-``batch_decorate``, wall text, procedural-texture
-carves).  Hooking there means every door records face provenance via ONE
-shared helper — no per-door branches to drift.
+which every decoration door calls, so every door records face provenance
+through one shared helper.
 """
 
 from __future__ import annotations
@@ -75,23 +49,17 @@ SCHEMA_VERSION = 1
 #: Suffix appended to the decorated mesh path to form the sidecar path.
 SIDECAR_SUFFIX = ".decoration_faces.json"
 
-#: Vertex-coordinate rounding (decimal places) for the hash pass.  1e-4 mm
-#: is far below FDM resolution and absorbs the CGAL backend's last-decimal
-#: float jitter (measured: at 4 decimals CGAL matches Manifold's preserved
-#: set; at 5-6 decimals CGAL marks everything new).
+#: Vertex-coordinate rounding (decimal places) for the hash pass; 1e-4 mm
+#: is far below FDM resolution.
 HASH_DECIMALS = 4
 
 #: A new-by-hash triangle whose centroid is farther than this from the
 #: pre-carve surface is decoration geometry; nearer is a re-triangulation
-#: fragment of the original surface.  Measured on a 64-facet cylinder
-#: deboss: fragments sit at ~0 mm, real carve faces at ≥ 0.49 mm — the
-#: separation is bimodal, so the exact value is not delicate.
+#: fragment of the original surface.
 DISTANCE_EPS_MM = 0.05
 
-#: Skip recording above this many output triangles: the diff is O(n) but a
-#: procedural-texture carve can produce meshes where even O(n) numpy work
-#: plus a JSON sidecar of face indices stops being free.  Skipping is
-#: logged and the carve is untouched.
+#: Skip recording above this many output triangles.  Skipping is logged
+#: and the carve is untouched.
 MAX_TRACKED_FACES = 400_000
 
 #: How far the distance pass measures by default, in mm: distances up to
@@ -100,26 +68,15 @@ MAX_TRACKED_FACES = 400_000
 _GRID_CELL_MM = 2.0
 
 #: Spacing of the sample points laid over each triangle to find the grid
-#: cells its SURFACE passes through, in mm.  Filing a triangle under every
-#: cell of its bounding box instead put a long thin triangle (the spokes of
-#: a cylinder's cap) under hundreds of cells it never touches: a
-#: million-triangle relief carve on a 90 mm coaster made 229 million
-#: candidate pairs to keep 2 million, and the pass took 22 s.  Filed by
-#: surface, it takes 0.7 s and returns the same faces.
+#: cells its surface passes through, in mm.
 _SAMPLE_SPACING_MM = 0.5
 
 #: Most samples the distance pass lays over a mesh's surface; past it the
-#: spacing grows instead.  About 2 million samples is under 100 MB of
-#: arrays while the cells are filed.
+#: spacing grows instead.
 _MAX_SURFACE_SAMPLES = 2_000_000
 
-#: Most (point, triangle) pairs the distance pass measures at once.  A pair
-#: holds about 410 bytes while it is measured (301 bytes of temporaries in
-#: :func:`_point_triangle_distances`, measured, plus the gathered point,
-#: triangle and index copies), so this caps the pass near 100 MB.  Measuring
-#: every pair in one go let memory grow with the mesh: a textured cup's diff
-#: (115k new triangles against a 1k-triangle original) took the pass to
-#: 1.3 GB; batched, the same diff peaks at 0.12 GB with identical distances.
+#: Most (point, triangle) pairs the distance pass measures at once, so its
+#: memory stays flat however large the mesh.
 _MAX_PAIRS_PER_BATCH = 250_000
 
 #: Floors vs walls: a decoration face whose normal is within ~45 deg of
@@ -165,9 +122,8 @@ def load_mesh_triangles(mesh_path: str) -> np.ndarray:
     from kiln.mesh_frame import load_mesh, refuse_an_oversized_mesh
 
     if str(mesh_path).lower().endswith(".stl"):
-        # The same triangles in the same order, read by Kiln's own array
-        # reader: no trimesh mesh is built, so none is left behind holding
-        # reference cycles until the collector happens to run.
+        # The same triangles in the same order, read without building a
+        # trimesh mesh.
         from kiln.generation.validation import read_stl_triangles
 
         refuse_an_oversized_mesh(mesh_path, "stl")
@@ -296,14 +252,6 @@ def _surface_samples(triangles: np.ndarray, spacing: float) -> tuple[np.ndarray,
     """Points laid over every triangle so that each point of a triangle lies
     within ``spacing`` of one of its own samples, and the triangle each
     sample belongs to.
-
-    A grid stepped along the two edges that meet opposite the longest one,
-    each step at most half of ``spacing``: a point of the triangle lies in a
-    grid cell whose corner nearest the vertex is a sample inside the
-    triangle, no farther than the two steps together.  The grid grows with
-    the product of those two edges, not with the triangle's area: a long
-    obtuse sliver lays far more than its area suggests, which is why
-    :func:`_sample_spacing` counts the grid itself.
     """
     origin, edge_u, edge_v = _grid_edges(triangles)
     steps_u, steps_v = _grid_steps(edge_u, edge_v, spacing)
@@ -329,12 +277,7 @@ def _surface_samples(triangles: np.ndarray, spacing: float) -> tuple[np.ndarray,
 def _sample_spacing(triangles: np.ndarray) -> float:
     """:data:`_SAMPLE_SPACING_MM`, or the finest coarser spacing at which
     the grid :func:`_surface_samples` lays stays within
-    :data:`_MAX_SURFACE_SAMPLES`: the search stays exact at any spacing (its
-    cells grow to match), so a very large original costs more candidates
-    per point instead of more memory.
-
-    The grid is counted, not estimated from area, so the sample cap holds for
-    meshes of long, thin triangles as well as compact ones.
+    :data:`_MAX_SURFACE_SAMPLES`.  The search stays exact at any spacing.
     """
     _origin, edge_u, edge_v = _grid_edges(triangles)
     if not (np.isfinite(edge_u).all() and np.isfinite(edge_v).all()):
@@ -362,7 +305,7 @@ def _sample_spacing(triangles: np.ndarray) -> float:
     return coarse
 
 
-_NEIGHBOUR_CELLS = np.array(
+_NEIGHBOR_CELLS = np.array(
     [(dx, dy, dz) for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1)],
     dtype=np.int64,
 )
@@ -377,15 +320,8 @@ def _min_distance_to_mesh(
     """Min distance from each point to any mesh triangle, where it is at
     most ``reach``; ``inf`` for a point farther than that from every triangle.
 
-    Each triangle is filed under the grid cells its surface passes through
-    (samples no farther than :func:`_sample_spacing` apart) and their
-    neighbours, with cells ``reach + spacing`` wide: a triangle within
-    ``reach`` of a point has a sample within one cell of it, so the point
-    finds every such triangle in its own cell.  A candidate farther than
-    ``reach`` from the triangle's plane is dropped before the exact
-    closest-point measure.  Pairs are measured in batches of about
-    :data:`_MAX_PAIRS_PER_BATCH`, so memory stays flat however many points
-    and triangles meet.
+    Pairs are measured in batches of about :data:`_MAX_PAIRS_PER_BATCH`, so
+    memory stays flat however many points and triangles meet.
     """
     out = np.full(len(points), np.inf)
     if len(points) == 0 or len(triangles) == 0:
@@ -410,7 +346,7 @@ def _min_distance_to_mesh(
         axis=1,
     )
     filed = np.unique(
-        (key(cell_xyz[:, None, :] + _NEIGHBOUR_CELLS[None, :, :]) * n_tri + (touched % n_tri)[:, None]).ravel()
+        (key(cell_xyz[:, None, :] + _NEIGHBOR_CELLS[None, :, :]) * n_tri + (touched % n_tri)[:, None]).ravel()
     )
     del touched, cell_key, cell_xyz
     filed_keys = filed // n_tri
@@ -482,13 +418,8 @@ def compute_decoration_faces(
     :param decorated_mesh_path: The boolean's output mesh.
     When the pre-carve mesh itself carries a valid face sidecar (it was
     already decorated), the prior carve's faces are carried forward into
-    this result: preserved-verbatim prior faces are remapped by triangle
-    hash, and prior-carve geometry the new boolean merely re-triangulated
-    — new by hash but lying ON the prior decoration — is rescued by
-    distance.  Without the carry, only the LAST carve of a chain (a
-    two-line nameplate, a logo plus a border) survives in the final
-    record, and "paint everything I carved" paints half the plate while
-    reporting success.
+    this result, so the record covers every carve in a chain (a two-line
+    nameplate, a logo plus a border).
 
     :param face_normal: Normal of the decorated face, when the caller
         knows it.  Enables the floors/walls split: decoration faces whose
@@ -563,9 +494,9 @@ def compute_decoration_faces(
         and not carried["prior_had_split"]
         and floor_indices is not None
     ):
-        # The prior step recorded no floors/walls split, so a split here
-        # would silently omit the prior carve's floors from a "floors"
-        # paint — the half-paint bug one target deeper.  Omit it.
+        # The prior step recorded no floors/walls split, so none is
+        # recorded here either: a "floors" paint never leaves out a prior
+        # carve's floors.
         floor_indices = None
         wall_indices = None
 
@@ -611,15 +542,7 @@ def _carry_forward_prior_faces(
 
     ``None`` when the pre-carve mesh has no valid sidecar (single-step
     carve — the common case, zero extra work).  Otherwise a dict with the
-    prior faces addressed in the NEW mesh's index space:
-
-    - *Hash remap*: prior decoration triangles the new boolean preserved
-      verbatim match by the same geometric key the diff's hash pass uses.
-    - *Fragment rescue*: new-by-hash triangles that lie ON the pre-carve
-      surface were classified as re-triangulation fragments — but a
-      fragment within ``distance_eps`` of the PRIOR DECORATION's own
-      triangles is prior-carve geometry the boolean re-cut, not original
-      surface.  Without the rescue those faces vanish from both records.
+    prior faces addressed in the NEW mesh's index space.
     """
     prior, _err = load_decoration_faces(original_mesh_path)
     if prior is None or not prior.get("face_indices"):
@@ -750,10 +673,8 @@ def record_decoration_faces(
 
     declared = stl_facet_count(decorated_mesh_path) if str(decorated_mesh_path).lower().endswith(".stl") else None
     if declared is not None and declared > MAX_TRACKED_FACES:
-        # The cap below, read from the file before the work rather than
-        # after it: a carve past the cap was skipped all along, but only
-        # once the whole diff had run (22 s and 2 GB on a 1.1M-triangle
-        # relief).
+        # The cap below is read from the file before the work, so a carve
+        # past it is skipped without running the diff.
         logger.debug(
             "decoration face tracking skipped: %d triangles > cap %d",
             declared,
@@ -832,15 +753,9 @@ def record_paint_event(
 ) -> dict[str, Any] | None:
     """Record that the carve's faces were painted, in the same sidecar.
 
-    Painting reads the face record; this writes the answer back, so the
-    provenance chain carries the whole story — carved, then painted what
-    color — instead of stopping at the carve.  The block replaces any
-    previous one (latest paint wins: repainting while iterating is the
-    normal flow, and a history of abandoned colors is noise).
-
-    The sidecar stays keyed to the SOURCE mesh's sha256 — painting writes
-    a new 3MF and never touches the mesh it read, so the existing hash
-    gate keeps working unchanged.  Best-effort like recording: returns
+    The block replaces any previous one (latest paint wins).  The sidecar
+    stays keyed to the SOURCE mesh's sha256; painting writes a new 3MF and
+    never touches the mesh it read.  Best-effort like recording: returns
     the updated record, or ``None`` when there is no valid sidecar to
     annotate (logged at debug, never raised).
 

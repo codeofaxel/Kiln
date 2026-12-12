@@ -48,8 +48,7 @@ KNOWN_GAPS: dict[str, set[str]] = {
     # get_skin_contact_floor), which is why a gap is a gap and not silence.
     "skin_contact": set(),
     "material_troubleshooting": set(),
-    # Closed entirely: the 35 rigid materials by the bending model, the 3
-    # elastomers by the deflection model. Every material is answerable.
+    # Closed entirely: every cataloged material has a load answer.
     "load_tables": set(),
 }
 

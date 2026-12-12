@@ -25,13 +25,9 @@ A file without one is an ordinary print.  Nothing here raises.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import os
-import shutil
-import tempfile
-import zipfile
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -61,8 +57,12 @@ MEMBER = "Metadata/kiln_color_only.json"
 LINE_PREFIX = "; kiln_color_only = "
 VERSION = 1
 
-#: How many lines from the top of a G-code file the note is looked for in.
-_HEAD_LINES = 400
+#: How many lines from the top of a G-code file the note is looked for in:
+#: a file wrapped for a Bambu printer carries its header and start lines
+#: above the note, past six hundred lines.
+_HEAD_LINES = 5000
+#: How much of a sliced 3MF's printed G-code is read for the note.
+_HEAD_BYTES = 1024 * 1024
 #: The most pieces one note names, and the longest name kept.
 _MAX_PIECES = 16
 _MAX_NAME = 40
@@ -86,10 +86,10 @@ def mark_look(path: str, pieces: list[dict[str, Any]] | None = None) -> bool:
     left out, every color the file declares after its first is.  Returns
     whether the file now says so."""
     if pieces is None:
-        from kiln.ams_routing import _colour_name, read_file_filaments
+        from kiln.ams_routing import _color_name, read_file_filaments
 
         pieces = [
-            {"name": _colour_name(f.hex6) if f.hex6 else "color", "filament": i + 1}
+            {"name": _color_name(f.hex6) if f.hex6 else "color", "filament": i + 1}
             for i, f in enumerate(read_file_filaments(path).filaments)
         ]
     return write_into_3mf(path, make_note([p for p in pieces if p.get("filament") != 1], base=1))
@@ -113,22 +113,9 @@ def write_into_3mf(path: str, note: dict[str, Any] | None) -> bool:
     checked = _validated(note)
     if checked is None or not path or not os.path.isfile(path):
         return False
-    folder = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(prefix=".color_only_", suffix=".3mf", dir=folder)
-    os.close(fd)
-    try:
-        with zipfile.ZipFile(path) as src, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
-            for item in src.infolist():
-                if item.filename != MEMBER:
-                    dst.writestr(item, src.read(item.filename))
-            dst.writestr(MEMBER, json.dumps(checked, sort_keys=True))
-        shutil.move(tmp, path)
-        return True
-    except Exception:  # noqa: BLE001 -- a file that cannot take the note keeps none
-        logger.debug("color-only note not written into %s", path, exc_info=True)
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        return False
+    from kiln.untrusted_zip import replace_member
+
+    return replace_member(path, MEMBER, json.dumps(checked, sort_keys=True))
 
 
 def read_note(path: str | None) -> dict[str, Any] | None:
@@ -146,7 +133,11 @@ def read_note(path: str | None) -> dict[str, Any] | None:
                 member = sliced_gcode_member(zf)
                 if member is None:
                     return None
-                return _from_lines(read_member_text(zf, member, 512 * 1024).splitlines()[:_HEAD_LINES])
+                # The top of the printed G-code only: a whole plate runs to
+                # tens of megabytes, and the note sits above its first move.
+                with zf.open(member) as fh:
+                    head = fh.read(_HEAD_BYTES).decode("utf-8", errors="replace")
+                return _from_lines(head.splitlines()[:_HEAD_LINES])
         with open(path, encoding="utf-8", errors="replace") as fh:
             head = [next(fh, "") for _ in range(_HEAD_LINES)]
         return _from_lines(head)
@@ -164,6 +155,11 @@ def carry_into_gcode(model_path: str | None, gcode_path: str | None) -> bool:
     if note is None or not gcode_path or gcode_path.lower().endswith((".3mf", ".stl", ".obj")):
         return False
     try:
+        from kiln.binary_gcode import holds_binary_gcode, is_binary_gcode
+
+        if is_binary_gcode(gcode_path) or holds_binary_gcode(gcode_path):
+            # Text above a binary file's header would break it.
+            return False
         if read_note(gcode_path) is not None:
             return True
         with open(gcode_path, encoding="utf-8", errors="surrogateescape") as fh:

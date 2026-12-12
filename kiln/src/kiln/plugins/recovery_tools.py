@@ -22,11 +22,8 @@ _logger = logging.getLogger(__name__)
 
 
 # Keyword sets used by ``_classify_drift_kind_from_failure`` to map a
-# failure context to a ``drift_kind`` value for the kiln-pro wear
-# hypothesis.  Kept at module scope so the hooks below share one
-# canonical vocabulary — adding a synonym in either set immediately
-# benefits both ``analyze_print_failure_smart`` and
-# ``plan_failure_recovery``.
+# failure context to a ``drift_kind`` value for the kiln-pro overlay.
+# Shared by ``analyze_print_failure_smart`` and ``plan_failure_recovery``.
 _DIMENSIONAL_DRIFT_KEYWORDS = (
     "first layer thickness",
     "first-layer thickness",
@@ -57,17 +54,9 @@ def _classify_drift_kind_from_failure(
 ) -> str:
     """Map a free-form failure context to a ``drift_kind`` value.
 
-    Returns ``"dimensional"`` (geometric symptoms — first-layer
-    thickness drift, fine-detail loss), ``"flow"`` (extrusion-rate
-    symptoms — under-extrusion, layer-adhesion failures), or
-    ``"unknown"``.  The value is consumed by the kiln-pro overlay.
-
-    Looks at both the failure message and the classified analysis text
-    for known keyword cues.  Flow keywords take precedence over
-    dimensional keywords because flow symptoms are typically more
-    specific (under-extrusion implicates the extrusion path directly),
-    while dimensional symptoms can also stem from belt tension or frame
-    settling.
+    Returns ``"dimensional"``, ``"flow"``, or ``"unknown"``, read from
+    keyword cues in the failure message and the classified analysis text.
+    The value is consumed by the kiln-pro overlay.
     """
     msg = ((failure_message or "") + " " + str(analysis or "")).lower()
     if any(k in msg for k in _FLOW_DRIFT_KEYWORDS):
@@ -168,16 +157,8 @@ def _plan_fill(
 def _printer_times(
     file_path: str, names: list[str], adapters: dict, material: str | None,
 ) -> tuple[dict[str, dict[str, float]], dict[str, tuple[float, float]], dict[str, str]]:
-    """Each printer's time for the part, from the slicer, for the plan.
+    """Each printer's estimated time for the part, used by the copies plan.
 
-    One copy and two copies of the part are sliced once per printer MODEL,
-    with that model's own profile (:func:`_model_times`), which splits the
-    slicer's time into what each copy adds and what each plate costs once;
-    each printer adds the print it is still finishing (when it should end by
-    its own record, else its own countdown).  A printer with prints Kiln
-    has timed sends its ``pace`` beside the slicer's times: how much longer
-    or shorter its prints run than the slicer says, and over how many
-    prints (:mod:`kiln.learned_print_time`); the plan's share reads it.
     Returns ``(times per printer, times per model, each printer's model)``;
     a printer whose model could not be sliced here, or that has no model
     set, has no time.
@@ -200,7 +181,7 @@ def _printer_times(
     for name, model in model_of.items():
         if model not in per_model:
             continue
-        per_copy, per_plate = per_model[model]
+        per_copy, per_plate = per_model[model][:2]
         try:
             job = adapters[name].get_job()
             left = job.print_time_left_seconds
@@ -213,6 +194,11 @@ def _printer_times(
         times[name] = {
             "per_copy_seconds": round(per_copy, 1), "per_plate_seconds": round(per_plate, 1), "busy_seconds": busy,
         }
+        grams = per_model[model][2:4]
+        if len(grams) == 2 and grams[0]:
+            # The same slices' filament, as the slicer wrote it.
+            times[name]["per_copy_grams"] = round(grams[0], 2)
+            times[name]["per_plate_grams"] = round(grams[1] or 0.0, 2)
         pace = pace_for(name)
         if pace is not None:
             times[name]["pace"] = {"factor": round(pace.factor, 4), "prints": pace.prints}
@@ -345,11 +331,12 @@ _model_time_cache: dict[tuple[str, str, str, str], tuple[float, tuple[float, flo
 _model_time_lock = threading.Lock()
 
 
-def _model_times(file_path: str, model_printer: dict[str, str], material: str | None) -> dict[str, tuple[float, float]]:
-    """``{model: (seconds each copy adds, seconds each plate costs once)}``
-    from the slicer: one copy, then two side by side, sliced with the
-    model's own profile for one printer of that model.  A model that could
-    not be sliced is left out."""
+def _model_times(file_path: str, model_printer: dict[str, str], material: str | None) -> dict[str, tuple]:
+    """``{model: (seconds each copy adds, seconds each plate costs once,
+    grams each copy adds, grams each plate costs once)}`` from the slicer,
+    using the model's own profile for one printer of that model.  The grams
+    are ``None`` when the slicer wrote no filament weight.  A model that
+    could not be sliced is left out."""
     import time
     from concurrent.futures import ThreadPoolExecutor
 
@@ -374,10 +361,14 @@ def _model_times(file_path: str, model_printer: dict[str, str], material: str | 
         return {model: t for model, t in pool.map(one, model_printer.items()) if t is not None}
 
 
-def _sliced_model_time(file_path: str, model: str, printer: str, material: str | None) -> tuple[float, float] | None:
-    """``(seconds each copy adds, seconds each plate costs once)`` for one
-    model, or ``None`` when the slicer could not do the part for it."""
-    single = _sliced_seconds(file_path, model, printer, material)
+def _sliced_model_time(
+    file_path: str, model: str, printer: str, material: str | None,
+) -> tuple[float, float, float | None, float | None] | None:
+    """``(seconds each copy adds, seconds each plate costs once, grams each
+    copy adds, grams each plate costs once)`` for one model, or ``None`` when
+    the slicer could not do the part for it.  The grams are ``None`` unless
+    both slices state their filament weight."""
+    single = _sliced_reading(file_path, model, printer, material)
     if single is None:
         return None
     pair = None
@@ -388,22 +379,40 @@ def _sliced_model_time(file_path: str, model: str, printer: str, material: str |
         bed = printer_bed_volume(model)
         if bed:
             pair_path = duplicate_stl_on_plate(file_path, 2, bed_width_mm=float(bed[0]), bed_depth_mm=float(bed[1]))
-            pair = _sliced_seconds(pair_path, model, printer, material)
+            pair = _sliced_reading(pair_path, model, printer, material)
     except Exception:  # noqa: BLE001 -- two copies that will not lay out leave the one-copy time
         pair = None
-    if pair is not None and pair > single:
-        per_copy = pair - single
-        return per_copy, max(0.0, single - per_copy)
-    return single, 0.0
+    seconds = _per_copy_and_plate(single[0], pair[0] if pair else None)
+    grams = _per_copy_and_plate(single[1], pair[1] if pair else None) if single[1] and (not pair or pair[1]) else None
+    return (*seconds, *(grams or (None, None)))
+
+
+def _per_copy_and_plate(one: float, two: float | None) -> tuple[float, float]:
+    """The share of one more copy and the plate's fixed share, split from a
+    one-copy slice and a two-copy slice; the one-copy figure stands alone
+    when the second is missing or no larger."""
+    if two is not None and two > one:
+        per_copy = two - one
+        return per_copy, max(0.0, one - per_copy)
+    return one, 0.0
 
 
 def _sliced_seconds(file_path: str, model: str, printer: str, material: str | None) -> float | None:
     """The slicer's own time for *file_path* on *model*, or ``None``."""
+    reading = _sliced_reading(file_path, model, printer, material)
+    return reading[0] if reading else None
+
+
+def _sliced_reading(file_path: str, model: str, printer: str, material: str | None) -> tuple[float, float | None] | None:
+    """The slicer's own time for *file_path* on *model* and the grams of
+    filament it says the plate uses (``None`` when it wrote none), or
+    ``None`` when it could not slice the part."""
     import shutil
     import tempfile
 
     import kiln.server as _srv
-    from kiln.gcode_metadata import extract_metadata
+    from kiln.gcode import slicer_filament_totals
+    from kiln.gcode_metadata import extract_metadata, read_head_and_tail
     from kiln.plugins.estimate_tools import _estimate_slice
 
     # Its own folder: the slicer names its file after the part, so models
@@ -418,7 +427,10 @@ def _sliced_seconds(file_path: str, model: str, printer: str, material: str | No
         if err is not None or result is None or not getattr(result, "output_path", None):
             return None
         seconds = extract_metadata(result.output_path).estimated_time_seconds
-        return float(seconds) if seconds else None
+        if not seconds:
+            return None
+        grams = slicer_filament_totals("\n".join(read_head_and_tail(result.output_path))).weight_g
+        return float(seconds), (float(grams) if grams else None)
     except Exception:  # noqa: BLE001 -- a model the slicer cannot do gets no time, never a guess
         _logger.debug("could not slice %s for %s", file_path, model, exc_info=True)
         return None
@@ -937,7 +949,7 @@ class _RecoveryToolsPlugin:
         @mcp.tool(annotations=read_only("Plan an assembly split"))
         def plan_assembly_split(
             file_paths: list[str],
-            material: str = "pla",
+            material: str = "",
         ) -> dict:
             """Split a multi-file assembly across printers.
 
@@ -946,13 +958,17 @@ class _RecoveryToolsPlugin:
 
             Args:
                 file_paths: List of file paths in the assembly.
-                material: Material type (default ``"pla"``).
+                material: The plastic the parts print in. Name it: called without one, Kiln asks which and works nothing out.
             """
             import kiln.server as _srv
             from kiln.job_splitter import plan_assembly_split as _plan
 
             if err := _srv._check_auth("queue"):
                 return err
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             if not file_paths:
                 return _srv._error_dict(
                     "`file_paths` can't be empty.",
@@ -1527,8 +1543,8 @@ class _RecoveryToolsPlugin:
                 # Best-effort PROVEN park route for aborts.  Every fact is
                 # asked, none assumed: home position from the machine's own
                 # config, occupancy from the job's own gcode.  Any missing
-                # fact -> no park (the abort just stays at the homing
-                # position, the pre-park behaviour) — never a guessed move.
+                # fact -> no park (the abort stays at the homing
+                # position) — never a guessed move.
                 park_route = None
                 try:
                     from kiln.print_recovery import RecoveryStrategy
@@ -1793,14 +1809,9 @@ class _RecoveryToolsPlugin:
                 )
                 outcome = "completed successfully" if success else "failed"
 
-                # Pro-tier outcome learning — record to kiln-pro's store so
-                # get_recovery_recommendations can rank strategies by
-                # historical success AND replay the winning fix on
-                # next attempt.  Passing the plan's parameter_adjustments
-                # as fix_applied closes the learning loop -- without
-                # it, get_winning_fix (the replay surfacer) only sees
-                # fixes from the auto_recover flow, not from manual
-                # complete_print_recovery flow.  Best-effort — failures
+                # Pro-tier: record the outcome and the plan's
+                # parameter_adjustments (as fix_applied) to kiln-pro's store
+                # for get_recovery_recommendations.  Best-effort — failures
                 # here must not break the public recovery flow.
                 pro_outcome: dict | None = None
                 try:
@@ -1812,8 +1823,7 @@ class _RecoveryToolsPlugin:
                         plan = session.plan
                         failure = session.failure
                         # Compose fix_applied from the plan's
-                        # parameter_adjustments.  The kiln-pro side
-                        # stores this for replay-ranked recommendations.
+                        # parameter_adjustments for kiln-pro's store.
                         fix_applied: dict | None = None
                         if plan is not None and getattr(
                             plan, "parameter_adjustments", None,

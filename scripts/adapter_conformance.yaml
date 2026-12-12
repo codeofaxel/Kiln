@@ -83,16 +83,19 @@ adapters:
           ~0. base.PrinterState documents absence as the honest answer
           for a transport that asks the printer on every call.
       PrinterState.print_error:
-        status: deferred
+        status: not_in_protocol
         why: >-
-          Not yet verified whether RepRapFirmware exposes a numeric error
-          code we can map. Recorded rather than guessed.
-        by: "2026-11-30"
+          RepRapFirmware's object model reports errors as words and text only
+          (state.status, startupError.message, messages[] whose number is a
+          severity); neither rr_model nor rr_status carries a numeric error code.
       PrinterState.last_job_result:
         status: deferred
         why: >-
-          Not yet verified whether /rr_model carries a last-job outcome.
-        by: "2026-11-30"
+          Checked against the object model docs: with a Raspberry Pi attached
+          (DSF), job.lastFileAborted / lastFileCancelled / lastFileSimulated say
+          how the last file ended (completed = all false); on a standalone board
+          those fields do not exist, and /rr_model answers both ways. Not built yet.
+        by: "2026-12-31"
       PrinterState.state_stale_after_seconds:
         status: not_in_protocol
         why: >-
@@ -122,13 +125,17 @@ adapters:
       PrinterState.print_error:
         status: deferred
         why: >-
-          Not yet verified whether SDCP reports a numeric error code.
-        by: "2026-11-30"
+          The published SDCP spec carries Status.PrintInfo.ErrorNumber (file-check
+          errors) and an sdcp/error code, but nothing read says what a Centauri
+          Carbon sends. Needs a reading from a real printer before it is filled.
+        by: "2026-12-31"
       PrinterState.last_job_result:
         status: deferred
         why: >-
-          Not yet verified whether SDCP reports a last-job outcome.
-        by: "2026-11-30"
+          SDCP carries it: PrintInfo.Status keeps its last value after a job
+          (8 stopped, 9 completed), and task history gives TaskStatus (1
+          completed, 2 exceptional, 3 stopped). Not built yet.
+        by: "2026-12-31"
       PrinterState.state_stale_after_seconds: provided
       JobProgress.file_name: provided
       JobProgress.completion: provided
@@ -157,11 +164,11 @@ adapters:
       # deliberately carries no age — it asks the printer every call.
       PrinterState.state_age_seconds: provided
       PrinterState.print_error:
-        status: deferred
+        status: not_in_protocol
         why: >-
-          Not yet verified whether Klipper's state carries a mappable
-          numeric error code.
-        by: "2026-11-30"
+          Klipper reports errors as text (print_stats.message,
+          webhooks.state_message); the only number Moonraker sends is its own
+          API request-error code, not a printer error.
       PrinterState.last_job_result: provided
       PrinterState.state_stale_after_seconds:
         status: deferred
@@ -195,19 +202,21 @@ adapters:
       # OctoPrint's `current` message is documented as a full snapshot,
       # which would make the two clocks identical — but that is not
       # verifiable from the code, and a separate clock is correct under
-      # either behaviour. The HTTP fallback carries no age by design.
+      # either behavior. The HTTP fallback carries no age by design.
       PrinterState.state_age_seconds: provided
       PrinterState.print_error:
-        status: deferred
+        status: not_in_protocol
         why: >-
-          Not yet verified whether the OctoPrint API exposes a numeric
-          error code distinct from the error STATE.
-        by: "2026-11-30"
+          OctoPrint's job, printer and /api/printer/error replies carry only
+          text and true/false fields; there is no numeric error code.
       PrinterState.last_job_result:
         status: deferred
         why: >-
-          Not yet verified whether /api/job carries a last-job outcome.
-        by: "2026-11-30"
+          /api/job carries no outcome. The PrintDone / PrintCancelled /
+          PrintFailed push events do; the only pollable field, /api/files
+          prints.last.success, reads false for a cancel and an error alike.
+          Not built yet.
+        by: "2026-12-31"
       PrinterState.state_stale_after_seconds:
         status: deferred
         why: >-
@@ -244,10 +253,11 @@ adapters:
           current by construction. (_prior_state exists for anomaly
           bookkeeping and is never read to answer get_state.)
       PrinterState.print_error:
-        status: deferred
+        status: not_in_protocol
         why: >-
-          Not yet verified whether PrusaLink exposes a numeric error code.
-        by: "2026-11-30"
+          /api/v1/status and /api/v1/job, which Kiln reads, carry no error code.
+          Prusa's code appears only in the body of a failed request and on
+          /api/printer/error, which the spec limits to the SL1.
       PrinterState.last_job_result: provided
       PrinterState.state_stale_after_seconds:
         status: not_in_protocol

@@ -1,89 +1,35 @@
-"""Stage-look still renders painted in software — no browser, no GL, no GPU.
+"""Stage-look still renders painted in software: no browser, no GL, no GPU.
 
-WHY THIS EXISTS
----------------
-:mod:`kiln.stage_still` photographs the real three.js stage through a
-headless browser, and on macOS the only browser that can do that without
-bouncing a Dock icon is Playwright's ``chrome-headless-shell`` — a binary
-essentially no real install has (Playwright is not a Kiln dependency and
-nothing in Kiln downloads browsers).  So on the machines that matter the
-photograph path declines, and until this module existed every still fell
-all the way back to the OpenSCAD look: a competent render that shares
-nothing with the product's calibrated stage.
+:mod:`kiln.stage_still` photographs the stage through a headless browser,
+which most installs do not have; when it declines, this module paints the
+same stage (its backdrop, its print bed with the grid and center cross, its
+contact shadow, its light rig and studio) with numpy and Pillow, both core
+Kiln dependencies, instead of falling back to the OpenSCAD look.
 
-This module paints the SAME stage — its backdrop, its print bed with the
-grid and centre-cross, its contact shadow, its light rig and studio — with
-numpy and Pillow, both of which are core Kiln dependencies.  Pillow became one FOR this module: it shipped believing
-that was already true, and it was not.  On 1.4.1 a default
-``pip install kiln3d`` carried no Pillow, so ``_deps()`` returned None,
-this painter declined, and the preview fell back to the OpenSCAD look
-with nothing said — the module was inert for every user who installed
-the documented way.  It is not a new look, and it is not a copy of one
-either: the look is READ, at paint time, out of the stage document the
-browser path photographs (:func:`_look`), which carries it as data -- the
-lamps, the sky and its bounce card, the dark-part rule, the material, the
-crease, the camera, the bloom, the plate.  Kiln's servers serve that
-document and :mod:`kiln.stage_cache` keeps it; a machine with no cached
-document paints nothing, exactly as it photographs nothing.  So when the
-stage's look changes, this painter changes with it, and this file holds
-no number of the stage's own to fall behind.  What it does hold is
-three.js's arithmetic -- the material model, the PMREM blur plan, the
-bloom pass -- which is three's.
+The look is READ, at paint time, out of the stage document the browser path
+photographs (:func:`_look`): the lamps, the sky and its bounce card, the
+dark-part rule, the material, the crease, the camera, the bloom, the plate.
+Kiln's servers serve that document and :mod:`kiln.stage_cache` keeps it; a
+machine with no cached document paints nothing, as it photographs nothing.
+This file holds three.js's own arithmetic (the material model, the PMREM
+blur plan, the bloom pass) and no number of the stage's own.
 
-WHERE IT SITS
--------------
 ``visualize_model``'s backend chain, in order of fidelity:
 
-1. ``stage_still`` — a photograph of the stage itself.  Pixel-exact.
-2. ``stage_paint`` (this) — the stage repainted in software.  Same
-   geometry, same rig, approximated shading.
+1. ``stage_still`` — a photograph of the stage itself.
+2. ``stage_paint`` (this) — the stage repainted in software.
 3. OpenSCAD — the always-available floor.
 
 The geometry is the stage's own payload (``kiln.local_stage.
-_payload_for_mesh``), a painted part's colours included, so a painted
-part on a machine with no usable browser keeps the stage look.  A reader
-that drops a file's colours would skip this module for every painted
-part and send those previews to the grey per-face renderer, which no
-person is meant to be shown.
+_payload_for_mesh``), a painted part's colors included.  Everything here is
+best-effort and silent, like the photograph path: any miss returns ``None``
+and the caller falls through.  The same ``KILN_NO_STAGE_STILLS=1`` opt-out
+disables both stage-look backends.
 
-Everything here is best-effort and silent, exactly like the photograph
-path: any miss returns ``None`` and the caller falls through.  The same
-``KILN_NO_STAGE_STILLS=1`` opt-out disables both stage-look backends —
-it means "give me the OpenSCAD look", not "avoid browsers".
-
-WHAT IS APPROXIMATED, HONESTLY
-------------------------------
-Nothing in the light rig is fitted.  The stage renders with three r160,
-whose units ARE pixel units once you follow its pipeline to the end:
-a light hands the shader ``color * intensity`` (no PI, the page leaves
-``useLegacyLights`` off), the material is MeshPhysicalMaterial's own
-lobe, and the FRAME is not tone-mapped: with the bloom composer present
-the page sets ``renderer.toneMapping = NoToneMapping``, and three's
-OutputPass tone-maps only when the renderer does.  The PART is: the
-stage runs three's ACES filmic curve inside the part's own shader
-(the document's ``stageFilmicPart``), so a light part's lit face rolls
-off instead of clipping, and :func:`_filmic` does the same here on the
-part's pixels alone.  The stage's key light also casts a shadow, onto
-the plate and the part itself; this painter casts none -- the one term
-of the stage's look it leaves out, and the one its fidelity pins (in
-kiln-pro, beside the stage) allow for.
-
-The rest of the frame is three's too: the environment through the
-generator's own PMREM blur chain (:func:`_build_env_tables`), the
-shader's specular anti-aliasing (:func:`_geometry_roughness`), and the
-composer's UnrealBloomPass (:func:`_unreal_bloom`), which reproduces
-three's pass to a byte on a frame three ran.
-
-What remains approximate: PMREM runs on a lat-long grid rather than
-cube faces, and the frame is supersampled where the browser
-multisamples.  Shading normals are creased as the stage creases them
-(:func:`_creased_normals`).  Hidden surfaces are resolved by a true
-z-buffer with perspective-correct interpolation, so composed and
-interpenetrating bodies (``compose_models`` output) draw correctly.  The
-camera math, plate, palette, and letterbox are the recipe's, not
-approximated.  Fidelity tests beside the stage (kiln-pro) pin the painter
-against photographs of the served document; the tests here hold the
-contract and prove the look is read from the document rather than kept.
+The painter casts no shadow from the key light.  Fidelity tests beside the
+stage (kiln-pro) pin the painter against photographs of the served document;
+the tests here hold the contract and prove the look is read from the
+document rather than kept.
 """
 
 from __future__ import annotations
@@ -164,7 +110,7 @@ class _Look:
             (tuple(float(c) for c in rig[name]["at"]), _hex_bytes(rig[name]["color"]), float(rig[name]["intensity"]))
             for name in ("key", "rim", "graze", "counter")
         )
-        self.sky_stops = tuple((float(stop), _rgba(colour)) for stop, colour in rig["sky"])
+        self.sky_stops = tuple((float(stop), _rgba(color)) for stop, color in rig["sky"])
         b = rig["bounce"]
         self.bounce = (float(b["u"]), float(b["v"]), float(b["radius"]), float(b["core"]), _rgba(b["color"]))
         self.studio = float(rig["studio"])
@@ -190,7 +136,7 @@ class _Look:
         self.cell_mm = int(plate["cellMm"])
         self.plate_base = _rgba(plate["wash"])
         self.grid_minor = _rgba(plate["grid"])
-        self.grid_centre = _rgba(plate["centre"])
+        self.grid_center = _rgba(plate["centre"])  # spelling-ok: wire key
         self.rim = _rgba(plate["border"])
         self.stamp = _rgba(plate["stamp"])
         self.blob_stops = tuple((float(at), float(alpha)) for at, alpha in recipe["blob"])
@@ -198,7 +144,7 @@ class _Look:
         self.env_tables = None  # built on first use, per look
 
     # The dark-part rule, as the stage applies it (stage_lift.js): a part
-    # whose lightest colour stands under the contrast floor against the
+    # whose lightest color stands under the contrast floor against the
     # stage sees more of the studio and reads glossier.
     def lift_luminance(self) -> float:
         return self.lift_contrast * (_relative_luminance(self.bg) + 0.05) - 0.05
@@ -217,7 +163,7 @@ class _Look:
 
 
 def _relative_luminance(rgb255) -> float:
-    """WCAG relative luminance of an sRGB colour given as three 0-255 values."""
+    """WCAG relative luminance of an sRGB color given as three 0-255 values."""
     lin = []
     for c in rgb255:
         c = float(c) / 255.0
@@ -275,9 +221,7 @@ _PMREM_AXES = (
 )
 # textureCubeUV's roughness -> mip knots (`cubeUV_r0/m0` .. `cubeUV_r6/m6`).
 _CUBEUV_KNOTS = ((1.0, -2.0), (0.8, -1.0), (0.4, 2.0), (0.305, 3.0), (0.21, 4.0))
-#: The lat-long grid the blur chain runs on.  128 x 64 lands within
-#: 0.002 (linear) of a 512 x 256 run at a sixteenth of the cost -- under a
-#: quarter of a tone level -- so finer buys nothing a PNG can show.
+#: The lat-long grid the blur chain runs on.
 _PMREM_GRID = (128, 64)
 
 # Payload bounds, matching the photograph path's honesty rule: a mesh too
@@ -306,7 +250,7 @@ def _linear_to_srgb(c: np.ndarray) -> np.ndarray:  # noqa: F821
 
 
 def _bytes_linear(rgb255):
-    """A colour as three holds it: sRGB bytes, decoded to linear."""
+    """A color as three holds it: sRGB bytes, decoded to linear."""
     return _srgb_to_linear(_np.asarray(rgb255[:3], dtype=_np.float64) / 255.0)
 
 
@@ -332,10 +276,9 @@ def _filmic(rgb):
 def _env_gradient_srgb(look, s):
     """The studio canvas's sky gradient at stop fractions *s*, as sRGB 0..1.
 
-    A CSS gradient interpolates in sRGB byte space and the texture is
-    uploaded as ``SRGBColorSpace``, so the stops are mixed first and
-    decoded second (:func:`_env_radiance`) — doing it the other way round
-    lightens the whole lower hemisphere by several tone levels.
+    The stops are mixed in sRGB byte space and decoded afterwards
+    (:func:`_env_radiance`), as the CSS gradient and its ``SRGBColorSpace``
+    texture are.
     """
     stops = _np.asarray([st for st, _ in look.sky_stops])
     cols = _np.asarray([c[:3] for _, c in look.sky_stops], dtype=_np.float64) / 255.0
@@ -353,7 +296,7 @@ def _env_radiance(look, dirs):
     np = _np
     y = np.clip(dirs[:, 1], -1.0, 1.0)
     srgb = _env_gradient_srgb(look, np.arccos(-y) / math.pi)
-    bu, bv, br, core, colour = look.bounce
+    bu, bv, br, core, color = look.bounce
     width = float(look.canvas_w)
     height = width / 2.0
     # three's equirectUv: u = atan(z, x) / 2PI + 0.5, v = asin(y) / PI + 0.5;
@@ -365,7 +308,7 @@ def _env_radiance(look, dirs):
     dy = ((1.0 - v) - (1.0 - bv)) * height
     d = np.sqrt(dx * dx + dy * dy) / max(br * width, 1e-9)
     alpha = np.clip((1.0 - d) / max(1.0 - core, 1e-9), 0.0, 1.0)
-    card = np.asarray(colour[:3], dtype=np.float64) / 255.0
+    card = np.asarray(color[:3], dtype=np.float64) / 255.0
     srgb = srgb * (1.0 - alpha)[:, None] + card[None, :] * alpha[:, None]
     return _srgb_to_linear(srgb)
 
@@ -542,16 +485,12 @@ def _deps():
 
 
 def _load_viewer_frame_mesh(file_path: str):
-    """``(vertices, faces, colours, normals)`` in the stage's y-up frame, or ``None``.
+    """``(vertices, faces, colors, normals)`` in the stage's y-up frame, or ``None``.
 
     Read from the stage's own payload door (:func:`kiln.local_stage.
     _payload_for_mesh`), the one the live panel and the photograph draw
-    from, so the painter paints what the stage shows.  Never
-    ``trimesh.load`` here: it would cost two things -- a painted part's
-    colours, which trimesh never reads from a 3MF, so every painted part
-    would skip this backend for the grey renderer; and every 3MF on a plain
-    install, where trimesh's 3MF loader lacks the libraries it needs and
-    the payload's own reader does not.
+    from, so the painter paints what the stage shows, a painted part's
+    colors included.
 
     ``colours`` is the payload's RGBA per vertex, or ``None`` for a part
     that carries none; ``normals`` likewise, and ``None`` is the default --
@@ -559,7 +498,7 @@ def _load_viewer_frame_mesh(file_path: str):
     (:func:`_creased_normals`).  Positions arrive already rotated into the viewer
     frame, (x, y, z)_mesh → (x, z, -y)_viewer, so the light rig and orbit
     mapping stay verbatim.  A payload the door had to decimate or leave
-    out declines, the same as a mesh past the face cap always has.
+    out declines, the same as a mesh past the face cap.
     """
     import base64
 
@@ -573,7 +512,7 @@ def _load_viewer_frame_mesh(file_path: str):
     except Exception as exc:  # noqa: BLE001 — any unreadable source → decline
         logger.debug("stage paint: cannot read %s: %s", file_path, exc)
         return None
-    if not payload or payload.get("downgraded") or payload.get("decimated_from"):
+    if not payload or "positions" not in payload or payload.get("downgraded") or payload.get("decimated_from"):
         logger.debug("stage paint: %s is past the %d-face cap", file_path, _MAX_FACES)
         return None
     v = _np.frombuffer(base64.b64decode(payload["positions"]), dtype="<f4")
@@ -582,21 +521,21 @@ def _load_viewer_frame_mesh(file_path: str):
     f = f.astype(_np.int64).reshape(-1, 3)
     if len(f) == 0:
         return None
-    colours = None
+    colors = None
     if payload.get("vertex_colors"):
         rgba = _np.frombuffer(base64.b64decode(payload["vertex_colors"]), dtype=_np.uint8)
         if len(rgba) == len(v) * 4:
-            colours = rgba.reshape(-1, 4)
+            colors = rgba.reshape(-1, 4)
     normals = None
     if payload.get("normals"):
         nrm = _np.frombuffer(base64.b64decode(payload["normals"]), dtype="<f4")
         if len(nrm) == len(v) * 3:
             normals = nrm.reshape(-1, 3)
-    return v, f, colours, normals
+    return v, f, colors, normals
 
 
 def _bounding_sphere(v):
-    """three.js ``computeBoundingSphere``: bbox centre, max vertex distance."""
+    """three.js ``computeBoundingSphere``: bbox center, max vertex distance."""
     lo, hi = v.min(axis=0), v.max(axis=0)
     c = (lo + hi) / 2.0
     r = float(_np.sqrt(((v - c) ** 2).sum(axis=1).max()))
@@ -604,11 +543,8 @@ def _bounding_sphere(v):
 
 
 #: Ceiling on the crease pass's pairwise work: the sum, over welded
-#: vertices, of the corners there squared.  An ordinary mesh spends a few
-#: tens per face (a 327k-face sphere creases in 0.2 s); only a fan of
-#: tens of thousands of faces on one point gets near it -- 2e8 pairs
-#: measured 0.18 s, so this sits near two seconds -- and past it the
-#: part falls through rather than stall a preview.  The stage's own port
+#: vertices, of the corners there squared.  Past it the part falls through
+#: to the unshaded path rather than stall a preview.  The stage's own port
 #: pays the same quadratic, in JavaScript.
 _CREASE_MAX_PAIRS = 2_000_000_000
 _CREASE_SLAB = 4_000_000  # pair-matrix entries held at once
@@ -623,7 +559,7 @@ def _creased_normals(look, v, f):
     normals of the faces around its vertex -- a face counted once per
     corner it has there -- that meet its own face within the recipe's
     crease angle, normalized.  *v* must be the payload's positions as
-    sent: the stage welds before it centres, so a centred mesh would
+    sent: the stage welds before it centers, so a centered mesh would
     bin its corners differently.
 
     Grouping is a value sort, not a byte-wise ``unique``: ``-0.0`` and
@@ -747,14 +683,14 @@ def _shade(look, albedo_lin, normals, view, geometry_roughness=None, *,
     finishes the frame the way the composer does.
 
     The direct SPECULAR is added after the diffuse, never multiplied by
-    the part's colour: ``directSpecular += irradiance * BRDF_GGX`` beside
+    the part's color: ``directSpecular += irradiance * BRDF_GGX`` beside
     ``directDiffuse += irradiance * diffuseColor / PI``, so a highlight on
-    a painted part keeps the light's colour and its full strength.  The
+    a painted part keeps the light's color and its full strength.  The
     environment's two convolutions (:func:`_env_tables`) vary, the diffuse
     half with the normal and the specular half with the REFLECTION.
 
     *albedo_lin* is one linear RGB for the whole part, or one per pixel
-    ``(N, 3)`` for a part carrying its own colours; the Fresnel base
+    ``(N, 3)`` for a part carrying its own colors; the Fresnel base
     follows it per channel, as ``material.specularColor`` does.
     *geometry_roughness* is three's per-pixel ``geometryRoughness``
     (:func:`_geometry_roughness`), added to the material's roughness as
@@ -795,7 +731,7 @@ def _shade(look, albedo_lin, normals, view, geometry_roughness=None, *,
 
     irradiance = np.zeros((len(normals), 3))
     specular = np.zeros((len(normals), 3))
-    for direction, colour, intensity in look.lights:
+    for direction, color, intensity in look.lights:
         ldir = np.asarray(direction, dtype=np.float64)
         ldir = ldir / np.linalg.norm(ldir)
         ndl = np.clip(normals @ ldir, 0.0, 1.0)
@@ -809,11 +745,11 @@ def _shade(look, albedo_lin, normals, view, geometry_roughness=None, *,
         gl = nv * np.sqrt(a2 + (1.0 - a2) * ndl * ndl)
         vis = 0.5 / np.maximum(gv + gl, 1e-6)
         dist = a2 / (math.pi * (ndh * ndh * (a2 - 1.0) + 1.0) ** 2)
-        light = ndl[:, None] * (_bytes_linear(colour) * intensity)[None, :]
+        light = ndl[:, None] * (_bytes_linear(color) * intensity)[None, :]
         irradiance += light
         specular += light * f * (vis * dist)[:, None]
-    ambient_colour, ambient_intensity = look.ambient
-    irradiance += _bytes_linear(ambient_colour) * ambient_intensity
+    ambient_color, ambient_intensity = look.ambient
+    irradiance += _bytes_linear(ambient_color) * ambient_intensity
     sky, ground, hemi_intensity = look.hemisphere
     hemi_weight = (0.5 * normals[:, 1] + 0.5)[:, None]
     irradiance += (_bytes_linear(ground)[None, :] * (1.0 - hemi_weight)
@@ -855,10 +791,8 @@ def _geometry_roughness(tris_px, tris_py, tris_invz, attrs, tri, raw, length,
     ``lights_physical_fragment`` does ``dxy = max(abs(dFdx(normal)),
     abs(dFdy(normal)))`` on the view-space normal, takes its largest
     component and ADDS it to the material's roughness -- specular
-    anti-aliasing.  Where a surface curves tightly across a pixel (a rim,
-    a fillet, the edge of a carved letter) the highlight is spread out
-    and damped; left out, those highlights stay mirror-sharp, blow past
-    white and feed the bloom a glow the stage does not have.
+    anti-aliasing, which spreads and damps the highlight where a surface
+    curves tightly across a pixel.
 
     The GPU's derivative is the pixel quad's difference on the pixel's own
     triangle (helper pixels extend it past the edge), which is this: the
@@ -900,7 +834,7 @@ def _sample_axis(img, axis: int, n_out: int, offset: float = 0.0):
     """Sample *img* along one axis the way a GPU texture fetch does.
 
     ``LinearFilter`` with ``ClampToEdgeWrapping`` (three's render-target
-    default), at the centres of an *n_out*-texel target shifted by
+    default), at the centers of an *n_out*-texel target shifted by
     *offset* of ITS texels -- which is how the blur passes step, in
     units of the target they draw into, whatever the size they read.
     Bilinear sampling is separable, so two calls make one 2-D fetch.
@@ -919,7 +853,7 @@ def _sample_axis(img, axis: int, n_out: int, offset: float = 0.0):
 
 
 def _sample(img, rows: int, cols: int):
-    """A bilinear fetch of *img* at every centre of a rows x cols target."""
+    """A bilinear fetch of *img* at every center of a rows x cols target."""
     return _sample_axis(_sample_axis(img, 0, rows), 1, cols)
 
 
@@ -1036,15 +970,12 @@ def _plate_texture(look, footprint):
     plus the contact blob composited in texture space.
 
     *footprint* is ``(cx, cz, dx, dz)`` of the model in plate coordinates
-    (mm, origin at plate centre), or ``None`` for no blob.
+    (mm, origin at plate center), or ``None`` for no blob.
     """
     from PIL import Image, ImageDraw, ImageFilter
 
-    # Drawn 4x oversampled and Lanczos-reduced: the browser canvas draws
-    # its minor lines at 0.6 px with sub-pixel AA coverage, which a 1 px
-    # hard PIL line badly overstates (measured 3.5x the photograph's
-    # grid-pixel count before this).  At 4x, 0.6 px becomes a drawable
-    # 2-3 px, and the reduction hands back the canvas's soft coverage.
+    # Drawn 4x oversampled and Lanczos-reduced so minor lines come back with
+    # the soft sub-pixel coverage of the stage's canvas.
     ov = 4
     tex_px = int(look.plate_mm * look.px_per_mm)
     big = tex_px * ov
@@ -1056,13 +987,13 @@ def _plate_texture(look, footprint):
 
     cell_px = look.cell_mm * look.px_per_mm * ov
     lines = int(look.plate_mm // look.cell_mm)
-    # JS Math.round half-rounds UP; Python's round() half-rounds to even,
-    # which put the centre cross one whole cell from the stage's.
-    centre = math.floor(lines / 2 + 0.5)
+    # JS Math.round half-rounds UP, where Python's round() half-rounds to
+    # even; the center cross follows the stage's rounding.
+    center = math.floor(lines / 2 + 0.5)
     for i in range(lines + 1):
         p = i * cell_px
-        is_c = i == centre
-        colr = look.grid_centre if is_c else look.grid_minor
+        is_c = i == center
+        colr = look.grid_center if is_c else look.grid_minor
         wdt = (2 if is_c else 0.6) * ov
         draw.line([(p, 0), (p, big)], fill=colr, width=int(round(wdt)))
         draw.line([(0, p), (big, p)], fill=colr, width=int(round(wdt)))
@@ -1072,8 +1003,7 @@ def _plate_texture(look, footprint):
     font_px = max(14, min(28, round(tex_px / 36))) * ov
     # find_font, not load_font: this plate is a transcription of the one
     # the photograph path shoots, pinned by the calibration tests below.
-    # A mark set in Pillow's substitute face would be legible and wrong --
-    # drift from the thing being matched.  No real face means no stamp.
+    # No real face means no stamp.
     font = _fonts.find_font(font_px, bold=True)
     if font is not None:
         margin = max(10 * ov, int(font_px * 0.7))
@@ -1104,41 +1034,21 @@ def _plate_texture(look, footprint):
         shadow.putalpha(blob)
         img = Image.alpha_composite(img.convert("RGBA"), shadow).convert("RGB")
     # Returned AT the oversampled resolution: the renderer samples it
-    # bilinear per pixel, and reducing first just filters the texture
-    # twice -- measured softer than the photograph's single-pass
-    # GPU sampling.
+    # bilinear per pixel, so the texture is filtered once.
     return img
 
 
 #: Upper bound on candidate (pixel, triangle) pairs materialized at once
-#: by :func:`_rasterize`.  ~15 float64 working arrays ride each pair, so a
-#: slice of 1M pairs is a ~200 MB transient; the per-pixel winner buffers
-#: add 5 x (w*h) float64/int64 on top.  Small enough that two concurrent
-#: renders fit a 2 GB host beside a running API; large enough that slice
-#: overhead stays noise.  Numpy expression temporaries ride each slice at
-#: roughly 2x the named arrays, so the working set is ~150 MB here —
-#: measured, not estimated (1M-pair slices peaked ~880 MB in _rasterize).
+#: by :func:`_rasterize`, keeping each slice's working set bounded.
 _PAIR_SLICE = 400_000
 
-#: Candidate (pixel, triangle) pairs one view may cost.  With slicing
-#: this is a TIME bound, not a memory one.  It is a property of the VIEW
-#: — projected triangle bounding boxes at this frame size — so a set can
-#: contain views on both sides of it, and since the set is
-#: all-or-nothing, one view over the cap dooms every view under it.
-#: Hence :func:`_pair_count`, which prices a view in arithmetic alone,
-#: and the pre-pass in :func:`try_paint_stage_views` that runs it over
-#: the whole set first.  Measured: painting four 1600x1200 views and
-#: then meeting the cap on the fifth spends ~30 s to arrive at the same
-#: "no" the pre-pass reaches before the first pixel.
+#: Candidate (pixel, triangle) pairs one view may cost; a time bound, not
+#: a memory one.  The set is all-or-nothing, so :func:`try_paint_stage_views`
+#: prices every view with :func:`_pair_count` before painting any.
 _PAIR_CAP = 120_000_000
 
-#: One view rasterizes at a time per process.  Slicing bounds the pairs,
-#: not the frame: a view's per-pixel state at the supersampled size is
-#: still ~550 MB at peak (measured at 800x600, 49k triangles).
-#: A preview bundle paints three or four views on parallel threads, and
-#: a server paints for every caller at once, so without this two
-#: requests' previews sum past a 2 GB host and the kernel kills the
-#: whole server.  Queued views wait; a caller whose deadline passes
+#: One view rasterizes at a time per process, bounding peak memory across
+#: concurrent previews.  Queued views wait; a caller whose deadline passes
 #: while waiting gets the views already painted, as for any deadline.
 _PAINT_SLOT = threading.BoundedSemaphore(1)
 
@@ -1201,22 +1111,18 @@ def _rasterize(look, tris_px, tris_py, tris_invz, attrs, tex_np, albedo_lin, eye
     1/z (model triangles — shaded per pixel after visibility, three's
     smooth shading) or a texture u/z, v/z pair padded with a leading -2
     sentinel (plate triangles — sampled from ``tex_np``).  A part that
-    carries its own colours adds a linear RGB/z in channels 6-8, which
+    carries its own colors adds a linear RGB/z in channels 6-8, which
     replaces ``albedo_lin`` pixel by pixel.  Vectorized in
     BOUNDED SLICES: candidate (pixel, triangle) pairs are laid out flat at
     most ``_PAIR_SLICE`` at a time and reduced into a persistent per-pixel
     nearest-depth winner, so peak memory tracks the slice and the
-    framebuffer — never the scene.  (The one-shot layout this replaces
-    materialized ~15 float64 arrays over EVERY pair: >5 GB for an ordinary
-    supersampled 800x600 still, which OOM-killed a 2 GB host that asked
-    for one thumbnail.  Same formulas, same nearest-depth rule, same tie
-    order — the earliest pair among depth-equals wins, because a slice's
-    stable lexsort keeps first occurrence and later slices replace only on
-    STRICTLY nearer depth — so the output is bit-identical.)  Returns the
-    (h, w, 3) float32 LINEAR frame -- the composer's render target, which
-    :func:`_develop` finishes -- or ``None`` when the pair budget says this
-    frame is too heavy to paint honestly (with slicing that is a TIME
-    bound; memory no longer scales with the total).
+    framebuffer, never the scene.  Among depth-equal pairs the earliest
+    wins (a slice's stable lexsort keeps first occurrence and later slices
+    replace only on STRICTLY nearer depth), so the result does not depend
+    on the slice size.  Returns the (h, w, 3) float32 LINEAR frame -- the
+    composer's render target, which :func:`_develop` finishes -- or
+    ``None`` when the pair budget says this frame is too heavy to paint
+    (a time bound).
     """
     np = _np
     if pair_cap is None:
@@ -1236,8 +1142,7 @@ def _rasterize(look, tris_px, tris_py, tris_invz, attrs, tex_np, albedo_lin, eye
     cum = np.cumsum(counts)
     offsets = cum - counts
 
-    # Per-pixel winner state, float64 throughout so the shading below sees
-    # exactly the numbers the one-shot layout produced.
+    # Per-pixel winner state, float64 throughout.
     best_invz = np.zeros(h * w, dtype=np.float64)
     best_b0 = np.empty(h * w, dtype=np.float64)
     best_b1 = np.empty(h * w, dtype=np.float64)
@@ -1298,8 +1203,7 @@ def _rasterize(look, tris_px, tris_py, tris_invz, attrs, tex_np, albedo_lin, eye
         return empty
 
     # Interpolation + shading are pure per-pixel arithmetic, so they get
-    # the same slice treatment as the pair sweep — a dozen working arrays
-    # over EVERY hit pixel at once was the other gigabyte.
+    # the same slice treatment as the pair sweep.
     buf = empty.reshape(h * w, 3)
     basis = _camera_basis(eye)
     for hstart in range(0, len(hit_all), _PAIR_SLICE):
@@ -1319,10 +1223,7 @@ def _rasterize(look, tris_px, tris_py, tris_invz, attrs, tex_np, albedo_lin, eye
             u = np.clip(a_interp[textured, 1], 0.0, 1.0 - 1e-9)
             vv = np.clip(a_interp[textured, 2], 0.0, 1.0 - 1e-9)
             th, tw = tex_np.shape[:2]
-            # Bilinear, matching the CanvasTexture's LinearFilter: nearest
-            # sampling made grid lines shimmer at minification and
-            # staircase at magnification, neither of which the photograph
-            # does.
+            # Bilinear, matching the CanvasTexture's LinearFilter.
             fx = u * tw - 0.5
             fy = vv * th - 0.5
             x0f = np.floor(fx)
@@ -1333,10 +1234,9 @@ def _rasterize(look, tris_px, tris_py, tris_invz, attrs, tex_np, albedo_lin, eye
             xb = np.clip(xa + 1, 0, tw - 1)
             ya = np.clip(y0f.astype(np.int64), 0, th - 1)
             yb = np.clip(ya + 1, 0, th - 1)
-            # Gather uint8 texels FIRST, convert the gathers — identical
-            # arithmetic to converting the whole texture up front, without
-            # holding a float64 copy of the full plate (hundreds of MB at
-            # the oversampled plate resolution).
+            # Gather uint8 texels FIRST, then convert the gathers: the same
+            # arithmetic as converting the whole texture up front, without a float64
+            # copy of the full plate.
             top = (tex_np[ya, xa].astype(np.float64) * (1 - tx)
                    + tex_np[ya, xb].astype(np.float64) * tx)
             bot = (tex_np[yb, xa].astype(np.float64) * (1 - tx)
@@ -1442,8 +1342,7 @@ def _paint_view(look, v, f, az_deg, el_deg, *, width, height, albedo_lin,
         tri = v[f2]
         # Each corner carries the stage's creased normal and the
         # interpolator blends them across the face, as three's vertex
-        # normals are: round walls, hard rims.  (A flat-shaded stage would
-        # put the face normal on all three corners; this follows the stage.)
+        # normals are: round walls, hard rims.
         tn = cn[facing].astype(_np.float64)
         px, py, pz = project(tri.reshape(-1, 3))
         iz = (1.0 / pz).reshape(-1, 3)
@@ -1452,7 +1351,7 @@ def _paint_view(look, v, f, az_deg, el_deg, *, width, height, albedo_lin,
         all_iz.append(iz)
         # channels 0-2: normal/z; channels 3-5: position/z (for the
         # per-pixel view vector the specular needs); 6-8: the part's own
-        # colour/z, when it carries one
+        # color/z, when it carries one
         channels = [tn * iz[:, :, None], tri * iz[:, :, None]]
         if vertex_albedo is not None:
             channels.append(vertex_albedo[f2] * iz[:, :, None])
@@ -1471,17 +1370,16 @@ def _paint_view(look, v, f, az_deg, el_deg, *, width, height, albedo_lin,
         # x-axis runs along world -x on the rotated plane.
         uvs4 = [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
         # The plate straddles the near plane whenever the part -- and so
-        # the camera orbit -- is small (a 30 mm tag puts the camera
-        # ~60 mm out; the plate reaches 128 mm PAST it).  The photograph
-        # clips per-pixel on the GPU at near = dist/100; clip the
-        # polygon the same place, then fan-triangulate what survives.
+        # the camera orbit -- is small.  The photograph clips per-pixel on the
+        # GPU at near = dist/100; clip the polygon the same place, then
+        # fan-triangulate what survives.
         near = _dist / 100.0
         poly = _clip_polygon_near(corners, uvs4, eye, fwd, near)
         if poly is not None:
             pts, uvs = poly
             pxc, pyc, pzc = project(np.asarray(pts))
             izc = 1.0 / pzc
-            # The plate's rows are as wide as the part's, colour or not.
+            # The plate's rows are as wide as the part's, color or not.
             pad = [0, 0, 0] if vertex_albedo is not None else []
             for k in range(1, len(pts) - 1):
                 a, b, c = 0, k, k + 1
@@ -1540,14 +1438,12 @@ def try_paint_stage_views(
     "run the next backend"; the caller's angle machinery rides through
     unchanged; a non-hex *color* declines rather than guessing.
 
-    A part that carries its own colours (a painted or multicolour 3MF,
+    A part that carries its own colors (a painted or multicolour 3MF,
     whose payload has ``vertex_colors``) is painted in them, by the stage
-    document's rule: the colours sit on a white base, untinted, and a
+    document's rule: the colors sit on a white base, untinted, and a
     *color* the caller asked for yields to them.  ``require_colors=True``
-    declines when the payload carries none — a caller that knows the part
-    is painted asks for that, because the part in one colour is the wrong
-    picture, and a wrong picture in the stage look is worse than a right
-    one without it.
+    declines when the payload carries none, for a caller that knows the
+    part is painted.
 
     ``plate=False`` omits the print bed (grid, ember cross, stamp, and the
     contact shadow baked into its texture) so the part floats on the bare
@@ -1564,11 +1460,9 @@ def try_paint_stage_views(
     every backend).  Under it the loop checks BETWEEN views whether another
     view the size of the last one still fits, and stops there: the views
     that did fit come back, and the caller reports the rest as skipped.
-    That is the one case a partial list is the honest answer — measured:
-    six 1600x1200 angles painted for ~50 s with no ceiling push the tool
-    call past the MCP host's window, so the host sees a timeout and the
-    user sees nothing.  A view cannot be interrupted
-    mid-raster, which is why the check is predictive.  Nothing painted
+    That is the one case a partial list is the honest answer: a call that
+    overran the host's window would show the user nothing.  A view cannot
+    be interrupted mid-raster, so the check is predictive.  Nothing painted
     before the deadline is ``None`` (next backend), same as any decline.
     Without a deadline the all-or-nothing contract holds unchanged.
     """
@@ -1584,7 +1478,7 @@ def try_paint_stage_views(
         albedo_hex = look.model_color
         if color:
             if not hex_re.match(color.strip()):
-                logger.debug("stage paint: colour %r is not hex — declining", color)
+                logger.debug("stage paint: color %r is not hex — declining", color)
                 return None
             albedo_hex = color.strip()
 
@@ -1593,20 +1487,18 @@ def try_paint_stage_views(
         loaded = _load_viewer_frame_mesh(file_path)
         if loaded is None:
             return None
-        v, f, colours, normals = loaded
-        # The stage decodes a part's own colours from sRGB bytes to linear
-        # before three shades with them (the document's stageVertexColors;
-        # handed over raw, every colour but black shades lighter than its
-        # swatch), on a white base.  The same decode here,
-        # or a red face's highlight comes out with seven times the green.
+        v, f, colors, normals = loaded
+        # The stage decodes a part's own colors from sRGB bytes to linear
+        # before three shades with them (the document's stageVertexColors),
+        # on a white base.  The same decode here.
         vertex_albedo = None
-        if colours is not None:
-            vertex_albedo = _srgb_to_linear(colours[:, :3].astype(_np.float64) / 255.0)
+        if colors is not None:
+            vertex_albedo = _srgb_to_linear(colors[:, :3].astype(_np.float64) / 255.0)
         elif require_colors:
-            logger.debug("stage paint: %s carries no colours to paint — declining", file_path)
+            logger.debug("stage paint: %s carries no colors to paint — declining", file_path)
             return None
 
-        # Shading normals before centring: the stage welds corners on the
+        # Shading normals before centering: the stage welds corners on the
         # payload's positions as sent, and a shifted mesh bins differently.
         corner_normals = normals[f] if normals is not None else _creased_normals(look, v, f)
         if corner_normals is None:
@@ -1614,7 +1506,7 @@ def try_paint_stage_views(
             return None
 
         c, radius, lo, hi = _bounding_sphere(v)
-        v = v - c  # centre the bounding sphere at the orbit target
+        v = v - c  # center the bounding sphere at the orbit target
         lo, hi = lo - c, hi - c
         floor_y = float(lo[1])
         fit_size = float(max(hi - lo))
@@ -1629,13 +1521,13 @@ def try_paint_stage_views(
         albedo_lin = _srgb_to_linear(
             _np.array([int(h[i:i + 2], 16) for i in (0, 2, 4)]) / 255.0
         )
-        # The dark-part rule, judged on the colours the part is drawn in: its
-        # own colours when it carries them (the lightest), else the colour it
+        # The dark-part rule, judged on the colors the part is drawn in: its
+        # own colors when it carries them (the lightest), else the color it
         # is painted in -- the stage's liftPart, for the part and for a still
         # that asked for black alike.
-        if colours is not None:
+        if colors is not None:
             lightest = max(_relative_luminance(rgb) for rgb in
-                           _np.unique(colours[:, :3], axis=0).tolist())
+                           _np.unique(colors[:, :3], axis=0).tolist())
         else:
             lightest = _relative_luminance(_hex_bytes(albedo_hex))
         studio, gloss = look.studio_for(lightest), look.gloss_for(lightest)
@@ -1696,13 +1588,11 @@ def try_paint_stage_views(
             started = time.monotonic()
             rx, _ry, rz = rotations[label]
             az, el = _openscad_rotation_to_orbit(rx, rz)
-            # One supersample step past the shared knob, internally: the
-            # photograph gets GPU MSAA on top of the same 2x-and-downscale
-            # pipeline, and without this the painted edges measured
-            # visibly harsher (mean edge gradient 69 vs the photograph's
-            # 54).  The knob still governs the OUTPUT contract; this is
-            # the renderer's own anti-aliasing, like the browser's MSAA
-            # is the browser's.
+            # One supersample step past the shared knob, internally, matching
+            # the photograph's GPU MSAA on top of the same 2x-and-downscale
+            # pipeline.  The knob still governs the OUTPUT contract; this is
+            # the renderer's own anti-aliasing, like the browser's MSAA is the
+            # browser's.
             ss_int = min(ss + 1, 4)
             # The 56 CSS-px footer is a fraction of the BROWSER's page at
             # the user's supersample; keep that fraction at the internal

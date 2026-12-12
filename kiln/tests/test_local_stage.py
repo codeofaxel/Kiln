@@ -38,15 +38,9 @@ def _real_cube(path):
 
 
 def _real_mesh_worth_truncating(path):
-    """A mesh whose payload is big enough to be the bug.
-
-    A 12-triangle cube encodes to a few hundred bytes, which cannot
-    demonstrate a size gate in either direction — measured, when the
-    opt-in half of ``TestTheResultIsLean`` first asserted the gate could
-    fire and could not.  This is a real make's order of magnitude: an
-    icosphere at ~5k triangles encodes past every threshold in that class,
-    and it is what the incident's own recipe produced at its LOWEST
-    resolution.
+    """A mesh whose payload is big enough to exercise the size gate: an
+    icosphere at ~5k triangles, a real make's order of magnitude, encodes
+    past every threshold in ``TestTheResultIsLean``.
     """
     trimesh = pytest.importorskip("trimesh")
     trimesh.creation.icosphere(subdivisions=4, radius=10.0).export(str(path))
@@ -187,7 +181,7 @@ class TestOnByDefault:
         assert "stage_smoke_test" not in mcp._tool_manager._tools
 
     def test_the_payload_verb_is_marked_app_only(self):
-        """Standing, but not for the model: hosts that honour the MCP Apps
+        """Standing, but not for the model: hosts that honor the MCP Apps
         visibility hint hide it, so the cost of standing is one row on
         the wire and nothing in anyone's prompt."""
         _cache_the_stage()
@@ -395,18 +389,10 @@ class TestOnlyAnAppsHostGetsTheGeometry:
         assert local_stage.host_renders_apps(object()) is False
 
     def test_a_real_claude_desktop_handshake_gets_the_geometry(self):
-        """The captured article, parsed by the real SDK model.
-
-        Verbatim from Claude Desktop's own initialize request
-        (``~/Library/Logs/Claude/mcp-server-kiln.log``) — the host this
-        stage was built for.  Everything else in this class is a
-        hand-built double, which proves the LOGIC and could agree with
-        itself about the wrong wire shape forever; ``extensions`` is not a
-        modelled field on ClientCapabilities, so whether it survives parsing
-        at all is an SDK behaviour, not ours.  If a future SDK stops
-        carrying it, or someone narrows _declared_extensions, this is the
-        test that notices — and the failure mode it guards is silent: no
-        error, no panel, just a still image where the 3D stage belongs.
+        """A recorded initialize request from an MCP Apps host, parsed by the
+        real SDK model, so this test fails if the extension declaration
+        stops surviving parsing and the stage would otherwise fall back to a
+        still image without any error.
         """
         from mcp.types import InitializeRequestParams
 
@@ -461,7 +447,7 @@ class TestOnlyAnAppsHostGetsTheGeometry:
 
         The load-bearing fact in one line: an Apps host is
         exactly the host that also feeds structuredContent to the model, so
-        "it renders the panel" is not a licence to spend the agent's
+        "it renders the panel" is not a license to spend the agent's
         context and truncate the tool's own output.
         """
         sc = _run_hook(_Host(_Caps(extensions={self.UI: {}})), _real_cube(tmp_path / "c.stl"))
@@ -590,8 +576,8 @@ class TestTokenMinting:
         Bailing out on a hosted token would be the bug, not the guard.  The
         viewer presents whatever token the payload carries to this door,
         which knows only tokens this machine minted, so returning None here
-        is what leaves the stage grey (a paint that minted a cloud artifact).
-        A green test asserting the opposite of the shipped behaviour is how
+        is what leaves the stage gray (a paint that minted a cloud artifact).
+        A green test asserting the opposite of the shipped behavior is how
         this quietly comes back.
         """
         r = _Result({"success": True, "stl_path": _stl(tmp_path / "a.stl")},
@@ -632,9 +618,8 @@ class TestPayloadFollowsTheStamp:
     """The per-tool gate: geometry rides only into a panel that will open.
 
     A host opens the panel only for tools stamped ``_meta.ui.resourceUri``,
-    so geometry attached to an unstamped tool's result is dead weight — a
-    slicer echoing the path it just sliced was paying megabytes of base64
-    for a panel it cannot have.  The stamp on the registered tool is the
+    so geometry is attached only to a stamped tool's result.  The stamp on
+    the registered tool is the
     single decision; every unreadable shape fails OPEN, because a rendered
     panel cannot fetch geometry it was never handed.
     """
@@ -950,12 +935,12 @@ class TestTokensResolveAcrossProcesses:
 
 
 class TestAHostedTokenReachesTheLocalMesh:
-    """A cloud-stored result must still show the part, not a grey stage.
+    """A cloud-stored result must still show the part, not a gray stage.
 
     A kiln-pro tool that stores its output in the cloud returns a HOSTED
     artifact token.  The viewer presents that token to this door's payload
     verb, which knows only tokens this machine minted, so the fetch was
-    refused and the stage came up grey.  The token is now bound to the local
+    refused and the stage came up gray.  The token is now bound to the local
     mesh, through the same ledger a minted token uses.
     """
 
@@ -1055,7 +1040,7 @@ def _wire_link_door(monkeypatch, token="bearer-abc"):
 
 class TestASliceShowsItself:
     """The slice doors open the stage.  A slice decides a prime tower, a
-    placement and a colour mapping, and with the lean result the stage
+    placement and a color mapping, and with the lean result the stage
     costs nothing to show, so a slice left off the roster is a decision
     never shown to anyone."""
 
@@ -1201,11 +1186,9 @@ class TestTheLinkRidesUntilAPanelProves:
         assert "signin_offer" not in sc
 
     def test_the_text_block_carries_what_the_hook_added(self, tmp_path, monkeypatch):
-        """The wire gap behind the measurement: the hook edited only
-        ``structuredContent``, and a host that feeds the model the text
-        block (Hermes, Claude Code, Codex CLI, Gemini CLI, Cursor) saw the
-        tool's own dict and nothing of ``shown``.  The text block is the
-        same dict, so the agent reads the same field on every host."""
+        """The text block carries the same dict as ``structuredContent``, so
+        the agent reads the same ``shown`` field whichever block its host
+        feeds it."""
         _wire_link_door(monkeypatch, token="")
         result = _run_hook(_Host(_Caps()), _real_cube(tmp_path / "c.stl"),
                            tool_name="compile_scad", whole=True)
@@ -1225,7 +1208,7 @@ class TestTheLinkRidesUntilAPanelProves:
         assert text["shown"]["door"] == "link"
 
     def test_a_prose_text_block_is_left_alone(self, tmp_path, monkeypatch):
-        """Only a text block that IS the serialised result is rewritten."""
+        """Only a text block that IS the serialized result is rewritten."""
         _wire_link_door(monkeypatch, token="")
         mesh = _real_cube(tmp_path / "c.stl")
         import anyio
@@ -1378,10 +1361,9 @@ class TestNoDeadHandles:
         assert "no mesh" in sc["shown"]["reason"]
 
     def test_a_stage_named_file_the_stage_cannot_draw_stages_nothing_else(self, tmp_path):
-        """A Bambu STEP slice: the slicer was handed a .step, the wrap is a
-        real .gcode.3mf on disk — which on a Bambu can carry a 1 mm
-        placeholder cube where the picture goes.  The door that named the
-        stage's file is believed; nothing falls through to the wrap."""
+        """A STEP slice: the slicer was handed a .step and the wrap is a real
+        .gcode.3mf on disk, but the door that named the stage's file is
+        believed and nothing falls through to the wrap."""
         wrap = tmp_path / "bracket.gcode.3mf"
         wrap.write_bytes(b"PK\x03\x04")
         token = local_stage.token_for_call_result(_Result({
@@ -1395,10 +1377,9 @@ class TestNoDeadHandles:
 
 class TestTheLinkDoorNeverHoldsTheResult:
     """The link rides while the panel is unproven, and its upload runs in a
-    thread — but the RESULT was awaiting it, so a first make on a no-panel
-    host sat behind up to the link door's 20-second ceiling.  Bounded: past
-    the budget the result answers, says the link is still uploading, and
-    the door's cache hands the link to the next result for the same bytes."""
+    thread that the result never waits on past its budget: past the budget
+    the result answers, says the link is still uploading, and the door's
+    cache hands the link to the next result for the same bytes."""
 
     def test_a_slow_upload_lets_the_result_answer(self, tmp_path, monkeypatch):
         import threading

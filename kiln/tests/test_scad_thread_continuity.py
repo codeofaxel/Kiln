@@ -1,19 +1,9 @@
 """The shared SCAD thread library must produce a CONTINUOUS ridge.
 
-``external_thread`` and ``bottle_thread`` build their ridge from stations
-placed along a helix.  Placed without hulling, consecutive stations sit
-further apart than they are wide — at the module's own defaults roughly
-2.1 mm apart and 1.3 mm across — so the "thread" came out as a spiral of
-detached bumps that nothing could screw onto.  It still unioned into one
-watertight solid (every bump touches the core), which is exactly why no
-manifold or watertightness check ever caught it, and why the generator
-kept handing users a part whose thread was decorative.
-
-The assertion here is behavioural, not textual: isolate the ridge by
-subtracting the core, and count connected components.  A swept ridge is
-ONE component per thread start; a beaded one is dozens.  A test that
-grepped the source for ``hull()`` would pass the moment someone wrote the
-word and tell us nothing about the geometry.
+``external_thread`` and ``bottle_thread`` hull consecutive helix stations
+so the ridge is swept, not a row of separate bumps.  The test isolates the
+ridge by subtracting the core and counts connected components: a swept
+ridge is ONE component per thread start.
 """
 
 from __future__ import annotations
@@ -104,7 +94,7 @@ class TestBottleThread:
                 "bottle_thread(outer_diameter=30, height=10, pitch=3, wall=2);",
                 td,
             )
-            # The ridge is centred ON the shell's inner face (r=15) and
+            # The ridge is centered ON the shell's inner face (r=15) and
             # protrudes INWARD, so isolating it means keeping what lies
             # inside that face — subtracting the core the way the external
             # test does would leave the whole shell attached and the count

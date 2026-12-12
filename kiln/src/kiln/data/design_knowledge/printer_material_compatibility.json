@@ -2,7 +2,7 @@
   "_meta": {
     "version": "3.0.0",
     "domain": "fdm",
-    "description": "The generic printer-to-material compatibility floor: for every material, whether a printer Kiln has no record of can run it, with the upgrades it would need and a note. A catalogued printer's own row is its record in Kiln's per-printer catalogue, served one printer at a time (kiln._pro_catalogue_bridge, the compat block) and read here beside this row; since 2026-11-02 no per-printer row ships in this file.",
+    "description": "The generic printer-to-material compatibility floor: for every material, whether a printer Kiln has no record of can run it, with the upgrades it would need and a note. A cataloged printer's own row is its record in Kiln's per-printer catalog, served one printer at a time (kiln._pro_catalog_bridge, the compat block) and read here beside this row; since 2026-11-02 no per-printer row ships in this file.",
     "_split_note": "Safety-floor profile for AI-controlled FDM printing.  Engineering depth (what to expect from each printer and material together) is available in Kiln Pro; see https://kiln3d.com/pricing."
   },
   "default": {

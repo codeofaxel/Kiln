@@ -29,6 +29,7 @@ from __future__ import annotations
 import inspect
 import itertools
 import json
+import re
 import sys
 import threading
 import time
@@ -54,6 +55,11 @@ from kiln.printers.base import (
     PrintResult,
     UploadResult,
 )
+
+
+def _unmarked(script: str | None) -> str | None:
+    """*script* as written, without the comment that names each send."""
+    return re.sub(r"\n; kiln [0-9a-f]{8}$", "", script) if isinstance(script, str) else script
 
 # ---------------------------------------------------------------------------
 # Every concrete adapter, with the constructor each needs.
@@ -323,7 +329,7 @@ def no_kiln_pro(monkeypatch):
 
     The developer machine has kiln-pro installed and its overlay on disk,
     so a test of the public floor must say so explicitly or it measures
-    the served behaviour instead.  The printer-intel merge caches the
+    the served behavior instead.  The printer-intel merge caches the
     overlay object per process; it is dropped here so the floor is
     re-read.
     """
@@ -377,7 +383,7 @@ class TestSharedGate:
             stub.load_filament(temperature=260)
 
     def test_a_bound_safety_profile_tightens_the_ceiling(self):
-        # A synthetic lined printer (tests/fixtures/printer_catalogue_test.json):
+        # A synthetic lined printer (tests/fixtures/printer_catalog_test.json):
         # its ceiling sits under the adapter's own default.
         stub = _Stub()
         stub.set_safety_profile("kilntest_ptfe")
@@ -448,7 +454,7 @@ class TestSharedGate:
         assert plan.options == {"wait_seconds": 7}
         assert plan.length_mm == 60.0  # the generic default feed
 
-    def test_plan_and_result_serialise(self):
+    def test_plan_and_result_serialize(self):
         plan = FilamentOpPlan(action="purge", temperature=200.0, temperature_source="caller", material_window=(180.0, 220.0, "t"))
         assert plan.to_dict()["material_window"] == [180.0, 220.0, "t"]
         result = FilamentOpResult(success=False, action="purge", message="m", extrusion_verified=None)
@@ -580,7 +586,7 @@ class TestEveryPurgeSaysWhereItWent:
         """The record is read for the CONFIG-DECLARED model only: with two
         machines registered, the global resolver answers for the default
         printer, and that is how the second would be driven to the first
-        one's chute.  The served catalogue is faked here; the public file
+        one's chute.  The served catalog is faked here; the public file
         carries no station block."""
         import kiln.printer_intelligence as pi
         from kiln import printer_model_resolver as resolver
@@ -708,11 +714,8 @@ class TestBambuLoad:
             bambu.load_filament(slot=3, temperature=200)
 
     def test_the_wizards_fault_is_read_in_plain_language(self, bambu, monkeypatch):
-        """The measured case: the load's purge step raises 1200-8007.
-
-        It is a print_error, not an HMS code — it appears nowhere in
-        Bambu's HMS index — so the reading must carry NO wiki link.
-        """
+        """A print_error code such as 1200-8007 is not an HMS code, so the
+        reading must carry no wiki link."""
         _status_after_sleep(bambu, monkeypatch, print_error=0x12008007)
         result = bambu.load_filament(slot=0)
         assert result.success is False
@@ -940,9 +943,8 @@ class TestBambuFaultReadings:
         assert '"print_error"' in source and '"hms"' in source
 
     def test_the_namespace_collisions_are_recorded_not_reclassified(self):
-        """Four checked against the maker's fault-code index; 0300-4000 against
-        the vendor's own sentence table, when its print_error reading (a
-        failed Z home) joined the table."""
+        """Each of these readings is pinned so it cannot drift from the
+        meaning Kiln reports."""
         from kiln.printers.bambu import (
             _BAMBU_PRINT_ERROR_FAULTS,
             _HMS_NAMESPACE_COLLISIONS,
@@ -1046,7 +1048,7 @@ class TestMoonraker:
 
         with mock.patch.object(adapter._session, "request", side_effect=_request) as req:
             result = adapter.load_filament(temperature=210)
-        scripts = [(c.kwargs.get("params") or {}).get("script") for c in req.call_args_list if c.kwargs.get("params")]
+        scripts = [_unmarked((c.kwargs.get("params") or {}).get("script")) for c in req.call_args_list if c.kwargs.get("params")]
         assert "M104 S210" in scripts
         assert "LOAD_FILAMENT" in scripts
         assert result.success is True
@@ -1066,7 +1068,7 @@ class TestMoonraker:
 
         with mock.patch.object(adapter._session, "request", side_effect=_request) as req:
             result = adapter.load_filament(temperature=210, length_mm=90)
-        scripts = [(c.kwargs.get("params") or {}).get("script") for c in req.call_args_list if (c.kwargs.get("params") or {}).get("script")]
+        scripts = [_unmarked((c.kwargs.get("params") or {}).get("script")) for c in req.call_args_list if (c.kwargs.get("params") or {}).get("script")]
         assert "M83\nG1 E90 F180\nM82" in scripts
         assert result.success is True
 
@@ -1478,7 +1480,7 @@ class TestWaitBudget:
         assert "wait_ceiling_seconds" not in door.plans[0].options
         assert door.plans[0].wait_seconds(120) == 180
 
-    def test_the_bambu_watch_honours_the_ceiling_over_its_own_default(self, bambu, monkeypatch):
+    def test_the_bambu_watch_honors_the_ceiling_over_its_own_default(self, bambu, monkeypatch):
         _status_after_sleep(bambu, monkeypatch)  # nothing ever changes
         result = bambu.load_filament(slot=0, wait_ceiling_seconds=5)
         assert result.verification_source == "timeout_no_signal"
@@ -1707,11 +1709,11 @@ class TestBambuWithoutAPlan:
     The head is raised, parked over its chute, wiped and homed by a plan
     this install is handed one at a time; without one it never invents a
     coordinate.  A purge runs where the head is and says so; the wipe
-    refuses by name and says what to use instead; the public catalogue
+    refuses by name and says what to use instead; the public catalog
     carries no station block to read.
     """
 
-    def test_the_public_catalogue_carries_no_station_block(self, no_kiln_pro):
+    def test_the_public_catalog_carries_no_station_block(self, no_kiln_pro):
         import json
         from pathlib import Path
 

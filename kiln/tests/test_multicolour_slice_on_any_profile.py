@@ -1,12 +1,7 @@
-"""A multicolour slice keeps its colours on any printer profile, the generic one included.
+"""A multicolor slice keeps its colors on any printer profile, the generic one included.
 
-Kiln slices a multicolour file with OrcaSlicer, which keeps every colour and
-builds a prime tower beside the part.  A printer whose own profile is not on
-this computer (a plain install, signed out or offline) slices with Kiln's
-generic profile, and the generic profile extrudes in absolute distances,
-which a prime tower is not built from: the slice failed, for every printer,
-whatever it was.  A slice that places a prime tower now extrudes in relative
-distances, reset every layer, whatever the profile says.
+A slice that places a prime tower extrudes in relative distances, reset
+every layer, whatever the profile says.
 """
 
 from __future__ import annotations
@@ -24,7 +19,7 @@ needs_orca = pytest.mark.skipif(
     not (os.path.isfile(_ORCA) and os.access(_ORCA, os.X_OK)), reason="OrcaSlicer not installed",
 )
 
-_COLOURS = ["#F2F2F2", "#D32F2F", "#1A1A1A"]
+_COLORS = ["#F2F2F2", "#D32F2F", "#1A1A1A"]
 #: A bed's middle, less half the part, so the skirt and the tower both land on it.
 _MID_BED = (113.0, 113.0)
 #: Absolute extrusion, as the generic profile has it: the key is simply absent.
@@ -39,8 +34,8 @@ _ABSOLUTE = {
 
 
 def _painted_3mf(tmp_path: Path) -> str:
-    """A tetrahedron with one colour per side face, mid-bed: every layer
-    touches all three colours, so a slice that keeps them must change tools."""
+    """A tetrahedron with one color per side face, mid-bed: every layer
+    touches all three colors, so a slice that keeps them must change tools."""
     from kiln.multicolor_3mf import compose_painted_3mf
 
     tris = [
@@ -52,7 +47,7 @@ def _painted_3mf(tmp_path: Path) -> str:
     dx, dy = _MID_BED
     result = compose_painted_3mf(
         [tuple((x + dx, y + dy, z) for x, y, z in tri) for tri in tris],
-        [_COLOURS[0], _COLOURS[0], _COLOURS[1], _COLOURS[2]],
+        [_COLORS[0], _COLORS[0], _COLORS[1], _COLORS[2]],
         output_path=str(tmp_path / "painted.3mf"),
         name="tetra",
     )
@@ -73,14 +68,14 @@ def _what_the_gcode_does(gcode_path: str) -> tuple[list[str], int, bool, bool]:
 
 
 @pytest.fixture
-def no_catalogue(monkeypatch):
-    """A plain install that cannot reach Kiln's printer catalogue, signed out
+def no_catalog(monkeypatch):
+    """A plain install that cannot reach Kiln's printer catalog, signed out
     or offline: a printer named by its id slices with the generic profile,
     laid on that printer's own bed."""
     import kiln.slicer_profiles as profiles
 
     monkeypatch.setattr(profiles, "_fetch_profile", lambda spelling: None)
-    monkeypatch.setattr(profiles, "_catalogue_here", lambda: False)
+    monkeypatch.setattr(profiles, "_catalog_here", lambda: False)
     profiles._load()
     monkeypatch.delitem(profiles._cache, "bambu_a1", raising=False)
     monkeypatch.setattr(profiles, "_temp_cache", {})
@@ -89,35 +84,35 @@ def no_catalogue(monkeypatch):
 
 class TestThePresetsATowerIsBuiltFrom:
     def test_a_tower_on_an_absolute_profile_extrudes_in_relative_distances(self):
-        presets = settings_to_orca_presets(_ABSOLUTE, filament_colors=_COLOURS, wipe_tower_xy=(150.0, 150.0))
+        presets = settings_to_orca_presets(_ABSOLUTE, filament_colors=_COLORS, wipe_tower_xy=(150.0, 150.0))
         assert presets.machine["use_relative_e_distances"] == "1"
         assert "G92 E0" in presets.machine["layer_change_gcode"]
 
     def test_a_layer_gcode_of_its_own_is_kept(self):
         own = {**_ABSOLUTE, "layer_gcode": "M117 layer"}
-        presets = settings_to_orca_presets(own, filament_colors=_COLOURS, wipe_tower_xy=(150.0, 150.0))
+        presets = settings_to_orca_presets(own, filament_colors=_COLORS, wipe_tower_xy=(150.0, 150.0))
         assert presets.machine["layer_change_gcode"].splitlines() == ["G92 E0", "M117 layer"]
 
     def test_the_callers_settings_are_not_changed(self):
         settings = dict(_ABSOLUTE)
-        settings_to_orca_presets(settings, filament_colors=_COLOURS, wipe_tower_xy=(150.0, 150.0))
+        settings_to_orca_presets(settings, filament_colors=_COLORS, wipe_tower_xy=(150.0, 150.0))
         assert settings == _ABSOLUTE
 
     @pytest.mark.parametrize(
-        ("colours", "tower"),
-        [(_COLOURS, None), (["#F2F2F2"], (150.0, 150.0)), (None, None)],
-        ids=["colours, no tower", "one colour", "single filament"],
+        ("colors", "tower"),
+        [(_COLORS, None), (["#F2F2F2"], (150.0, 150.0)), (None, None)],
+        ids=["colors, no tower", "one color", "single filament"],
     )
-    def test_with_no_tower_the_profile_keeps_its_own_extrusion(self, colours, tower):
-        presets = settings_to_orca_presets(_ABSOLUTE, filament_colors=colours, wipe_tower_xy=tower)
+    def test_with_no_tower_the_profile_keeps_its_own_extrusion(self, colors, tower):
+        presets = settings_to_orca_presets(_ABSOLUTE, filament_colors=colors, wipe_tower_xy=tower)
         assert presets.machine["use_relative_e_distances"] == "0"
         assert "layer_change_gcode" not in presets.machine
 
 
 @needs_orca
-def test_a_multicolour_file_slices_on_the_generic_profile(tmp_path, no_catalogue):
+def test_a_multicolour_file_slices_on_the_generic_profile(tmp_path, no_catalog):
     """slice_file on the profile a Bambu Lab A1 gets when its own is not on
-    this computer: three colours in, three tools out, the tower built from
+    this computer: three colors in, three tools out, the tower built from
     relative extrusion."""
     from kiln.slicer import slice_file
     from kiln.slicer_profiles import resolve_slicer_profile
@@ -138,10 +133,10 @@ def test_a_multicolour_file_slices_on_the_generic_profile(tmp_path, no_catalogue
 
 
 @needs_orca
-def test_a_plain_install_that_cannot_reach_the_catalogue_slices_in_colour(tmp_path, no_catalogue):
+def test_a_plain_install_that_cannot_reach_the_catalog_slices_in_color(tmp_path, no_catalog):
     """Through slice_model, as a plain install signed out or offline answers
     it: the Bambu Lab A1 named, its profile not on this computer, so the
-    generic one is used, and the colours still slice."""
+    generic one is used, and the colors still slice."""
     from kiln import server
     from tests import _real_exports as rx
 

@@ -3,7 +3,7 @@
 Covers:
 - PrinterError exception (message, cause)
 - PrinterStatus enum members and values
-- All dataclass constructors, defaults, and to_dict() serialisation
+- All dataclass constructors, defaults, and to_dict() serialization
 - PrinterCapabilities tuple-to-list conversion
 - PrinterAdapter ABC (cannot be instantiated without implementing abstracts)
 """

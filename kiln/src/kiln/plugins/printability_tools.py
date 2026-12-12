@@ -50,7 +50,7 @@ class _PrintabilityToolsPlugin:
             build_volume_x: float | None = None,
             build_volume_y: float | None = None,
             build_volume_z: float | None = None,
-            material: str = "pla",
+            material: str = "",
             printer_id: str = "",
             plate_number: int | None = None,
         ) -> dict:
@@ -67,7 +67,9 @@ class _PrintabilityToolsPlugin:
 
             Pass ``material`` (and ``printer_id`` when a printer is
             registered) so the warping, thermal-stress, and adhesion checks
-            run against the actual filament instead of generic PLA defaults.
+            run against the actual filament.  With no ``material`` named the
+            part is checked with general figures, no one plastic's, the report
+            carries no warping, weight or cost, and ``no_plastic_named`` says so.
             On the free tier those checks use conservative safe-floor
             thresholds; with Kiln Pro they are tuned to the specific
             material and printer.
@@ -102,7 +104,7 @@ class _PrintabilityToolsPlugin:
                 build_volume_y: Bed Y size in mm (see ``build_volume_x``).
                 build_volume_z: Bed Z size in mm (see ``build_volume_x``).
                 material: Material ID for warping / thermal-stress / adhesion
-                    analysis (default ``"pla"``).
+                    analysis.  Left empty, no plastic is assumed.
                 printer_id: Optional registered printer whose real geometry
                     and calibration should inform the analysis.
                 plate_number: For a slicer project with several plates,
@@ -128,16 +130,19 @@ class _PrintabilityToolsPlugin:
                 from kiln.assumed_nozzle import assumed_nozzle
 
                 nozzle = assumed_nozzle(printer_id or None, stated=nozzle_diameter, or_only_printer=True)
-                report = _analyze(
-                    file_path,
-                    nozzle_diameter=nozzle.diameter_mm,
-                    layer_height=layer_height,
-                    max_overhang_angle=max_overhang_angle,
-                    build_volume=build_volume,
-                    material=material,
-                    printer_id=printer_id or None,
-                    plate_number=plate_number,
-                )
+                from kiln.named_plastic import JUDGED_FOR_ANY, NOT_NAMED_KEY, judged_for_any_plastic, named
+
+                with judged_for_any_plastic(material) as plastic:
+                    report = _analyze(
+                        file_path,
+                        nozzle_diameter=nozzle.diameter_mm,
+                        layer_height=layer_height,
+                        max_overhang_angle=max_overhang_angle,
+                        build_volume=build_volume,
+                        material=plastic,
+                        printer_id=printer_id or None,
+                        plate_number=plate_number,
+                    )
                 # Which nozzle the check ran for, said beside the verdict.
                 if getattr(report, "nozzle", None) is not None:
                     report.nozzle = nozzle.to_dict()
@@ -180,6 +185,8 @@ class _PrintabilityToolsPlugin:
                     ),
                     REPLY_KEY: bed.to_dict(span),
                 }
+                if not named(material):
+                    resp[NOT_NAMED_KEY] = JUDGED_FOR_ANY
 
                 # The widest of the fastener-advice seams: this one
                 # reaches ANY mesh, however it was made.  The trigger is
@@ -283,8 +290,7 @@ class _PrintabilityToolsPlugin:
                 return err
 
             # STEP in, mesh out — the one shared door, never a per-tool
-            # branch, so the CAD format engineering customers actually send
-            # works here instead of failing several layers down.
+            # branch, so a STEP file works here.
             from kiln.step_import import resolve_mesh_input
 
             _given = file_path
@@ -389,8 +395,7 @@ class _PrintabilityToolsPlugin:
                     none named is refused with the list of its plates.
             """
             # STEP in, mesh out — the one shared door, never a per-tool
-            # branch, so the CAD format engineering customers actually send
-            # works here instead of failing several layers down.
+            # branch, so a STEP file works here.
             from kiln.step_import import resolve_mesh_input
 
             file_path, _conversion, _refusal = resolve_mesh_input(file_path)
@@ -430,7 +435,7 @@ class _PrintabilityToolsPlugin:
         @mcp.tool(annotations=read_only("Recommend adhesion settings"))
         def recommend_adhesion_settings(
             model_path: str,
-            material: str = "PLA",
+            material: str = "",
             printer_id: str | None = None,
         ) -> dict:
             """Recommend brim/raft settings for a 3D model based on geometry + material.
@@ -444,9 +449,14 @@ class _PrintabilityToolsPlugin:
                 model_path: Path to an STL or OBJ mesh file.
                 material: Filament material (e.g. ``"PLA"``, ``"ABS"``,
                     ``"PETG"``).  Affects warp risk calculation.
+                    Name it: called without one, Kiln asks which and works nothing out.
                 printer_id: Optional printer model ID (e.g. ``"bambu_a1"``).
                     Used to detect bed-slinger printers that need wider brims.
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             import kiln.server as _srv
             from kiln.printability import (
                 analyze_printability as _analyze,
@@ -541,10 +551,8 @@ class _PrintabilityToolsPlugin:
                         _logger.debug("Could not analyze model: %s", exc)
 
                 # 3. Signals, gathered the one way every diagnosis door
-                # gathers them — with the intelligence of the machine being
-                # diagnosed: an aimed call fell back to the default
-                # printer's model, so a second machine's failure was read
-                # against another printer's enclosure and failure modes.
+                # gathers them, with the intelligence of the machine being
+                # diagnosed (the aimed printer, never the default).
                 effective_pid = _srv._resolve_printer_profile_id(printer_id, printer_name)
                 signals = collect_failure_signals(
                     state=state,

@@ -1,18 +1,12 @@
 """The printability verdict is the answer, at every door; the score is not said.
 
 The check answers ready, prints with supports, or won't print, and keeps
-its 0-100 score for comparing versions of a part.  A door that keeps the
-score as the answer gets it wrong: a message reading "Printability score
-50/100 (grade F)" beside the verdict, or a gate passing and failing on the
-number, fails a part that only needs supports at a bar of 40 and makes it a
-critical blocker in the design audit, while a part resting on a point reads
-"Print-ready" in the pre-print check with a warning, because a printability
-failure there is only a warning.
+its score internal for comparing versions; the reply never gives the score
+as the answer.
 
 Every gate reads :func:`kiln.printability.passes`: a part that prints,
-as it is or with supports, passes whatever it scores; one that won't print
-fails whatever it scores; only a part with no single cause named is judged
-on its score, against the gate's own bar.
+as it is or with supports, passes; one that won't print fails; only a part
+with no single cause named is judged against the gate's own bar.
 """
 
 from __future__ import annotations
@@ -207,8 +201,8 @@ def _fake_slice(tmp_path):
 def test_the_check_doors_carry_the_verdict_at_the_top(part, request, tmp_path):
     """``validate_and_prepare``, ``validate_and_prepare_mesh`` and
     ``slice_and_estimate`` name the verdict in the same two keys at the top of
-    their reply, beside the ``verdict`` key the last two already shipped, and
-    the message says that sentence."""
+    their reply, beside the ``verdict`` key, and the message says that
+    sentence."""
     from unittest.mock import patch
 
     from kiln.printability import analyze_printability, verdict
@@ -380,19 +374,16 @@ def test_a_part_the_verdict_asks_to_check_still_prints(block, monkeypatch):
     assert gate.report["ready_to_print"] is False
 
 
-# --- regressions pinned by review (each fails at e0b5a815) -----------------
-# Every registered door was walked on a part that won't print, one that
-# prints with supports and one that is ready, and the replies read.  Two doors
-# judged the part and never named the verdict; one let the slicer's stderr be
-# the whole answer about a part Kiln already knew would not print.
+# --- every registered door names the verdict --------------------------------
+# Each door is called on a part that won't print, one that prints with
+# supports and one that is ready, and its reply must name
+# check_print_readiness's verdict.
 
 
 @pytest.mark.parametrize("part", sorted(_EXPECTED))
 def test_the_scorecard_and_the_ai_prep_name_the_verdict(part, request):
-    """``mesh_quality_scorecard`` graded the part's printability (score, grade,
-    notes) and ``prepare_ai_model_for_print`` said ``ready_to_print``; neither
-    carried the verdict the grade and the flag were read from, so a reader got
-    a letter or a boolean where every other door gives the sentence."""
+    """``mesh_quality_scorecard`` and ``prepare_ai_model_for_print`` carry the
+    verdict their grade and ``ready_to_print`` flag are read from."""
     from kiln.printability import analyze_printability, verdict
 
     path = request.getfixturevalue(part)
@@ -411,10 +402,8 @@ def test_the_scorecard_and_the_ai_prep_name_the_verdict(part, request):
 
 
 def test_a_slice_the_slicer_refuses_still_says_kiln_s_verdict(cone_on_its_tip, block):
-    """PrusaSlicer refuses a cone on its tip with "There is an object with no
-    extrusions in the first layer", and ``slice_and_estimate`` handed that line
-    back as the whole answer.  Kiln's own check had the reason in words; the
-    reply now leads with it and carries the verdict, with the slicer's words
+    """When the slicer refuses a part Kiln's check says won't print, the reply
+    leads with Kiln's reason and carries the verdict, with the slicer's words
     after.  A part Kiln calls ready keeps the slicer's error as the message."""
     from unittest.mock import patch
 

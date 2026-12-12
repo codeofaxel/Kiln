@@ -87,7 +87,7 @@ class _Cloud(GenerationProvider):
         return GenerationResult(job_id, self.name, path, "stl", os.path.getsize(path), _PROMPT)
 
 
-class _MillimetreCloud(_Cloud):
+class _MillimeterCloud(_Cloud):
     sets_real_size = True
     side = 40.0
 
@@ -158,8 +158,8 @@ class TestTheEnginesLeaveTheNote:
             real_size=False,
         )
 
-    def test_a_provider_that_draws_in_millimetres_says_so(self, tmp_path):
-        result = _MillimetreCloud(tmp_path).download_result("job-2")
+    def test_a_provider_that_draws_in_millimeters_says_so(self, tmp_path):
+        result = _MillimeterCloud(tmp_path).download_result("job-2")
         assert arrival.read(result.local_path).real_size is True
 
     def test_a_compiler_on_this_machine_leaves_none(self, tmp_path):
@@ -282,7 +282,7 @@ class TestTheSizeCheck:
         assert "1 x 0.924 x 0.932" in check and "rescale_model(file_path, longest_side_mm=" in check
         assert "max_dimension_mm" not in check and "Ask the person how big it should be" in check
 
-    def test_a_generator_told_to_draw_in_millimetres_still_gets_the_units_reading(self):
+    def test_a_generator_told_to_draw_in_millimeters_still_gets_the_units_reading(self):
         drawn_in_mm = Arrival(kind=GENERATED, by="Gemini Deep Think", real_size=True)
         assert arrival.size_check(drawn_in_mm, (40.0, 40.0, 40.0)) == ""
         assert "meters" in arrival.size_check(drawn_in_mm, (0.04, 0.04, 0.04))
@@ -294,30 +294,30 @@ class TestTheSizeCheck:
         assert "meters" in arrival.size_check(downloaded, (0.04, 0.03, 0.02))
 
 
-class TestAGltfIsReadInMetresFirst:
+class TestAGltfIsReadInMetersFirst:
     """glTF 2.0, Coordinate System and Units: "The units for all linear
     distances are meters."  A 50 mm part saved to that rule arrives as 0.05;
-    Kiln reads such a file in metres (:func:`kiln.mesh_frame.gltf_unit_scale`)
-    and the sentence says it did.  A file too big as metres is read as
-    written and told both readings, metres named first."""
+    Kiln reads such a file in meters (:func:`kiln.mesh_frame.gltf_unit_scale`)
+    and the sentence says it did.  A file too big as meters is read as
+    written and told both readings, meters named first."""
 
     _DOWNLOADED = Arrival(kind=DOWNLOADED, by="FakeMarket")
 
-    def test_a_part_saved_in_metres_is_read_in_metres(self):
+    def test_a_part_saved_in_meters_is_read_in_meters(self):
         # The door read the file through load_mesh, which made 0.05 into 50.
         check = arrival.size_check(self._DOWNLOADED, (50.0, 30.0, 20.0), arrived_as="glb", read_scale=1000.0)
         assert check == (
-            "This is a glTF file, and glTF measures in metres: Kiln read it that way, 50 mm at its largest."
+            "This is a glTF file, and glTF measures in meters: Kiln read it that way, 50 mm at its largest."
         )
 
-    def test_a_model_bigger_than_any_printer_in_metres_says_so(self):
-        # 1.2 m as metres is no printer's part, so the file was read as written.
+    def test_a_model_bigger_than_any_printer_in_meters_says_so(self):
+        # 1.2 m as meters is no printer's part, so the file was read as written.
         check = arrival.size_check(self._DOWNLOADED, (1.2, 0.45, 0.4), arrived_as=".glb", read_scale=1.0)
         assert check.startswith(
-            "This is a glTF file, and glTF measures in metres, but read that way it would be 1200 mm"
+            "This is a glTF file, and glTF measures in meters, but read that way it would be 1200 mm"
         )
         assert "bigger than any printer in Kiln's catalog" in check
-        assert "Kiln read it as millimetres: 1.2 mm" in check
+        assert "Kiln read it as millimeters: 1.2 mm" in check
         assert "rescale_model(file_path, longest_side_mm=" in check and "split_mesh_to_fit" in check
         assert "centimeters" not in check and "inches" not in check
 
@@ -326,7 +326,7 @@ class TestAGltfIsReadInMetresFirst:
         check = arrival.size_check(unsized, (1500.0, 900.0, 600.0), arrived_as="glb")
         assert "1500 x 900 x 600 across" in check and "e+" not in check
 
-    def test_a_gltf_already_in_millimetres_is_left_alone(self):
+    def test_a_gltf_already_in_millimeters_is_left_alone(self):
         assert arrival.size_check(self._DOWNLOADED, (40.0, 20.0, 10.0), arrived_as="glb") == ""
 
     def test_a_generators_glb_still_has_no_size(self):
@@ -347,7 +347,7 @@ class TestAGltfIsReadInMetresFirst:
         arrival.record(path, self._DOWNLOADED)
         result = arrival.announce({}, path, size=(50.0, 50.0, 50.0))
         assert result["size_check"] == (
-            "This is a glTF file, and glTF measures in metres: Kiln read it that way, 50 mm at its largest."
+            "This is a glTF file, and glTF measures in meters: Kiln read it that way, 50 mm at its largest."
         )
 
 
@@ -412,8 +412,8 @@ class TestTheDownloadDoorsOpenTheStage:
         assert "CloudGen was asked for a shape, not a size" in sc["size_check"]
         assert "mm" not in sc["dimensions"]["summary"]
 
-    def test_a_model_drawn_in_millimetres_keeps_its_size(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("kiln.server._get_generation_provider", lambda name: _MillimetreCloud(tmp_path / "gen"))
+    def test_a_model_drawn_in_millimeters_keeps_its_size(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiln.server._get_generation_provider", lambda name: _MillimeterCloud(tmp_path / "gen"))
         sc = _call(_generation_door(), "download_generated_model", job_id="job-10", provider="cloudgen")
         assert "size_check" not in sc
         assert sc["dimensions"]["summary"].endswith(" mm")

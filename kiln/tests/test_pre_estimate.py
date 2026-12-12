@@ -104,7 +104,7 @@ class TestGetPrinterSpeeds:
 
     # The session fixture's synthetic printers carry the profiles here; a
     # real printer's figures are its served record, pinned in kiln-pro's
-    # ``tests/test_printer_catalogue_numbers.py``.
+    # ``tests/test_printer_catalog_numbers.py``.
 
     def test_known_printer(self):
         speeds = _get_printer_speeds("kilntest_open")

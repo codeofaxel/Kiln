@@ -79,11 +79,11 @@ def _outer_wall_chord_depth(body, z: float) -> tuple[int, float]:
     pytest.importorskip("scipy", reason="trimesh needs scipy to cut a section; Kiln does not install it")
     section = body.section(plane_origin=[0, 0, z], plane_normal=[0, 0, 1])
     planar, to_3d = section.to_2D()
-    centre = body.bounds.mean(axis=0)[:2]
+    center = body.bounds.mean(axis=0)[:2]
     best = None
     for loop in planar.discrete:
         xyz = np.column_stack([loop, np.zeros(len(loop))])
-        xy = (to_3d[:3, :3] @ xyz.T).T[:, :2] + to_3d[:2, 3] - centre
+        xy = (to_3d[:3, :3] @ xyz.T).T[:, :2] + to_3d[:2, 3] - center
         corners = _loop_facets(xy)
         radius = np.linalg.norm(corners, axis=1)
         if best is None or radius.mean() > best[0].mean():
@@ -102,8 +102,8 @@ def _thread_crest_chord_depth(body, pitch: float) -> float:
     the turns.  The widest step between stations is the longest chord.
     """
     v = body.vertices
-    centre = body.bounds.mean(axis=0)[:2]
-    r = np.linalg.norm(v[:, :2] - centre, axis=1)
+    center = body.bounds.mean(axis=0)[:2]
+    r = np.linalg.norm(v[:, :2] - center, axis=1)
     crest = v[r > r.max() - 0.02]
     crest_r = float(r.max())
     turn = np.sort((crest[:, 2] - crest[:, 2].min()) / pitch * 360.0)
@@ -198,8 +198,8 @@ def _lid_play(jar) -> tuple[float, float]:
     Lift the lid through one pitch; the longest interference-free run is
     the play, its edges found to 0.005 mm.  A run touching the first lift
     is cut short by the rim, not a flank, so the scan starts clear of it.
-    Facets eat into the radial clearance, and the old 60-facet jar lost
-    a quarter of it.
+    Facets eat into the radial clearance, so the play is measured on the
+    compiled mesh.
     """
     mf = pytest.importorskip("manifold3d")
     import trimesh
@@ -289,9 +289,7 @@ class TestThreadedJar:
         assert abs(play - designed) <= 0.05
 
     def test_the_finest_pitch_lid_keeps_the_same_clearance(self, tmp_path):
-        # At pitch 2 the thread is shallower than thread_depth; a bore
-        # sized from thread_depth anyway leaves the lid 0.3 mm looser than
-        # the clearance the template promises.
+        # The lid must keep the clearance the template promises at pitch 2.
         play, designed = _lid_play(_build_jar(tmp_path, thread_pitch=2))
         assert abs(play - designed) <= 0.05
 
@@ -483,7 +481,7 @@ class TestAgentDoors:
         assert "$fn = 48" in result["curve_resolution"]
 
     def test_rebuild_makes_the_part_a_kept_source_made(self, _auth, tmp_path):
-        # A source kept before the rule existed rebuilds as it first built.
+        # A source kept without the rule rebuilds as it first built.
         _openscad_or_skip()
         from kiln import design_rebuild as dr
         from kiln.design_recipe import create_recipe
@@ -491,7 +489,7 @@ class TestAgentDoors:
         recipe = create_recipe("old", [], source_scad="cylinder(d = 45, h = 2);")
         with patch.object(dr, "slice_stl", return_value="x.gcode"), patch.object(dr, "wrap_or_gcode", return_value={}):
             rebuilt = dr._rebuild_parametric(recipe, str(tmp_path))
-        # OpenSCAD's own default for a 45 mm circle, exactly as before.
+        # OpenSCAD's own default for a 45 mm circle, unchanged.
         assert _ring(rebuilt["compiled_stl"]) == 30
 
     def test_compile_keep_and_rebuild_make_one_part(self, _auth, tmp_path, monkeypatch):
@@ -623,8 +621,7 @@ class TestCatalog:
         assert typed == {}
 
     def test_a_big_round_part_sits_inside_the_chord_floor(self, tmp_path):
-        # The pot drip tray at its default size: 80 typed flats sat 0.05 mm
-        # inside a 125 mm circle, ten times the floor.
+        # The pot drip tray at its default size cuts its curves by the rule.
         _openscad_or_skip()
         import trimesh
 

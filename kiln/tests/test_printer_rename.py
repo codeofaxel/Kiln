@@ -5,7 +5,7 @@ its stop latch, the retained print, and the standing permissions that
 name it.  These tests seed each of those under one name, rename the
 printer through the shared door and through both doors a person meets
 (the tool and the terminal command), and read every store back by the new
-name -- behaviour, never structure.  The atomic case breaks one store in
+name -- behavior, never structure.  The atomic case breaks one store in
 the middle and reads the old name back whole.
 """
 

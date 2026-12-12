@@ -31,6 +31,8 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    may_send_again,
+    not_sent_again,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
@@ -39,6 +41,10 @@ logger = logging.getLogger(__name__)
 
 # HTTP status codes eligible for automatic retry
 _RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({502, 503, 504})
+#: Requests that make the board act although they are sent as reads.
+_ACTING_PATHS: frozenset[str] = frozenset({"/rr_gcode", "/rr_delete", "/rr_move", "/rr_mkdir"})
+#: An upload rewinds its file before each try and only stores it, so it may be sent again.
+_RESENDABLE_PATHS: frozenset[str] = frozenset({"/rr_upload"})
 
 _MAX_HOTEND_TEMP: float = 500.0
 _MAX_BED_TEMP: float = 200.0
@@ -134,6 +140,13 @@ def _parse_rrf_datetime(value: Any) -> int | None:
         return int(datetime.fromisoformat(value).replace(tzinfo=timezone.utc).timestamp())
     except ValueError:
         return None
+
+
+def _acts(method: str, path: str) -> bool:
+    """Whether a request to the board may make it act."""
+    if path in _RESENDABLE_PATHS:
+        return False
+    return path in _ACTING_PATHS or method.upper() != "GET"
 
 
 class DuetAdapter(PrinterAdapter):
@@ -298,6 +311,7 @@ class DuetAdapter(PrinterAdapter):
         attempt = 0
 
         while attempt < self._retries:
+            cause: Exception | None = None
             try:
                 if hasattr(data, "seek"):
                     data.seek(0)  # type: ignore[union-attr]
@@ -353,12 +367,14 @@ class DuetAdapter(PrinterAdapter):
                 )
 
             except Timeout as exc:
+                cause = exc
                 last_exc = PrinterError(
                     f"The printer took longer than {self._timeout:g}s to answer. It may be off or busy.",
                     cause=exc,
                     detail=f"{method} {path} (try {attempt + 1} of {self._retries})",
                 )
             except ReqConnectionError as exc:
+                cause = exc
                 last_exc = PrinterError(
                     f"Kiln couldn't reach the Duet board at {self._host}.",
                     cause=exc,
@@ -371,6 +387,9 @@ class DuetAdapter(PrinterAdapter):
                     cause=exc,
                     detail=f"{method} {path}",
                 ) from exc
+
+            if not may_send_again(method, cause, acts=_acts(method, path)):
+                raise not_sent_again(last_exc) from cause
 
             attempt += 1
 

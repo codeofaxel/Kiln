@@ -1,33 +1,10 @@
 """The printer's OWN screen gets the QOI block it reads, beside the web UI's PNG.
 
 ``test_every_printers_file_leaves_complete`` holds the web-UI half of the
-rule: Mainsail, Fluidd, OctoPrint, PrusaLink's web view and Duet Web
-Control draw a PNG ``; thumbnail begin`` block.  Two screens read something
-else, established from their firmware rather than from habit:
-
-* **Prusa MK4 / MK4S / MK3.5 / MK3.9 / XL / Core One / MINI** —
-  Prusa-Firmware-Buddy 5.1.0: "QOI instead of PNG (XL, MK4,
-  MINI) ... all the G-codes sliced until now, won't have a visible
-  thumbnail on firmware 5.1.0 or newer."  At v6.10.2 the reader matches
-  the exact prefix ``"; thumbnail_QOI begin "``, parses ``WxH N`` with
-  ``%hux%hu%lu``, takes the type and BOTH dimensions exactly, searches the
-  first 2048 lines, and counts only base64 characters against ``N``,
-  skipping CR, LF, space and ``;``.  The 480x320 display (xBuddy/XLBuddy
-  boards) reads a 313x173 preview and a 480x240 progress picture with
-  440x240 as its fallback; the 240x320 MINI display reads 220x124 and
-  240x240 with 200x240 as fallback.  All three are asked for as
-  ``ImgType::QOI``.
-* **Duet's PanelDue** — PanelDueFirmware 3.7.0 accepts only QOI and keeps
-  the largest QOI that fits its file-dialog field: 161x161 on the 480x272
-  panel and 263x245 on the 800x480 panels.  RepRapFirmware 3.6.3 hands it
-  the first four thumbnail blocks in the file (``MaxThumbnails``), each
-  16..500 pixels a side.
-
-The block itself is PrusaSlicer's (2.9.4), tag ``thumbnail_QOI``, in the
-shape its emitter writes.
-
-NOT verified on hardware: the owner has no Prusa and no Duet.  Every
-assertion here is against the readers' own source, at the versions named.
+rule.  Here, Prusa Buddy screens and Duet's PanelDue get a QOI preview
+block in the sizes their firmware reads, in PrusaSlicer's
+``thumbnail_QOI`` block format; the tests pin the block format and the
+reader rules it must satisfy.
 """
 
 from __future__ import annotations
@@ -312,9 +289,9 @@ class TestEachPrusaModelsSizes:
         complete(path, None, "prusa_mini")
         assert qoi_sizes(text_of(path)) == MINI
 
-    def test_the_slice_door_serves_a_duet_machines_paneldue_from_the_catalogue(self, tmp_path):
+    def test_the_slice_door_serves_a_duet_machines_paneldue_from_the_catalog(self, tmp_path):
         """A Duet-driven machine may carry a PanelDue whatever adapter is in
-        front of it; the catalogue says which machines those are."""
+        front of it; the catalog says which machines those are."""
         path = raw_gcode(tmp_path)
         complete(path, None, "visionminer_22idex_v4")
         assert qoi_sizes(text_of(path)) == PANELDUE
@@ -358,9 +335,7 @@ class TestDuet:
 
 
 def _png_only(tmp_path, family="prusalink") -> str:
-    """A file with the web UI's PNG and nothing for the screen — what a
-    PrusaSlicer export for the MK3, or Kiln's own output before this
-    change, looks like."""
+    """A file with the web UI's PNG and nothing for the screen."""
     path = raw_gcode(tmp_path)
     gcode_complete.complete_gcode_for_printer(path, family, preview_png=png_bytes(400, 300), grams=SERVED_GRAMS)
     assert gcode_complete.gcode_problems(path, family) == []
@@ -452,9 +427,8 @@ class TestNothingElseChanges:
         assert Path(path).read_bytes() == once
 
     def test_a_second_pass_adds_only_what_the_screen_still_lacks(self, tmp_path):
-        """A file completed for the web UIs before this change, or exported
-        by PrusaSlicer for the MK3, gets the screen's blocks and keeps
-        every block and every move it already had."""
+        """A file that has only the web UIs' blocks gets the screen's blocks
+        and keeps every block and every move it already had."""
         path = _png_only(tmp_path)
         before = text_of(path)
         complete(path, "prusalink", "prusa_mk4")

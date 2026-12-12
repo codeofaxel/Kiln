@@ -104,7 +104,7 @@ class TestAStaleReadingCarriesNoTemperatures:
         # The age is the evidence; the reader sees the rule being applied.
         assert f"{INCIDENT_AGE:.0f}s" in note
 
-    def test_the_serialised_form_carries_the_sentence_and_no_number(self) -> None:
+    def test_the_serialized_form_carries_the_sentence_and_no_number(self) -> None:
         data = _stale_state().to_dict()
 
         assert data["temperature_note"]
@@ -155,17 +155,8 @@ class TestTheRuleIsTotal:
     def test_a_bare_age_with_no_measured_budget_does_NOT_blank(self) -> None:
         """The floor fires on a verdict, never on a bare age.
 
-        Regression, from real hardware.  An idle Klipper
-        stamps its run-state clock only when a push carries ``print_stats``,
-        and Klipper subscriptions send deltas -- so that clock climbs past
-        the 60s fallback for ever on a perfectly healthy machine while its
-        temperatures keep arriving every few seconds.  A Bambu A1 showed the
-        same split directly: one reading carried a run state 200s old beside
-        a bed temperature 2s old.
-
-        Blanking here would hide live readings on a healthy printer, and a
-        floor that cries wolf teaches people to ignore the one blanking that
-        matters.  The prose warning still fires; the numbers stay.
+        A run-state age past the fallback, with temperatures still arriving,
+        keeps its readings: the prose warning still fires; the numbers stay.
         """
         past = PrinterState(
             connected=True,
@@ -413,7 +404,7 @@ class TestPrinterStatus:
         assert "does not know" in out["printer"]["temperature_note"]
         # Promoted beside the telemetry warning, where an agent reads warnings.
         assert "does not know" in out["temperature_warning"]
-        # The printer block is the serialised PrinterState; the number is
+        # The printer block is the serialized PrinterState; the number is
         # not in it, in any field, under any name.
         assert str(int(INCIDENT_CACHED_TARGET)) not in json.dumps(out["printer"])
 

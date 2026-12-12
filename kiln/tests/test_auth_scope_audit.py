@@ -211,11 +211,9 @@ READ_ONLY_TOOLS: set[str] = {
     "estimate_price",
     "estimate_timeline",
     "suggest_material_for_order",
-    "supported_shipping_countries",
     "tax_estimate",
     "tax_jurisdiction_lookup",
     "tax_jurisdictions",
-    "validate_shipping_address",
 
     # credential_tools.py -- metadata only, never plaintext
     # (retrieve_credential returns decrypted secrets and is gated)
@@ -272,9 +270,6 @@ READ_ONLY_TOOLS: set[str] = {
     "validate_design_for_requirements",
     "validate_scad_parameters",
 
-    # enterprise_tools.py -- status query (SELECT COUNT only)
-    "database_status",
-
     # estimate_tools.py -- estimates from geometry or already-sliced
     # G-code.  The two doors that actually invoke the slicer
     # (slice_and_estimate, estimate_print_time) are gated instead.
@@ -294,7 +289,6 @@ READ_ONLY_TOOLS: set[str] = {
     # Retired: points at plan_multi_copy_split, queues nothing.
     "fleet_submit_job",
     "fleet_utilization",
-    "list_fleet_sites",
 
     # fulfillment_tools.py -- quotes, listings, status (order placement,
     # profile writes, and token issuance are gated)

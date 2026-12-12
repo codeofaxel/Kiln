@@ -108,7 +108,7 @@ class TestFaultBanner:
         assert banner["needs_person"] is False
         assert "still printing" in banner["note"]
 
-    def test_a_serialised_reading_is_read_through_its_headline(self) -> None:
+    def test_a_serialized_reading_is_read_through_its_headline(self) -> None:
         """The dict twin -- what ``printer_status`` hands a remote reader."""
         row = _paused_with_todays_fault().to_dict()
         assert row["state"] == "error" and row["last_known_state"] == "paused"

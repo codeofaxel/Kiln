@@ -111,7 +111,7 @@ class TestATipIsDetail:
         assert walls.fine_detail_count > 0, "the strand was not even seen"
         assert walls.fine_detail_min_mm < NOZZLE
 
-    def test_a_plate_edge_tapering_out_of_one_millimetre_is_detail(self):
+    def test_a_plate_edge_tapering_out_of_one_millimeter_is_detail(self):
         stops, walls = _stops(_plate_with_a_tapered_edge())
         assert stops == [], stops
         assert walls.fine_detail_count > 0
@@ -135,9 +135,10 @@ class TestATipIsDetail:
         assert walls.fine_detail_count > 0, "the fin was not even seen"
 
     def test_kiln_pros_thicker_walls_never_spend_what_a_stop_needs(self, monkeypatch):
-        """Kiln Pro walks the corners of chords up to a material's minimum
-        wall as well.  Given only what the free tier's reading of the same
-        part needs, Kiln Pro still reaches the same answer about the tip."""
+        """Kiln Pro measures thin walls against a material's minimum as well;
+        given only what the free tier's reading of the same part needs, it
+        reaches the same answer about the tip.
+        """
         mesh = _plate_with_a_tapered_edge()
         tris = [tuple(map(tuple, t)) for t in np.asarray(mesh.triangles).tolist()]
         verts = [tuple(v) for v in np.asarray(mesh.vertices).tolist()]

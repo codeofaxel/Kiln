@@ -1,12 +1,12 @@
-"""The beds found for this install's printers outside the catalogue, once a day.
+"""The beds found for this install's printers outside the catalog, once a day.
 
-A printer Kiln's catalogue has no row for gets its bed on this machine --
+A printer Kiln's catalog has no row for gets its bed on this machine --
 read off its own configuration, published by its maker and confirmed by its
 owner, or taken from a slicer project (:func:`kiln.printers.bed_fit.printer_bed`).
 This sends, right after the daily heartbeat (:mod:`kiln.heartbeat`), each such
 printer's model, its bed and where the bed came from, so Kiln can see
-how many installs agree on a model's bed before it is added to the catalogue.
-Adding a model stays a person's decision; nothing here writes to the catalogue.
+how many installs agree on a model's bed before it is added to the catalog.
+Adding a model stays a person's decision; nothing here writes to the catalog.
 
 What leaves: the model key the heartbeat already sends, the three numbers, the
 source's class, and -- for a maker's page -- its web host ("prusa3d.com"),
@@ -53,13 +53,13 @@ def source_host(where: str) -> str | None:
 
 def gather() -> list[dict[str, Any]]:
     """One report per model this install's printers are set up as whose bed
-    is recorded here, not the catalogue's, as the arguments the service's
+    is recorded here, not the catalog's, as the arguments the service's
     door takes.  Never raises."""
     reports: list[dict[str, Any]] = []
     try:
         from kiln.installation import get_installation_id
         from kiln.printer_model_resolver import resolve_all_printer_models
-        from kiln.printers.bed_fit import BED_FROM_CATALOGUE, printer_bed
+        from kiln.printers.bed_fit import BED_FROM_CATALOG, printer_bed
         from kiln.safety_profiles import BED_FROM_MAKER_SPEC
 
         installation_id = get_installation_id()
@@ -67,7 +67,7 @@ def gather() -> list[dict[str, Any]]:
             if len(reports) >= MAX_PRINTERS:
                 break
             bed = printer_bed(model)
-            if bed is None or bed.source == BED_FROM_CATALOGUE or not _MODEL_KEY.match(bed.printer_id):
+            if bed is None or bed.source == BED_FROM_CATALOG or not _MODEL_KEY.match(bed.printer_id):
                 continue
             reports.append({
                 "p_installation_id": installation_id,

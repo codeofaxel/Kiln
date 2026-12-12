@@ -1,10 +1,8 @@
 """The surface split: which door (CLI / MCP / web) activity came through.
 
-The CLI and the MCP server share every engine chokepoint, so before the
-surface dimension existed no recorded event could say which surface it
-served — which is how the CLI's hand-forked profile mapping stayed
-broken for ~6 months with nobody able to tell whether the CLI had users
-at all.  These tests pin the whole local chain: one process-level
+The CLI and the MCP server share every engine chokepoint, so each recorded
+event carries the surface it served.  These tests pin the whole local
+chain: one process-level
 resolver, per-surface counters, and a heartbeat payload that keeps the
 "unknown" absence distinguishable from the real surfaces.
 """

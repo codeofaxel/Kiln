@@ -7,8 +7,7 @@ plastic's strengthening tips.  The finishing guide is Kiln's
 any signed-in account; nothing sent is kept.  Two ways in, in order:
 
 1. **kiln-pro on this computer** (Kiln's servers): asked in process of the
-   same function that answers the wire, imported by name in :func:`_local`,
-   never by a string, so a static reader of the call graph sees the crossing.
+   same function that answers the wire, imported by name in :func:`_local`.
 2. **served**: Kiln's servers answer through :data:`WIRE_TOOL`, asked through
    the door every served tool uses (:func:`kiln.server._pro_api_call`).
 
@@ -69,8 +68,8 @@ TIPS_TIMEOUT_S: float = 4.0
 OVERVIEW_KEYS = ("material", "available_goals", "techniques", "paintability", "strengthening")
 GOAL_KEYS = ("material", "goal", "answer")
 #: The reply keys of the general answer Kiln's servers give when the caller's
-#: daily allowance of distinct plastics is used: each finish and caution of
-#: the plastic with its safety notes, and the line saying why.
+#: allowance is used: each finish and caution of the plastic with its safety
+#: notes, and the line saying why.
 GENERAL_KEYS = ("material", "general", "techniques", "strengthening_cautions", "message")
 
 #: Each plastic's finishes with their safety notes: what a miss still says.
@@ -337,11 +336,11 @@ def cautions(material: Any) -> tuple[str, list[dict[str, str]]] | None:
 
 
 def _label(material: Any) -> str:
-    """The plastic as the bundled catalogue names it, or "this plastic":
+    """The plastic as the bundled catalog names it, or "this plastic":
     what the caller typed is never repeated."""
-    from kiln._pro_substitution_bridge import catalogue_name
+    from kiln._pro_substitution_bridge import catalog_name
 
-    return catalogue_name(material) or "this plastic"
+    return catalog_name(material) or "this plastic"
 
 
 def basic_line(miss: Miss | None, material: Any, *, finishes_named: bool = False) -> str:

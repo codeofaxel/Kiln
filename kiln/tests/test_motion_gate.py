@@ -1,9 +1,9 @@
-"""The generic backends consult the catalogue's motion block before they move.
+"""The generic backends consult the catalog's motion block before they move.
 
 Before this gate, a Klipper, Marlin or RepRapFirmware backend answered
 ``home_axes`` and ``park_head`` with a bare ``G28`` -- the firmware's own
 routine -- whatever was on the plate and whatever the model, because the
-catalogue had nothing to say about how that routine finds Z.  Now it does:
+catalog had nothing to say about how that routine finds Z.  Now it does:
 ``printer_intelligence.json`` carries a ``motion`` block per row, and the
 template refuses the moves the block says would press a probe or the
 nozzle onto a plate nobody has vouched for, refuses by name when no
@@ -146,7 +146,7 @@ class TestTheZHomeGate:
         adapter, sent = _generic(monkeypatch, _facts(z_home_method="nozzle_contact_plate", z_home_xy_mm=(130.0, 130.0)))
         result = adapter.home_axes(plate_clear=True)
         assert sent == [["G28"]]
-        assert "the catalogue record for k1 says; Z homes by the nozzle pressed onto the PLATE at X130 Y130" in result.steps[0]["you_will_see"]
+        assert "the catalog record for k1 says; Z homes by the nozzle pressed onto the PLATE at X130 Y130" in result.steps[0]["you_will_see"]
 
     def test_the_plan_names_the_blind_travel_and_the_layout_inference(self, monkeypatch):
         facts = _facts(z_home_method="probe_touch", z_home_xy_mm=(110.0, 110.0),
@@ -233,9 +233,8 @@ class TestTheBlockItself:
 
 class TestEveryDoorReachesTheRecord:
     """A generic adapter built from config.yaml declares its model through
-    set_safety_profile, not through the Bambu-only _printer_model -- the
-    first cut read only the latter and would have refused every Klipper
-    and Marlin machine whose owner had done the right thing."""
+    set_safety_profile; the gate reads that as well as the Bambu-only
+    _printer_model, so a declared Klipper or Marlin machine is not refused."""
 
     def test_a_config_declared_model_reaches_the_gate(self, monkeypatch):
         adapter = _build("moonraker")
@@ -330,11 +329,11 @@ _V3_PROBE = {
 
 
 class TestTheMachineFillsItsOwnBlanks:
-    """A Klipper unit's printer.cfg settles the cells the catalogue left null."""
+    """A Klipper unit's printer.cfg settles the cells the catalog left null."""
 
     def test_a_far_end_switch_on_a_head_carried_z_lifts_the_plate_check(self, monkeypatch):
-        """The Ender-3 V3 row is null (the vendor never said where its switch sits);
-        this unit's config says the head rises to it, so its home runs unasked."""
+        """When the catalog leaves this cell null, this unit's config says
+        the head rises to its switch, so its home runs unasked."""
         adapter, sent, reads = _klipper(monkeypatch, "ender3_v3", _V3_TOP_SWITCH)
         facts = adapter.motion_facts()
         assert facts.z_home_method == "endstop_switch_top"
@@ -366,7 +365,7 @@ class TestTheMachineFillsItsOwnBlanks:
             assert facts.z_home_method == expected, section
             assert facts.z_home_descends_onto_plate  # every probe value keeps the plate check
 
-    def test_a_far_end_switch_needs_the_catalogue_to_name_the_carrier(self):
+    def test_a_far_end_switch_needs_the_catalog_to_name_the_carrier(self):
         """A number alone never decides which part moved."""
         facts = MotionFacts(printer_id="x", z_carrier=None)
         assert fill_from_klipper_config(facts, _V3_TOP_SWITCH).z_home_method is None
@@ -423,7 +422,7 @@ class TestTheMachineFillsItsOwnBlanks:
         bare = {"stepper_z": cfg["stepper_z"]}
         assert fill_from_klipper_config(MotionFacts(printer_id="x"), bare).home_routine_travels_blind is True
 
-    def test_the_catalogue_never_claims_a_machine_read(self):
+    def test_the_catalog_never_claims_a_machine_read(self):
         from kiln import motion_facts as mf
         import json, pathlib
         data = json.loads((pathlib.Path(mf.__file__).parent / "data" / "printer_intelligence.json").read_text())

@@ -1,7 +1,7 @@
 """Kiln's frame: Z is up, the way a part stands on the printer bed.
 
 STL and OBJ carry no up axis of their own and 3MF names Z, which is already
-Kiln's, so those are read as written (3MF in millimetres, whatever unit the
+Kiln's, so those are read as written (3MF in millimeters, whatever unit the
 file names).  glTF (``.glb`` / ``.gltf``), the
 format AI model generators and most model sites hand back, is different:
 the glTF 2.0 specification defines +Y as up and says the front of an asset
@@ -33,9 +33,9 @@ from kiln.mesh_errors import MeshFileMissing, UnreadableMeshError
 #: File types whose own specification puts up on +Y.
 Y_UP_TYPES = frozenset({"glb", "gltf"})
 
-#: glTF measures in metres (glTF 2.0, "Coordinate System and Units": "The
-#: units for all linear distances are meters"); Kiln measures in millimetres.
-GLTF_METRES_TO_MM = 1000.0
+#: glTF measures in meters (glTF 2.0, "Coordinate System and Units": "The
+#: units for all linear distances are meters"); Kiln measures in millimeters.
+GLTF_METERS_TO_MM = 1000.0
 
 #: What :func:`load_mesh` multiplied a glTF's numbers by, kept on the scene
 #: and the mesh it returns (``metadata[GLTF_SCALE_KEY]``), so a reader that
@@ -53,17 +53,12 @@ GLTF_TO_KILN = (
 )
 
 #: The most one companion file may be.  A mesh file names its own companion
-#: files and whoever wrote the mesh chose those names, so the read has to be
-#: bounded by something other than trust.  Deliberately generous: an MTL is
-#: kilobytes and the largest thing an MTL names is a texture, which the
-#: upload doors already cap at 10 MB, so 16 MB clears every real companion
-#: file and still bounds a request.
+#: files, so every read of one is bounded.
 MAX_ASSET_BYTES = 16 * 1024 * 1024
 
 
 #: Mesh entries -- vertices and triangles together -- one read may hold.
-#: Read from ``threemf_parser``'s limit, never copied, so the two readers of
-#: one file cannot drift apart again.
+#: Read from ``threemf_parser``'s limit, never copied.
 try:
     from kiln.threemf_parser import _MAX_KEPT_MESH_ENTRIES as MAX_MESH_ENTRIES
 except ImportError:  # pragma: no cover - the parser is part of this package
@@ -74,8 +69,7 @@ except ImportError:  # pragma: no cover - the parser is part of this package
 _CENSUS_CHUNK = 1 << 20
 
 #: How much of a 3MF's model part the census reads before it stops counting.
-#: Past the budget the answer is already "too large"; reading further only
-#: spends time.  An honest model's whole part is far inside it.
+#: Past the budget the answer is already "too large".
 _CENSUS_MAX_MODEL_BYTES = 512 * 1024 * 1024
 
 
@@ -90,9 +84,8 @@ class MeshTooLargeError(UnreadableMeshError):
 
 #: A 3MF's vertex or triangle element, whatever namespace prefix it carries.
 #: Anchored on the character immediately BEFORE the element's own name --
-#: ``<`` when it has no prefix, ``:`` when it has one -- so the prefix may be
-#: any length and the match stays ten bytes.  Anchoring on ``<`` instead
-#: meant bounding the prefix, and a longer one than the bound walked past.
+#: ``<`` when it has no prefix, ``:`` when it has one -- so a prefix of any
+#: length is matched and the match stays ten bytes.
 _MESH_ELEMENT_RE = re.compile(rb"[<:](?:vertex|triangle)[\s/>]")
 
 #: Longest run :data:`_MESH_ELEMENT_RE` can match, so a chunk boundary
@@ -131,11 +124,8 @@ def _counts_as_utf8(opening: bytes) -> bool:
     if found is not None:
         return found.group(1).decode("ascii", "ignore").lower() in _BYTE_ENCODINGS
     # No declaration, so XML's own default is UTF-8 -- but only say so when
-    # the opening POSITIVELY reads as ASCII-compatible XML.  BOTH halves are
-    # load-bearing, and neither suffices alone: asking only whether it
-    # lacks a NUL answers "countable" for anything unfamiliar, and asking
-    # only whether it starts with "<" answers "countable" for UTF-16 with
-    # no BOM, whose first byte IS "<" and whose second is NUL.
+    # the opening positively reads as ASCII-compatible XML: it starts with
+    # "<" and holds no NUL.
     return b"\x00" not in body and body.lstrip()[:1] == b"<"
 
 
@@ -165,11 +155,8 @@ def _count_matches(fh: Any, pattern: re.Pattern[bytes], ceiling: int,
         tail = window[-overlap:] if overlap else b""
 
 
-#: Bytes the OBJ census reads at a time.  Smaller than
-#: :data:`_CENSUS_CHUNK` on purpose: the census splits a chunk on
-#: whitespace, which turns it into one small object per word and costs
-#: several times the chunk itself, so the chunk is sized for what the split
-#: holds rather than for the read.
+#: Bytes the OBJ census reads at a time, smaller than :data:`_CENSUS_CHUNK`
+#: because the census splits each chunk into words.
 _LINE_CHUNK = 1 << 16
 
 #: Letters that make a longer OBJ keyword out of a leading ``v`` or ``f``
@@ -184,8 +171,7 @@ def _obj_line_kind(head: bytes) -> bytes:
 
     A leading ``v`` or ``f`` followed by anything that is not a letter is
     the keyword itself however it is separated -- a space, a tab, a form
-    feed.  Looking for a space or a tab alone meant a reader and this census
-    disagreed about what a face line was, which is the whole bug class.
+    feed.
     """
     first = head[:1]
     if first not in (b"v", b"f"):
@@ -208,12 +194,9 @@ def _entries_for_line(kind: bytes, corners: int) -> int:
 def _census_obj(fh: Any, ceiling: int) -> int:
     """Vertices and triangles an OBJ declares, counted as it streams.
 
-    Deliberately never holds a LINE: an OBJ may put its whole mesh on one
-    face line, and a census that accumulated bytes until a newline arrived
-    would copy its growing buffer once per chunk -- quadratic in the file,
-    on exactly the file it exists to refuse.  So corners are counted per
-    chunk and only a word's worth of state is carried across the boundary,
-    and a face already past the ceiling stops the count mid-line.
+    Never holds a whole line, so memory stays flat even when an OBJ puts
+    its whole mesh on one face line; a face already past the ceiling stops
+    the count mid-line.
     """
     total = 0
     kind: bytes | None = None   # the line in progress
@@ -230,15 +213,10 @@ def _census_obj(fh: Any, ceiling: int) -> int:
         for index, piece in enumerate(pieces):
             if index:
                 # A newline ended the line before this one -- unless that
-                # line ended in a backslash, which continues it.  A reader
-                # joins those, so one face may be spread over a thousand
-                # lines (trimesh reads a backslash-continued face as the
-                # whole face), and finishing the line here would count
-                # only its first part.
-                #
-                # Decided from the last byte of the line WHEREVER it fell:
-                # read off this chunk's pieces alone, a line split across
-                # a chunk boundary is judged on half of itself.
+                # line ended in a backslash, which continues it, so a face
+                # spread over many lines is counted whole.  Decided from the
+                # last byte of the line wherever it fell, including across a
+                # chunk boundary.
                 if line_last == b"\\":
                     mid_word = False  # the mark separates the two halves
                 else:
@@ -301,11 +279,9 @@ def _census_3mf(path: str, ceiling: int) -> int | None:
                 with zf.open(info) as fh:
                     opening = fh.read(_ENCODING_WINDOW)
                     if not _counts_as_utf8(opening):
-                        # The census reads bytes; a part in some other
-                        # encoding spells its elements in bytes this cannot
-                        # match (``<\x00v\x00`` in UTF-16), while the
-                        # reader decodes it and reads every one.  Refuse
-                        # rather than count nothing: a real 3MF is UTF-8.
+                        # A part in an encoding the byte census cannot
+                        # read (``<\x00v\x00`` in UTF-16) is refused rather
+                        # than counted as nothing.
                         return ceiling + 1
                     total += _count_matches(
                         fh, _MESH_ELEMENT_RE, ceiling, _MESH_ELEMENT_MAX,
@@ -316,10 +292,8 @@ def _census_3mf(path: str, ceiling: int) -> int | None:
             return total
     except UntrustedArchiveError:
         # Kiln's archive guard will not open it at all -- too many members,
-        # or it declares more than the guard unpacks.  trimesh reads a 3MF
-        # with plain ``zipfile``, which has no such guard, so answering "not
-        # counted" here would hand the reader exactly the archive Kiln's own
-        # guard just turned away.
+        # or it declares more than the guard unpacks -- so it is refused
+        # here too, never passed on as "not counted".
         return ceiling + 1
     except Exception:  # noqa: BLE001 - an unreadable archive is the reader's to report
         return None
@@ -334,15 +308,11 @@ def declared_mesh_entries(path: str, file_type: str | None = None) -> int | None
     ``None`` when this format has no cheap census.
 
     *file_type* wins when given, as it does for ``trimesh.load``; otherwise
-    the path's suffix decides.  It has to win: a reader told the type reads
-    the file as that type whatever the name says, so censusing by the name
-    alone would count nothing for ``load_mesh(tmp, file_type="obj")``.
+    the path's suffix decides.
 
     ``None`` means "not counted", never "none": a format the census cannot
-    read cheaply is read exactly as it was before.  The counts are what the
-    FILE claims, which is the point -- a claim is what a reader is about to
-    allocate for, and reading the claim costs a header or a byte count
-    rather than the mesh.
+    read cheaply is read as written.  The counts are what the FILE claims,
+    read from a header or a byte count rather than the mesh.
     """
     if file_type is None:
         try:
@@ -534,7 +504,7 @@ def _load_3mf(source: Any, kwargs: dict[str, Any]) -> Any:
     """A 3MF read with Kiln's own reader, in the shape ``trimesh.load``
     returns for one: a Scene (``force="mesh"``: one Trimesh with every
     placement applied), one geometry per object under its name, one node
-    per build item and component, in millimetres.  ``process`` and
+    per build item and component, in millimeters.  ``process`` and
     ``validate`` reach each geometry as they would through trimesh; the
     other loader arguments (a resolver, materials) have nothing to act on
     in a 3MF's geometry.
@@ -591,20 +561,20 @@ def _load_3mf(source: Any, kwargs: dict[str, Any]) -> Any:
 
 
 def gltf_unit_scale(largest_as_written: float) -> float:
-    """What a glTF's numbers are multiplied by to be millimetres: ``1000``
-    when, read in metres as its format says, the file is a printable part,
+    """What a glTF's numbers are multiplied by to be millimeters: ``1000``
+    when, read in meters as its format says, the file is a printable part,
     else ``1``.
 
-    A glTF's numbers are metres by its own specification, so a 50 mm part
+    A glTF's numbers are meters by its own specification, so a 50 mm part
     saved to it arrives as 0.05, and a stage that draws those numbers as
-    millimetres shows a speck.  Read as metres,
+    millimeters shows a speck.  Read as meters,
     such a file is a part between the sizes Kiln prints
     (``_PRINTABLE_MIN_MM`` to ``_PRINTABLE_MAX_MM``, 1 mm to 1000 mm), and
     that is the reading.  A glTF whose numbers already make a printable
-    part as written -- or make a building read as metres -- was saved in
-    millimetres whatever its format says, and is read as written.  The
-    arrival note says when a file was read in metres, and when a small file
-    could have been meant in metres (:mod:`kiln.arrival`).  Pure, so the
+    part as written -- or make a building read as meters -- was saved in
+    millimeters whatever its format says, and is read as written.  The
+    arrival note says when a file was read in meters, and when a small file
+    could have been meant in meters (:mod:`kiln.arrival`).  Pure, so the
     rule is tested on numbers alone; :func:`load_mesh` applies it, except to
     a file whose arrival note says its numbers are no real size (a
     generator asked for a shape, not a size), which has no unit to read it
@@ -612,8 +582,8 @@ def gltf_unit_scale(largest_as_written: float) -> float:
     """
     from kiln.generation.validation import _PRINTABLE_MAX_MM, _PRINTABLE_MIN_MM
 
-    in_mm = largest_as_written * GLTF_METRES_TO_MM
-    return GLTF_METRES_TO_MM if _PRINTABLE_MIN_MM <= in_mm <= _PRINTABLE_MAX_MM else 1.0
+    in_mm = largest_as_written * GLTF_METERS_TO_MM
+    return GLTF_METERS_TO_MM if _PRINTABLE_MIN_MM <= in_mm <= _PRINTABLE_MAX_MM else 1.0
 
 
 def gltf_read_scale(source: Any) -> float:
@@ -636,7 +606,7 @@ def _gltf_scale_for(source: Any, scene: Any) -> float:
     """The scale :func:`load_mesh` reads the glTF *scene* from *source* at:
     :func:`gltf_unit_scale` of its extent as written, or 1 for a file whose
     arrival note says its numbers are no real size (a generator asked for a
-    shape, not a size: such numbers are in no unit, metres included)."""
+    shape, not a size: such numbers are in no unit, meters included)."""
     if isinstance(source, (str, os.PathLike)):
         from kiln.arrival import read
 
@@ -672,7 +642,7 @@ def load_mesh(source: Any, **kwargs: Any) -> Any:
     """``trimesh.load`` in Kiln's frame: same arguments, same return types.
 
     A glTF file comes back with its parts where its scene graph places them,
-    turned Z-up, and in millimetres: its numbers are metres by its format,
+    turned Z-up, and in millimeters: its numbers are meters by its format,
     and are read so when that makes a printable part
     (:func:`gltf_unit_scale`); the scale applied is on the result's
     ``metadata[GLTF_SCALE_KEY]``.  A glTF file whose scene places none of its meshes (some
@@ -689,7 +659,7 @@ def load_mesh(source: Any, **kwargs: Any) -> Any:
     trimesh's, which needs packages a plain install does not have
     (:func:`_load_3mf`): the Scene trimesh would return, each object under
     its name and each build item and component where the file places it,
-    in millimetres whatever unit the file was written in.
+    in millimeters whatever unit the file was written in.
 
     A file declaring more mesh than one read may hold is refused before any
     of that memory is spent (:func:`refuse_an_oversized_mesh`), at the limit
@@ -746,7 +716,7 @@ def stand_up_gltf_frame_obj(path: str) -> None:
                     dst.write(line)
                     continue
                 # (x, y, z) -> (x, -z, y); any trailing values (vertex
-                # colours) ride along unchanged.
+                # colors) ride along unchanged.
                 turned = [parts[0], repr(x).encode(), repr(-z).encode(), repr(y).encode()]
                 dst.write(b" ".join(turned + parts[4:]) + b"\n")
             else:
@@ -864,3 +834,7 @@ def threemf_reads_around_the_door(source: str) -> list[int]:
 #: function of one file's source returning the lines it refuses.  Both
 #: repositories' tests run every one over their trees.
 DOOR_CHECKS = (unrouted_loads, threemf_reads_around_the_door)
+
+
+# Old names, still importable.  spelling-ok: old names
+GLTF_METRES_TO_MM = GLTF_METERS_TO_MM  # spelling-ok: old name

@@ -250,7 +250,7 @@ LISTING_LINK_KEY = "listing_url"
 
 #: Keys whose value is a name from one of Kiln's own lists, judged by key
 #: AND value like a listing link: it goes as it is only when it is on that
-#: list, and nowhere otherwise.  ``reported_model`` is the catalogue model a
+#: list, and nowhere otherwise.  ``reported_model`` is the catalog model a
 #: printer names itself, sent beside its serial number's one-way code;
 #: ``upgrade`` is an upgrade from Kiln's list of those a printer's maker
 #: sells.  Neither can carry a serial number, an address or free text.
@@ -263,9 +263,9 @@ def _listed_value(key: str, value: Any) -> str | None:
         return None
     try:
         if key == "reported_model":
-            from kiln.motion_facts import catalogue_keys
+            from kiln.motion_facts import catalog_keys
 
-            return value if value in catalogue_keys() else None
+            return value if value in catalog_keys() else None
         from kiln.printer_model_check import maker_upgrades
 
         return value if value in maker_upgrades() else None
@@ -606,7 +606,7 @@ SENDERS: dict[str, tuple[str, str]] = {
         "own_schema",
         "the daily heartbeat, built field by field: an install id and a salted device "
         "hash that must stay the same across days, version, printer models, counts; "
-        "after it, for a printer outside the catalogue, its bed's three numbers, the "
+        "after it, for a printer outside the catalog, its bed's three numbers, the "
         "source's class and a maker page's web host (kiln.printer_bed_report)",
     ),
     "kiln/bridge_client.py": (
@@ -696,7 +696,7 @@ SENDERS: dict[str, tuple[str, str]] = {
     ),
     "kiln/printer_bed_report.py": (
         "own_schema",
-        "for a printer outside the catalogue: the model key, its bed's three numbers, the "
+        "for a printer outside the catalog: the model key, its bed's three numbers, the "
         "source's class, a maker page's web host, and the heartbeat's own install id",
     ),
     "kiln/sliced_routines.py": (

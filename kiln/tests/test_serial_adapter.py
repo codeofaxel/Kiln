@@ -1330,18 +1330,6 @@ class TestOptionalMethods:
         with pytest.raises(PrinterError, match="does not support firmware rollback"):
             adapter.rollback_firmware("firmware")
 
-    def test_set_spindle_speed_raises(self):
-        mock_ser = _make_mock_serial()
-        adapter = _build_adapter(mock_ser)
-        with pytest.raises(PrinterError, match="does not support spindle"):
-            adapter.set_spindle_speed(1000)
-
-    def test_set_laser_power_raises(self):
-        mock_ser = _make_mock_serial()
-        adapter = _build_adapter(mock_ser)
-        with pytest.raises(PrinterError, match="does not support laser"):
-            adapter.set_laser_power(50.0)
-
 
 # ---------------------------------------------------------------------------
 # Thread safety test
@@ -1793,11 +1781,11 @@ class TestReturnTypes:
 
 
 # ---------------------------------------------------------------------------
-# to_dict() serialisation tests
+# to_dict() serialization tests
 # ---------------------------------------------------------------------------
 
-class TestSerialisation:
-    """Verify that returned dataclasses serialise cleanly."""
+class TestSerialization:
+    """Verify that returned dataclasses serialize cleanly."""
 
     def test_printer_state_to_dict(self):
         state = PrinterState(

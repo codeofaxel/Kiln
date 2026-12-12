@@ -464,8 +464,10 @@ class _PrinterManagementToolsPlugin:
             """Tell Kiln a printer needs repair, or that you have repaired it.
 
             Kiln judges a printer by its own prints.  Mark it ``needed`` when
-            you are taking it out of service: routing stops choosing it, and
-            a print you start on it yourself still runs, with a warning.
+            you are taking it out of service: Kiln starts no queued job,
+            standing-window or always-allow print on it, a new job for it is
+            not queued, and routing stops choosing it.  A print you start on
+            it yourself still runs, with a warning.
             Mark it ``done`` once it is fixed: from that moment it is judged
             by what it prints next, and its earlier prints stop counting
             against it.  Nothing is deleted, and the record stays yours.

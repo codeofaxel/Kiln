@@ -1,35 +1,20 @@
 """A start reaches the machine it names, and is checked against it.
 
-The stop side learned to aim first: ``cancel_print``, ``pause_print`` and
-``resume_print`` take a ``printer_name`` and resolve it once through
-``_resolve_control_target``.  The start side did not, so ``upload_file`` and
-``start_print`` could only ever address the default connection — which bounds
-every multi-printer workflow at the last step, the one that puts plastic on a
-bed.  A user with two machines could stop either and start only one.
+``upload_file`` and ``start_print`` take a ``printer_name``, like
+``cancel_print``, ``pause_print`` and ``resume_print``, and every gate that
+decides whether a start is allowed answers for the named machine:
 
-Aiming a start is more than swapping the adapter, because the gates that
-decide whether a start is *allowed* were themselves bound to the default
-printer:
+  * the pre-flight verdict (idle, connected, within its temperature
+    ceilings);
+  * the bed-fit gate and the G-code dialect scan, which read the named
+    printer's declared model;
+  * the nozzle-wear consult;
+  * the heater watchdog;
+  * the confirmation token issued by ``upload_file``, which names the
+    printer as well as the file.
 
-  * the pre-flight verdict — is this machine idle, connected, within its
-    temperature ceilings — ran against the default printer;
-  * the bed-fit gate and the G-code dialect scan read the default printer's
-    declared model, so an aimed upload would have been certified against a
-    bed the file was never going to touch (the check exists because of a
-    nozzle driven into a purge tool: see ``upload_file``'s Incident #0 note);
-  * the nozzle-wear consult keyed off whichever name the registry listed
-    first, which answers for the wrong hotend;
-  * the heater watchdog — one process-wide instance around the default
-    adapter — would have been told a print started when a sibling started
-    one, and a watchdog that believes it is busy stops cooling an idle,
-    hot machine;
-  * the confirmation token issued by ``upload_file`` remembered only the
-    file, so a confirmed upload aimed at one printer would have landed on
-    another.
-
-Each of those is a wrong answer that looks exactly like a right one.  These
-tests pin the aimed path and, just as hard, pin that naming nothing still
-means the default printer.
+These tests pin the aimed path and pin that naming nothing still means the
+default printer.
 """
 
 from __future__ import annotations
@@ -230,7 +215,7 @@ def test_an_unaimed_start_still_names_the_default(monkeypatch, gcode, verb):
 
 @pytest.mark.parametrize("verb", ["upload_file", "start_print"])
 def test_naming_no_printer_still_means_the_default(monkeypatch, gcode, verb):
-    """Every existing caller passes no name and must keep the old behaviour."""
+    """A caller that passes no name still reaches the default printer."""
     garage, workshop = _two_printers(monkeypatch)
 
     if verb == "upload_file":
@@ -277,12 +262,10 @@ def test_preflight_judges_the_printer_it_names(monkeypatch):
 
 
 def test_a_busy_named_printer_refuses_the_start(monkeypatch):
-    """The regression this closes: an aimed start whose gate read the default.
+    """An aimed start is gated on the named printer's readiness.
 
-    ``garage`` is idle and ``workshop`` is mid-print.  With the pre-flight
-    gate bound to the default printer, starting on ``workshop`` would have
-    been waved through by ``garage``'s readiness — onto a machine already
-    printing.
+    ``garage`` is idle and ``workshop`` is mid-print; a start on ``workshop``
+    is refused.
     """
     garage, workshop = _two_printers(monkeypatch)
     workshop._state = PrinterStatus.PRINTING
@@ -332,9 +315,8 @@ def test_a_second_machine_is_not_measured_against_the_defaults_bed():
 def test_the_nozzle_consult_asks_about_the_printer_that_will_print(monkeypatch):
     """Nozzle wear is a property of one hotend.
 
-    The consult keyed off the registry's first name, which is the default
-    printer on any bench where it was registered first — so an aimed start
-    would have been cleared (or refused) on a sibling's wear record.
+    An aimed start is cleared or refused on the named printer's own wear
+    record, never a sibling's.
     """
     garage, workshop = _two_printers(monkeypatch)
     monkeypatch.setattr(
@@ -490,7 +472,7 @@ def test_an_unaimed_confirmed_upload_still_lands_on_the_default(monkeypatch, gco
 
 
 def test_heat_reaches_the_printer_it_names(monkeypatch):
-    """Preheating the second machine used to heat the default one."""
+    """Preheating the second machine heats that machine, not the default."""
     garage, workshop = _two_printers(monkeypatch)
 
     out = server.set_temperature(tool_temp=200.0, bed_temp=60.0, printer_name="workshop")

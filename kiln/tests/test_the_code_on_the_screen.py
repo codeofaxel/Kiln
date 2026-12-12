@@ -461,7 +461,7 @@ def test_every_door_a_window_opens_through_has_its_own_label():
 
 def test_the_desktop_apps_code_tab_reads_the_same_hooks(tmp_path):
     """The desktop app's Code tab runs Claude Code under its own client name
-    (``local-agent-mode-kiln``, read off a live audit line) and honours the
+    (``local-agent-mode-kiln``, read off a live audit line) and honors the
     same settings files, so its hooks are checked too."""
     settings = tmp_path / ".claude" / "settings.json"
     settings.parent.mkdir()
@@ -662,7 +662,7 @@ _PS_QUOTES = "'\u2018\u2019\u201a\u201b"
 
 def _powershell_code_outside_strings(script: str) -> str:
     """The script with every single-quoted literal removed, doubled quotes
-    honoured: what PowerShell would actually run as code."""
+    honored: what PowerShell would actually run as code."""
     code, i, n = [], 0, len(script)
     while i < n:
         ch = script[i]

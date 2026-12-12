@@ -13,6 +13,8 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from kiln.generation.base import GenerationError
+
 _logger = logging.getLogger(__name__)
 
 # Regex for a top-level OpenSCAD variable assignment:
@@ -982,6 +984,11 @@ class ScadBuild:
     fast_engine_kept: str | None = None
 
 
+class CompileRefused(GenerationError, ValueError):
+    """A compile Kiln refused in its own words (a setting OpenSCAD would
+    ignore, a part it would leave out): said to the person as written."""
+
+
 def compile_scad_code(
     scad_code: str,
     *,
@@ -1039,6 +1046,10 @@ def compile_scad_source(
     job = provider.generate(scad_code, as_written=as_written, **kwargs)
 
     if job.status.value == "failed":
+        if getattr(job, "error_code", None) and job.error:
+            # Kiln's own sentence (a setting ignored, a part left out): said
+            # as written; OpenSCAD's lines after it stay in the job's record.
+            raise CompileRefused(job.error.partition("\n")[0], code="OPENSCAD_COMPILE_ERROR")
         raise ValueError(f"OpenSCAD compilation failed: {job.error}")
 
     result = provider.download_result(job.id)

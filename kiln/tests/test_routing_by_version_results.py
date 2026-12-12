@@ -1,9 +1,7 @@
-"""Routing a print of a kept version scores each machine by its own settled results with it.
+"""Routing a print of a kept version carries each machine's own settled results with it.
 
-Until this landed the fleet router was never told which design version it
-was routing: a candidate's whole-printer success rate rode along and the
-version's own history on each machine -- the sharpest signal there is for
-the job -- stayed in the print rows, unread.  Now:
+The router is told which design version it is routing, and each candidate
+carries that version's settled results on that machine:
 
 * the one reader (``KilnDB.settled_version_results``) counts, per machine
   fingerprint, the prints of a version that ENDED one of the three ways and
@@ -17,11 +15,7 @@ the job -- stayed in the print rows, unread.  Now:
   was printed;
 * ``route_print_job`` passes the version -- named by the caller or resolved
   from the file -- into the candidates and onto the served wire, and sends
-  nothing version-shaped when there is none, so an older server reads the
-  request exactly as before.
-
-A/B: every test here fails at public 3056c991 (no reader, no block, no
-resolver, no ``version_id`` on the door).
+  nothing version-shaped when there is none.
 """
 
 from __future__ import annotations
@@ -101,10 +95,7 @@ class TestSettledResultsOffThePrintRow:
         assert _counts(db.settled_version_results(V2)["fp-a"]) == {"completed": 1, "failed": 0, "partial": 0}
 
     def test_a_result_fades_as_the_machine_prints_more_and_a_rested_machine_keeps_its_history(self, db):
-        """Age is measured in the machine's own prints, never in days: a
-        failure followed by 20 more prints of anything on that machine weighs
-        half; the same failure on a machine that has not printed since
-        weighs whole, however long ago it was."""
+        """This test pins the weighting the reader returns."""
         _row(db, "busy-fail", "busy", "failed", fingerprint="fp-busy")
         for i in range(FADE_HALF_LIFE_PRINTS):
             _row(db, f"busy-later-{i}", "busy", "success", fingerprint="fp-busy", version=V2)
@@ -124,9 +115,8 @@ class TestSettledResultsOffThePrintRow:
         assert db.settled_version_results(V1)["fp"]["faded"]["failed"] == pytest.approx(1.0)
 
     def test_the_machines_recent_prints_of_anything_ride_beside_the_versions(self, db):
-        """The last RECENT_PRINTS settled prints of the machine, whatever
-        version, so a machine failing everything is read as a machine
-        problem and not blamed on the version."""
+        """The machine's last RECENT_PRINTS settled prints, of any version,
+        are returned beside the version's own counts."""
         _row(db, "v1", "m", "success", fingerprint="fp")
         for i in range(RECENT_PRINTS + 2):
             _row(db, f"any-{i}", "m", "failed", fingerprint="fp", version=V2)

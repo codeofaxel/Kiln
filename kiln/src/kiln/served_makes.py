@@ -1019,11 +1019,33 @@ def _upload_miss(on_miss: Any, *, exc: BaseException | None = None, status: int 
         on_miss(Miss("refused", "KILN_API_HTTP_ERROR"))
 
 
+def _picture_refusal(tool: str, refused: Any) -> dict[str, Any]:
+    """The answer for a picture that was not sent because its hidden details
+    could not be removed (:class:`kiln.photo_privacy.PictureNotCleaned`).
+    Nothing reached Kiln's servers, so it names no served cause."""
+    from kiln.photo_privacy import NOT_CLEANED_CODE, not_cleaned_sentence
+
+    return {
+        "success": False,
+        "status": "error",
+        "code": NOT_CLEANED_CODE,
+        "tool": tool,
+        "error": not_cleaned_sentence(
+            getattr(refused, "name", ""), so="Kiln did not send it to its servers",
+            then="Save it as a JPEG or PNG and try again with that file.",
+        ),
+    }
+
+
 def _upload(
     route: str, path: Path, field_data: dict | None, token_key: str, *, on_miss: Any = None,
 ) -> tuple[str | None, str]:
     """POST one file; ``(token, "")`` or ``(None, sentence)``.  *on_miss*,
-    when given, is called with why there is no token (:func:`_upload_miss`)."""
+    when given, is called with why there is no token (:func:`_upload_miss`).
+
+    A picture goes without the details hidden in its file; one whose
+    details cannot be removed raises :class:`kiln.photo_privacy.PictureNotCleaned`
+    and nothing is sent."""
     import httpx
 
     bearer = _bearer()
@@ -1080,7 +1102,10 @@ def _upload_file(local: Path, *, on_miss: Any = None) -> tuple[str | None, str]:
 
     A G-code goes compressed: it is text, and a long print's is tens of
     megabytes.  The servers decide what the file is from its content.
-    *on_miss*, when given, is called with why there is no token.
+    *on_miss*, when given, is called with why there is no token.  A picture
+    goes without the details hidden in its file; one whose details cannot
+    be removed raises :class:`kiln.photo_privacy.PictureNotCleaned` and
+    nothing is sent.
     """
     import httpx
 
@@ -1092,15 +1117,20 @@ def _upload_file(local: Path, *, on_miss: Any = None) -> tuple[str | None, str]:
         if on_miss is not None:
             on_miss(Miss("signed_out", "KILN_ACCOUNT_NOT_PAIRED"))
         return None, signed_out_message()
+    # A picture leaves this computer without the details hidden in its file
+    # (where it was taken, the camera): kiln.photo_privacy.
+    from kiln.photo_privacy import without_hidden_details_file
+
+    sent = without_hidden_details_file(local)
     try:
-        size = local.stat().st_size
+        size = sent.stat().st_size
         if local.suffix.lower() in _GCODE_TYPES:
             if size > MAX_GCODE_BYTES:
                 return None, (
                     f"{local.name} is over {MAX_GCODE_BYTES // (1024 * 1024)} MB, "
                     "more than Kiln's servers take."
                 )
-            payload: Any = gzip.compress(local.read_bytes(), compresslevel=6)
+            payload: Any = gzip.compress(sent.read_bytes(), compresslevel=6)
             size = len(payload)
         else:
             payload = None
@@ -1110,7 +1140,7 @@ def _upload_file(local: Path, *, on_miss: Any = None) -> tuple[str | None, str]:
                 "to send, more than Kiln's servers take."
             )
         with contextlib.ExitStack() as stack:
-            body = payload if payload is not None else stack.enter_context(local.open("rb"))
+            body = payload if payload is not None else stack.enter_context(sent.open("rb"))
             resp = httpx.post(
                 f"{_api_base()}/api/tool-inputs",
                 headers=client_headers({"Authorization": f"Bearer {bearer}"}),
@@ -1145,7 +1175,7 @@ def _names_a_path(text: str) -> bool:
 
 
 def _beside_an_obj(obj: Path) -> list[Path]:
-    """The files an OBJ needs next to it to carry its colours: the material
+    """The files an OBJ needs next to it to carry its colors: the material
     libraries it names, and the pictures those name.  Only plain names in
     the OBJ's own folder; an OBJ with none is sent alone."""
     found: list[Path] = []
@@ -1213,8 +1243,12 @@ class _Sending:
             # A large STL or OBJ travels packed where the tool reads only
             # its triangles; the file here is never changed.
             packed = _packed_for_the_trip(self.tool, local)
+            from kiln.photo_privacy import PictureNotCleaned
+
             try:
                 token, said = _upload_file(packed or local, on_miss=self._missed)
+            except PictureNotCleaned as refused:
+                return None, _picture_refusal(self.tool, refused)
             finally:
                 _unpack_after_the_trip(packed)
             if token is None:
@@ -1408,6 +1442,8 @@ def send_inputs(
     """
     if not inputs:
         return kwargs, None
+    from kiln.photo_privacy import PictureNotCleaned
+
     kwargs = dict(kwargs)
     missed: list[Any] = []
 
@@ -1435,10 +1471,13 @@ def send_inputs(
                             f"{local.name} is over {MAX_MODEL_BYTES // (1024 * 1024)} MB, "
                             "more than Kiln's servers take. Simplify it first.",
                         )
-                    token, said = _upload(
-                        "/api/view/mesh", local, {"source": "1"}, "artifact_token",
-                        on_miss=missed.append,
-                    )
+                    try:
+                        token, said = _upload(
+                            "/api/view/mesh", local, {"source": "1"}, "artifact_token",
+                            on_miss=missed.append,
+                        )
+                    except PictureNotCleaned as refused:
+                        return kwargs, _picture_refusal(tool, refused)
                     if token is None:
                         return kwargs, _not_sent(
                             tool, "MODEL_NOT_SENT", missed[-1] if missed else None,
@@ -1460,9 +1499,12 @@ def send_inputs(
                 f"{local.name} is over {MAX_IMAGE_BYTES // (1024 * 1024)} MB, "
                 "more than Kiln's servers take for an image.",
             )
-        token, said = _upload(
-            "/api/images/upload", local, None, "image_token", on_miss=missed.append,
-        )
+        try:
+            token, said = _upload(
+                "/api/images/upload", local, None, "image_token", on_miss=missed.append,
+            )
+        except PictureNotCleaned as refused:
+            return kwargs, _picture_refusal(tool, refused)
         if token is None:
             return kwargs, _not_sent(
                 tool, "IMAGE_NOT_SENT", missed[-1] if missed else None,

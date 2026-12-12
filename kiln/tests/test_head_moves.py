@@ -1,12 +1,9 @@
-"""A printer's own pause and cancel moves, learned from the ones Kiln sends.
+"""A printer's own pause and cancel moves, kept from the ones Kiln sends.
 
-Pinned here: how a log begun while the printer was still printing is read
-(:func:`kiln.bench.block_start`, :func:`kiln.bench.way_back`,
-:func:`kiln.bench.logged_block`) -- the print's last lines left out, the
-climb seen from where the head stopped, and nothing said by a log that
-began late, that shows the head off the print first, or whose way back
-was not seen; that an observation from real use never replaces one from a
-guided session; and the watch itself, through a real adapter's own
+Pins :func:`kiln.bench.block_start`, :func:`kiln.bench.way_back` and
+:func:`kiln.bench.logged_block` on logs that do and do not show a move;
+that an observation from real use never replaces one from a guided
+session; and the watch itself, through a real adapter's own
 ``pause_print`` / ``resume_print`` / ``cancel_print``: what it keeps, that
 a printer that cannot say where its head is is never polled, and that the
 command's result is never touched.
@@ -67,8 +64,6 @@ class TestWhereTheBlockBegins:
         assert points[start] == STOP[0][:3] and layer == LAYER
 
     def test_a_log_that_began_after_the_block_had_says_nothing(self):
-        # The head already up and travelling: no filament went forward first,
-        # so the log cannot show where the block began.
         points, extruder = _split(CLIMB[1:] + PARK)
         assert isinstance(bench.block_start(points, extruder, FOOTPRINT), str)
 
@@ -79,16 +74,11 @@ class TestWhereTheBlockBegins:
         assert points[start] == STOP[0][:3]
 
     def test_a_purge_off_the_print_before_any_climb_says_nothing(self):
-        # A lift too small to count, a travel off the print, a purge there:
-        # the last push is not over the print, so the log cannot tell the
-        # print from the block.
         low = [(140.0, 128.0, 1.5, 10.7), (-40.0, 128.0, 1.5, 10.7), (-40.0, 128.0, 1.5, 14.0)]
         points, extruder = _split(PRINT + STOP + low + CLIMB)
         assert isinstance(bench.block_start(points, extruder, FOOTPRINT), str)
 
     def test_a_head_already_climbing_when_the_log_began_never_raises_the_layer_claimed(self):
-        # The stop's sample caught mid-lift: the layer claimed is that height,
-        # so the climb counted from it can only be smaller than the real one.
         points, extruder = _split(PRINT + [(140.0, 128.0, 1.8, 10.7)] + CLIMB[1:] + PARK)
         start, layer = bench.block_start(points, extruder, FOOTPRINT)
         assert points[start][2] == 1.8 and layer == 1.8
@@ -271,9 +261,7 @@ def watching(home, monkeypatch):
     from .conftest import serve_synthetic_roster_records
 
     # The Ender 3's record served with the bed these readings are laid out
-    # on, whatever is installed here: its real record is kiln-pro's, so a
-    # session without kiln-pro served a made-up 250 mm cube and one with it
-    # the real bed, and the kept bed differed by machine.
+    # on, the same whatever is installed here.
     serve_synthetic_roster_records(monkeypatch, volumes={"ender3": (220.0, 220.0, 250.0)})
     monkeypatch.setenv(head_moves.TEST_OPT_IN_ENV, "1")
     monkeypatch.setattr(head_moves, "SETTLE_S", 0.15)
@@ -410,9 +398,8 @@ class TestTheWatch:
 # The end of a print, and the footprint read while the print runs
 # ---------------------------------------------------------------------------
 
-#: A print's last layers climbing 0.2 mm at a time -- far more than a block's
-#: own rise over a few minutes -- then the last line stops, the head climbs
-#: and travels to its park.
+#: A print's last layers, then the last line stops, the head climbs and
+#: travels to its park.
 LAST_LAYERS = [
     (x, 110.0 + 5.0 * k, z, 20.0 + 0.5 * n)
     for n, (k, z, x) in enumerate(
@@ -634,7 +621,7 @@ class TestWhatWasLearnedIsSaid:
 
 
 # ---------------------------------------------------------------------------
-# The first print first: the lesson is offered after it, for what it left
+# The lesson offer
 # ---------------------------------------------------------------------------
 
 
@@ -706,7 +693,7 @@ class TestTheFirstPrintFirst:
         assert _next_reply() is None, "said once"
         assert daily_stats.get_daily_stats()["bench_funnel"] == {
             "learned|motion|real_print": 1, "offered|motion|first_print": 1}
-        # Once, ever: the next print asks nothing.
+        # A later print does not repeat the offer.
         head_moves.print_ended("ender")
         time.sleep(0.2)
         assert _next_reply() is None
@@ -732,8 +719,7 @@ class TestTheFirstPrintFirst:
         assert _next_reply() is None and bench.may_offer(bench.unit_of(m), "first_print") is True
         from tests.test_bench import _verdict
 
-        # Nothing a test print could teach about the moves: the ONE offer is
-        # the second lesson, never the coin print, and never both.
+        # The offer is made at most once for this printer.
         monkeypatch.setattr(bench, "blanks_for", lambda adapter, pid: (["filament_change"], _verdict(ok=True)))
         bench.offer_after_first_print(m, "x")
         block = _next_reply()
@@ -742,7 +728,7 @@ class TestTheFirstPrintFirst:
             "limits", f"One small test print teaches Kiln how steep, how far and how thin your {name} really prints, "
             "so it judges your designs by what your printer can do.")]
         assert not any(bench.may_offer(bench.unit_of(m), door) for door in bench.OFFER_DOORS if door != "lesson")
-        # Once, ever: the next print asks nothing.
+        # A later print does not repeat the offer.
         bench.offer_after_first_print(m, "x")
         assert _next_reply() is None
 

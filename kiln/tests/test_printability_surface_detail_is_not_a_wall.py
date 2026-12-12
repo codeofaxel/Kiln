@@ -1,16 +1,9 @@
 """A sub-nozzle ridge standing on solid is surface detail, not a wall.
 
---- regression pinned by review (fails at 16bd6a93) ---
-
-A part with carved or embossed relief must not be refused for a thin wall
-when the thin feature is a ridge standing on solid floor: that ridge is detail
-the print will lose, not a wall.
-
-So a chord thinner than the nozzle is first asked what stands behind it.
-A feature that ends within a couple of millimetres on one side and whose
-solid thickens to bulk a step down the other side is DETAIL: counted and
-named as detail the print will lose, never a wall that stops the print.  A
-wall is thin all the way down.
+A part with carved or embossed relief is not refused for a thin wall when
+the thin feature is a ridge standing on solid floor: that ridge is counted
+and named as detail the print will lose, never a wall that stops the print.
+A feature thin all the way down is a wall.
 """
 from __future__ import annotations
 
@@ -63,7 +56,7 @@ def test_a_free_standing_thin_wall_is_still_a_wall():
     mesh = _union(_box((0, 0, 0), (30, 30, 3)), wall)
     walls = _measure(mesh)
     thin = [r for r in walls.problematic_regions if r["thickness_mm"] < 0.4]
-    assert thin, "a 0.3 mm wall fifteen millimetres tall must still be a wall"
+    assert thin, "a 0.3 mm wall fifteen millimeters tall must still be a wall"
     assert walls.fine_detail_count == 0
 
 

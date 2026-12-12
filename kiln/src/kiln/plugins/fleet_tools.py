@@ -14,7 +14,7 @@ import logging
 from typing import Any
 
 from kiln import plain_words as _plain_words
-from kiln.tool_annotations import destructive, read_only
+from kiln.tool_annotations import read_only
 
 _logger = logging.getLogger(__name__)
 
@@ -25,11 +25,9 @@ def _survey_plates(
     """``(plates, None)`` -- one plate block per named printer from kiln-pro's
     fleet survey -- or ``(None, error_dict)``.
 
-    The survey is kiln-pro's (``kiln.placement_fleet.for_fleet``): the
-    single-machine placement verdict asked once per machine, each plate read
-    as Kiln reads its own candidates.  This door reads the job's envelope
-    from the file (public Kiln's own reader) and hands it over; the tier
-    gate is the survey's, one gate, and its refusal is relayed as it is.
+    The survey is kiln-pro's (``kiln.placement_fleet.for_fleet``).  This
+    door reads the job's envelope from the file and hands it over; the tier
+    gate is the survey's, and its refusal is relayed as it is.
     """
     import kiln.server as _srv
     from kiln import _pro_placement_bridge as bridge
@@ -68,15 +66,12 @@ def _served_route(
 ) -> dict[str, Any]:
     """Route through Kiln's servers when the router is not installed here.
 
-    The question is the same one the local engine answers; the facts it
-    needs are read HERE and sent: the candidates as the registry reads them
-    (``collect_routing_candidates`` -- model, state, queue depth, materials,
-    each machine's settled results with the version as COUNTS, never an
-    address, a credential or a machine fingerprint), one plate reading per
-    machine (:func:`kiln._pro_placement_bridge.fleet_readings`), the job's
-    own sliced file once, and the version being printed when it is known.
-    The server judges the plates, scores the machines and answers the plan
-    or the refusal in this door's own shape, and it is relayed as it is.  A
+    The facts it needs are read here and sent: the candidates
+    (``collect_routing_candidates``; never an address, a credential or a
+    machine fingerprint), one plate reading per machine
+    (:func:`kiln._pro_placement_bridge.fleet_readings`), the job's sliced
+    file, and the version being printed when it is known.  The plan or the
+    refusal comes back in this door's own shape and is relayed as it is.  A
     call that got no answer is said in the shared voice
     (:mod:`kiln.served_answer`), and nothing is routed.
     """
@@ -349,9 +344,7 @@ class _FleetToolsPlugin:
 
     Tools:
         - fleet_analytics
-        - list_fleet_sites
         - fleet_status_by_site (retired: points at fleet_status(by_site=True))
-        - update_printer_site
         - route_print_job
         - fleet_submit_job (retired: points at plan_multi_copy_split)
         - fleet_job_status (retired: points at split_plan_status)
@@ -433,31 +426,6 @@ class _FleetToolsPlugin:
                 return _srv._error_dict(f"Kiln couldn't put together the fleet report: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
 
         # ------------------------------------------------------------------
-        # list_fleet_sites
-        # ------------------------------------------------------------------
-
-        @mcp.tool(annotations=read_only("List fleet sites"))
-        @_srv.requires_tier(_srv.LicenseTier.ENTERPRISE)
-        def list_fleet_sites() -> dict:
-            """List all fleet sites/locations with printer counts.
-
-            Returns the distinct sites defined across registered printers.
-            Useful for multi-site fleet dashboards.
-
-            Requires Enterprise license.
-            """
-            try:
-                sites = _srv._get_registry().list_sites()
-                site_data = []
-                for site in sites:
-                    printers = _srv._get_registry().get_printers_by_site(site)
-                    site_data.append({"site": site, "printer_count": len(printers), "printers": printers})
-                return {"success": True, "sites": site_data, "count": len(site_data)}
-            except Exception as exc:
-                _logger.exception("Unexpected error in list_fleet_sites")
-                return _srv._error_dict(f"Kiln couldn't list the fleet's sites: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
-
-        # ------------------------------------------------------------------
         # fleet_status_by_site
         # ------------------------------------------------------------------
 
@@ -476,53 +444,6 @@ class _FleetToolsPlugin:
                 "`fleet_status(by_site=True)`. Nothing was changed.",
                 code="RETIRED",
             )
-
-        # ------------------------------------------------------------------
-        # update_printer_site
-        # ------------------------------------------------------------------
-
-        @mcp.tool(annotations=destructive("Set a printer's site"))
-        @_srv.requires_tier(_srv.LicenseTier.ENTERPRISE)
-        def update_printer_site(
-            name: str,
-            site: str,
-            tags: str | None = None,
-        ) -> dict:
-            """Assign a printer to a physical site/location with optional tags.
-
-            Args:
-                name: Registered printer name.
-                site: Physical site or location label (e.g. ``"nyc-lab"``,
-                    ``"chicago-floor-2"``).
-                tags: Comma-separated key=value pairs for metadata
-                    (e.g. ``"building=A,floor=3,owner=team-alpha"``).
-
-            Requires Enterprise license.
-            """
-            if err := _srv._check_auth("admin"):
-                return err
-            try:
-                parsed_tags: dict[str, str] | None = None
-                if tags:
-                    parsed_tags = {}
-                    for pair in tags.split(","):
-                        pair = pair.strip()
-                        if "=" in pair:
-                            k, v = pair.split("=", 1)
-                            parsed_tags[k.strip()] = v.strip()
-
-                _srv._get_registry().update_printer_metadata(name, site=site, tags=parsed_tags)
-                meta = _srv._get_registry().get_metadata(name)
-                return {
-                    "success": True,
-                    "message": f"Printer {name!r} assigned to site {site!r}.",
-                    "metadata": meta.to_dict(),
-                }
-            except _srv.PrinterNotFoundError:
-                return _srv._error_dict(f"Printer {name!r} not registered.", code="NOT_FOUND")
-            except Exception as exc:
-                _logger.exception("Unexpected error in update_printer_site")
-                return _srv._error_dict(f"Kiln couldn't update the printer's site: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
 
         # ------------------------------------------------------------------
         # route_print_job
@@ -568,7 +489,7 @@ class _FleetToolsPlugin:
                 material: Required filament material (e.g. "PLA", "PETG").
                 quality: Quality preference — "draft", "standard", or "fine".
                 priority: Job urgency — "low", "normal", or "high"; "high"
-                    favours a printer that can start now, beside a part
+                    favors a printer that can start now, beside a part
                     still on its plate included.
                 version_id: The kept design version this file is a print of,
                     when the caller knows it.  Left out, Kiln resolves it
@@ -652,10 +573,8 @@ class _FleetToolsPlugin:
                         code="NO_ELIGIBLE_PRINTERS",
                     )
 
-                # quality picks how much the score favours reliability;
-                # priority picks how much it favours getting started fast.
-                # Both map onto the router's 1-5 weight knobs, defaulting
-                # to its neutral 3.
+                # quality and priority are passed to the router as its
+                # 1-5 settings, 3 when not given.
                 quality_priority = {"draft": 1, "standard": 3, "fine": 5}.get(
                     (quality or "standard").lower(), 3
                 )

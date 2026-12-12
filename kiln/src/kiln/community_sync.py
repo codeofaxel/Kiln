@@ -16,20 +16,17 @@ Two directions, and they do NOT use the same door:
   :func:`sync_community_print_async` hand one anonymized outcome to the
   Kiln API (:func:`send_contribution`), anonymously: no sign-in, no
   credential, nothing that names this machine.  The server checks it and
-  writes it to the pool, so when the pool refuses a write the refusal
-  reaches Kiln rather than a log on this disk.  Every install does this,
-  on every tier; nothing here is gated.
+  writes it to the pool.  Every install does this, on every tier; nothing
+  here is gated.
 * **Read back** — :func:`fetch_community_insights` asks the Kiln API for a
   *computed aggregate* by printer model and material, authenticated as this
   machine.  Nobody reads
   the raw table: the server holds the credentials, reduces the matching
   rows to counts and rates, and returns only that.
 
-Every read degrades to ``None`` — signed out, offline, or a plan that
-doesn't include community insights all land in the same place, and every
-caller already treats ``None`` as "use local knowledge alone".  Community
-data has always been a bonus layer on top of Kiln's own answer, never a
-prerequisite for one.
+Every read degrades to ``None`` (signed out, offline, or a plan that
+doesn't include community insights), which every caller treats as "use
+local knowledge alone".
 """
 
 from __future__ import annotations
@@ -45,11 +42,6 @@ from typing import Any
 
 _logger = logging.getLogger(__name__)
 
-# Kiln releases before this one wrote contributions straight into the pool
-# with the database's public key.  Those installs still do, and the database
-# keeps accepting their exact request (kiln-pro's client-write contracts pin
-# it); this release and later go through ``_CONTRIBUTE_ROUTE`` instead.
-
 # Read side — the Kiln API computes the aggregate; we never see rows.
 _HOSTED_API_URL = "https://api.kiln3d.com"
 _INSIGHT_ROUTE = "/api/community/insight"
@@ -58,9 +50,7 @@ _STATS_ROUTE = "/api/community/stats"
 _CONTRIBUTE_ROUTE = "/api/community/contribute"
 _CONTRIBUTE_TIMEOUT = 10.0
 
-# Pull-side cache: community aggregates rarely change within an hour,
-# and network hops on every generation would be a silent performance
-# tax.  Cache to disk with a short TTL; skip the network on cache hit.
+# Pull-side cache on disk with a short TTL; a cache hit skips the network.
 # Resolved at call time so ``HOME`` overrides (tests, sandboxes) work.
 _COMMUNITY_CACHE_TTL_SECONDS = 3600  # 1 hour
 _COMMUNITY_FETCH_TIMEOUT = 8.0
@@ -74,11 +64,9 @@ def community_sharing_enabled() -> bool:
     """Check if this install participates in the anonymous community
     learning loop.
 
-    Default is ON — the data shared is printer model + material + nozzle
+    Default is ON: the data shared is printer model + material + nozzle
     size + outcome + failure_mode, with no file paths, no user
-    identifiers, and no PII.  The network effect of participating
-    (better cross-installation intelligence for everyone) outweighs the
-    opt-in friction.
+    identifiers, and no PII.
 
     Users who want to disable sharing can set
     ``KILN_COMMUNITY_OPT_IN=false`` (or ``0``, ``no``, ``off``) in their
@@ -90,9 +78,7 @@ def community_sharing_enabled() -> bool:
     return resolve(COMMUNITY_ENV)
 
 
-# Backward-compat alias.  The original name suggested "opt-in" semantics
-# but the behavior was always opt-out by default; ``community_sharing_enabled``
-# is the honest name.  Kept so existing callers don't break.
+# Backward-compat alias of ``community_sharing_enabled``.
 community_opt_in_enabled = community_sharing_enabled
 
 
@@ -119,23 +105,9 @@ def _away_from_the_real_home() -> bool:
 def network_sends_suppressed() -> bool:
     """True when this process must not POST to the shared community corpus.
 
-    The write-side guards each protected a STORE: ``daily_stats``
-    protects the real stats file, ``community_outbox`` protects the real
-    per-user outbox DB — and both stand down when a test points them at
-    its own path, because a custom path means "I want to exercise this
-    store."  The hole: isolating the store is exactly what DISARMS the
-    outbox guard, and a sender under it with no guard of its own lets a
-    suite with a relocated HOME exercise the outbox "safely" and still
-    publish its fixtures to every real user.  Store isolation and
-    network safety are different questions; this answers the second one,
-    independent of any path.
-
-    A run whose home is not the person's own is refused too: a sandboxed
-    run, or any process whose ``HOME`` has been moved off the account's real
-    home.  Every harness that runs Kiln's code must move its home, so such a
-    run is nobody's install and its rows describe no real print.  (A probe
-    script run in a throwaway home is neither pytest nor CI, and without
-    this rule its test recoveries reach the shared corpus.)
+    Independent of any store path.  A run whose home is not the person's
+    own is refused too: a sandboxed run, or any process whose ``HOME`` has
+    been moved off the account's real home.
 
     A test that really wants the send path (with a mocked or sandboxed
     network) says so explicitly: ``KILN_COMMUNITY_TEST_SEND=1``.  An
@@ -159,12 +131,9 @@ def network_sends_suppressed() -> bool:
 
 #: What the server's answer means for a queued contribution.  A refusal
 #: (400/422) is about THIS row and spends one of its retries.  Everything
-#: else that is not a delivery is about the door, not the row: too many sends
-#: from here (429), the pool unavailable or our server not answering (5xx), a
-#: server that predates the route (404), or this machine being offline.  Those
-#: come back as :data:`kiln.community_outbox.DEFERRED`, and the queue keeps
-#: the row without spending a retry -- spending them on a shut door is how
-#: twelve weeks of contributions were deleted unsent in 2026.
+#: else that is not a delivery (429, 5xx, 404, or this machine offline)
+#: comes back as :data:`kiln.community_outbox.DEFERRED`, and the queue keeps
+#: the row without spending a retry.
 _REFUSED_STATUSES = frozenset({400, 409, 413, 422})
 
 
@@ -448,12 +417,8 @@ def fetch_community_insights(
     if not printer_model or not material:
         return None
 
-    # One noun per machine, applied BEFORE both the query and the cache
-    # key.  Previously the cache key lowercased/sanitized while the query
-    # went out raw — so "Bambu A1" and "bambu a1" shared one cache file
-    # while querying two different cohorts, and whichever fired first
-    # answered for the other (1-hour TTL).  The door normalizes writes
-    # with this same function; the read must speak the same language.
+    # One noun per machine, applied before both the query and the cache
+    # key, with the same normalization the door applies to writes.
     from kiln.community_outbox import canonical_printer_model
 
     printer_model = canonical_printer_model(printer_model)

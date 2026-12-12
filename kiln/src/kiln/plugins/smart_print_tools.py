@@ -123,7 +123,7 @@ class _SmartPrintToolsPlugin:
                     the printer.
                 placement: Where the part goes when the plate still holds
                     the last print: ``[x, y]`` in mm, a named region
-                    (``"front-left"``, ``"centre"``, …), or ``"keep"``.
+                    (``"front-left"``, ``"center"``, …), or ``"keep"``.
                     Omitted, an occupied plate refuses before slicing and
                     lists the spots that would work.
                     The clearance verdict is always given; placing and
@@ -167,10 +167,7 @@ class _SmartPrintToolsPlugin:
             # 1. Resolve adapter + effective printer_id.
             # ------------------------------------------------------------------
             try:
-                # _srv._registry is the raw module global and is None until
-                # something calls _get_registry(); reaching through it reported
-                # a configured printer as "could not connect".  The shared door
-                # initialises the registry and falls back to config.yaml.
+                # The shared door: initializes the registry and falls back to config.yaml.
                 adapter = _srv._resolve_adapter(printer_name)
             except Exception as exc:
                 return _srv._error_dict(
@@ -185,11 +182,8 @@ class _SmartPrintToolsPlugin:
             # ------------------------------------------------------------------
             # 2. Auto-detect material from AMS when not supplied.
             # ------------------------------------------------------------------
-            # The one reader every slicing door uses (the global tray id,
-            # the second AMS unit, the external spool, the A1's tray_now=255
-            # with trays loaded are all its business, not this door's), so
-            # the retry weighs the print with the same spool slice_and_print
-            # would on the same reading.
+            # The one reader every slicing door uses, so the retry weighs the print with
+            # the same spool slice_and_print would.
             material_detected: str | None = None
             effective_material = material
             if effective_material is None:
@@ -262,9 +256,7 @@ class _SmartPrintToolsPlugin:
             # ------------------------------------------------------------------
             merged_overrides: dict[str, str] = {**diagnosis_overrides, **extra_overrides}
 
-            # Printer's own start routine (kiln-pro handoff): the adapter is
-            # already in hand from step 1, and a retry is precisely where the
-            # machine's own PRINT_START — chamber, mesh, purge — matters most.
+            # Printer's own start routine: the adapter is already in hand from step 1.
             start_handoff: str | None = None
             _sg_patch, _sg_reason = start_gcode_override_from_printer(
                 adapter, effective_pid, merged_overrides, material=effective_material,
@@ -297,12 +289,7 @@ class _SmartPrintToolsPlugin:
             # ------------------------------------------------------------------
             # 5b. Pre-print validation gate.
             #
-            # A retry is the most consequential place to validate: the
-            # previous attempt failed, and slicer-override fixes can only
-            # paper over mesh-level issues (non-manifold, paper-thin
-            # walls, intersecting volumes).  Re-sending the same broken
-            # mesh through a re-slice will fail the same way.  Auto-
-            # repair the mesh before slicing; block the retry on a
+            # Repair the mesh before slicing; block the retry on a
             # ready_to_print=False verdict.  Bypass with skip_validation=True.
             # ------------------------------------------------------------------
             validation_summary: dict | None = None
@@ -334,11 +321,8 @@ class _SmartPrintToolsPlugin:
             # ------------------------------------------------------------------
             # 6. Slice, upload, print — mirroring slice_and_print's flow.
             # ------------------------------------------------------------------
-            # The plate may still hold the print that failed: the shared
-            # step every slice door takes (plate gate, slicer, a skirt or
-            # brim past the bed's edge settled, the second verdict on the
-            # sliced file).  A retry is where a diagnosis adds a wide brim
-            # to a part that already failed.
+            # The shared step every slice door takes (plate gate, slicer, a skirt or
+            # brim past the bed's edge settled, the second verdict on the sliced file).
             from kiln.plugins.slicer_tools import _attach_placement, _placed_slice
             from kiln.slicer import owner_asks
 
@@ -353,8 +337,7 @@ class _SmartPrintToolsPlugin:
                 )
             except SlicerNotFoundError as exc:
                 return _srv._error_dict(
-                    f"Kiln couldn't find a slicer: {_plain_words.said(exc)}. "
-                    "Install PrusaSlicer or OrcaSlicer.",
+                    f"Kiln couldn't find a slicer: {_plain_words.said(exc)}",
                     code="SLICER_NOT_FOUND",
                 )
             except SlicerError as exc:
@@ -368,13 +351,10 @@ class _SmartPrintToolsPlugin:
             if slice_err is not None:
                 return slice_err
             model_path, place_info = sinfo["effective_input"], sinfo["placement"]
-            # A plate that still holds the print that failed is never
-            # started onto: the file carries the maker's own start sequence.
-            # Refused before the wrap and the upload, with the slice and its
-            # verdict attached so the work is not lost.
-            # A slice the verdict plans a quiet start for goes on: the wrap
-            # writes the plan into the file and the pre-print gate judges it
-            # against the printer at the moment of the start.
+            # A plate that still holds the failed print is never started onto: refused
+            # before the wrap and the upload, with the slice and its verdict attached.
+            # A slice the verdict plans a quiet start for goes on: the wrap writes the
+            # plan into the file and the pre-print gate judges it at the start.
             from kiln.plate_state import start_refusal
 
             quiet_plan = sinfo["quiet_start"]
@@ -395,9 +375,7 @@ class _SmartPrintToolsPlugin:
                         thumbnail_inputs_for_model,
                     )
 
-                    # Hand the wrap the model it was sliced from, or the
-                    # printer shows a blank tile for a retry the user is
-                    # already watching more closely than a first attempt.
+                    # Hand the wrap the model it was sliced from, for the printer's thumbnail.
                     _stl_paths, _source_3mf = thumbnail_inputs_for_model(
                         model_path
                     )
@@ -416,8 +394,7 @@ class _SmartPrintToolsPlugin:
                         # either, so nothing is handed on.
                         return _srv._error_dict(str(exc), code=exc.code)
                     if quiet_plan is not None or lift_floor is not None:
-                        # A raw file, or one without the plan, would carry
-                        # the vendor's start onto the occupied plate.
+                        # A raw file, or one without the plan, is not handed on either.
                         return _srv._error_dict(
                             f"Kiln could not write the file for a start beside what is on the plate ({exc}), "
                             "so it won't hand a file on. Clear the plate and say so, then retry.",

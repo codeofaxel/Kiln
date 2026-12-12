@@ -60,8 +60,7 @@ class FakeJob:
 #: counters read as a stall.  The watchdog owns no stall number of its own.
 STALL_S: float = 15 * 60 + 60
 
-#: A real Bambu fault code: 1200-8007, "failed to extrude the filament",
-#: measured on an A1.  Which fault it names does not matter to
+#: A Bambu fault code (1200-8007).  Which fault it names does not matter to
 #: the rules under test -- only that the printer reports one.
 A_FAULT: int = 302022663
 
@@ -307,19 +306,13 @@ class TestPrintError:
 
 
 class TestAFaultTheMachineHasActedOn:
-    """Bambu firmware reports ``print_error`` once it has ALREADY acted.
-
-    It pauses the job or ends it.  An emergency stop on top of that cancels a
-    recoverable pause or lands on a print that is already over -- harmless
-    only while the stop itself did nothing, and a ten-hour print killed for a
-    filament runout once it does.
+    """A ``print_error`` on a print the printer has paused or ended is
+    reported, not answered with an emergency stop.
     """
 
     def test_replay_2026_08_13_a_print_the_printer_already_failed_is_not_stopped(self):
-        """The server log on the A1, 21:02: the outcome hook recorded
-        ``prev='running'→new='failed', hms=50348044``, then the watchdog raised
-        ``RED FLAG [print_error]`` and dispatched an emergency stop onto a print
-        the printer had already failed.  Replayed at the watchdog's cadence."""
+        """A print the printer has already failed is not given an emergency
+        stop; replayed at the watchdog's cadence."""
         wd, adapter, clock, _ = _make_watchdog()
         adapter.state = _reading(PrinterStatus.PRINTING)
         assert wd.step() is None
@@ -351,8 +344,8 @@ class TestAFaultTheMachineHasActedOn:
         assert [f for f in anomalies if f.kind == "red"] == []
 
     def test_a_paused_print_reporting_a_code_is_said_once_as_needing_a_person(self):
-        """An A1 paused at its first colour change on a filament fault must
-        not leave the watchdog reporting zero flags of either colour.
+        """An A1 paused at its first color change on a filament fault must
+        not leave the watchdog reporting zero flags of either color.
         Stopping nothing is right; saying nothing is not."""
         wd, adapter, clock, anomalies = _make_watchdog()
         adapter.state = _reading(PrinterStatus.PRINTING)
@@ -436,8 +429,8 @@ class TestAFaultThePrinterIsPrintingThrough:
         assert adapter.emergency_stops == 0
 
     def test_a_code_during_a_stop_kiln_asked_for_stops_nothing(self):
-        """Stopping a Bambu walks its firmware through a real code; that code
-        is the stop's own noise, not a fault to stop the machine for."""
+        """A code raised while the watchdog's own stop is landing is not
+        treated as a fault to stop for."""
         from kiln.auto_record_hook import register_cancel_intent
         from kiln.printers.base import outcome_printer_name
 
@@ -1135,13 +1128,8 @@ class TestThreadLifecycle:
 
 
 class TestYellowFlagsAreDelivered:
-    """A warning nobody receives is not a warning.
-
-    Before the notify/stop split, ``on_anomaly`` was reachable only from
-    ``_trip``, which also fires the e-stop.  Yellow flags were therefore
-    appended to an in-memory list and logged, and nothing in ``kiln/src`` ever
-    read that list — so ``wifi_weak`` and ``chamber_fan_stalled`` had never
-    reached a caller.
+    """A yellow flag reaches the caller through ``on_anomaly`` without
+    firing the emergency stop.
     """
 
     def test_yellow_flag_reaches_the_callback(self):
@@ -1210,7 +1198,7 @@ class TestYellowFlagsAreDelivered:
         assert adapter.emergency_stops == 0
 
 
-class TestRedFlagBehaviourUnchanged:
+class TestRedFlagBehaviorUnchanged:
     """The split must be invisible to red flags."""
 
     # Both of these reach the setpoint before dropping away from it. A gap
@@ -1331,9 +1319,8 @@ class TestWarmupCeiling:
     def test_the_warning_reaches_the_caller_before_anything_stops(self):
         """Say something long before doing anything — and say it to someone.
 
-        This is the half that only works because reporting and stopping are
-        separate: before that split a yellow flag went to a list nothing
-        reads, so a fifteen-minute warmup would have warned nobody.
+        Warnings reach the user well before any stop, because reporting is
+        separate from stopping.
         """
         wd, adapter, clock, anomalies = _make_watchdog(warmup_timeout_s=600.0)
         adapter.state.tool_temp_target = 220.0
@@ -1465,11 +1452,8 @@ class TestWarmupCeiling:
         assert flag.context["warming_seconds"] >= 600.0
 
     def test_the_default_ceiling_is_generous(self):
-        """A policy choice about tolerating ambiguity, not a physical constant.
-
-        It must comfortably clear the slowest legitimate warmup we know of —
-        a large enclosed bed reaching an ABS temperature in a cold room,
-        which runs 15-25 minutes.
+        """A policy choice about tolerating ambiguity, not a physical constant;
+        it must comfortably clear the slowest legitimate warmup.
         """
         assert DEFAULT_WARMUP_TIMEOUT_S >= 1500.0
         assert 0.0 < WARMUP_WARN_FRACTION < 1.0

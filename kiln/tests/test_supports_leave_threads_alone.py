@@ -1,24 +1,11 @@
 """A thread's grooves stay clear of supports; a real overhang beside it is held.
 
-A screw thread's flanks can read as overhang and turn supports on, filling
-its grooves; four causes of that, each guarded here:
-
-* only downward regions holding a flat face were span-checked, and a screw
-  thread's flanks (60 degrees) are never flat;
-* faces leaning up out of the plate band were counted as overhangs and kept
-  out of every region, so a thread's start at the foot of a rod could never
-  be cleared;
-* the bridge shortcut cleared the whole part when its lowest ceiling was a
-  bridge (the screw's hex socket roof), whatever hung elsewhere;
-* once supports are on for anything, the slicer supports every slope it finds,
-  a thread included, at any threshold.
-
-So these tests judge the verdict on parts built here, then slice the real
-parts and read the G-code: a threaded part alone gets no supports at all, and
-a threaded part with a shelf gets them under the shelf and nowhere near the
+These tests judge the verdict on parts built here, then slice the real parts
+and read the G-code: a threaded part alone gets no supports at all, and a
+threaded part with a shelf gets them under the shelf and nowhere near the
 thread.  Everything is judged on public Kiln's 45-degree floor, what a plain
-install judges with.  The slicing half needs PrusaSlicer and OpenSCAD (public
-CI has neither) and the bundled BOSL2.
+install judges with.  The slicing half needs PrusaSlicer and OpenSCAD
+(public CI has neither) and the bundled BOSL2.
 """
 
 from __future__ import annotations
@@ -158,9 +145,7 @@ def _flared_post(reach: float, path: Path) -> Path:
 
 class TestTheVerdict:
     def test_a_steep_lip_a_slicer_closes_needs_no_supports(self, tmp_path):
-        """A 60-degree lip 1.5 mm deep closes from the wall it hangs off, as a
-        thread's flank closes from its root.  It had no flat face, so it was
-        never span-checked and called for supports."""
+        """A 60-degree lip 1.5 mm deep off a wall is cleared."""
         judged = judge_supports(str(_flared_post(1.5, tmp_path / "lip.stl")))
         assert judged.overhangs.overhang_triangle_count > 0, "the lip is an overhang"
         assert support_verdict(judged) is None
@@ -172,9 +157,9 @@ class TestTheVerdict:
         assert support_verdict(judged), "a 12 mm slope off a wall needs supports"
 
     def test_the_bridge_shortcut_clears_ceilings_never_slopes(self, tmp_path):
-        """An 8 mm bridge a slicer spans, carrying a 60-degree flare 3 mm wide
-        above it.  The shortcut that calls the bridge spannable cleared the
-        whole part, the flare with it."""
+        """An 8 mm bridge a slicer spans, carrying a 60-degree flare 3 mm wide above
+        it: the bridge is cleared and the flare is still held.
+        """
         left = trimesh.creation.box((3, 12, 15))
         left.apply_translation((-5.5, 0, 7.5))
         right = trimesh.creation.box((3, 12, 15))
@@ -211,20 +196,20 @@ class TestTheVerdict:
         from kiln.printability import _load_mesh_for_analysis
 
         tris = np.asarray(_load_mesh_for_analysis(str(stl))[0], dtype=float)
-        centres = tris.mean(axis=1)
+        centers = tris.mean(axis=1)
         normals = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
         unit_nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
         downward = unit_nz < -math.sin(math.radians(45.0)) + 1e-6
-        on_thread = (np.hypot(centres[:, 0] - axis[0], centres[:, 1] - axis[1]) <= outer + 0.2) & (
-            centres[:, 2] > z0 + 0.5) & (centres[:, 2] < z1)
+        on_thread = (np.hypot(centers[:, 0] - axis[0], centers[:, 1] - axis[1]) <= outer + 0.2) & (
+            centers[:, 2] > z0 + 0.5) & (centers[:, 2] < z1)
         kept = np.zeros(len(tris), dtype=bool)
         kept[judged.support_kept_off_faces] = True
         flanks = np.flatnonzero(downward & on_thread)
         assert len(flanks) > 100, f"{name}: the thread's flanks were not found"
         assert kept[flanks].all(), f"{name}: {int((~kept[flanks]).sum())} flank faces left to the slicer"
         (x0, x1), (y0, y1), under = _UNDER_SHELF
-        shelf = np.flatnonzero((centres[:, 0] > x0) & (centres[:, 0] < x1) & (centres[:, 1] > y0)
-                               & (centres[:, 1] < y1) & np.isclose(centres[:, 2], under) & downward)
+        shelf = np.flatnonzero((centers[:, 0] > x0) & (centers[:, 0] < x1) & (centers[:, 1] > y0)
+                               & (centers[:, 1] < y1) & np.isclose(centers[:, 2], under) & downward)
         assert len(shelf) and not kept[shelf].any(), f"{name}: the shelf's underside was kept off supports"
 
 
@@ -242,7 +227,7 @@ def test_the_kept_off_faces_go_to_the_slicer_painted(tmp_path):
     stl = _flared_post(1.5, tmp_path / "lip.stl")
     mesh = trimesh.load(str(stl), process=False)
     decision = SliceSupports(enabled=True, decided_by="analysis", reason="test", kept_off=(0, 1, 2))
-    path, painted = kept_off_input(str(stl), decision, str(tmp_path), bed_centre=(128.0, 128.0))
+    path, painted = kept_off_input(str(stl), decision, str(tmp_path), bed_center=(128.0, 128.0))
     assert painted == 3
     model = zipfile.ZipFile(path).read("3D/3dmodel.model").decode()
     rows = re.findall(r"<triangle [^>]*/>", model)
@@ -254,7 +239,7 @@ def test_the_kept_off_faces_go_to_the_slicer_painted(tmp_path):
     assert float(move[1]) + (lo[1] + hi[1]) / 2 == pytest.approx(128.0)
     assert float(move[2]) + lo[2] == pytest.approx(0.0, abs=1e-6)
     unpainted = SliceSupports(enabled=True, decided_by="analysis", reason="test")
-    assert kept_off_input(str(stl), unpainted, str(tmp_path), bed_centre=(128.0, 128.0)) is None
+    assert kept_off_input(str(stl), unpainted, str(tmp_path), bed_center=(128.0, 128.0)) is None
 
 
 # ---------------------------------------------------------------------------
@@ -300,12 +285,12 @@ def _slice(tmp_path, monkeypatch):
     profile = resolve_slicer_profile("bambu_a1")
     shape = re.search(r"^bed_shape\s*=\s*(.+)$", Path(profile).read_text(), re.M).group(1)
     corners = np.array([[float(v) for v in p.split("x")] for p in shape.split(",")])
-    centre = (corners.min(axis=0) + corners.max(axis=0)) / 2
+    center = (corners.min(axis=0) + corners.max(axis=0)) / 2
 
     def slice_(stl: Path, slicer_path: str | None = _PRUSA):
         """The slice result, and the shift from the part's frame to the bed's."""
         lo, hi = trimesh.load(str(stl)).bounds
-        shift = np.array([centre[0] - (lo[0] + hi[0]) / 2, centre[1] - (lo[1] + hi[1]) / 2, -lo[2]])
+        shift = np.array([center[0] - (lo[0] + hi[0]) / 2, center[1] - (lo[1] + hi[1]) / 2, -lo[2]])
         result = slice_file(str(stl), output_dir=str(tmp_path / "out"), profile=profile,
                             slicer_path=slicer_path, timeout=900)
         return result, shift
@@ -314,7 +299,7 @@ def _slice(tmp_path, monkeypatch):
 
 
 def _near_thread(points: np.ndarray, shift, axis, height, outer) -> int:
-    """Support samples within a millimetre of the thread's crest, over its height."""
+    """Support samples within a millimeter of the thread's crest, over its height."""
     if not len(points):
         return 0
     ax = np.asarray(axis, dtype=float) + shift[:2]
@@ -404,7 +389,7 @@ def _support_samples(gcode: str) -> np.ndarray:
 @pytest.mark.parametrize("slicer", list(_ANY_SLICER) or ["none installed"])
 def test_supports_for_an_arm_above_a_thread_stay_out_of_its_grooves(tmp_path, monkeypatch, _slice, slicer):
     """The arm is held along its length and the thread under it is left
-    alone: no support line in a groove, next to none within a millimetre of
+    alone: no support line in a groove, next to none within a millimeter of
     the crest, and the answer says so because the file shows it."""
     axis, height, outer = _ARM_THREAD
     result, shift = _slice(_build(_SCREW_UNDER_AN_ARM, tmp_path, monkeypatch), _ANY_SLICER[slicer])
@@ -415,7 +400,7 @@ def test_supports_for_an_arm_above_a_thread_stay_out_of_its_grooves(tmp_path, mo
     grooves = int(((r < outer - 0.1) & beside).sum())
     assert grooves == 0, f"{slicer}: {grooves} support samples in the thread's grooves"
     near = int(((r <= outer + 1.0) & beside).sum())
-    assert near < 1000, f"{slicer}: {near} support samples within a millimetre of the thread"
+    assert near < 1000, f"{slicer}: {near} support samples within a millimeter of the thread"
     just_under = points[points[:, 2] > _ARM_UNDERSIDE + shift[2] - 1.5]
     for side in (-1, 1):
         reach = side * (just_under[:, 0] - (axis[0] + shift[0]))
@@ -448,7 +433,7 @@ def test_the_answer_says_supports_touch_the_kept_off_faces_when_the_file_shows_t
     faces = tuple(int(i) for i in leaning)
     assert faces, "the lip's underside was not found"
     asked = SliceSupports(enabled=True, decided_by="analysis", reason="test", kept_off=faces, kept_off_painted=len(faces))
-    placed = placed_for_reading(str(stl), asked, bed_centre=(128.0, 128.0)).kept_clear
+    placed = placed_for_reading(str(stl), asked, bed_center=(128.0, 128.0)).kept_clear
     assert len(placed) == len(faces)
     asked = SliceSupports(enabled=True, decided_by="analysis", reason="test", kept_off=faces,
                           kept_off_painted=len(faces), kept_clear=placed)
@@ -521,9 +506,9 @@ LIBRARY = {
 @needs_openscad
 @pytest.mark.parametrize("name", list(LIBRARY))
 def test_library_threads_are_left_alone(tmp_path, monkeypatch, _slice, name):
-    """Kiln's library threads lean exactly 45 degrees, the public floor's own
-    limit: a slicer handed that angle supports them (measured: 236 support
-    moves on the bolt beside a shelf), so beside a shelf they go over painted."""
+    """No support reaches Kiln's library threads, on their own or beside a
+    shelf.
+    """
     if not _library_cuts_real_teeth():
         pytest.skip("this tree's SCAD library still draws the old ribbon threads")
     from kiln.curve_resolution import apply_rule

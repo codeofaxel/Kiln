@@ -176,12 +176,12 @@ class TestPiecesLaidOnEachOther:
 
 
 class TestAPartBelowThePlateIsJudgedOnIt:
-    def test_a_part_centred_on_the_origin_reads_like_one_on_the_plate(self, tools, tmp_path):
+    def test_a_part_centered_on_the_origin_reads_like_one_on_the_plate(self, tools, tmp_path):
         seated = _write_stl(tmp_path / "seated.stl", _box((0, 0, 0), (20, 20, 20)).triangles)
-        centred = _write_stl(tmp_path / "centred.stl", _box((-10, -10, -10), (10, 10, 10)).triangles)
+        centered = _write_stl(tmp_path / "centered.stl", _box((-10, -10, -10), (10, 10, 10)).triangles)
 
         on_plate = tools["analyze_printability"](file_path=seated)
-        out = tools["analyze_printability"](file_path=centred)
+        out = tools["analyze_printability"](file_path=centered)
 
         assert out["verdict"] == on_plate["verdict"] == "ready"
         assert out["report"]["placement"]["faults"] == []
@@ -189,8 +189,8 @@ class TestAPartBelowThePlateIsJudgedOnIt:
         assert "judged resting on the plate" in out["message"]
 
     def test_validate_and_prepare_mesh_passes_it(self, tools, tmp_path, no_auth):
-        centred = _write_stl(tmp_path / "centred.stl", _box((-10, -10, -10), (10, 10, 10)).triangles)
-        out = tools["validate_and_prepare_mesh"](file_path=centred)
+        centered = _write_stl(tmp_path / "centered.stl", _box((-10, -10, -10), (10, 10, 10)).triangles)
+        out = tools["validate_and_prepare_mesh"](file_path=centered)
 
         assert out["passed"] is True
 

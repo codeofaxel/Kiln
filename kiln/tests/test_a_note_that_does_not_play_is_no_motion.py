@@ -3,9 +3,8 @@
 When a file with separate parts joins a goal, Kiln asks its servers to work
 out how it moves unless something already plays beside it.  "Plays" is read
 through the notes' own readers: a mechanism note whose block does not play
-(held back, or kept from a check that did not read every pair) and a joints
-note whose joints are all gears are not motion that plays, so the file is
-still read.  A note that plays is left as it is.
+and a joints note whose joints are all gears are not motion that plays, so
+the file is still read.  A note that plays is left as it is.
 
 Walked with kiln-pro removed from the import system and Kiln's servers
 stood in for, as a plain install meets it.

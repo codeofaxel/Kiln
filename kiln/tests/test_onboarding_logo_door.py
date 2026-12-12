@@ -1,12 +1,9 @@
 """The first things an agent reads name the tool that carves a logo.
 
-Putting a logo on a generated product took an agent sixteen calls: the
-photo-relief generator (``generate_wall_plaque``) and the saved-recipe replay
-(``apply_decoration``) all read as "the decoration tool" from their
-names, and nothing in ``get_started`` or the skill manifest said which
-one carves fresh content.  Both now carry a workflow that names
-``decorate_surface`` as the carve tool, the ``decorate_next`` field a
-generator's result hands it, and what each look-alike is for.
+``get_started`` and the skill manifest name ``decorate_surface`` as the
+tool that carves fresh content, the ``decorate_next`` field a generator's
+result hands it, and what ``generate_wall_plaque`` and ``apply_decoration``
+are for instead.
 """
 
 from __future__ import annotations

@@ -9,8 +9,6 @@ These tests pin the rule and, at least as importantly, pin the places it
 must NOT reach: the machine Kiln is actually driving keeps every command
 including emergency stop, Kiln's own internal peer reads are never gated by
 the rule they exist to evaluate, and every uncertainty allows the command.
-A licensing rule that blocks when it cannot prove its case is worse than no
-rule, because the workaround people learn is to distrust the gate entirely.
 """
 
 from __future__ import annotations
@@ -34,8 +32,7 @@ class _FakeAdapter:
     """A real object, not a Mock.
 
     A Mock auto-creates ``serial`` and ``host``, which silently defeats the
-    fingerprint's fallback chain and would make these tests pass for the
-    wrong reason -- the same trap the fleet-gate tests call out.
+    fingerprint's fallback chain.
     """
 
     def __init__(self, serial: str, *, state=PrinterStatus.PRINTING, job_file="bracket.gcode", elapsed=600):
@@ -353,13 +350,10 @@ class TestTheAdapterChokepoint:
 def _real_adapter_class():
     """A genuine PrinterAdapter subclass, for tests that need the WRAPPER.
 
-    This distinction matters more than it looks.  The gate is installed by
-    ``__init_subclass__``, so a plain stand-in that merely LOOKS like an
-    adapter is never wrapped, and every call sails past the rule untouched.
-    A test written against such a stand-in passes whether the gate works or
-    not — which is exactly what happened to the registry tests below: the
-    exemption they were meant to prove was switched off and the result did
-    not move.
+    The gate is installed by ``__init_subclass__``, so a plain stand-in that
+    merely looks like an adapter is never wrapped, and a test written
+    against it passes whether the gate works or not; these tests use a real
+    subclass.
     """
     from kiln.printers.base import (
         PrinterAdapter,
@@ -442,9 +436,8 @@ class TestThroughTheRealAdapterMethods:
 
     Everything above calls ``check_command`` directly, which tests the
     reasoning and not the wiring.  These go through the actual adapter
-    methods, because the wiring is where a rule like this historically
-    fails: the gate existed on start_print and every sibling method walked
-    past it for months.
+    methods, so every sibling method is shown to pass through the gate, not
+    only start_print.
     """
 
     @staticmethod
@@ -505,12 +498,8 @@ class TestThroughTheRealAdapterMethods:
         assert engagement.current() is None
 
     def test_the_gate_costs_no_extra_round_trips(self, monkeypatch):
-        """Measured, because the first version cost one per engagement.
-
-        Claiming from inside the gate meant the first status call on every
-        engagement asked the printer twice.  The claim reads the answer the
-        command already returned instead.
-        """
+        """Claiming an engagement asks the printer no extra time: the claim
+        reads the answer the command already returned."""
         cls = self._adapter_class()
         a = cls("AAA111")
         registry = PrinterRegistry()
@@ -643,7 +632,7 @@ class TestAFleetStopNeverLiesAboutWhatItStopped:
         assert record.gcode_sent == []
 
     def test_a_real_delivery_failure_still_latches(self):
-        """The safe behaviour for the indeterminate case is unchanged."""
+        """The safe behavior for the indeterminate case is unchanged."""
         coord = self._coordinator()
 
         def _send(printer_id):
@@ -667,14 +656,12 @@ class TestOwningPrintersIsStillFree:
     Kiln enumerates its own registry to build the printer listing, to find
     idle machines, and to answer status queries — all by calling get_state
     on every printer at once, on a thread pool.  That is Kiln asking about
-    its own hardware, not a person commanding a machine.  If the rule
-    refused those, someone with two printers would open the listing, see
-    the second one as an error, and conclude Kiln had lost their hardware.
+    its own hardware, not a person commanding a machine, so the rule never
+    refuses those.
 
-    These use a REAL PrinterAdapter subclass on purpose.  The gate is
-    installed by ``__init_subclass__``, so a look-alike stand-in is never
-    wrapped and the test would pass with the exemption switched off — which
-    is precisely how the first version of this class fooled itself.
+    These use a REAL PrinterAdapter subclass: the gate is installed by
+    ``__init_subclass__``, so a look-alike stand-in is never wrapped and
+    could not show the exemption works.
     """
 
     @staticmethod
@@ -719,6 +706,17 @@ class TestOwningPrintersIsStillFree:
 
         a, b, registry = self._two_registered(monkeypatch)
         assert registry.get_printers_by_status(PrinterStatus.PRINTING) == ["a1", "garage"]
+
+    def test_declaring_a_second_printers_model_is_never_refused(self, monkeypatch):
+        """Telling Kiln what model a printer is sends nothing to the printer,
+        and it is what binds that printer's safety limits, so it works for
+        every machine at every plan while Kiln works with another."""
+        from kiln.printers.base import apply_declared_model
+
+        a, b, _ = self._two_registered(monkeypatch)
+        apply_declared_model(b, {"printer_model": "ender3"})
+        assert b._safety_profile_id == "ender3"
+        assert b._printer_model == "ender3"
 
     def test_the_marker_does_not_leak_to_a_real_command(self, monkeypatch):
         """An internal read must not excuse the next user command.

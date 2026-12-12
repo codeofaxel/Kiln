@@ -60,7 +60,7 @@ def _resolve_tool_build_volume(
 
 class _DesignReasoningToolsPlugin:
     """Structural analysis, design reinforcement, plate arrangement, and
-    template optimisation tools.
+    template optimization tools.
 
     Tools:
         - analyze_structural_risks
@@ -86,7 +86,7 @@ class _DesignReasoningToolsPlugin:
 
     @property
     def description(self) -> str:
-        return "Structural analysis, design reinforcement, plate arrangement, and template optimisation tools"
+        return "Structural analysis, design reinforcement, plate arrangement, and template optimization tools"
 
     def register(self, mcp: Any) -> None:  # noqa: C901, PLR0915
         """Register design reasoning tools with the MCP server."""
@@ -118,7 +118,7 @@ class _DesignReasoningToolsPlugin:
             can reason about *where* problems are, not just *that* they exist.
 
             A file smaller than anything a printer makes (a scene exported
-            in metres) is answered with ``units_question`` and no risk: the
+            in meters) is answered with ``units_question`` and no risk: the
             counts are ``None`` until its size is settled.
 
             :param file_path: Path to the STL file.
@@ -423,30 +423,25 @@ class _DesignReasoningToolsPlugin:
         @mcp.tool(annotations=read_only("Infer print settings"))
         def infer_print_settings(
             file_path: str,
-            material: str = "PLA",
+            material: str = "",
         ) -> dict:
             """Infer optimal slicer settings from structural analysis.
 
-            Bridges the gap between **design analysis** and **print success**.
-            Analyzes the mesh for structural risks, then recommends concrete
-            slicer parameters (perimeters, infill, supports, brim, layer height)
-            tuned to compensate for the design's weaknesses.
-
-            **Examples of what it catches:**
-
-            - Thin neck detected → increase perimeters to 4+
-            - Cantilever overhangs → enable tree supports
-            - High center of gravity → add brim for bed adhesion
-            - Stress concentrations → switch to gyroid infill at 50%+
-            - Sharp corners → fine layer height for detail
-
-            Material-specific: defaults vary by PLA/PETG/ABS/Nylon/TPU/ASA/PC.
+            Returns concrete slicer settings (perimeters, infill, supports,
+            brim, layer height) adjusted for the structural risks found in the
+            mesh, each with the reason it was changed.  Defaults vary by
+            material.
 
             :param file_path: Path to the STL file.
             :param material: Filament type (PLA, PETG, ABS, Nylon, TPU, ASA, PC).
+                Name it: called without one, Kiln asks which and works nothing out.
             :returns: Dict with perimeters, infill, supports, brim, layer height,
                       orientation, special notes, and confidence level.
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             try:
                 from kiln.design_reasoning import infer_print_settings as _infer
 
@@ -744,7 +739,7 @@ class _DesignReasoningToolsPlugin:
 
             Returns a list of positioned part specs ready to pass directly to
             ``compose_multicolor_3mf`` — pass the SAME ``printer_id`` to that
-            call: the composer re-centres a group it judges off ITS plate
+            call: the composer re-centers a group it judges off ITS plate
             (256mm by default), so composing a layout packed for a different
             bed without the printer undoes this placement.
 
@@ -754,9 +749,9 @@ class _DesignReasoningToolsPlugin:
             Example -- two coasters, each with a body + QR layer::
 
                 positioned = auto_arrange_parts_on_plate(part_specs=[
-                    {"stl_path": "/tmp/c1_body.stl", "extruder": 1, "group": 0, "material": "PLA Grey"},
+                    {"stl_path": "/tmp/c1_body.stl", "extruder": 1, "group": 0, "material": "PLA Gray"},
                     {"stl_path": "/tmp/c1_qr.stl",   "extruder": 2, "group": 0, "material": "PLA Black"},
-                    {"stl_path": "/tmp/c2_body.stl",  "extruder": 1, "group": 1, "material": "PLA Grey"},
+                    {"stl_path": "/tmp/c2_body.stl",  "extruder": 1, "group": 1, "material": "PLA Gray"},
                     {"stl_path": "/tmp/c2_qr.stl",    "extruder": 2, "group": 1, "material": "PLA Black"},
                 ], plate_width=256, plate_depth=256, gap_mm=5)
                 # -> each part now has "x", "y" set; pass to compose_multicolor_3mf
@@ -795,7 +790,7 @@ class _DesignReasoningToolsPlugin:
             try:
                 from kiln.multicolor_3mf import auto_arrange_parts as _arrange
             except ImportError as exc:
-                return {"success": False, "error": f"Kiln's multi-colour file builder didn't load: {_plain_words.said(exc)}.", **_plain_words.detail_field(exc)}
+                return {"success": False, "error": f"Kiln's multi-color file builder didn't load: {_plain_words.said(exc)}.", **_plain_words.detail_field(exc)}
 
             try:
                 bed, plate_width, plate_depth, plate_printer = plate_for_door(
@@ -1133,13 +1128,9 @@ class _DesignReasoningToolsPlugin:
             if best_result is None:
                 return _srv._error_dict("None of the attempts worked.", code="ITERATION_EXHAUSTED")
 
-            # B11 brief passthrough: if the caller supplied a saved-goal id
-            # AND the winning iteration produced a mesh, write the
-            # ``design_brief:<id>`` intent sidecar next to the best file so
-            # downstream audit honor + failure_history + compare-versions
-            # all light up against the saved goal.  Best-effort — kiln-pro
-            # not installed silently skips, same pattern as the audit's
-            # honor-gate hook in original_design.py.
+            # When the caller named a saved goal and the best round produced a mesh,
+            # write the ``design_brief:<id>`` sidecar beside it.  Skipped when that
+            # fails.
             _attach_brief_to_iteration_result(goal_id, best_result)
 
             # The quick mesh check that picked the best round stays in the
@@ -1183,7 +1174,7 @@ class _DesignReasoningToolsPlugin:
         def optimize_print_orientation(
             file_path: str,
             output_path: str = "",
-            material: str = "pla",
+            material: str = "",
             printer_id: str = "",
         ) -> dict:
             """Auto-rotate a mesh to minimize overhangs and maximize bed contact.
@@ -1199,7 +1190,9 @@ class _DesignReasoningToolsPlugin:
 
             :param file_path: Path to the STL file.
             :param output_path: Output path.  Defaults to overwriting the input.
-            :param material: Material the verdict is judged for (default ``"pla"``).
+            :param material: Material the verdict is judged for.  Left empty,
+                no plastic is assumed: the verdict is checked with general figures, no
+                one plastic's, and ``no_plastic_named`` says so.
             :param printer_id: Optional printer the verdict is judged for.
             :returns: Dict with rotation angles, overhang stats, the
                 printability verdict, and new dimensions.
@@ -1208,16 +1201,16 @@ class _DesignReasoningToolsPlugin:
                 return err
             try:
                 from kiln.generation.validation import optimize_orientation
-                from kiln.material_limits import assuming
+                from kiln.named_plastic import judged_for_any_plastic, say_when_unnamed
 
-                with assuming(material) as plastic:
+                with judged_for_any_plastic(material) as plastic:
                     result = optimize_orientation(
                         file_path,
                         output_path=output_path or None,
                         material=plastic,
                         printer_id=printer_id or None,
                     )
-                response = {"success": True, **result}
+                response = say_when_unnamed(material, {"success": True, **result})
                 try:
                     from kiln_pro.plugins.git_render_tools import (
                         attach_inspect_bundle,
@@ -1246,7 +1239,7 @@ class _DesignReasoningToolsPlugin:
             bed_y_mm: float = 0.0,
             bed_z_mm: float = 0.0,
             printer_id: str = "",
-            material: str = "pla",
+            material: str = "",
         ) -> dict:
             """Single-call print readiness check with optional auto-repair.
 
@@ -1320,10 +1313,10 @@ class _DesignReasoningToolsPlugin:
                     resolved = resolve_build_volume(printer_id)
                     resolved_model_id = resolved[0] if resolved else None
 
-                from kiln.material_limits import assuming
+                from kiln.named_plastic import judged_for_any_plastic, say_when_unnamed
 
-                with assuming(material) as plastic:
-                    response = {
+                with judged_for_any_plastic(material) as plastic:
+                    response = say_when_unnamed(material, {
                         "success": True,
                         **can_print_now(
                             file_path,
@@ -1333,7 +1326,7 @@ class _DesignReasoningToolsPlugin:
                             printer_id=printer_id or None,
                             material=plastic,
                         ),
-                    }
+                    })
                 if resolved_model_id and bed.volume is not None:
                     response["bed_size_source"] = "printer_intelligence"
                     response["bed_size_model_id"] = resolved_model_id
@@ -1368,9 +1361,7 @@ class _DesignReasoningToolsPlugin:
                 file (.step, .stp), which is converted automatically.
             :returns: Dict with support volume (mm\u00b3), weight (g), and overhang stats.
             """
-            # STEP in, mesh out — the one shared door, never a per-tool
-            # branch, so the CAD format engineering customers actually send
-            # works here instead of failing several layers down.
+            # STEP in, mesh out, through the shared door.
             from kiln.step_import import resolve_mesh_input
 
             file_path, _conversion, _refusal = resolve_mesh_input(file_path)

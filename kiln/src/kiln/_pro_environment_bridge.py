@@ -28,7 +28,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from kiln.served_answer import Miss, classify_answer, classify_transport_error, local_fault
+from kiln.served_answer import Miss, classify_answer, classify_transport_error, local_fault, read_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -110,9 +110,10 @@ def _read(answer: Any) -> tuple[dict[str, Any] | None, Miss | None]:
             kept["known"] = True
             return kept, None
         return None, Miss("unanswered", detail="an answer with no verdict in it")
-    if isinstance(answer, dict) and answer.get("success") is False and answer.get("code") == REFUSED_CODE:
+    refused = read_refusal(answer)
+    if isinstance(answer, dict) and answer.get("success") is False and refused.code == REFUSED_CODE:
         # The servers' own ruling on a request they could not read.
-        return None, Miss("refused", code=REFUSED_CODE, detail=str(answer.get("error") or ""))
+        return None, Miss("refused", code=REFUSED_CODE, detail=refused.words())
     miss = classify_answer(answer) if isinstance(answer, dict) else None
     return None, miss or Miss("unanswered", detail="an answer that did not say it succeeded")
 

@@ -32,25 +32,10 @@ those warnings from the caller's own source (a bundled library's internals
 are not the caller's to fix), and :func:`run_openscad` refuses the run,
 naming each setting and its line.
 
-And it is where a mesh the fast engine left open is rebuilt with the exact
-one.  When a compile not already on CGAL writes an STL that is not closed, and
-its only flaw is separate closed pieces that touch, the pieces that touch are
-joined into one closed solid in place (:func:`_joined_touching_pieces`), and
-that file is kept when it is closed and the same part, so the same source
-makes the same file however busy the machine is.  Otherwise the
-same command runs once more with ``--backend=cgal``, within
-:data:`EXACT_ENGINE_TIMEOUT_S`, and its file is kept only if it is closed;
-otherwise the first file stays.  An
-OpenSCAD too old to know the option refuses it, and the first file stays.
-When the first file stays although it is open, the returned object says so:
-``fast_engine_kept`` holds the sentence a person reads, what the file is, why
-the exact engine's file did not replace it, and what to do
-(:func:`fast_engine_kept_sentence`).
-Before that check, at any size, a binary STL from such a compile is written
-again without its triangles collapsed to a line or a point
-(:func:`kiln.generation.validation.drop_collapsed_triangles`), the rest byte
-for byte, so a part is judged closed exactly when it is closed apart from
-them (``TestTrianglesCollapsedToALineOrAPoint``).
+And it is where an STL the fast engine left open is closed when it can be:
+the closed file replaces it only when it is the same part, and when the
+first file stays although it is open, ``fast_engine_kept`` on the returned
+object holds the sentence a person reads (:func:`fast_engine_kept_sentence`).
 
 The crash retry: when OpenSCAD dies of SIGSEGV before writing any output,
 :func:`run_openscad` retries that crash and only that crash, on the rules its
@@ -298,11 +283,8 @@ def present_signals(*names: str) -> frozenset[int]:
 
     CPython's :mod:`signal` module on Windows has no ``SIGBUS`` and no
     ``SIGTRAP``; reading either as an attribute raises at import time and
-    takes every ``kiln`` entrypoint down with it (issue #146).  A crash
-    set is built from whatever the platform offers and degrades, on
-    Windows, to ``SIGSEGV`` alone — which is right: the startup race the
-    sets exist for is a macOS libc bug, and a platform that cannot spell
-    the signal cannot produce the crash.
+    takes every ``kiln`` entrypoint down with it.  A crash set is built
+    from whatever the platform offers (on Windows, ``SIGSEGV`` alone).
     """
     return frozenset(
         int(sig) for sig in (getattr(signal, name, None) for name in names) if sig is not None
@@ -311,46 +293,25 @@ def present_signals(*names: str) -> frozenset[int]:
 
 #: Signals treated as "the process crashed on its way up, try again".
 #:
-#: Only the memory-fault signals.  The exclusions are the point:
-#:
-#: - ``SIGABRT`` is how a C++ assertion or an uncaught exception exits.
-#:   OpenSCAD can abort on genuinely bad geometry, and that is a real
-#:   answer about a real model — retrying it burns time to print the
-#:   same message twice.
-#: - ``SIGKILL`` is the OOM killer or a human.  A retry of an
-#:   out-of-memory kill is a second trip to the same wall, on a machine
-#:   that just told us it is out of room.
-#: - ``SIGTERM``/``SIGINT`` are somebody asking for this to stop.
-#:   Restarting it is the opposite of what was asked.
+#: Only the memory-fault signals; ``SIGABRT``, ``SIGKILL``, ``SIGTERM`` and
+#: ``SIGINT`` are never retried.
 _CRASH_SIGNALS = present_signals("SIGSEGV", "SIGBUS")
 
 #: Return codes that mean one of :data:`_CRASH_SIGNALS` killed the child.
 #:
 #: :func:`subprocess.run` reports a signal death as a negative return
-#: code.  The ``128 + N`` spellings cannot arise from this module — it
-#: never launches through a shell — and are carried for the same reason
-#: :mod:`kiln.slicer` carries them: cheap, and correct if a caller ever
-#: hands a result from elsewhere to :func:`crashed_on_startup`.
+#: code; the ``128 + N`` spellings are accepted too, for a result handed to
+#: :func:`crashed_on_startup` from elsewhere.
 OPENSCAD_CRASH_RETURNCODES = frozenset(
     {-sig for sig in _CRASH_SIGNALS} | {128 + sig for sig in _CRASH_SIGNALS}
 )
 
-#: How long a run may take and still be blamed on the startup race.
-#:
-#: The captured crash happens in ``localization_init()`` — before argument
-#: parsing, before the file is opened, milliseconds into the process.  A
-#: segfault forty seconds into a CGAL boolean is a different animal, and
-#: retrying it means waiting out that boolean two more times to be told
-#: the same thing.  Ten seconds is far past any plausible startup on a
-#: loaded machine and far short of real geometry work.
+#: How long a run may take and still be treated as a startup crash and
+#: retried.  A crash after this is reported as the model's answer, not
+#: retried.
 _STARTUP_CRASH_WINDOW_S = 10.0
 
 #: Total attempts, so two retries after the first crash.
-#:
-#: A startup-lottery crash is independent per launch, so a third ticket
-#: costs milliseconds and buys real coverage.  Beyond that the odds say
-#: it is not the lottery, and the honest move is to report the crash
-#: rather than keep pulling the handle.
 _DEFAULT_ATTEMPTS = 3
 
 
@@ -651,23 +612,17 @@ def run_openscad(
     every OpenSCAD call site.  Output is always captured, because every
     OpenSCAD site in Kiln wants stderr.
 
-    A rerun happens only when all of the following hold, and the whole
-    point is what each one rules out:
+    A rerun happens only when all of the following hold:
 
-    - the child died of :data:`_CRASH_SIGNALS` — so a non-zero exit with
-      a real OpenSCAD diagnostic on stderr is returned untouched.  A
-      syntax error in a user's SCAD is an answer, and retrying an answer
-      just hides it behind a delay;
-    - it wrote nothing to *output_path* — so a crash after a complete
-      write is handed back for the caller to salvage, the same call the
-      Orca path in :mod:`kiln.slicer` makes;
-    - it died inside :data:`_STARTUP_CRASH_WINDOW_S` — so a crash during
-      real geometry work is reported once instead of three times;
+    - the child died of :data:`_CRASH_SIGNALS` (a non-zero exit with an
+      OpenSCAD diagnostic on stderr is returned untouched);
+    - it wrote nothing to *output_path* (a crash after a complete write is
+      handed back for the caller to salvage);
+    - it died inside :data:`_STARTUP_CRASH_WINDOW_S`;
     - attempts remain.
 
     Timeouts and :exc:`OSError` (a missing or unrunnable binary) are not
-    caught.  They propagate to the caller, which already handles both
-    and would only be confused by three of them.
+    caught; they propagate to the caller.
 
     :param cmd: Full argv, starting with the OpenSCAD binary path.
     :param timeout: Per-attempt timeout in seconds.  A retry gets a
@@ -676,9 +631,8 @@ def run_openscad(
     :param text: Decode stdout/stderr as text.  ``False`` matches the
         sites that only test the return code and want bytes.
     :param output_path: The file this command is supposed to produce, if
-        it produces one.  Without it a crash cannot be told from a crash
-        that finished the job first, and the retry becomes willing to
-        throw away good output.
+        it produces one, so a crash that finished the job first is not
+        retried.
     :param attempts: Total attempts including the first.  ``1`` disables
         retrying entirely.
     :returns: The :class:`subprocess.CompletedProcess` of the last
@@ -748,39 +702,23 @@ def _launch(
 #: its fast Manifold backend unless told otherwise.
 _EXACT_ENGINE_FLAG = "--backend=cgal"
 #: The longest the exact engine may take to close what the fast one left
-#: open.  CGAL can be far slower, so past this the fast engine's file stands
-#: and the delay a person waits stays bounded.
+#: open; past this the fast engine's file stands.
 EXACT_ENGINE_TIMEOUT_S = 60.0
 #: Files above this are not loaded to check; the cost is memory, not time.
 _CLOSURE_CHECK_MAX_BYTES = 256 * 1024 * 1024
 #: A fast-engine file past this many triangles is not rebuilt with the exact
-#: engine, because the rebuild's memory grows with the triangle count and the
-#: hosted server's memory is shared by every caller.  The parts the rebuild
-#: exists for are far smaller than this.  The cap holds on a local install
-#: too, so an open part past it keeps its fast file there as well.
+#: engine, on every install.
 _EXACT_ENGINE_MAX_TRIANGLES = 100_000
 #: How far the exact engine's part may differ from the fast engine's and still
-#: be the same part: its volume as a share of the fast one's (judged only when
-#: the open file has a volume to judge; a file missing a whole face has none),
-#: and its outer size as a share of the fast one's diagonal.  A closing seam
-#: moves these by far less; a dropped feature moves them by far more, and the
-#: exact engine's part is then not taken.
+#: be the same part; past it the exact engine's part is not taken.
 _SAME_PART_SHARE = 0.01
 
 
 def release_checked_mesh() -> None:
-    """Free the trimesh mesh a check just loaded, now rather than whenever.
+    """Free the trimesh mesh a check just loaded, now rather than at the next cycle collection.
 
-    A trimesh mesh holds reference cycles, so it outlives the check that
-    loaded it until Python's cycle collector happens to run, and whatever
-    runs next peaks on top of it: after a hollow check, a relief carve's
-    face record measured 360 MB still held and peaked 180 MB higher than it
-    does alone.  Collecting here makes each step's peak its own.
-
-    Call it only when a mesh was built.  A full collection walks every
-    tracked object in the process and holds every thread while it does: in
-    the hosted API (about two million objects) that was 0.39 s a call,
-    against 0.4 ms for a check the triangle arrays answer on their own.
+    Call it only when a mesh was built: a full collection walks every
+    tracked object and pauses every thread while it does.
     """
     import gc
 
@@ -839,7 +777,7 @@ def _drop_collapsed_triangles(path: str | None) -> None:
 def _same_part(fast_path: str, exact_path: str) -> bool:
     """True when the exact engine's file is the fast engine's part, closed.
 
-    Anything it cannot judge counts as the same part, as before this check.
+    Anything it cannot judge counts as the same part.
     """
     try:
         import numpy as np
@@ -858,7 +796,7 @@ def _same_part(fast_path: str, exact_path: str) -> bool:
         if not np.isfinite(fast_volume) or fast_volume <= _SAME_PART_SHARE * float(np.prod(fast.extents)):
             return True  # no volume to compare against; the outer size agreed
         return abs(abs(float(exact.volume)) - fast_volume) <= _SAME_PART_SHARE * fast_volume
-    except Exception:  # noqa: BLE001 — an unreadable file leaves the old behaviour
+    except Exception:  # noqa: BLE001 — an unreadable file counts as the same part
         logger.debug("same-part check could not read %s / %s", fast_path, exact_path, exc_info=True)
         return True
 
@@ -1002,7 +940,7 @@ def _joined_touching_pieces(path: str) -> bool:
             return False
         os.replace(joined_path, path)
         return True
-    except Exception:  # noqa: BLE001 -- the exact engine is asked instead, as before
+    except Exception:  # noqa: BLE001 -- the exact engine is asked instead
         logger.debug("the touching pieces of %s could not be joined", path, exc_info=True)
         return False
     finally:

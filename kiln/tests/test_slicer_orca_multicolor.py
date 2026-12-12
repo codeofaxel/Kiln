@@ -1,21 +1,18 @@
 """Multicolor 3MF slicing through the Orca dialect.
 
-The bug this pins: a painted multicolor 3MF (dual-channel paint_color +
+Pins that a painted multicolor 3MF (dual-channel paint_color +
 mmu_segmentation, as written by compose_painted_3mf / paint_mesh_regions)
-sliced through ANY backend flattened to one filament.  The Orca dialect
-spoke the right CLI but ``write_orca_presets`` always emitted exactly one
-filament preset, so Orca had no slots for colors 2..N — measured 0 tool
-changes on a three-color file that now measures 186.
+sliced through the Orca dialect gets one filament preset per color and
+emits tool changes.
 
 Three layers of coverage, mirroring test_slicer_orca.py's split:
 
 * unit — the N-filament preset expansion and the process keys the
-  painted path needs (each one a measured hard failure when missing);
+  painted path sets;
 * wiring — ``_slice_with_orca`` argv and the Prusa→Orca auto-switch,
   with the slicer subprocess mocked (house idiom);
 * binary — the real OrcaSlicer slicing a real painted file, asserting
-  tool changes in the emitted G-code, because the whole feature is a
-  claim about a subprocess.
+  tool changes in the emitted G-code.
 """
 
 from __future__ import annotations
@@ -181,8 +178,7 @@ class TestFilamentExpansion:
         ]
 
     def test_every_slot_states_filament_is_support(self):
-        """Measured refusal without it: "filament_is_support's count 1
-        not equal to filament_colour's size 3"."""
+        """Every per-filament vector is stated once per filament."""
         p = settings_to_orca_presets(
             _SETTINGS, name="t", filament_colors=_COLORS,
         )
@@ -200,8 +196,7 @@ class TestFilamentExpansion:
             assert {k: v for k, v in f.items() if k not in varying} == base
 
     def test_line_widths_derive_from_nozzle(self):
-        """Measured crash without them: "Flow::spacing() produced
-        negative spacing" — an MMU-only flow defaults to zero width."""
+        """The painted path states a positive width for every flow it uses."""
         p = settings_to_orca_presets(
             dict(_SETTINGS, nozzle_diameter="0.6"),
             name="t",
@@ -216,8 +211,7 @@ class TestFilamentExpansion:
             assert p.process[key] == "0.63", key
 
     def test_prime_tower_enabled_and_placed(self):
-        """Measured failure without placement: "found gcode in
-        unprintable area ... error_code = 4"."""
+        """The painted path places the parts inside the printable area."""
         p = settings_to_orca_presets(
             _SETTINGS, name="t", filament_colors=_COLORS,
             wipe_tower_xy=(200.0, 60.0),
@@ -228,10 +222,9 @@ class TestFilamentExpansion:
         assert float(p.process["prime_tower_width"]) == PRIME_TOWER_WIDTH_MM
 
     def test_no_placement_means_no_tower_not_a_broken_one(self):
-        """A tower enabled without a placement is what fails the slice
-        (Orca's default spot can be off-plate).  Measured: with no tower
-        at all the file still slices with every color — so an unknown bed
-        costs the tower, never the colors."""
+        """With no placement Kiln omits the tower, and the file still slices
+        with every color.
+        """
         p = settings_to_orca_presets(
             _SETTINGS, name="t", filament_colors=_COLORS, wipe_tower_xy=None,
         )
@@ -242,9 +235,9 @@ class TestFilamentExpansion:
         assert p.process["line_width"] == "0.42"
 
     def test_single_filament_output_is_unchanged(self):
-        """The regression guard: an unpainted slice emits exactly what it
-        did before multicolor existed — no prime tower, no widths, one
-        filament preset under the historical name."""
+        """The regression guard: an unpainted slice emits no prime tower, no
+        widths, and one filament preset under its usual name.
+        """
         p = settings_to_orca_presets(_SETTINGS, name="t")
         assert len(p.filaments) == 1
         assert p.filaments[0] is p.filament
@@ -348,12 +341,25 @@ class TestDetectionForSlicing:
         assert evidence is not None
         assert evidence["filament_slots_needed"] == 3
 
-    def test_colors_fall_back_past_the_palette(self, tmp_path):
+    def test_a_slot_past_the_palette_is_not_given_a_color(self, tmp_path):
+        """A slot the file states no color for gets none here: never a
+        stand-in passed off as the file's (the slice draws it in a plain
+        placeholder and says so)."""
+        from kiln.multicolor_3mf import NOT_STATED, slot_colors
+
         evidence = detect_3mf_multicolor(_painted_3mf(tmp_path))
         colors = multicolor_filament_colors(evidence, 5)
         assert colors[:3] == _COLORS
-        assert len(colors) == 5
-        assert all(re.fullmatch(r"#[0-9A-F]{6}", c) for c in colors[3:])
+        assert colors[3:] == [None, None]
+        assert [where for _, where in slot_colors(evidence, 5)][3:] == [NOT_STATED, NOT_STATED]
+
+    def test_a_slot_the_file_leaves_takes_the_color_loaded(self, tmp_path):
+        from kiln.multicolor_3mf import FROM_FILE, FROM_LOADED, slot_colors
+
+        evidence = {**detect_3mf_multicolor(_painted_3mf(tmp_path)), "loaded_colors": [None, None, None, "#123456"]}
+        pairs = slot_colors(evidence, 4)
+        assert pairs[:3] == [(c, FROM_FILE) for c in _COLORS]
+        assert pairs[3] == ("#123456", FROM_LOADED)
 
 
 # ---------------------------------------------------------------------------
@@ -397,10 +403,10 @@ class TestWipeTowerPosition:
     def test_bed_too_small_gives_no_position_not_an_off_plate_one(
         self, tmp_path,
     ):
-        """The corner formula on a bed narrower than the tower yields a
-        NEGATIVE coordinate — an off-plate tower, which is exactly the
-        "unprintable area" failure this placement exists to avoid.  No
-        position means no tower, and the colors still print."""
+        """On a bed narrower than the tower the corner formula yields a
+        NEGATIVE coordinate, so no position is given: no tower, and the colors
+        still print.
+        """
         xy = _wipe_tower_position(
             {"bed_shape": "0x0,30x0,30x30,0x30"},
             _painted_3mf(tmp_path),
@@ -547,7 +553,7 @@ class TestPrusaAutoSwitch:
         # never re-scans the archive to learn what slice_file already knew.
         assert seen["multicolor"]["filament_slots_needed"] == 3
 
-    def test_explicit_slicer_path_is_honoured(self, tmp_path):
+    def test_explicit_slicer_path_is_honored(self, tmp_path):
         """An explicit slicer_path is the user's choice: no switch, even
         for a painted file with an Orca installed."""
         threemf = _painted_3mf(tmp_path)
@@ -638,17 +644,15 @@ class TestProfileSlotCount:
 
 
 class TestATowerShapedForItsPurge:
-    """The Orca dialect purges each change of filament into the tower, so
-    the tower is as large as the purge.  Measured on a real two-colour
-    plate whose project purges up to 641 mm^3 a change: placed as
-    a 30 mm square the tower came out 99 mm deep, ran 67 mm past a 256 mm
-    bed, and OrcaSlicer refused the plate; 130 mm wide behind the parts it
-    is 23 mm deep and the plate slices."""
+    """The Orca dialect purges each change of filament into the tower, so the
+    tower is sized from the purge and placed so the plate still fits the
+    bed; this test pins that a heavily purging two-color plate slices.
+    """
 
-    #: The parts of that plate, as Kiln measured them.
+    #: The parts of that plate.
     _PLATE = {"x_min": 22.7, "x_max": 236.2, "y_min": 24.3, "y_max": 219.3, "z_min": 0.0, "z_max": 85.0}
     #: Its purge volumes, and the footprint allowed for the tower at 0.2 mm
-    #: layers with two filaments: (641 + 30 primed) / 0.2, and a quarter over.
+    #: layers with two filaments.
     _VOLUMES = ["0", "196", "641", "0"]
     _AREA = 1.25 * (641.0 + 30.0) / 0.2
 
@@ -712,21 +716,14 @@ class TestATowerShapedForItsPurge:
 
 @pytest.mark.skipif(not _installed(_ORCA), reason="OrcaSlicer not installed")
 class TestRealOrcaMulticolor:
-    """Driven with a BUNDLED profile, the one every slicing door resolves.
+    """Driven with a BUNDLED profile, the one every slicing door resolves, so
+    this class tests Kiln's real path.
 
-    Not the minimal ini the mocked tests use: OrcaSlicer 2.3.2 SIGSEGVs
-    on a multicolor slice from a profile that thin (measured — the same
-    file slices clean from the bundled bambu_a1 profile), and this class
-    exists to test Kiln's real path, not to catalogue Orca's crashes.
-
-    The parts sit mid-bed.  In the corner, where the fixtures put them for
-    the unit tests, the skirt lands off the bed and OrcaSlicer refuses the
-    plate (exit 154); these tests passed on that refusal for as long as Kiln
-    misread it as a crash on exit and kept the refused file.  The refusal
-    itself is pinned in ``test_slicer_refusals.py``.
+    The parts sit mid-bed so the plate is within the printable area; the
+    refusal of an off-bed plate is pinned in ``test_slicer_refusals.py``.
     """
 
-    #: The bed centre of the A1 the bundled profile is for, less half a part.
+    #: The bed center of the A1 the bundled profile is for, less half a part.
     _MID_BED = (113.0, 113.0)
 
     def test_painted_3mf_keeps_all_colors(self, tmp_path):
@@ -749,8 +746,9 @@ class TestRealOrcaMulticolor:
         assert changes > 0
 
     def test_a_project_with_real_purge_volumes_still_slices_on_the_bed(self, tmp_path):
-        """Three colours in every layer at 641 mm^3 a change: as a 30 mm
-        square the tower ran off the bed and the slice was refused."""
+        """Three colors in every layer: the tower is sized for the purge, stays
+        on the bed, and the slice succeeds.
+        """
         from kiln.slicer_profiles import resolve_slicer_profile
 
         painted = _with_purge(_painted_3mf(tmp_path, at=self._MID_BED), ["0", "641", "641", "641", "0", "641", "641", "641", "0"])
@@ -882,7 +880,7 @@ class TestTheOpeningFilamentIsStated:
         """The mark's filament is loaded before the first layer and the
         part's after it; unstated, the package loads neither."""
         from kiln.gcode import state_first_filament
-        from kiln.printers.bambu_3mf import KILN_COLOUR_CHANGE_NOTE, _reset_cache, build_bambu_3mf
+        from kiln.printers.bambu_3mf import KILN_COLOR_CHANGE_NOTE, _reset_cache, build_bambu_3mf
 
         def loads(body: str) -> list[str]:
             _reset_cache()
@@ -891,7 +889,7 @@ class TestTheOpeningFilamentIsStated:
             with zipfile.ZipFile(out) as zf:
                 plate = zf.read("Metadata/plate_1.gcode").decode(errors="replace")
             _reset_cache()
-            return [ln.split()[1] for ln in plate.splitlines() if KILN_COLOUR_CHANGE_NOTE in ln]
+            return [ln.split()[1] for ln in plate.splitlines() if KILN_COLOR_CHANGE_NOTE in ln]
 
         path = tmp_path / "plate.gcode"
         path.write_text(_opens_with(";VT1 H-1"))

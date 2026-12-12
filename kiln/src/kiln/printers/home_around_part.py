@@ -408,7 +408,7 @@ def evaluate_home_around_part(adapter: Any, *, refusal: dict[str, Any] | None = 
     motion = None
     try:
         motion = adapter.motion_facts()
-    except Exception:  # noqa: BLE001 -- an unreadable catalogue is "Kiln does not know"
+    except Exception:  # noqa: BLE001 -- an unreadable catalog is "Kiln does not know"
         logger.debug("motion record lookup failed", exc_info=True)
     if motion is None:
         return _answer(

@@ -783,7 +783,7 @@ class TestHosted:
 
 
 # ---------------------------------------------------------------------------
-# Fleet: the job carries its scope, and the scheduler honours it
+# Fleet: the job carries its scope, and the scheduler honors it
 # ---------------------------------------------------------------------------
 
 
@@ -964,7 +964,7 @@ class TestFleetScopeIsTheFleetTiers:
         assert w.scope == consent_windows.SCOPE_FLEET
 
     def test_the_tier_read_is_the_fleet_gates_own(self, monkeypatch):
-        """Same source of truth as the concurrency gate: the licence's
+        """Same source of truth as the concurrency gate: the license's
         printer cap.  Absent kiln-pro the cap is one, so a plain install
         reads as not-the-fleet-tier without guessing."""
         # A plain install has no kiln.licensing at all: that half of the

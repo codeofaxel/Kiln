@@ -1,8 +1,8 @@
-"""Which edges of a part get rounded or bevelled, at what size, and which stay sharp and why.
+"""Which edges of a part get rounded or beveled, at what size, and which stay sharp and why.
 
 The kernel says what every edge IS (:func:`kiln.cad_edge.survey_step`); this
 module turns a request into a plan the kernel can build.  No geometry kernel
-here -- a plan is arithmetic on the survey, so it is tested on its own.
+here.
 
 **Where an edge sits when the part prints** (Z up, the part resting on its
 lowest point): ``vertical`` (runs up the part), ``bottom`` (lies on the bed),
@@ -10,9 +10,8 @@ lowest point): ``vertical`` (runs up the part), ``bottom`` (lies on the bed),
 that looks down), ``sloped`` (anything else).  And which way the corner goes:
 ``outside`` or ``inside``.
 
-**Sizes.**  A finish is literal -- the size asked -- unless the part has no
-room for it.  Every limit comes from the part and the printer it is for
-(:class:`PrintFrame`), none from a table:
+**Sizes.**  A finish is the size asked unless the part has no room for it.
+Limits come from the part and the printer it is for (:class:`PrintFrame`):
 
 * a face keeps one nozzle width of flat beside a finished edge, so an edge
   on a narrow face gets a smaller size, and none when what is left is below
@@ -170,7 +169,7 @@ def _sweep(n_a: list[float], n_b: list[float]) -> list[tuple[float, float, float
 def _away_from_edge(n_here: list[float], n_other: list[float], corner: str) -> tuple[float, float, float]:
     """The direction across a face, straight away from the edge it shares with another.
 
-    On an outside corner the face runs away behind its neighbour; on an
+    On an outside corner the face runs away behind its neighbor; on an
     inside corner it runs out in front of it.
     """
     dot = sum(a * b for a, b in zip(n_here, n_other, strict=True))
@@ -181,15 +180,7 @@ def _away_from_edge(n_here: list[float], n_other: list[float], corner: str) -> t
 
 
 def hanging_band_mm(kind: str, size_mm: float, edge: dict[str, Any], frame: PrintFrame) -> float:
-    """How tall a band of a finish's new surface leans out past what prints unsupported.
-
-    Zero when none of it does.  A round's surface faces every direction
-    between its two faces' normals, and a point on it sits ``radius x
-    normal`` from the round's axis -- so the band that leans out too far is
-    as tall as the radius times how much further down its normals reach than
-    the limit: r x (1 - sin(limit)) for a round on a square corner on the
-    bed.  A bevel is one flat; when it leans out too far, all of it does.
-    """
+    """How tall a band of a finish's new surface leans out past what prints unsupported; zero when none of it does."""
     limit = math.sin(math.radians(frame.overhang_deg))
     worst = 0.0
     for n_a, n_b in edge["normals"]:
@@ -416,11 +407,8 @@ def plan_edges(
 def _fit_sizes(selected: list[dict[str, Any]], frame: PrintFrame) -> dict[int, tuple[float, float]]:
     """Chain id -> (the size it gets, the narrowest face that set it).
 
-    Each face beside an edge has ``room`` to its next boundary.  The finish
-    may reach across it until one nozzle width of flat is left -- and when
-    the edge across that room is being finished too, the two share it.  A
-    first pass gives every chain half of any shared room; a second, in chain
-    order, hands each the part of the room its neighbour did not use.
+    A finish leaves one nozzle width of flat on each face beside it, and two
+    finished edges across one face share its room.
     """
     chain_of_edge = {i: s["chain"] for s in selected for i in s["edges"]}
     kind_of = {s["chain"]: s["kind"] for s in selected}
@@ -450,7 +438,7 @@ def _fit_sizes(selected: list[dict[str, Any]], frame: PrintFrame) -> dict[int, t
     final: dict[int, tuple[float, float]] = {}
     for entry in sorted(selected, key=lambda s: s["chain"]):
         size, narrow = limit(entry, current)
-        # Never below the first pass: the neighbour was held to its half too.
+        # Never below the size already given.
         size = max(size, first[entry["chain"]][0])
         current[entry["chain"]] = max(size, 0.0)
         final[entry["chain"]] = (size, narrow if narrow < math.inf else first[entry["chain"]][1])
@@ -462,14 +450,9 @@ def _bevels_inside_rounds(
 ) -> dict[int, float]:
     """Hold each bevel inside the rounded corners it runs through; chain id -> that corner's radius.
 
-    A bevel along an outline follows it around every rounded corner, and
-    moves the outline in by its own size -- so at a corner rounded at r the
-    new outline turns at r minus the bevel.  At zero the corner collapses and
-    the kernel cannot build it (measured: a 1.5 mm bevel around 1.5 mm
-    corners fails on every part tried, 1.4 builds).  So a bevel stays smaller
-    than the tightest round it meets by the smallest radius the nozzle turns
-    in.  *sizes* is updated in place; the answer names the chains it held
-    back.
+    A bevel stays smaller than the tightest round it meets by the smallest
+    radius the nozzle turns in.  *sizes* is updated in place; the answer
+    names the chains it held back.
     """
     rounds_at: dict[int, float] = {}
     for entry in selected:

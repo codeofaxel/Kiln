@@ -180,7 +180,7 @@ class TestEstimatePrintCostFromMesh:
         )
         mock_cls.return_value = mock_estimator
 
-        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/model.stl")
+        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/model.stl", material="PLA")
 
         assert result["success"] is True
         assert result["total_cost_usd"] == 1.50
@@ -192,7 +192,7 @@ class TestEstimatePrintCostFromMesh:
         mock_estimator.estimate_from_mesh.side_effect = FileNotFoundError("no such file")
         mock_cls.return_value = mock_estimator
 
-        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/missing.stl")
+        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/missing.stl", material="PLA")
 
         assert result["success"] is False
         assert "no such file" in result["error"]
@@ -204,7 +204,7 @@ class TestEstimatePrintCostFromMesh:
         mock_cls.return_value = mock_estimator
 
         result = registered_tools["estimate_print_cost_from_mesh"](
-            "/tmp/model.stl", infill_percent=200.0,
+            "/tmp/model.stl", material="PLA", infill_percent=200.0,
         )
 
         assert result["success"] is False
@@ -216,7 +216,7 @@ class TestEstimatePrintCostFromMesh:
         mock_estimator.estimate_from_mesh.side_effect = RuntimeError("crash")
         mock_cls.return_value = mock_estimator
 
-        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/model.stl")
+        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/model.stl", material="PLA")
 
         assert result["success"] is False
         assert "crash" in result["error"]
@@ -1310,10 +1310,8 @@ class TestFastenerAdviceOnTemplateBuilds:
     """A caller-supplied screw/bolt/bore/dowel/pin/magnet dimension is used
     exactly as given, and the result says so once.
 
-    The trigger is DECLARED, never inferred: ``"fastener": true`` on the
-    parameter in ``design_templates.json``.  A name-matching rule would fire
-    on ``nozzle_dia`` (a nozzle) and miss ``screw_hole`` (a screw), and
-    nobody would ever see the rule that decided it.
+    The trigger is declared: ``"fastener": true`` on the parameter in
+    ``design_templates.json``; parameter names are not consulted.
     """
 
     @patch("kiln.server._check_auth", return_value=None)
@@ -1457,7 +1455,7 @@ class TestFastenerFlagsAreWellFormed:
             if pspec.get("fastener")
         ]
 
-    def test_every_flagged_parameter_is_a_millimetre_dimension(self):
+    def test_every_flagged_parameter_is_a_millimeter_dimension(self):
         """A count is not a hole.  ``rail_clamp.mount_holes`` is a count and
         ``switch_panel.mount_holes`` is a diameter — which is exactly why the
         flag is per-parameter data rather than a rule about names."""
@@ -1630,9 +1628,8 @@ class TestFastenerAdviceOnPrintabilityReports:
 class TestFastenerAdviceOnCompiledScad:
     """DECLARED intent only.
 
-    Nothing reads the OpenSCAD source looking for screw holes.  Inferring a
-    fastener out of geometry would be wrong often, and a field that fires
-    wrongly is a field agents learn to skip.  No argument, no advisory.
+    Nothing reads the OpenSCAD source looking for screw holes.  No
+    argument, no advisory.
     """
 
     def test_naming_a_fastener_gets_the_advisory(self):

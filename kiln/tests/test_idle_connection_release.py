@@ -75,7 +75,7 @@ def _ready_fake() -> _FakeAdapter:
 
 
 class TestSharedEngine:
-    """Behaviour every opted-in backend inherits."""
+    """Behavior every opted-in backend inherits."""
 
     def test_releases_when_idle(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("KILN_FAKE_IDLE_S", "0.4")

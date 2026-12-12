@@ -478,7 +478,6 @@ class TestAdapterBackstop:
         assert print_signoff.signoff_required(printer)
 
     def test_resume_on_a_paused_printer_and_ci_bypass_still_pass(self, monkeypatch):
-        # This test once let a resume-named file through on an idle printer.
         # A name is the file maker's choice, so a resume passes the backstop
         # only when it is a file Kiln made for the job the printer reports
         # paused.

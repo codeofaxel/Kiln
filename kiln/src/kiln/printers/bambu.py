@@ -291,6 +291,31 @@ def _hex_flag(raw: Any) -> int | None:
     return int(digits, 16) if digits else None
 
 
+def prints_from_internal_storage(status: dict[str, Any]) -> bool | None:
+    """The printer's own word on whether it prints from internal storage with no stick (``fun2`` bit 0), or ``None`` when its report does not say."""
+    fun2 = _hex_flag(status.get("fun2"))
+    return None if fun2 is None else bool(fun2 & 1)
+
+
+def storage_stick_state(status: dict[str, Any]) -> int | None:
+    """The printer's report of its storage stick or card: 0 none, 1 inserted and working, 2 faulty, 3 read-only.
+
+    Read from ``aux`` bits 12-13 when the report carries ``aux``, else from
+    ``home_flag`` bits 8-9, else from the ``sdcard`` yes or no; ``None`` when
+    the report says nothing about it.
+    """
+    aux = _hex_flag(status.get("aux"))
+    if aux is not None:
+        return (aux >> 12) & 0b11
+    home = status.get("home_flag")
+    if isinstance(home, int) and not isinstance(home, bool):
+        return (home >> 8) & 0b11
+    card = status.get("sdcard")
+    if isinstance(card, bool):
+        return _STICK_READY if card else _STICK_NONE
+    return None
+
+
 def decode_nozzle_clumping_switch(status: dict[str, Any]) -> tuple[str, bool, str | None] | None:
     """``(source, supported, mode)`` from a ``print`` report, or ``None`` when the report states nothing about the setting."""
     cfg = _hex_flag(status.get("cfg"))
@@ -793,6 +818,24 @@ _ROOT_STORAGE = ""
 #: Families that keep jobs in the SD-card layout; on these a missing folder never makes the top folder storage.
 _SD_CARD_FAMILIES: frozenset[str] = frozenset({"a1", "a1_mini", "a2l", "p1p", "p1s", "x1c", "x1e"})
 
+#: The storage marker for a job Kiln put into the printer's internal storage through its file port.
+_INTERNAL_STORAGE = "internal"
+
+#: Families that print from internal storage with no storage stick, for a printer that has not said so itself.
+_INTERNAL_STORAGE_FAMILIES: frozenset[str] = frozenset({"h2c", "h2d", "h2d_pro", "h2s", "h3c", "p2s", "x2d"})
+
+#: The storage-stick states a printer reports: none inserted, inserted and working (then faulty, read-only).
+_STICK_NONE, _STICK_READY = 0, 1
+
+#: How many jobs these printers keep in internal storage before the oldest is dropped.
+_INTERNAL_JOBS_KEPT = 8
+
+#: Said with every job sent into internal storage, until one has printed on a real printer.
+_INTERNAL_STORAGE_UNTRIED = (
+    "Sending a job into a printer's internal storage is new in Kiln and has not been tried on a real "
+    "printer yet, so if this goes wrong the fault may be Kiln's own. Tell us what happened: "
+)
+
 _BAMBU_MODEL_FAMILIES: dict[str, str] = {
     "BBL-A1M": "a1_mini",
     "BBL-A1": "a1",
@@ -848,7 +891,7 @@ _BAMBU_MODEL_FAMILIES: dict[str, str] = {
 
 
 def model_of_serial(serial: object) -> str | None:
-    """The catalogue model a Bambu Lab serial number names, or ``None`` when its prefix is not one Kiln knows."""
+    """The catalog model a Bambu Lab serial number names, or ``None`` when its prefix is not one Kiln knows."""
     family = _BAMBU_MODEL_FAMILIES.get(str(serial or "").strip()[:3].upper())
     return f"bambu_{family}" if family else None
 
@@ -1233,9 +1276,8 @@ class _ImplicitFTP_TLS(ftplib.FTP_TLS):
     def ntransfercmd(self, cmd: str, rest: Any = None) -> Any:
         """Open the passive data connection for *cmd*, TLS-wrapped with the control session.
 
-        The command goes out before the handshake, which a server that answers first (vsftpd) needs;
-        a server that wants the handshake first stays silent, and after ``REPLY_WINDOW_S`` the
-        handshake starts.  An error answer (``500`` to MLSD) raises before any handshake.
+        The command goes out before the handshake; when the server stays silent, the handshake
+        starts after ``REPLY_WINDOW_S``.  An error answer raises before any handshake.
         """
         import re as _re
 
@@ -1354,20 +1396,20 @@ def _first_real_job_id(*candidates: Any) -> str | None:
 
 
 def _declared_model_id(printer_model: str | None) -> str:
-    """The catalogue id a declared model spells ("Bambu Lab P2S" is ``bambu_p2s``).
+    """The catalog id a declared model spells ("Bambu Lab P2S" is ``bambu_p2s``).
 
-    The camera, storage folder and AMS choices compare catalogue ids.  A
+    The camera, storage folder and AMS choices compare catalog ids.  A
     spelling Kiln cannot place stays as written, lower-cased, never guessed.
     """
     written = (printer_model or "").strip().lower()
     if not written:
         return ""
     try:
-        from kiln.printers.bed_fit import catalogue_printer_id
+        from kiln.printers.bed_fit import catalog_printer_id
 
-        return catalogue_printer_id(written, typos=False) or written
-    except Exception:  # noqa: BLE001 -- an unreadable catalogue leaves the model as written
-        logger.debug("Bambu: catalogue unreadable while reading printer_model %r", written, exc_info=True)
+        return catalog_printer_id(written, typos=False) or written
+    except Exception:  # noqa: BLE001 -- an unreadable catalog leaves the model as written
+        logger.debug("Bambu: catalog unreadable while reading printer_model %r", written, exc_info=True)
         return written
 
 
@@ -1388,7 +1430,7 @@ class BambuAdapter(PrinterAdapter):
             return None
         return True
 
-    def camera_catalogue_model(self) -> str:
+    def camera_catalog_model(self) -> str:
         """The declared model -- except for a machine that could be the X1 (see :attr:`camera_fitted_at_factory`)."""
         if self.camera_fitted_at_factory is None:
             return ""
@@ -1469,6 +1511,8 @@ class BambuAdapter(PrinterAdapter):
         self._pin_lock = threading.Lock()
 
         self._last_storage_path: str | None = None
+        # Jobs this adapter put into internal storage, oldest first: name -> (size, time sent).
+        self._internal_jobs: dict[str, tuple[int, float]] = {}
 
     @staticmethod
     def _host_key(host: str) -> str:
@@ -1634,7 +1678,7 @@ class BambuAdapter(PrinterAdapter):
         return None, ""
 
     def _chamber_lookup_model(self) -> str | None:
-        """The catalogue id the chamber-sensor fact is looked up by."""
+        """The catalog id the chamber-sensor fact is looked up by."""
         declared = getattr(self, "_printer_model", "")
         if declared:
             return declared
@@ -2881,7 +2925,7 @@ class BambuAdapter(PrinterAdapter):
                 enabled=None,
                 unverified_reason=(
                     "the printer reported a nozzle clumping detection value "
-                    "Kiln does not recognise"
+                    "Kiln does not recognize"
                 ),
                 **stamps,
             )
@@ -3062,7 +3106,37 @@ class BambuAdapter(PrinterAdapter):
             return JobResult.FAILED
 
     def list_files(self) -> list[PrinterFile]:
-        """Return a list of files stored on the printer's storage."""
+        """Return a list of files stored on the printer's storage.
+
+        The jobs Kiln put into internal storage are listed with whatever the
+        file server holds; a printer that takes jobs into internal storage and
+        reports no storage stick has nothing on its file server to ask about.
+        """
+        kept = self._internal_job_files()
+        if self._stick_state() == _STICK_NONE and self._prints_from_internal_storage():
+            return kept
+        if not kept:
+            return self._list_file_server()
+        try:
+            served = self._list_file_server()
+        except PrinterError:
+            return kept
+        names = {f.name for f in kept}
+        return kept + [f for f in served if f.name not in names]
+
+    def _internal_job_files(self) -> list[PrinterFile]:
+        """The jobs this adapter put into internal storage, as files."""
+        from kiln.printers.bambu_file_tunnel import internal_job_url
+
+        with self._state_lock:
+            jobs = list(self._internal_jobs.items())
+        return [
+            PrinterFile(name=name, path=internal_job_url(name), size_bytes=size, date=int(sent))
+            for name, (size, sent) in jobs
+        ]
+
+    def _list_file_server(self) -> list[PrinterFile]:
+        """The files the printer's file server (FTPS) holds."""
         try:
             ftp = self._ftp_connect()
         except PrinterError:
@@ -3075,7 +3149,7 @@ class BambuAdapter(PrinterAdapter):
             try:
                 return self._list_via_mlsd(ftp, storage_path)
             except ftplib.error_perm as exc:
-                # vsftpd (the P2S) answers MLSD "500 Unknown command".
+                # Some servers reject MLSD; fall back to the next listing command.
                 if str(exc)[:3] not in ("500", "502"):
                     raise
                 logger.info("MLSD not supported (%s), falling back to NLST", str(exc)[:3])
@@ -3246,6 +3320,41 @@ class BambuAdapter(PrinterAdapter):
         declared = self._printer_model.removeprefix("bambu_")
         return any(family in _SD_CARD_FAMILIES for family in (declared, serial_family, mqtt_family) if family)
 
+    def _stick_state(self) -> int | None:
+        """The storage-stick state the printer last reported (:func:`storage_stick_state`)."""
+        with self._state_lock:
+            return storage_stick_state(self._last_status)
+
+    def _prints_from_internal_storage(self) -> bool:
+        """Whether the printer can print from internal storage with no stick: its own report, else its model family."""
+        with self._state_lock:
+            able = prints_from_internal_storage(self._last_status)
+        if able is not None:
+            return able
+        if self._keeps_jobs_on_sd_card():
+            return False
+        serial_family, mqtt_family, _ = self._identity_families()
+        declared = self._printer_model.removeprefix("bambu_")
+        return any(f in _INTERNAL_STORAGE_FAMILIES for f in (declared, serial_family, mqtt_family) if f)
+
+    def _sends_jobs_to_internal_storage(self) -> bool:
+        """Whether a job goes into the printer's internal storage through its file port, not to its file server.
+
+        Yes when the printer can print from internal storage and reports that
+        no working storage stick is in it.  A working stick, or a printer that
+        has not reported its stick, keeps the file server.
+        """
+        stick = self._stick_state()
+        return stick is not None and stick != _STICK_READY and self._prints_from_internal_storage()
+
+    def _kept_internally(self, file_name: str) -> bool:
+        """Whether *file_name* is a job in internal storage, where the file server cannot reach it."""
+        name = posixpath.basename(str(file_name or "").strip())
+        with self._state_lock:
+            if name in self._internal_jobs:
+                return True
+        return self._stick_state() == _STICK_NONE and self._sends_jobs_to_internal_storage()
+
     def upload_file(self, file_path: str) -> UploadResult:
         """Upload a file to the printer via FTPS."""
         abs_path = os.path.abspath(file_path)
@@ -3260,6 +3369,15 @@ class BambuAdapter(PrinterAdapter):
         if problems:
             raise PrinterError(f"Refused to upload {filename}: " + "; ".join(problems) + ".")
 
+        with self._state_lock:
+            heard = bool(self._last_status)
+        if not heard and self._prints_from_internal_storage():
+            # Where the job goes turns on the printer's report of its stick: ask a printer not heard from yet.
+            with contextlib.suppress(Exception):
+                self._get_cached_status()
+        if self._sends_jobs_to_internal_storage():
+            return self._upload_to_internal_storage(abs_path, filename)
+
         try:
             ftp = self._ftp_connect()
         except PrinterError:
@@ -3271,6 +3389,8 @@ class BambuAdapter(PrinterAdapter):
             self._last_storage_path = storage_path
             with open(abs_path, "rb") as fh:
                 ftp.storbinary(f"STOR {storage_path}/{filename}", fh)
+            with self._state_lock:
+                self._internal_jobs.pop(filename, None)
             return UploadResult(
                 success=True,
                 file_name=filename,
@@ -3307,6 +3427,87 @@ class BambuAdapter(PrinterAdapter):
                 ftp.quit()
             except Exception as exc:
                 logger.debug("Failed to quit FTP session after upload: %s", exc)
+
+    def _upload_to_internal_storage(self, abs_path: str, filename: str) -> UploadResult:
+        """Put *filename* into the printer's internal storage through its file port (6000)."""
+        from kiln.printer_support import REPORT_INVITE
+        from kiln.printers import bambu_file_tunnel as tunnel
+
+        untried = _INTERNAL_STORAGE_UNTRIED + REPORT_INVITE + "."
+        if not filename.lower().endswith(".3mf"):
+            raise PrinterError(
+                f"Kiln did not send {fence(filename)}: this printer takes print jobs into its internal "
+                "storage as .3mf files, and bare G-code can't be started from there. Wrap it with "
+                "`wrap_gcode_as_3mf`, then upload the .gcode.3mf it makes."
+            )
+        retry = (
+            "Kiln did not send the file any other way. To send through a USB stick instead, insert one in "
+            "the printer and let the printer show it, then try `upload_file` again.\n  " + untried
+        )
+        sock: ssl.SSLSocket | None = None
+        try:
+            try:
+                raw = socket.create_connection((self._host, tunnel.FILE_PORT), timeout=self._timeout)
+            except OSError as exc:
+                raise PrinterError(
+                    f"The printer at {self._host} didn't answer on its file port ({tunnel.FILE_PORT}), "
+                    "which this printer takes print jobs through when no USB stick is in it. It may be "
+                    "off, or a firewall may be blocking that port.\n" + retry,
+                    cause=exc,
+                    detail=f"file port connect {self._host}:{tunnel.FILE_PORT}: {exc}",
+                ) from exc
+            try:
+                sock = self._build_tls_context().wrap_socket(raw, server_hostname=self._host)
+            except (OSError, ssl.SSLError) as exc:
+                raw.close()
+                raise PrinterError(
+                    "The printer's file port answered but wouldn't finish a secure connection.\n" + retry,
+                    cause=exc,
+                    detail=f"file port TLS handshake: {exc}",
+                ) from exc
+            self._validate_peer_certificate(self._extract_socket_cert(sock), transport="File port")
+            sent = tunnel.send_job(sock, self._access_code, abs_path, filename, answer_timeout=float(self._timeout))
+        except tunnel.FileTunnelError as exc:
+            if exc.stage == tunnel.SIGN_IN:
+                words = (
+                    "The printer turned down Kiln's access code on its file port. It may be wrong or out of date.\n"
+                    f"  1) Find the current access code {_ACCESS_CODE_WHERE}\n"
+                    "  2) Turn LAN Only Mode off and on again to make a new code\n"
+                )
+            elif exc.stage in (tunnel.SESSION, tunnel.START):
+                words = (
+                    f"The printer would not take {fence(filename)} into its internal storage: {_plain_words.said(exc)}. "
+                    "Check the printer's screen for a message, and that it is not busy with another job.\n"
+                )
+            else:
+                words = (
+                    f"Sending {fence(filename)} into the printer's internal storage didn't finish: {_plain_words.said(exc)}. "
+                    "Check the network between this computer and the printer.\n"
+                )
+            raise PrinterError(
+                words + retry,
+                cause=exc,
+                detail=f"file port {exc.stage}: {exc}" + (f" (result {exc.result})" if exc.result is not None else ""),
+            ) from exc
+        except PermissionError as exc:
+            raise PrinterError(f"Kiln isn't allowed to read {abs_path} on this computer.", cause=exc) from exc
+        finally:
+            if sock is not None:
+                with contextlib.suppress(OSError):
+                    sock.close()
+
+        with self._state_lock:
+            self._internal_jobs.pop(filename, None)
+            self._internal_jobs[filename] = (sent.size, time.time())
+            while len(self._internal_jobs) > _INTERNAL_JOBS_KEPT:
+                self._internal_jobs.pop(next(iter(self._internal_jobs)))
+        self._last_storage_path = _INTERNAL_STORAGE
+        replaced = " It replaced the job the printer kept under that name." if sent.replaced else ""
+        return UploadResult(
+            success=True,
+            file_name=filename,
+            message=f"Sent {fence(filename)} into the printer's internal storage.{replaced} {untried}",
+        )
 
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
@@ -3712,7 +3913,17 @@ class BambuAdapter(PrinterAdapter):
         return issues
 
     def _build_print_url(self, basename: str) -> str:
-        """Build the job URL for the MQTT print command: a file in the server's top folder is ``ftp://<name>``."""
+        """Build the job URL for the MQTT print command.
+
+        A job in internal storage (or any job, when nothing was sent this session to a
+        printer that keeps jobs there) is ``brtc://emmc/<name>``; the top folder is ``ftp://<name>``.
+        """
+        from kiln.printers.bambu_file_tunnel import internal_job_url
+
+        with self._state_lock:
+            internal = basename in self._internal_jobs
+        if internal or (self._last_storage_path is None and self._sends_jobs_to_internal_storage()):
+            return internal_job_url(basename)
         if self._last_storage_path == _ROOT_STORAGE:
             return f"ftp://{basename}"
         if self._printer_model in _BAMBU_FTP_URL_MODELS:
@@ -3875,6 +4086,7 @@ class BambuAdapter(PrinterAdapter):
                 )
 
             subtask_name = os.path.splitext(basename)[0]
+            job_url = self._build_print_url(basename)
 
             if not kwargs.get("nozzle_clog_detect", True):
                 note = self._skip_nozzle_detection_for_print(kwargs)
@@ -3888,8 +4100,9 @@ class BambuAdapter(PrinterAdapter):
                         "command": "project_file",
                         "param": f"Metadata/plate_{plate_num}.gcode",
                         "subtask_name": subtask_name,
-                        "file": "",
-                        "url": self._build_print_url(basename),
+                        # A job in internal storage is named as well as addressed.
+                        "file": basename if job_url.startswith("brtc://") else "",
+                        "url": job_url,
                         "md5": file_md5,
                         "bed_type": str(kwargs.get("bed_type", "auto")),
                         "timelapse": bool(kwargs.get("timelapse", False)),
@@ -3914,6 +4127,18 @@ class BambuAdapter(PrinterAdapter):
                 if not (path.startswith("/sdcard/") or path.startswith("/cache/")):
                     raise PrinterError(f"File path must be under /sdcard/ or /cache/, got: {file_name!r}")
             else:
+                if self._last_storage_path == _INTERNAL_STORAGE or (
+                    self._last_storage_path is None and self._sends_jobs_to_internal_storage()
+                ):
+                    return PrintResult(
+                        success=False,
+                        message=(
+                            f"Kiln can't start {fence(basename)} as bare G-code: this printer starts print jobs "
+                            "from its internal storage as .3mf files. Wrap it with `wrap_gcode_as_3mf`, upload "
+                            "the .gcode.3mf, then start that."
+                        ),
+                        refused_before_send=True,
+                    )
                 if self._last_storage_path == _ROOT_STORAGE:
                     return PrintResult(
                         success=False,
@@ -4493,7 +4718,7 @@ class BambuAdapter(PrinterAdapter):
             with self._state_lock:
                 status = dict(self._last_status or {})
         except Exception:  # noqa: BLE001 — telemetry never blocks a wrap
-            logger.debug("AMS colour unavailable", exc_info=True)
+            logger.debug("AMS color unavailable", exc_info=True)
             return None
         if not status:
             return None
@@ -5448,7 +5673,9 @@ class BambuAdapter(PrinterAdapter):
         return safe_path
 
     def read_print_file(self, file_name: str) -> bytes | None:
-        """The printer's own copy of *file_name*, read back over FTPS."""
+        """The printer's own copy of *file_name*, read back over FTPS; ``None`` for a job in internal storage."""
+        if self._kept_internally(file_name):
+            return None
         ftp = self._ftp_connect()
         try:
             path = self._storage_file_path(ftp, file_name)
@@ -5491,7 +5718,9 @@ class BambuAdapter(PrinterAdapter):
     def print_file_identity(self, file_name: str) -> tuple[int | None, int | None] | None:
         """``(size, time stamp)`` of *file_name* on the printer, over FTPS
         ``SIZE`` and ``MDTM``; either part ``None`` when the printer does
-        not answer that one."""
+        not answer that one.  ``None`` for a job in internal storage."""
+        if self._kept_internally(file_name):
+            return None
         ftp = self._ftp_connect()
         try:
             path = self._storage_file_path(ftp, file_name)
@@ -5522,6 +5751,11 @@ class BambuAdapter(PrinterAdapter):
 
     def delete_file(self, file_path: str) -> bool:
         """Delete a file from the printer's storage via FTPS."""
+        if self._kept_internally(file_path):
+            raise PrinterError(
+                f"Kiln can't delete {fence(posixpath.basename(str(file_path)))}: it is in the printer's "
+                "internal storage, which Kiln only sends jobs into. Delete it on the printer's screen."
+            )
         try:
             ftp = self._ftp_connect()
         except PrinterError:
@@ -5592,7 +5826,7 @@ class BambuAdapter(PrinterAdapter):
     def _camera_family(self) -> str:
         """The model the camera transport falls back to: declared, else what the printer says it is.
 
-        A declaration names a model only when it is a catalogue id; one Kiln
+        A declaration names a model only when it is a catalog id; one Kiln
         cannot place gives way to the printer's own serial and report.
         """
         declared = self._family() if self._printer_model.startswith("bambu_") else ""

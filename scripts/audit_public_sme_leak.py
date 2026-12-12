@@ -2,38 +2,17 @@
 """Public-source SME-table leak gate — public Kiln must not ship a curated
 cross-vendor capability / SME table.
 
-The private tier is curated intelligence: per-vendor, per-model behaviour
-compiled from many sources over a long time.  Three gates already protect
-it — the wheel-exclusion and design-knowledge-split gates guard *where a
-file lives* (user disk / public repo), and ``audit_moat_comment_leak.py``
-guards the *method* narrated in prose.  They all miss one shape: a curated
-DATA TABLE — a registry keyed by printer brand / firmware carrying
-``limitations``, ``recovery_methods``, capability matrices, ``failure_modes``,
-``design_rules`` — sitting in PUBLIC source as a ``.py`` module or ``.json``
-file.
+It flags any public-source file carrying the signature of a compiled
+cross-vendor SME table -- several distinct printer-vendor names AND multiple
+curated-intelligence data fields (``limitations``, ``recovery_methods``,
+capability matrices, ``failure_modes``, ``design_rules``) -- unless the file
+is consciously allowlisted as a public floor.  The fix for a flagged file is
+to MOVE the table to kiln-pro or a pro overlay, never to allowlist it.
 
-A cross-vendor capability registry sitting in public source is exactly
-this: world-visible, possibly consumed by no live code path, a free
-head-start for any competitor trying to compile the same multi-vendor SME
-and catch up.  It falls in the blind spot between "code" (so the data
-gates ignore it) and "prose" (so the comment gate ignores it).
-
-This gate closes that blind spot.  It flags any public-source file carrying
-the signature of a compiled cross-vendor SME table — several distinct
-printer-vendor names AND multiple curated-intelligence data fields — unless
-the file is consciously allowlisted as a public floor.  The right fix for
-a flagged file is to MOVE the table to the private tier (kiln-pro) or a pro
-overlay, never to allowlist it.
-
-The bundled data files need a second, structural reading.  The text scan
-above knows SME fields by name, and a per-printer catalogue names its
-fields after what they hold: a hotend ceiling, a build volume, a feedrate.
-Every printer's limits, variants and spec sheet sat in ``data/`` in that
-form, and the text scan read those files clean.  So every JSON under
-``kiln/src/kiln/data/`` is also judged as tables: a table whose rows name
-several printer makers (in the row key or the row's display name) AND
-carry limit-shaped fields (temperature ceilings, build volume or bed
-shape, speed / acceleration / flow, hotend or extruder type, enclosure,
+Every JSON under ``kiln/src/kiln/data/`` is also judged as tables: a table
+whose rows name several printer makers (in the row key or the row's display
+name) AND carry limit-shaped fields (temperature ceilings, build volume or
+bed shape, speed / acceleration / flow, hotend or extruder type, enclosure,
 chamber, per-material recipes, variants, notes) FAILS unless
 ``scripts/public_data_allowed.yaml`` classifies it, with a reason:
 
@@ -42,69 +21,45 @@ chamber, per-material recipes, variants, notes) FAILS unless
                         the generic rows that stay whole)
     safety_floor        a free floor every install needs offline (names the
                         fields it may carry, enforced the same way)
-    standard_reference  published standard / catalogue facts anyone can look
+    standard_reference  published standard / catalog facts anyone can look
                         up (names its fields, enforced the same way)
     pending_move        a per-model dataset that moves to kiln-pro; needs
                         ``why`` and an ISO ``by`` date, FAILS once past it
     not_printer_keyed   the maker names are a coincidence of keying (say why)
 
 A ledger row whose file is gone, or whose file no longer carries the shape,
-is stale and FAILS: a row survives only while its subject does.  Detection
-reads field SHAPES, never a list of file names, so a new per-model file
-fails the day it lands.
+is stale and FAILS.  Detection reads field SHAPES, never a list of file
+names, so a new per-model file fails the day it lands.
 
-Two shapes pass a gate that reads only a row's fields and trusts a
-sentence, both in printer-keyed files.  A hand-filled verdict matrix can be
-classified ``safety_floor`` with a sentence saying the verdict is the free
-floor while the gate it names never reads the matrix at all.  And a
-provenance block under an allowed field can carry a note per field (quoted
-vendor sentences and where each was found) that a gate judging a row's
-FIELDS never looks inside.  Two rules close those shapes, for every
-printer-keyed file (rows naming
+Two more rules hold for every printer-keyed file (rows naming
 ``_VENDOR_MIN`` makers, or listed in ``data_manifest.PRINTER_KEYED_FILES``):
 
     offline doors   every non-name field a roster / floor / reference row
                     keeps names the public reader that needs it offline,
                     ``kiln.<module>:<function>``; the gate checks the module
                     exists, defines the function, and reads the field by
-                    name.  A sentence is no longer proof.
-    provenance      an underscore key anywhere inside a printer row is
-                    research or QA provenance and FAILS, unless the ledger
-                    row's ``provenance`` names its path and the keys each of
-                    its records may carry.  A ``note`` or a ``ref`` coming
-                    back beside an allowed ``class`` fails the same day.
+                    name.
+    provenance      an underscore key anywhere inside a printer row FAILS,
+                    unless the ledger row's ``provenance`` names its path and
+                    the keys each of its records may carry.
 
 The material-keyed floors (``materials.json``, the environment and
 troubleshooting files) name no printer in a row, so neither rule reaches
 them; their rows are judged by ``fields`` alone.
 
-The same day, once the matrix had moved out, an adversarial review put it
-back five ways the gate still read clean, each the same 72 x 38 verdicts in
-a different coat: nested two levels down (the walk stopped at one); under
-the compat file's own ``_meta`` (an underscore key was skipped as metadata
-whatever it held); turned material-by-printer (rows keyed by material, the
-makers in the sub-keys); as a flat list of ``{"printer", "material",
-"status"}`` objects (list rows had no key to name a maker); and packed into
-strings, ``"PLA=compatible;PETG=needs_upgrade"`` per printer (a string was
-read only as prose).  Each is now judged: every mapping or list at any depth
-is a table; an underscore key is metadata only while it holds no table; a
-table whose sub-keys name ``_VENDOR_MIN`` makers is judged turned
-printer-side out, keyed on the makers and never on the rows being materials,
-so a material floor holding fields stays a floor; a list row is keyed by its
+Every mapping or list at any depth is judged as a table: an underscore key
+is metadata only while it holds no table; a table whose sub-keys name
+``_VENDOR_MIN`` makers is judged printer-side out; a list row is keyed by its
 own id fields; and a string or list naming ``_MATERIAL_TABLE_MIN`` materials
-is a per-material recipe, which, like a number or a note per printer, is
-judged without the field count, because a cell per material per printer is
-the matrix itself.
+is judged as a per-material recipe, without the field count.
 
-Python source is also read by SHAPE, beside the field-name scan above: any
-mapping literal, at any depth of any public module, whose keys name at least
-three catalogued printer ids (the public roster) from at least two makers,
-with numbers in at least two of those rows, is a per-printer table and FAILS
-unless ``_PY_TABLE_ALLOWLIST`` names it with a reason.  It is read whatever
-the mapping and its fields are called and whether or not the module also
-loads an overlay.  Bounds: a table built at runtime, keyed by something
-other than a roster id (an alias, a tuple), or split into per-printer
-variables is not seen.
+Python source is also read by SHAPE: any mapping literal, at any depth of
+any public module, whose keys name at least three cataloged printer ids
+(the public roster) from at least two makers, with numbers in at least two
+of those rows, is a per-printer table and FAILS unless
+``_PY_TABLE_ALLOWLIST`` names it with a reason.  Bounds: a table built at
+runtime, keyed by something other than a roster id (an alias, a tuple), or
+split into per-printer variables is not seen.
 
     python3 scripts/audit_public_sme_leak.py          # exit 0 clean, 2 leak
     python3 scripts/audit_public_sme_leak.py --json   # CI / machine format
@@ -267,7 +222,7 @@ def _is_leak(finding: dict) -> bool:
 # ---------------------------------------------------------------------------
 
 #: A mapping in public source is a per-printer table when its keys name at
-#: least this many catalogued printers, from at least ``_PY_MAKERS_MIN``
+#: least this many cataloged printers, from at least ``_PY_MAKERS_MIN``
 #: makers, and at least ``_PY_NUMBER_ROWS_MIN`` of those printers' rows
 #: carry a number.  Read from the syntax tree, whatever the mapping and its
 #: fields are called and whether or not the module also loads an overlay.
@@ -281,7 +236,7 @@ _PY_NUMBER_ROWS_MIN = 2
 _PY_TABLE_ALLOWLIST: dict[str, str] = {}
 
 
-def _catalogue_roster(data: Path) -> dict[str, dict]:
+def _catalog_roster(data: Path) -> dict[str, dict]:
     """The public roster rows (id -> row), the generic row left out."""
     try:
         doc = json.loads((data / "printer_intelligence.json").read_text(encoding="utf-8"))
@@ -329,10 +284,10 @@ def _mapping_name(tree: ast.Module, target: ast.Dict) -> str:
 
 def scan_python_tables(src: Path = _SRC, data: Path | None = None) -> list[dict]:
     """Every mapping literal in public Python, at any depth, that is a
-    per-printer table of numbers: keyed by several catalogued printer ids
+    per-printer table of numbers: keyed by several cataloged printer ids
     from more than one maker, with numbers in their rows.  One record each,
     ``allowlisted`` set when ``_PY_TABLE_ALLOWLIST`` names it."""
-    roster = _catalogue_roster(data if data is not None else src / "data")
+    roster = _catalog_roster(data if data is not None else src / "data")
     if not roster:
         return []
     findings: list[dict] = []
@@ -471,7 +426,7 @@ _NOTE_PER_PRINTER = "<a note per printer>"
 #: THE SECOND SHAPE.  Everything above fires on PROSE and on PRINTER MAKERS.
 #: Verified data with neither passes it: a per-material table of derived
 #: figures, a set of brand filament profiles (nozzle and bed ranges, flags,
-#: per product) or a brand catalogue can sit in public with no vendor named
+#: per product) or a brand catalog can sit in public with no vendor named
 #: in a key and no note in a row, and every prose gate says clean.  A
 #: compiled table of verified numbers is the year's work whether or not a
 #: sentence rides beside it.  So a table is ALSO judged when
@@ -647,7 +602,7 @@ def _limit_label(field: str) -> str | None:
 
 #: A parameter schema describes a knob a person turns (default, min, max,
 #: a unit), not a thing Kiln measured.  A mapping holding one is skipped
-#: whole, so a template or library catalogue is not read as a datasheet.
+#: whole, so a template or library catalog is not read as a datasheet.
 _SCHEMA_KEYS = frozenset({"default", "min", "max", "unit", "type", "description"})
 
 
@@ -1419,7 +1374,7 @@ def _print_python_tables(tables: list[dict]) -> None:
     for t in leaks:
         print(f"  {t['file']}:{t['line']}  {t['name']}")
         print(
-            f"      {t['printers']} catalogued printers from {len(t['makers'])} makers "
+            f"      {t['printers']} cataloged printers from {len(t['makers'])} makers "
             f"({', '.join(t['makers'])}); {t['rows_with_numbers']} rows carry numbers"
         )
     print(

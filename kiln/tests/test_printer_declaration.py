@@ -2,7 +2,7 @@
 
 A setup that lets the model be skipped at some doors, refuses a model it
 does not know at others, and steers an unknown printer toward a near
-catalogue name leaves an install asking Kiln's servers about a printer Kiln
+catalog name leaves an install asking Kiln's servers about a printer Kiln
 has no record for.  One rule (``kiln.printer_declaration``) answers every
 door: a known model is
 taken as written, an unknown one is recorded as ``<make>_<model>`` under the
@@ -27,15 +27,15 @@ from kiln.printer_declaration import (
 class TestTheRule:
     def test_a_known_model_is_taken_as_written(self):
         declared = declare_printer(None, "Neptune 4 Pro")
-        assert declared.in_catalogue and declared.model_key == "Neptune 4 Pro"
+        assert declared.in_catalog and declared.model_key == "Neptune 4 Pro"
 
     def test_a_known_model_named_with_its_maker_is_found(self):
         declared = declare_printer("Bambu Lab", "X1 Carbon")
-        assert declared.in_catalogue and declared.make == "Bambu Lab"
+        assert declared.in_catalog and declared.make == "Bambu Lab"
 
     def test_an_unknown_model_is_recorded_with_its_maker(self):
         declared = declare_printer("Prusa", "MK2.5S")
-        assert (declared.model_key, declared.in_catalogue) == ("prusa_mk2_5s", False)
+        assert (declared.model_key, declared.in_catalog) == ("prusa_mk2_5s", False)
         assert "generic safe limits" in declared.note
 
     def test_the_maker_written_into_the_model_is_not_doubled(self):
@@ -44,11 +44,11 @@ class TestTheRule:
     def test_a_maker_kiln_does_not_list_is_still_accepted(self):
         assert declare_printer("Tronxy", "X5SA").model_key == "tronxy_x5sa"
 
-    def test_a_printer_that_joins_the_catalogue_is_taken_as_written(self):
+    def test_a_printer_that_joins_the_catalog_is_taken_as_written(self):
         # The Kobra X was this file's example of a printer Kiln did not know
         # until it got its own row; now the same declaration finds that row.
         declared = declare_printer("Anycubic", "Kobra X")
-        assert declared.in_catalogue and declared.make == "Anycubic"
+        assert declared.in_catalog and declared.make == "Anycubic"
         assert declared.model_key == "Kobra X"
 
     @pytest.mark.parametrize(
@@ -61,11 +61,11 @@ class TestTheRule:
         ],
     )
     def test_the_core_ones_and_the_kobra_2_neo_find_their_rows(self, make, model, row):
-        # The Core One L is a catalogue row, with or without a maker.
+        # The Core One L is a catalog row, with or without a maker.
         from kiln.printer_profile_ids import resolve_declared_model
 
         declared = declare_printer(make, model)
-        assert declared.in_catalogue and declared.model_key == model
+        assert declared.in_catalog and declared.model_key == model
         assert resolve_declared_model(model)[0] == row
 
     def test_an_unknown_model_with_no_maker_is_asked_about_never_guessed(self):
@@ -77,13 +77,13 @@ class TestTheRule:
         assert declare_printer(None, "MK2.5S", printer_type="prusalink").model_key == "prusa_mk2_5s"
 
     def test_a_bambu_connection_names_its_maker_too(self):
-        assert declare_printer(None, "X1 Carbon", printer_type="bambu").in_catalogue
+        assert declare_printer(None, "X1 Carbon", printer_type="bambu").in_catalog
         declared = declare_printer(None, "H9", printer_type="bambu")
-        assert (declared.model_key, declared.in_catalogue) == ("bambu_h9", False)
+        assert (declared.model_key, declared.in_catalog) == ("bambu_h9", False)
 
     def test_a_model_is_never_moved_to_another_makers_printer(self):
         declared = declare_printer("Prusa", "A1")
-        assert not declared.in_catalogue and declared.model_key == "prusa_a1"
+        assert not declared.in_catalog and declared.model_key == "prusa_a1"
 
     def test_a_maker_alone_is_not_a_printer(self):
         with pytest.raises(PrinterDeclarationError) as raised:
@@ -95,7 +95,7 @@ class TestTheRule:
             declare_printer("Prusa", "  ")
         assert raised.value.code == "PRINTER_MODEL_REQUIRED"
 
-    def test_the_makers_come_from_the_catalogue(self):
+    def test_the_makers_come_from_the_catalog(self):
         from kiln.design_intelligence import _derive_manufacturer
         from kiln.printers.bed_fit import _load_printer_intelligence
 
@@ -260,5 +260,5 @@ class TestAConnectionWordIsNotAPrinter:
 
     def test_a_hint_names_only_the_declared_makers_printers(self):
         declared = declare_printer("Flsun", "T1 Pro")
-        assert not declared.in_catalogue and declared.close_matches == []
+        assert not declared.in_catalog and declared.close_matches == []
         assert "name that instead" not in declared.note

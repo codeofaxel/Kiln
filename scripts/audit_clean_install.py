@@ -31,7 +31,7 @@ This is not "a dependency was missing".  It was DECLARED, in an extra,
 and the code degraded GRACEFULLY.  Every individual piece was defensible;
 the composition was a feature that could never run.  A gate that only
 asks "is every import declared somewhere?" passes it.  The only question
-that catches it is behavioural: *on the install a user actually gets,
+that catches it is behavioral: *on the install a user actually gets,
 does the capability happen?*
 
 So this gate does not read metadata.  It builds the package, installs it

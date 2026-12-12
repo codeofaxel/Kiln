@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar
 from urllib.parse import quote
 
@@ -18,6 +19,7 @@ from kiln.printer_backends import PRUSALINK_PI_KEY_WHERE, need_where
 from kiln.printers import read_back
 from kiln.printers.base import (
     CameraHandshake,
+    CameraStreamError,
     FilamentHandlingUnsupported,
     FilamentOpPlan,
     FilamentOpResult,
@@ -34,6 +36,8 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    may_send_again,
+    not_sent_again,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
@@ -49,6 +53,21 @@ _FILE_ROOT_FALLBACK_HTTP_CODES: tuple[int, ...] = (403, 404)
 _READ_BACK_CHUNK_BYTES: int = 64 * 1024
 
 _BAD_API_KEY_MARKER = "Bad X-Api-Key"
+
+#: How long the printer's answer about its camera is kept before it is asked again.
+_CAMERA_ANSWER_KEPT_SECONDS: float = 60.0
+
+#: The longest Kiln waits for that answer, which a camera question waits on.
+_CAMERA_LIST_TIMEOUT_SECONDS: float = 5.0
+
+#: A camera with no current picture: none taken yet, or the last one too old.
+_NO_CURRENT_PICTURE = "CAMERA_NO_CURRENT_PICTURE"
+
+#: What keeps a current picture ready, in the words of PrusaLink's own camera settings.
+_CAMERA_SCHEDULE_FIX = (
+    "In PrusaLink's Camera Settings, set Trigger Scheme to Every 10, 30 or 60 seconds, "
+    "then try again."
+)
 
 
 class PrusaLinkAuthError(PrinterError):
@@ -180,6 +199,40 @@ def _safe_get(data: Any, *keys: str, default: Any = None) -> Any:
     return current
 
 
+def _ago(seconds: float) -> str:
+    """``45 seconds ago`` / ``12 minutes ago`` / ``3 hours ago`` / ``2 days ago``."""
+    if seconds < 120:
+        return f"{int(seconds)} seconds ago"
+    minutes = int(seconds // 60)
+    if minutes < 120:
+        return f"{minutes} minutes ago"
+    hours = minutes // 60
+    return f"{hours} hours ago" if hours < 48 else f"{hours // 24} days ago"
+
+
+def _picture_too_old(headers: Any) -> str | None:
+    """Why a camera picture does not show the printer now, in words, or ``None`` when it does.
+
+    The printer stamps each picture ``Last-Modified`` (taken), ``Expires`` (taken,
+    plus the camera's picture interval and a second) and ``Date`` (sent), on its
+    own clock.  A picture is current for twice that span, for a slow camera.
+    """
+    try:
+        taken = parsedate_to_datetime(headers["Last-Modified"])
+        until = parsedate_to_datetime(headers["Expires"])
+        sent = parsedate_to_datetime(headers["Date"])
+        age = (sent - taken).total_seconds()
+        current = age <= 2 * (until - taken).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        return "The printer's camera didn't say when it took its picture, so Kiln can't tell it shows the printer now."
+    if current:
+        return None
+    return (
+        f"The printer's camera last took a picture {_ago(age)}, so it doesn't show the printer now. "
+        f"{_CAMERA_SCHEDULE_FIX}"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Adapter
 # ---------------------------------------------------------------------------
@@ -229,13 +282,54 @@ class PrusaLinkAdapter(PrinterAdapter):
 
     @property
     def capabilities(self) -> PrinterCapabilities:
-        """Capabilities supported by the Prusa Link backend."""
+        """Capabilities supported by the Prusa Link backend; a camera when the printer last listed one."""
         return PrinterCapabilities(
             can_upload=True,
             can_set_temp=False,
             can_send_gcode=False,
             can_pause=True,
+            can_snapshot=self._camera_listed,
             supported_extensions=(".gcode", ".gco", ".g", ".bgcode"),
+        )
+
+    #: The printer's last answer to whether it lists a connected camera, and when it gave it.
+    _camera_listed: bool = False
+    _camera_listed_at: float | None = None
+
+    _CAMERA_LIST_PATH: ClassVar[str] = "/api/v1/cameras"
+
+    def _has_own_camera(self) -> bool:
+        """Whether the printer lists a connected camera, asked again once its last answer is a minute old."""
+        asked = self._camera_listed_at
+        if asked is None or time.monotonic() - asked >= _CAMERA_ANSWER_KEPT_SECONDS:
+            listed = self._ask_camera_list()
+            self._camera_listed, self._camera_listed_at = listed, time.monotonic()
+        return self._camera_listed
+
+    def _ask_camera_list(self) -> bool:
+        """Whether ``GET /api/v1/cameras`` names a camera marked ``connected``.
+
+        PrusaLink on a Raspberry Pi answers ``{"camera_list": [...]}`` (Prusa's
+        published API spec shows a bare list, which is read too); the printer's
+        own firmware answers 404.  Any other answer is no camera.
+        """
+        try:
+            response = self._session.request(
+                "GET",
+                self._url(self._CAMERA_LIST_PATH),
+                timeout=min(self._timeout, _CAMERA_LIST_TIMEOUT_SECONDS),
+                allow_redirects=False,
+            )
+            try:
+                body = response.json() if response.status_code == 200 else None
+            finally:
+                response.close()
+        except Exception:  # noqa: BLE001 -- an answer Kiln cannot read is no camera, never a fault
+            logger.debug("Prusa Link camera list not read", exc_info=True)
+            return False
+        cameras = body.get("camera_list") if isinstance(body, dict) else body
+        return isinstance(cameras, list) and any(
+            isinstance(camera, dict) and camera.get("connected") is True for camera in cameras
         )
 
     def get_printer_info(self) -> PrinterInfo | None:
@@ -318,6 +412,7 @@ class PrusaLinkAdapter(PrinterAdapter):
         last_exc: Exception | None = None
 
         for attempt in range(self._retries):
+            cause: Exception | None = None
             try:
                 response = self._session.request(
                     method,
@@ -394,6 +489,7 @@ class PrusaLinkAdapter(PrinterAdapter):
                     response.close()
 
             except Timeout as exc:
+                cause = exc
                 last_exc = PrinterError(
                     f"Prusa Link at {self._host} took longer than {self._timeout:g}s to answer. "
                     f"The printer may be busy, or on a slow network. Check its screen for "
@@ -402,6 +498,7 @@ class PrusaLinkAdapter(PrinterAdapter):
                     detail=f"try {attempt + 1} of {self._retries}",
                 )
             except ReqConnectionError as exc:
+                cause = exc
                 last_exc = PrinterError(
                     f"Kiln couldn't reach Prusa Link at {self._host}. Check that the printer "
                     f"is on and connected to your network, that the address is right (it's "
@@ -416,6 +513,9 @@ class PrusaLinkAdapter(PrinterAdapter):
                     detail=f"{method} {path}",
                     cause=exc,
                 ) from exc
+
+            if not may_send_again(method, cause):
+                raise not_sent_again(last_exc) from cause
 
             if attempt < self._retries - 1:
                 backoff = 2**attempt
@@ -578,6 +678,9 @@ class PrusaLinkAdapter(PrinterAdapter):
 
         self._maybe_fire_flow_anomaly(prior=self._prior_state, current=state_str, printer=printer)
         self._prior_state = state_str
+        if isinstance(data, dict) and data.get("camera"):
+            # The status names a camera: the list settles it now, so every reader after agrees.
+            self._has_own_camera()
 
         return PrinterState(
             connected=True,
@@ -849,20 +952,47 @@ class PrusaLinkAdapter(PrinterAdapter):
         """Cancel the currently running print job."""
         job_id = self._get_active_job_id()
         if job_id is None:
-            raise PrinterError("No active job to cancel.")
+            raise PrinterError("No active job to cancel.", code="NO_ACTIVE_JOB")
 
         self._request("DELETE", f"/api/v1/job/{job_id}")
         return PrintResult(success=True, message="Print cancelled.")
 
     def emergency_stop(self) -> PrintResult:
-        """Perform emergency stop by cancelling the active job."""
+        """Stop the active print by cancelling its job: Prusa Link has no
+        command that halts the machine itself.  When the cancel cannot be
+        confirmed, the printer is read: no job running is a stop; anything
+        else is said, with what to do at the printer."""
         try:
             return self.cancel_print()
-        except PrinterError:
+        except PrinterError as exc:
+            if exc.code == "NO_ACTIVE_JOB":
+                raise PrinterError(
+                    "No print is running on this printer, so there was no print to stop. Prusa Link has no "
+                    "command that turns the heaters or motors off: if the printer is heating or moving, turn "
+                    "it off at its power switch.",
+                    code="NOTHING_TO_STOP",
+                ) from None
+            if self._get_active_job_id() is None and self._printer_answers():
+                return PrintResult(
+                    success=True,
+                    message=(
+                        "Print stopped. Prusa Link was slow to answer, so Kiln read the printer: "
+                        "no print is running now."
+                    ),
+                )
             raise PrinterError(
-                "Emergency stop failed — Prusa Link does not support "
-                "raw G-code commands.  Power off the printer manually."
+                f"Kiln could not confirm the stop: {_plain_words.said(exc)} Look at the printer now. If it is "
+                "still printing, moving or heating, turn it off at its power switch.",
+                cause=exc, detail=getattr(exc, "detail", ""), code="STOP_NOT_CONFIRMED",
             ) from None
+
+    def _printer_answers(self) -> bool:
+        """Whether Prusa Link answers a status read right now."""
+        try:
+            self._get_json("/api/v1/status")
+            return True
+        except PrinterError:
+            return False
 
     def pause_print(self) -> PrintResult:
         """Pause the currently running print job."""
@@ -1048,17 +1178,36 @@ class PrusaLinkAdapter(PrinterAdapter):
     # PrinterAdapter -- webcam snapshot
     # ------------------------------------------------------------------
 
-    def get_snapshot(self) -> bytes | None:
-        """Capture a webcam snapshot from Prusa Link."""
-        try:
-            response = self._request("GET", "/api/v1/cameras/snap")
-            if response.ok and response.content:
-                return response.content
-        except Exception:
-            logger.debug("Webcam snapshot failed", exc_info=True)
-        return None
-
     _CAMERA_SNAP_PATH: ClassVar[str] = "/api/v1/cameras/snap"
+
+    def get_snapshot(self) -> bytes | None:
+        """The printer's current camera picture, or ``None`` when it lists no camera."""
+        if not self._has_own_camera():
+            return None
+        try:
+            response = self._request("GET", self._CAMERA_SNAP_PATH)
+        except PrinterError as exc:
+            if self._is_http_error(exc, 404):
+                # The printer says it has no camera now, whatever its list said before.
+                self._camera_listed, self._camera_listed_at = False, time.monotonic()
+                return None
+            unreached = isinstance(exc.cause, (ReqConnectionError, Timeout))
+            raise CameraStreamError(
+                _plain_words.sentence(exc),
+                code="CAMERA_UNREACHABLE" if unreached else "CAMERA_REFUSED",
+                detail=exc.detail,
+            ) from exc
+        if response.status_code == 204 or not response.content:
+            raise CameraStreamError(
+                f"The printer's camera hasn't taken a picture yet. {_CAMERA_SCHEDULE_FIX}",
+                code=_NO_CURRENT_PICTURE,
+                detail=f"HTTP {response.status_code} from {self._CAMERA_SNAP_PATH}",
+            )
+        too_old = _picture_too_old(response.headers)
+        if too_old:
+            stamps = ", ".join(f"{name} {response.headers.get(name)}" for name in ("Last-Modified", "Expires", "Date"))
+            raise CameraStreamError(too_old, code=_NO_CURRENT_PICTURE, detail=f"{self._CAMERA_SNAP_PATH}: {stamps}")
+        return response.content
 
     def _own_camera_handshake(self) -> CameraHandshake:
         """Headers only, through the authenticated session: no picture is read."""

@@ -210,7 +210,7 @@ class InterceptionRule:
     created_at: str = ""
     # Restricts a temperature rule to one command family so a bed limit
     # is not applied to hotend commands (and vice versa).  ``None`` keeps
-    # the historical behaviour of checking both families.
+    # the historical behavior of checking both families.
     applies_to: list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -315,7 +315,7 @@ def _strip_line_prefix(line: str) -> str:
 
 
 def _parse_command_word(line: str) -> str | None:
-    """Extract and normalise the command word from a G-code line."""
+    """Extract and normalize the command word from a G-code line."""
     stripped = _strip_line_prefix(line.strip()).strip()
     if not stripped:
         return None
@@ -406,7 +406,7 @@ def _check_temp_exceeds(
 
     # A rule scoped to one command family must not judge the other:
     # a 130C bed limit applied to M104 would block every normal hotend
-    # temperature.  An unscoped rule keeps the historical behaviour.
+    # temperature.  An unscoped rule keeps the historical behavior.
     if rule.applies_to is not None and cmd not in rule.applies_to:
         return False
 
@@ -419,7 +419,7 @@ def _check_temp_exceeds(
     if cmd in _BED_TEMP_COMMANDS and s_val is not None:
         return s_val > rule.threshold
 
-    # Also check live telemetry if available, honouring the same scoping
+    # Also check live telemetry if available, honoring the same scoping
     # so a bed limit is not compared against the hotend reading.
     if telemetry is not None:
         scope = rule.applies_to
@@ -581,9 +581,9 @@ def _check_pattern_match(
         return False
 
     candidates = [command]
-    normalised = _strip_line_prefix(command.strip()).strip()
-    if normalised and normalised != command:
-        candidates.append(normalised)
+    normalized = _strip_line_prefix(command.strip()).strip()
+    if normalized and normalized != command:
+        candidates.append(normalized)
 
     try:
         return any(re.search(rule.pattern, c, re.IGNORECASE) for c in candidates)
@@ -600,16 +600,13 @@ def _check_layer_change(command: str) -> bool:
 def _resolve_printer_model(printer_name: str) -> str | None:
     """Resolve a registry printer name to its model key.
 
-    Sessions are opened with the name the user registered the printer
-    under ("default", "Garage A1"), but safety-profile and build-volume
-    lookups are keyed by model ("bambu_a1").  Without this hop those
-    lookups miss for every printer that isn't named after its own model,
-    and the session silently falls back to generic limits with no
-    bed-fit rules at all.
+    Safety-profile and build-volume lookups are keyed by model ("bambu_a1"),
+    while sessions are opened with the name the user registered the printer
+    under ("default", "Garage A1").
 
-    Returns the model key, or ``None`` when the registry has no entry
-    (in which case *printer_name* is still worth trying directly — a
-    caller may legitimately pass a model key).
+    Returns the model key, or ``None`` when the registry has no entry (in which
+    case *printer_name* is still worth trying directly: a caller may pass a
+    model key).
     """
     try:
         from kiln.registry import get_printer_registry
@@ -849,12 +846,9 @@ class GcodeInterceptor:
                 self._history.get(session_id, deque()).append(result)
             return result
 
-        # Fail CLOSED on anything we cannot parse.  Every _check_* helper
-        # answers "rule did not trigger" for an unrecognised command word,
-        # and the default action is ALLOW — so without this guard a line
-        # the safety layer does not understand is treated as a safe line.
-        # kiln.gcode's static validator already rejects these; the
-        # real-time path must not be more permissive than the static one.
+        # Fail CLOSED on anything we cannot parse: a line the safety layer does not
+        # understand is refused, never treated as safe, matching kiln.gcode's static
+        # validator.
         if cleaned is None or _parse_command_word(cleaned) is None:
             result = InterceptionResult(
                 original_command=command,
@@ -1001,9 +995,6 @@ class GcodeInterceptor:
         # -- Hotend temperature limit --
         # No profile means an unidentified machine, so fall back to the
         # least-capable one the registry knows rather than the loosest.
-        # These literals were 300.0 / 130.0 — the top of the whole fleet —
-        # which meant an unknown, possibly PTFE-lined hotend could be
-        # commanded to 300C by the very rule meant to stop that.
         from kiln.safety_profiles import (
             _UNKNOWN_PRINTER_MAX_BED_C,
             _UNKNOWN_PRINTER_MAX_HOTEND_C,
@@ -1125,11 +1116,9 @@ class GcodeInterceptor:
                 )
             )
 
-        # -- Bed-safety pattern rules (incident #0 backstop) --
-        # Regex-level gate that rejects G0/G1 moves with negative X/Y or
-        # coordinates past the build volume.  Complements the mesh-level
-        # and 3MF-level pre-send gates — even a hand-crafted bad gcode
-        # file can't crash the nozzle if these rules are active.
+        # -- Bed-safety pattern rules --
+        # Rejects G0/G1 moves with negative X/Y or coordinates past the build volume,
+        # alongside the mesh-level and 3MF-level pre-send gates.
         try:
             from kiln.safety.default_interception_rules import (
                 get_default_bed_safety_rules,

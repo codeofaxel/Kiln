@@ -5,8 +5,7 @@ Writes ``kiln/src/kiln/data/notifier/Kiln.app`` and, for Windows toasts,
 ``Kiln.png`` and ``Kiln.ico`` beside it.  The app is the native helper built from
 ``kiln/native/notifier/main.swift`` for both Mac chip families, its icon, and
 its Info.plist, signed ad hoc.  macOS lets an app post a notification only
-after the person allows it, and only a native app can ask; a banner posted
-through the system script runner arrives as "Script Editor" instead.  The
+after the person allows it, so the helper is a native app that asks.  The
 bundle is generated: edit this script or the Swift source, never the output.
 
 The repository never tracks ``Kiln.app``: it is a compiled binary.  The
@@ -56,7 +55,7 @@ ICO_SIZES = (16, 24, 32, 48)
 PNG_SIZE = 256
 EXECUTABLE = "kiln-notifier"
 BUNDLE_ID = "com.kiln3d.notifier"
-#: Bumped when the helper's behaviour changes, so an installed copy is replaced.
+#: Bumped when the helper's behavior changes, so an installed copy is replaced.
 VERSION = "1"
 #: The oldest macOS the helper runs on (UserNotifications on the Mac: 10.14).
 MIN_MACOS = "12.0"
@@ -240,8 +239,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"wrote {APP.relative_to(PACKAGE)} ({size} bytes)")
         return 0
     draw(PNG_SIZE).save(PNG)
-    # Bitmap entries, not PNG-compressed ones: the shell's icon loader read
-    # the bitmap form and showed the placeholder for the PNG form.
+    # Bitmap entries, not PNG-compressed ones, so Windows shows this icon on toasts.
     draw(ICO_SIZES[-1]).save(
         ICO, format="ICO", sizes=[(s, s) for s in ICO_SIZES], bitmap_format="bmp",
         append_images=[draw(s) for s in ICO_SIZES[:-1]],

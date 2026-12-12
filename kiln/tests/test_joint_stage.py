@@ -24,7 +24,7 @@ from tests._served_sweep import canned_sweep, served_sweeps
 
 pytestmark = pytest.mark.usefixtures("served_sweep")
 
-#: Where the whole assembly sits: off the plate's centre on purpose, so the
+#: Where the whole assembly sits: off the plate's center on purpose, so the
 #: plate step has to move the axis with the part.
 _PLACED = (30.0, 20.0, 5.0)
 
@@ -179,7 +179,7 @@ def test_the_payload_names_the_moving_part_by_its_own_triangles(hinged):
     assert np.allclose(np.sort(moved, axis=0), np.sort(leaf, axis=0), atol=1e-4)
 
 
-def test_the_axis_moves_with_the_part_when_the_stage_centres_it(hinged):
+def test_the_axis_moves_with_the_part_when_the_stage_centers_it(hinged):
     _reply_, composed = hinged
     payload = local_stage._payload_for_mesh(str(composed))
     joint = payload["joints"]["joints"][0]
@@ -194,7 +194,7 @@ def test_the_axis_moves_with_the_part_when_the_stage_centres_it(hinged):
     # is, 6 mm behind the axis and 1 mm above it.
     contact = np.array(joint["sweep"]["contact_point_mm"])
     assert contact - point == pytest.approx([0.0, -6.0, 1.0], abs=0.02)
-    # The pin (radius 2, beyond the leaf's |x| < 10) sits centred on the axis
+    # The pin (radius 2, beyond the leaf's |x| < 10) sits centered on the axis
     # the stage was handed: the joint turns about its own pin.
     pin = moved[np.abs(moved[:, 0]) > 10.5]
     off_axis = pin - point

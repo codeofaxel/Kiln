@@ -15,7 +15,7 @@ Two jobs:
 2. Measure every ``*.step`` in the directory, the Autodesk Fusion exports
    included, straight from the file's own B-rep through the OpenCASCADE
    kernel: how many solids, whether each solid's shells are closed, and the
-   bounding box in the file's declared unit (millimetres for all three).
+   bounding box in the file's declared unit (millimeters for all three).
    The result is ``step_truth.json``.  Nothing in it comes from Kiln's mesh
    pipeline; it is read from the solids the file declares, before anything is
    turned into triangles.

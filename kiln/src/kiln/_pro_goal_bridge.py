@@ -410,10 +410,22 @@ def _carry_motion(answer: dict[str, Any], envelope: dict[str, Any], mesh: str) -
 
 def _carry_notes(answer: dict[str, Any], envelope: dict[str, Any]) -> None:
     """Put the goal's safety notes, the person's own notes, the open
-    question and the goal's sentence about the speed ranges it keeps
-    (:data:`REMEMBERED_SPEEDS_KEY`) into the make's reply, as the servers
-    sent them: each list under its own key, sentences added once each, and a
-    question or sentence only where the reply holds none."""
+    question, the goal's sentence about the speed ranges it keeps
+    (:data:`REMEMBERED_SPEEDS_KEY`) and the closing line for a person with no
+    printer (:data:`kiln.tiers_and_terms.MAIL_OFFER_KEY`) into the make's
+    reply, as the servers sent them: each list under its own key, sentences
+    added once each, and a question, sentence or line only where the reply
+    holds none."""
+    from kiln.tiers_and_terms import MAIL_OFFER_KEY
+
+    offer = answer.get(MAIL_OFFER_KEY)
+    if (
+        isinstance(offer, dict)
+        and isinstance(offer.get("say"), str)
+        and offer["say"]
+        and MAIL_OFFER_KEY not in envelope
+    ):
+        envelope[MAIL_OFFER_KEY] = {k: v for k, v in offer.items() if isinstance(v, str)}
     for key in (SAFETY_NOTES_KEY, OWNER_NOTES_KEY):
         notes = answer.get(key)
         if isinstance(notes, list):

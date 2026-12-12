@@ -16,9 +16,9 @@ from datetime import datetime
 from io import StringIO
 from typing import Any
 
-# How each printer state is coloured in the terminal.  ONE table for both
+# How each printer state is colored in the terminal.  ONE table for both
 # readouts below — they carried separate copies of it, which is how a new
-# state ends up coloured in one place and not the other.  Everything that
+# state ends up colored in one place and not the other.  Everything that
 # means "Kiln cannot give you a current answer" is red; "stale" is amber,
 # because the printer is answering, just not recently.
 _STATE_COLORS: dict[str, str] = {
@@ -28,7 +28,7 @@ _STATE_COLORS: dict[str, str] = {
     "busy": "yellow",
     "cancelling": "yellow",
     "stale": "yellow",
-    # Not a verdict, so not a colour that implies one.
+    # Not a verdict, so not a color that implies one.
     "unknown": "white",
     "error": "red",
     "offline": "red",

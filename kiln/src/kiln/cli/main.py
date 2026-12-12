@@ -5,7 +5,7 @@ configuration, control, and monitoring.  Every subcommand supports a
 ``--json`` flag for machine-parseable output suitable for agent consumption.
 
 The ``kiln serve`` subcommand starts the MCP server (original ``kiln``
-behaviour).
+behavior).
 """
 
 from __future__ import annotations
@@ -106,7 +106,7 @@ from kiln.cli.output import (
 from kiln.cli.spend_caps_commands import register_spend_caps_cli
 from kiln.machine_repairs import KINDS as _REPAIR_KINDS
 from kiln.machine_repairs import STATUSES as _REPAIR_STATUSES
-from kiln.materials import normalise_material_type
+from kiln.materials import normalize_material_type
 from kiln.printer_names import (
     default_printer_name,
     discovered_name,
@@ -122,13 +122,13 @@ from kiln.routing_candidates import (
 logger = logging.getLogger(__name__)
 
 _MATERIAL_CHOICES: tuple[str, ...] = ("PLA", "PETG", "ABS", "TPU", "ASA", "Nylon", "PC")
-# Name normalisation moved to kiln.materials, and candidate building to
+# Name normalization moved to kiln.materials, and candidate building to
 # kiln.routing_candidates, so the route_print_job tool can reach the same
 # code without importing the CLI.  Aliased back under their original
 # private names: this module's call sites and the tests that patch them are
 # unchanged.  A material's slicer temperatures are the slice's own
 # (kiln.slicer_material), never this module's.
-_normalise_material_type = normalise_material_type
+_normalize_material_type = normalize_material_type
 _adapter_supports_extension = adapter_supports_extension
 _collect_routing_candidates = collect_routing_candidates
 _SUPPORT_MODE_CHOICES: tuple[str, ...] = ("off", "auto", "minimal", "aggressive")
@@ -157,7 +157,7 @@ def _infer_default_material_with_source(ctx: click.Context) -> tuple[str, str, s
         printer_name = (ctx.obj or {}).get("printer") or "default"
         tracker = MaterialTracker(db=get_db())
         loaded = tracker.get_material(printer_name, tool_index=0)
-        loaded_type = _normalise_material_type(getattr(loaded, "material_type", None))
+        loaded_type = _normalize_material_type(getattr(loaded, "material_type", None))
         if loaded_type:
             determined_by = str(getattr(loaded, "determined_by", None) or DECLARED)
             return loaded_type, _MATERIAL_TRACKED, determined_by
@@ -165,7 +165,7 @@ def _infer_default_material_with_source(ctx: click.Context) -> tuple[str, str, s
         logger.debug("Material tracker lookup failed: %s", exc)
 
     for env_name in ("KILN_MATERIAL", "KILN_DEFAULT_MATERIAL", "KILN_FILAMENT"):
-        env_val = _normalise_material_type(os.environ.get(env_name))
+        env_val = _normalize_material_type(os.environ.get(env_name))
         if env_val:
             return env_val, _MATERIAL_ENV, None
 
@@ -187,7 +187,7 @@ def _resolve_material_for_slice_with_source(
 ) -> tuple[str, bool, str, str | None]:
     """The effective material, whether it was explicit, where it came from,
     and -- for a tracked spool -- who decided its type."""
-    explicit = _normalise_material_type(material)
+    explicit = _normalize_material_type(material)
     if explicit:
         return explicit, True, _MATERIAL_EXPLICIT, None
     inferred, source, determined_by = _infer_default_material_with_source(ctx)
@@ -424,6 +424,25 @@ def _said_at_the_terminal(exc: Exception) -> str:
     )
 
 
+def _tray_colors_for(adapter: Any, trays: list[int]) -> list[str]:
+    """The color each printer tray id in *trays* holds, as the printer
+    reports it, else plain gray (:data:`kiln.slicer.UNSTATED_COLOR`).
+    Never raises."""
+    from kiln.slicer import UNSTATED_COLOR
+
+    held: dict[int, str] = {}
+    try:
+        from kiln.bambu_trays import tray_id
+        from kiln.multi_material import multi_material_status
+
+        for tray in multi_material_status(adapter).slots:
+            if tray.hex6:
+                held[tray_id(tray.unit, tray.slot)] = "#" + str(tray.hex6).lstrip("#")[:6].upper()
+    except Exception:  # noqa: BLE001 -- an unread unit leaves every tray gray
+        pass
+    return [held.get(int(tid), UNSTATED_COLOR) for tid in trays]
+
+
 def _cli_placed_slice(
     ctx: click.Context,
     input_file: str,
@@ -441,7 +460,7 @@ def _cli_placed_slice(
     sentence the tools use, JSON and rich alike, and exits non-zero.
     Returns ``(result, placement_info)``.  No configured printer means no
     plate record, and the slice proceeds as it always did.  *slicer* lets
-    the multi-colour path slice its copies through the same gate.
+    the multi-color path slice its copies through the same gate.
     """
     from kiln.plugins.slicer_tools import _placed_slice
 
@@ -556,13 +575,18 @@ def _notify_preview_if_available(preview_path: str) -> bool:
 
 
 def _resolve_emergency_printer_name(ctx: click.Context, printer_name: str | None = None) -> str:
-    """Resolve printer identifier used for emergency latch checks."""
+    """Resolve printer identifier used for emergency latch checks: the name
+    the printer meant is saved under, the one a stop is filed under."""
+    from kiln.registry import printer_names
+
+    name = "default"
     if printer_name and printer_name.strip():
-        return printer_name.strip()
-    selected = (ctx.obj or {}).get("printer")
-    if isinstance(selected, str) and selected.strip():
-        return selected.strip()
-    return "default"
+        name = printer_name.strip()
+    else:
+        selected = (ctx.obj or {}).get("printer")
+        if isinstance(selected, str) and selected.strip():
+            name = selected.strip()
+    return (printer_names(name) or [name])[0]
 
 
 def _emergency_latch_status(printer_name: str) -> dict[str, Any] | None:
@@ -596,7 +620,7 @@ class _PrinterTypeChoice(click.Choice):
     ``click.Choice`` rejects a value before any of our code sees it, so a
     plain Choice would break every script still passing ``--type serial``
     even though config.yaml and the env var both accept it.  Normalizing
-    first means the alias table is honoured at the parse layer too, while
+    first means the alias table is honored at the parse layer too, while
     ``--help`` lists only the canonical names.
     """
 
@@ -678,7 +702,7 @@ def _make_bare_adapter(cfg: dict[str, Any]):
         PrusaLinkAdapter,
     )
 
-    # Callers hand us anything from a hand-written config.yaml, so honour
+    # Callers hand us anything from a hand-written config.yaml, so honor
     # the legacy aliases here too rather than trusting every caller to.
     ptype = _normalize_printer_type(cfg.get("type", "octoprint"))
     host = cfg.get("host", "")
@@ -745,7 +769,7 @@ def _make_bare_adapter(cfg: dict[str, Any]):
 
 
 def _ams_flags_unsupported_message(adapter: Any) -> str:
-    """Why ``--use-ams`` / ``--ams-mapping`` cannot be honoured at *adapter*.
+    """Why ``--use-ams`` / ``--ams-mapping`` cannot be honored at *adapter*.
 
     Names what the printer DOES have — a Klipper MMU Kiln can see but not
     drive, or nothing — so the refusal is a fact about the machine, not a
@@ -804,13 +828,48 @@ def _get_adapter_from_ctx(ctx: click.Context):
             hint = "\n  Quick fix: kiln setup"
         raise click.ClickException(f"Invalid printer config for {pname!r}: {err}{hint}")
 
-    adapter = _make_adapter(cfg)
-    # Handed out by a door: its starts must carry a sign-off, exactly as a
-    # registry-issued adapter's must.  See kiln.print_signoff.
-    from kiln.print_signoff import require_signoff
+    from kiln.cli.config import configured_printer_name
+    from kiln.emergency_start import also_latched_as
 
+    adapter = _door_adapter(cfg, configured_printer_name(printer_name))
+    also_latched_as(adapter, _resolve_emergency_printer_name(ctx, printer_name))
+    return adapter
+
+
+def _door_adapter(cfg: dict[str, Any], name: str | None):
+    """An adapter a command hands out to start prints on: named as the tools
+    name the same printer, so every record about it (needs repair, the plastic
+    and nozzle on record, the leveling schedule, an emergency stop) is read
+    for it, and marked so its starts must carry a sign-off, exactly as a
+    registry-issued adapter's must (:mod:`kiln.print_signoff`)."""
+    from kiln.print_signoff import require_signoff
+    from kiln.printers.base import name_printer_for_outcomes
+
+    adapter = _make_adapter(cfg)
+    if name:
+        name_printer_for_outcomes(adapter, name)
     require_signoff(adapter)
     return adapter
+
+
+def _reach_saved_printers(wanted: dict[str, str | None]) -> None:
+    """Register saved printers in the registry a stop reaches printers
+    through, the way the server registers them.  *wanted* maps each name to
+    register to the saved printer it is (``None``: the active one).  A name
+    already registered is left as it is; a printer that cannot be built from
+    its saved settings is left out, and the stop says it was not reached."""
+    from kiln.registry import get_printer_registry
+
+    registry = get_printer_registry()
+    for name, saved in wanted.items():
+        if not name or name in registry:
+            continue
+        try:
+            cfg = load_printer_config(saved)
+            if validate_printer_config(cfg)[0]:
+                registry.register(name, _door_adapter(cfg, name))
+        except Exception:  # noqa: BLE001 -- the stop reports the printer it could not reach
+            logger.debug("saved printer %r not put in reach of the stop", name, exc_info=True)
 
 
 def _drop_print_records() -> None:
@@ -820,7 +879,7 @@ def _drop_print_records() -> None:
     any door added later.
 
     Both records are ContextVars whose stated life is one call.  The MCP
-    wrapper honours that by resetting its token in a ``finally``; the CLI
+    wrapper honors that by resetting its token in a ``finally``; the CLI
     could not, because the yes is taken in one helper and has to stand for
     the rest of the command, so it leaned on the process exiting instead.
     A process that runs two commands then hands the first one's answer to
@@ -860,9 +919,12 @@ def cli_gate(
     second, and a shell with nobody at it gets the refusal, unless a
     standing window a person opened covers this printer.
     """
+    from kiln.cli.config import configured_printer_name
     from kiln.print_signoff import CODE_NOT_CONFIRMED
     from kiln.server import _preview_gate_error
 
+    # Named as the printer handle is (_door_adapter), so the yes covers it.
+    printer_name = configured_printer_name(printer_name) or printer_name
     block = _preview_gate_error(tool, file_path, preview_token, printer_name=printer_name)
     if block is None:
         return _standing_window_after_gate(json_mode)
@@ -956,6 +1018,37 @@ def _list_configured_printer_names() -> list[str]:
     return names
 
 
+def _watch_hold_released(adapter: Any, printer_name: str, hold: tuple[Path, str, str, float]) -> bool:
+    """Whether a dropped file the start step held may be offered to its
+    printer again: the rule that held it, asked the way the start step asks
+    it, no longer refuses; for a hold with no such rule, once the queue's
+    hold time has passed.  Nothing is sent to the printer to find out."""
+    from kiln import bed_leveling, loaded_plastic, nozzle_size_check
+    from kiln.emergency_start import LATCHED_CODE
+    from kiln.machine_repairs import NEEDS_REPAIR_CODE, unattended_refusal
+    from kiln.scheduler import _RULE_HOLD_S
+
+    local_path, remote_name, code, since = hold
+    asks: dict[str, Any] = {
+        NEEDS_REPAIR_CODE: lambda: unattended_refusal(adapter, remote_name, False),
+        loaded_plastic.PLASTIC_DIFFERS_CODE: lambda: loaded_plastic.unattended_refusal(
+            adapter, remote_name, str(local_path), False,
+        ),
+        nozzle_size_check.RECORDED_DIFFERS_CODE: lambda: nozzle_size_check.recorded_size_refusal(
+            adapter, remote_name, str(local_path), False,
+        ),
+        bed_leveling.LEVELING_DUE_CODE: lambda: bed_leveling.unattended_refusal(adapter, False),
+        LATCHED_CODE: lambda: (_emergency_latch_status(printer_name) or {}).get("latched") or None,
+    }
+    ask = asks.get(code)
+    if ask is not None:
+        try:
+            return not ask()
+        except Exception:  # noqa: BLE001 -- a rule that cannot be asked waits out the hold time
+            pass
+    return time.monotonic() - since >= _RULE_HOLD_S
+
+
 def _refuse_a_watcher_over_every_printer(names: list[str], json_mode: bool) -> None:
     """Below the fleet tier, a folder watcher sends to ONE printer.
 
@@ -987,6 +1080,8 @@ def _refuse_a_watcher_over_every_printer(names: list[str], json_mode: bool) -> N
 
 def _load_fleet_adapters(printer_filter: str | None = None) -> tuple[dict[str, Any], list[str]]:
     """Load adapters for configured printers, optionally narrowed to one printer."""
+    from kiln.cli.config import configured_printer_name
+
     errors: list[str] = []
     adapters: dict[str, Any] = {}
 
@@ -1005,7 +1100,8 @@ def _load_fleet_adapters(printer_filter: str | None = None) -> tuple[dict[str, A
             if not ok:
                 errors.append(f"{name}: invalid config ({err})")
                 continue
-            adapters[name] = _make_adapter(cfg)
+            resolved = configured_printer_name(name) or name
+            adapters[resolved] = _door_adapter(cfg, resolved)
         except Exception as exc:
             errors.append(f"{name}: {_plain_words.said(exc)}")
     return adapters, errors
@@ -1023,10 +1119,10 @@ def _route_printer_for_job(
     """Return (printer_name, routing_data, error_message).
 
     *version_id* is the kept design version being printed, when the door
-    knows it; the router then scores each candidate's own settled results
-    with that version (the counts ``collect_routing_candidates`` attached).
-    Without the router on this computer, :func:`_route_without_the_router`
-    answers: *file_path* and *adapters* are what it sends Kiln's servers.
+    knows it; it is passed to the router with the candidates
+    ``collect_routing_candidates`` built.  Without the router on this
+    computer, :func:`_route_without_the_router` answers: *file_path* and
+    *adapters* are what it sends Kiln's servers.
     """
     if not candidates:
         return None, None, "No eligible printers available for this file/material."
@@ -1041,8 +1137,7 @@ def _route_printer_for_job(
 
     try:
         router = get_job_router()
-        # The version only when the installed router takes one: a kiln-pro
-        # older than this release still reads the criteria.
+        # The version only when the installed router takes one.
         extra = (
             {"version_id": version_id}
             if version_id and "version_id" in getattr(RoutingCriteria, "__dataclass_fields__", {})
@@ -1125,7 +1220,7 @@ def _scan_ingest_directory(watch_dir: Path, seen: dict[str, float]) -> list[Path
     return discovered
 
 
-def _normalise_ingest_seen(raw_seen: Any) -> dict[str, float]:
+def _normalize_ingest_seen(raw_seen: Any) -> dict[str, float]:
     """Normalize persisted seen-map payload into {path: mtime}."""
     if not isinstance(raw_seen, dict):
         return {}
@@ -1143,7 +1238,7 @@ def _normalise_ingest_seen(raw_seen: Any) -> dict[str, float]:
 def _load_ingest_seen_state(state_path: Path) -> dict[str, float]:
     """Load persisted ingest seen-state from disk."""
     payload = _read_json_file(state_path, default={})
-    return _normalise_ingest_seen(payload.get("seen"))
+    return _normalize_ingest_seen(payload.get("seen"))
 
 
 def _save_ingest_seen_state(state_path: Path, watch_dir: Path, seen: dict[str, float]) -> None:
@@ -1672,13 +1767,8 @@ class _DidYouMeanGroup(click.Group):
     def main(self, *args: Any, **kwargs: Any) -> Any:
         """Normalize stdout/stderr to UTF-8 before Click parses anything.
 
-        ``kiln.cli.main:main`` already does this for the console script,
-        but the group is also entered directly — ``cli()`` from a wrapper
-        or a ``python -c`` one-liner — and ``--help`` is answered during
-        argument parsing, before any callback runs.  On a cp1252 Windows
-        stream that door raises ``UnicodeEncodeError`` on the banner's
-        ``🤖``, so the fix lives at the group's own door and covers every
-        way in.
+        Covers every way into the group, including ``cli()`` from a wrapper
+        and ``--help`` answered during argument parsing.
         """
         _ensure_utf8_streams()
         return super().main(*args, **kwargs)
@@ -2007,7 +2097,7 @@ def accept_terms(yes: bool, if_needed: bool) -> None:
 
 
 def _ensure_utf8_streams() -> None:
-    """Normalise stdout/stderr to UTF-8 when they report another encoding.
+    """Normalize stdout/stderr to UTF-8 when they report another encoding.
 
     The CLI prints non-ASCII status glyphs and box-drawing characters in
     both its help text and command output.  Windows consoles default to a
@@ -3297,7 +3387,7 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
     """
     # The material ranges the live-printer G-code checks read, so the two
     # never disagree: (tool_min, tool_max, bed_min, bed_max).
-    from kiln.gcode import _MATERIAL_TEMPS
+    from kiln.gcode import material_temp_range
     from kiln.printers.base import PrinterStatus
 
     try:
@@ -3362,7 +3452,15 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
 
         # Material check (optional)
         if material:
-            mat_range = _MATERIAL_TEMPS.get(material)
+            mat_range = material_temp_range(material)
+            if mat_range is None:
+                checks.append(
+                    {
+                        "name": "material_match",
+                        "passed": True,
+                        "message": f"No temperature range on record for {material}, so its temperatures were not checked",
+                    }
+                )
             if mat_range:
                 tool_min, tool_max, bed_min, bed_max = mat_range
                 mat_warnings: list = []
@@ -3791,7 +3889,7 @@ def print_cmd(
             # These flags are Bambu AMS instructions.  Dropped quietly, `kiln
             # print --ams-mapping 0,1` at a Klipper MMU would "succeed" and
             # print from whatever the MMU's own tool map said.  A flag Kiln
-            # cannot honour is an error, said before anything is uploaded,
+            # cannot honor is an error, said before anything is uploaded,
             # and the message names what the printer does have.
             click.echo(
                 format_error(
@@ -3855,6 +3953,9 @@ def print_cmd(
                     print_kwargs["use_ams"] = True
                 elif use_ams is not None:
                     print_kwargs["use_ams"] = use_ams
+                from kiln.printers.print_gate import answer_one_color
+
+                answer_one_color(use_ams)
                 if no_nozzle_check:
                     print_kwargs["nozzle_clog_detect"] = False
                 # Pass local file path so the adapter can inspect 3MF
@@ -4096,6 +4197,28 @@ def resume(ctx: click.Context, json_mode: bool, force: bool, hardware_confirmed:
 # ---------------------------------------------------------------------------
 
 
+def _say_the_stop(data: dict[str, Any], missed: list[str], json_mode: bool) -> None:
+    """Say how an emergency stop went: success only when every printer it
+    was aimed at confirmed it, the records either way.  A stop that did not
+    reach a printer exits 1 and tells the person to stop it at the machine."""
+    if not missed:
+        click.echo(format_response("success", data=data, json_mode=json_mode))
+        return
+    from kiln.registry import printer_names
+
+    names = ", ".join(next((n for n in printer_names(m) if n != "default"), m) for m in missed)
+    error = {
+        "code": "EMERGENCY_STOP_NOT_CONFIRMED",
+        "message": (
+            f"Kiln could not confirm the emergency stop reached {names}. Kiln will start nothing on "
+            f"{'it' if len(missed) == 1 else 'them'} until the stop is cleared. If a printer is still "
+            "moving or heating, switch it off at its power switch."
+        ),
+    }
+    click.echo(format_response("error", data=data, error=error, json_mode=json_mode))
+    sys.exit(1)
+
+
 @cli.command("emergency-stop")
 @click.option("--printer", "printer_name", default=None, help="Target printer name (default: active printer).")
 @click.option("--all", "all_printers", is_flag=True, help="Stop all known printers.")
@@ -4146,22 +4269,26 @@ def emergency_stop_cmd(
 
         coord = get_emergency_coordinator()
         if all_printers:
+            from kiln.cli.config import configured_printer_name
+
+            saved: dict[str, str | None] = {name: name for name in _list_configured_printer_names()}
+            if configured_printer_name(None):
+                saved["default"] = None
+            _reach_saved_printers(saved)
             records = coord.emergency_stop_all(reason=reason_enum, source=source, note=note)
             payload = {
                 "count": len(records),
                 "results": [r.to_dict() for r in records],
             }
-            click.echo(format_response("success", data=payload, json_mode=json_mode))
+            missed = [r.printer_id for r in records if not r.success]
+            _say_the_stop(payload, missed, json_mode)
             return
 
         target = _resolve_emergency_printer_name(ctx, printer_name)
+        _reach_saved_printers({target: (printer_name or "").strip() or (ctx.obj or {}).get("printer") or None})
         record = coord.emergency_stop(target, reason=reason_enum, source=source, note=note)
-        click.echo(
-            format_response(
-                "success",
-                data={"printer": target, "emergency_stop": record.to_dict()},
-                json_mode=json_mode,
-            )
+        _say_the_stop(
+            {"printer": target, "emergency_stop": record.to_dict()}, [] if record.success else [target], json_mode,
         )
     except Exception as exc:
         click.echo(
@@ -4684,7 +4811,7 @@ def park_cmd(wait_seconds, step, plan_only, plate_clear, printer_name, json_mode
     Runs the same tool the MCP server exposes (park_head): raise, home X,
     travel to the model's own off-plate spot; the firmware's own X/Y home
     where Kiln has no vendor spot (Z is left alone on every machine whose
-    Z home presses onto the plate). Needs a printer_model the catalogue
+    Z home presses onto the plate). Needs a printer_model the catalog
     knows. Use --plan first, then --step 1, 2, ... with someone beside the
     machine.
     """
@@ -4853,8 +4980,10 @@ def machine_repair_cmd(machine_name: str, status: str | None, kind: str | None, 
     """Mark a printer as needing repair, or as repaired.
 
     Runs the same tool the MCP server exposes (set_machine_repair). NEEDED
-    takes the printer out of routing until it is marked DONE; a print you
-    start on it yourself still runs, with a warning. DONE records the
+    takes the printer out of service until it is marked DONE: no queued
+    job, standing-window or always-allow print starts on it, a new job for
+    it is not queued, and routing skips it. A print you start on it
+    yourself still runs, with a warning. DONE records the
     repair (--kind says what was done) and from then on Kiln judges the
     printer by its next prints; earlier ones stop counting against it,
     and nothing is deleted. CLEAR takes back the latest mark.
@@ -5102,7 +5231,7 @@ def set_model(
     project saved from your slicer.  Kiln checks prints against that
     model's bed and temperature limits; with no model set, it cannot.
 
-    A printer outside Kiln's catalogue is recorded with its --make under
+    A printer outside Kiln's catalog is recorded with its --make under
     Kiln's generic limits; from its slicer file Kiln also saves its bed,
     and --bed with --bed-source records the bed its maker publishes.
     """
@@ -5280,7 +5409,7 @@ def rename_printer_cmd(name: str, new_name: str, account_only: bool, json_mode: 
     default=None,
     help=(
         "Where the part goes when the plate still holds the last print: '[x, y]' in mm, "
-        "a region such as front-left or centre, or 'keep'. Omitted, an occupied plate refuses "
+        "a region such as front-left or center, or 'keep'. Omitted, an occupied plate refuses "
         "and lists the spots that would work."
     ),
 )
@@ -5449,7 +5578,7 @@ def slice(
         if multicolor_mode and speed_by_height:
             click.echo(
                 format_error(
-                    "--speed-by-height is not put into a plate of copies in different colours. "
+                    "--speed-by-height is not put into a plate of copies in different colors. "
                     "Slice it without --ams-mapping, or without --speed-by-height.",
                     code="SPEED_BY_HEIGHT_REFUSED",
                     json_mode=json_mode,
@@ -5582,10 +5711,8 @@ def slice(
         if not isinstance(adapter, _BambuAdapter) and (
             use_ams is not None or parsed_ams_mapping is not None
         ):
-            # The merged multi-colour gcode carries bare T0..Tn and the
-            # slot map is a Bambu instruction; at any other printer both
-            # were sent and silently dropped, and every copy printed in
-            # one colour.  Refuse before upload, keep the sliced file.
+            # The slot map is a Bambu instruction: at any other printer,
+            # refuse before upload and keep the sliced file.
             click.echo(
                 format_error(
                     _ams_flags_unsupported_message(adapter)
@@ -5622,14 +5749,10 @@ def slice(
                 wrap_kwargs: dict[str, Any] = {}
                 if multicolor_mode and parsed_ams_mapping:
                     wrap_kwargs["num_filaments"] = copies
-                    # We don't know actual AMS colors, so use distinct defaults
-                    default_colors = [
-                        "#FF0000", "#00FF00", "#0000FF", "#FFFF00",
-                        "#FF00FF", "#00FFFF", "#FF8800", "#8800FF",
-                        "#FFFFFF", "#808080", "#000000", "#FF4444",
-                        "#44FF44", "#4444FF", "#FFAA00", "#AA00FF",
-                    ]
-                    wrap_kwargs["filament_colors"] = default_colors[:copies]
+                    # Each copy's filament is the color its tray holds, read
+                    # from the printer; a tray it does not report is plain
+                    # gray, never a color nobody chose.
+                    wrap_kwargs["filament_colors"] = _tray_colors_for(adapter, parsed_ams_mapping[:copies])
                 quiet_plan = placement_info.get("quiet_start") if isinstance(placement_info, dict) else None
                 lift_floor = placement_info.get("lift_floor_mm") if isinstance(placement_info, dict) else None
                 if quiet_plan is not None:
@@ -5715,6 +5838,9 @@ def slice(
                 print_kwargs["use_ams"] = True
             elif use_ams is not None:
                 print_kwargs["use_ams"] = use_ams
+            from kiln.printers.print_gate import answer_one_color
+
+            answer_one_color(use_ams)
 
         from kiln.printer_added import terminal_asks
 
@@ -6548,7 +6674,7 @@ def _order_words(service: Any, message: str, *args: Any) -> list[str]:
 
 
 def _echo_words(lines: list[str]) -> None:
-    """Print worded lines ahead of the details they summarise."""
+    """Print worded lines ahead of the details they summarize."""
     if lines:
         click.echo("\n".join(lines))
         click.echo()
@@ -7356,55 +7482,6 @@ def order_timeline(
         sys.exit(1)
 
 
-@order.command("validate-address")
-@click.option("--street", required=True, help="Street address.")
-@click.option("--city", required=True, help="City.")
-@click.option("--state", default="", help="State/province.")
-@click.option("--postal-code", default="", help="ZIP/postal code.")
-@click.option("--country", required=True, help="Country code (e.g. US, GB, DE).")
-@click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
-def order_validate_address(
-    street: str,
-    city: str,
-    state: str,
-    postal_code: str,
-    country: str,
-    json_mode: bool,
-) -> None:
-    """Validate a shipping address before placing an order."""
-    from kiln.consumer import validate_address
-
-    result = validate_address(
-        {
-            "street": street,
-            "city": city,
-            "state": state,
-            "postal_code": postal_code,
-            "country": country,
-        }
-    )
-    data = result.to_dict()
-    if json_mode:
-        click.echo(json.dumps({"status": "success" if result.valid else "error", "data": data}, indent=2))
-    else:
-        status = "VALID" if result.valid else "INVALID"
-        click.echo(f"\n  Address: {status}")
-        if result.errors:
-            for e in result.errors:
-                click.echo(f"    Error: {e}")
-        if result.warnings:
-            for w in result.warnings:
-                click.echo(f"    Warning: {w}")
-        if result.valid:
-            n = result.normalized
-            click.echo(
-                f"    Normalized: {n.get('street')}, {n.get('city')}, {n.get('state')} {n.get('postal_code')}, {n.get('country')}"
-            )
-        click.echo()
-    if not result.valid:
-        sys.exit(1)
-
-
 @order.command("history")
 @click.option("--limit", default=20, help="Max orders to show.")
 @click.option("--provider", default="", help="Filter by provider name.")
@@ -7457,22 +7534,6 @@ def order_insurance(order_value: float, json_mode: bool) -> None:
         click.echo()
 
 
-@order.command("countries")
-@click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
-def order_countries(json_mode: bool) -> None:
-    """List countries supported for fulfillment shipping."""
-    from kiln.consumer import list_supported_countries
-
-    countries = list_supported_countries()
-    if json_mode:
-        click.echo(json.dumps({"status": "success", "data": countries}, indent=2))
-    else:
-        click.echo(f"\n  Supported Shipping Countries ({len(countries)})\n")
-        for code, name in sorted(countries.items(), key=lambda x: x[1]):
-            click.echo(f"    {code}  {name}")
-        click.echo()
-
-
 # ---------------------------------------------------------------------------
 # queue
 # ---------------------------------------------------------------------------
@@ -7519,8 +7580,14 @@ def queue_submit_cmd(
     Free tier: up to 10 queued jobs.  Pro: unlimited.
     """
     try:
+        from kiln.machine_repairs import queue_refusal
         from kiln.plugins.queue_tools import submit_job as _submit_job
 
+        # A printer the person marked needs repair is out of the queue: said
+        # before the person at the terminal is asked to approve the print.
+        if refused := queue_refusal(printer):
+            click.echo(format_error(refused["reason"], code=refused["code"], json_mode=json_mode))
+            sys.exit(1)
         if not preview_token:
             # The file is on the printer, so there is nothing to draw; a
             # person at the terminal is told so and asked.  The yes is
@@ -7846,7 +7913,7 @@ def ingest_watch_cmd(
         )
         sys.exit(1)
 
-    material_type = _normalise_material_type(material) or "PLA"
+    material_type = _normalize_material_type(material) or "PLA"
     state_path: Path | None = None
     if state_file:
         state_path = Path(state_file).expanduser().resolve()
@@ -7891,10 +7958,25 @@ def ingest_watch_cmd(
         )
 
     from kiln import plate_state
-    from kiln.scheduler import plate_wait_sentence
+    from kiln.scheduler import START_WAIT_CODES, plate_wait_sentence
 
     waiting: list[dict[str, Any]] = []
     plate_said: dict[str, tuple[str, str, str]] = {}
+    #: The file the start step held on each printer: (the file, its name on
+    #: the printer, the start step's code, when).  It keeps its place.
+    held_by_rule: dict[str, tuple[Path, str, str, float]] = {}
+
+    def _tell(line: str) -> None:
+        """What went wrong, kept for ``--json`` and said once as it happens."""
+        if line in errors:
+            return
+        errors.append(line)
+        if not json_mode:
+            click.echo(line)
+
+    if adapter_errors and not json_mode:
+        for line in adapter_errors:
+            click.echo(line)
 
     def _dispatch_pending() -> None:
         if not auto_queue:
@@ -7904,14 +7986,14 @@ def ingest_watch_cmd(
                 continue
             estop_status = _emergency_latch_status(printer_name)
             if estop_status and bool(estop_status.get("latched")):
-                errors.append(_emergency_block_message(printer_name, estop_status))
+                _tell(_emergency_block_message(printer_name, estop_status))
                 continue
             adapter = adapters[printer_name]
             try:
                 state = adapter.get_state()
                 status = str(getattr(getattr(state, "state", None), "value", "unknown")).lower()
             except Exception as exc:
-                errors.append(f"{printer_name}: state check failed ({_plain_words.said(exc)})")
+                _tell(f"{printer_name}: state check failed ({_plain_words.said(exc)})")
                 continue
 
             if status != "idle":
@@ -7920,12 +8002,16 @@ def ingest_watch_cmd(
             local_path = queue_items[0]
             if not local_path.exists():
                 queue_items.popleft()
-                errors.append(f"{printer_name}: file disappeared before dispatch ({local_path})")
+                held_by_rule.pop(printer_name, None)
+                _tell(f"{printer_name}: file disappeared before dispatch ({local_path})")
+                continue
+            hold = held_by_rule.get(printer_name)
+            if hold is not None and hold[0] == local_path and not _watch_hold_released(adapter, printer_name, hold):
                 continue
 
             # The plate, before anything is sent.  A dropped file starts with
             # the maker's own start sequence, which drives the head across the
-            # plate at a few millimetres, so a part the last print left there
+            # plate at a few millimeters, so a part the last print left there
             # is hit.  The file keeps its place and is asked about again every
             # cycle; the wait is said once per plate.
             held = plate_state.start_hold(adapter, file_name=local_path.name, local_path=str(local_path))
@@ -7947,7 +8033,8 @@ def ingest_watch_cmd(
                 upload_result = adapter.upload_file(str(local_path))
                 if not upload_result.success:
                     queue_items.popleft()
-                    errors.append(
+                    held_by_rule.pop(printer_name, None)
+                    _tell(
                         f"{printer_name}: upload failed for {local_path.name} ({upload_result.message or 'unknown'})"
                     )
                     continue
@@ -7961,15 +8048,30 @@ def ingest_watch_cmd(
                 grant("kiln ingest-watch", remote_name, printer_name, source=SOURCE_STANDING_OPT_IN)
                 # An unconfirmed start is not a failed one: dropping the job
                 # here would leave a running print with nothing tracking it.
+                # The dropped file is named, so the rules that read the file
+                # read it on a printer that cannot hand it back.
                 sent_at = time.monotonic()
-                start_result = adapter.start_print(remote_name)
+                start_result = adapter.start_print(remote_name, local_file_path=str(local_path))
+                code = str(getattr(start_result, "code", "") or "")
+                if not getattr(start_result, "success", False) and code in START_WAIT_CODES:
+                    # Held for what the person said about the printer, as the
+                    # queue holds it: the file keeps its place, the start
+                    # step's own sentence is said once, and it is offered again.
+                    if hold is None or hold[0] != local_path or hold[2] != code:
+                        sentence = str(getattr(start_result, "message", "") or "")
+                        waiting.append({"printer": printer_name, "file": str(local_path), "code": code, "sentence": sentence})
+                        if not json_mode:
+                            click.echo(f"Waiting: {sentence}")
+                    held_by_rule[printer_name] = (local_path, remote_name, code, time.monotonic())
+                    continue
+                held_by_rule.pop(printer_name, None)
                 start_verdict = resolve_print_start(
                     adapter, start_result, sent_at=sent_at,
                     file_name=remote_name,
                 )
                 if not start_verdict.ok:
                     queue_items.popleft()
-                    errors.append(
+                    _tell(
                         f"{printer_name}: start failed for {remote_name} ({start_verdict.message or 'unknown'})"
                     )
                     continue
@@ -7991,7 +8093,8 @@ def ingest_watch_cmd(
                     click.echo(f"Dispatched: {local_path.name} -> {printer_name}")
             except Exception as exc:
                 queue_items.popleft()
-                errors.append(f"{printer_name}: dispatch failed for {local_path.name} ({_plain_words.said(exc)})")
+                held_by_rule.pop(printer_name, None)
+                _tell(f"{printer_name}: dispatch failed for {local_path.name} ({_plain_words.said(exc)})")
 
     def _enqueue_detected(paths: list[Path]) -> None:
         for path in paths:
@@ -8022,7 +8125,7 @@ def ingest_watch_cmd(
                 adapters=adapters,
             )
             if route_error or not chosen:
-                errors.append(f"{path.name}: {route_error or 'no routing candidate'}")
+                _tell(f"{path.name}: {route_error or 'no routing candidate'}")
                 continue
 
             pending[chosen].append(path)
@@ -8047,7 +8150,7 @@ def ingest_watch_cmd(
                 min_stable_seconds=max(0.0, float(min_stable_seconds)),
             )
         except Exception as exc:
-            errors.append(f"scan: {_plain_words.said(exc)}")
+            _tell(f"scan: {_plain_words.said(exc)}")
             return []
         _enqueue_detected(detected)
         _dispatch_pending()
@@ -8055,7 +8158,7 @@ def ingest_watch_cmd(
             try:
                 _save_ingest_seen_state(state_path, watch_path, seen)
             except Exception as exc:
-                errors.append(f"state: {_plain_words.said(exc)}")
+                _tell(f"state: {_plain_words.said(exc)}")
         return detected
 
     if not json_mode:
@@ -8219,7 +8322,7 @@ def ingest_service_install_cmd(
     state_path = Path(state_file).expanduser().resolve() if state_file else (cfg_dir / "watch_state.json").resolve()
     pid_path = (cfg_dir / "service.pid").resolve()
     log_path = (cfg_dir / "service.log").resolve()
-    material_type = _normalise_material_type(material) or "PLA"
+    material_type = _normalize_material_type(material) or "PLA"
 
     payload: dict[str, Any] = {
         "watch_dir": str(watch_path),
@@ -8330,7 +8433,7 @@ def ingest_service_start_cmd(config_path: str | None, json_mode: bool) -> None:
 
     auto_queue = _coerce_bool(cfg.get("auto_queue", False))
     printer = str(cfg.get("printer", "")).strip()
-    material = _normalise_material_type(str(cfg.get("material", "PLA"))) or "PLA"
+    material = _normalize_material_type(str(cfg.get("material", "PLA"))) or "PLA"
     pid_path, log_path, state_path = _resolve_service_sidecar_paths(cfg_path, cfg)
 
     existing_pid = _read_pid_file(pid_path)
@@ -9388,9 +9491,7 @@ def material_show(ctx: click.Context, json_mode: bool, live: bool) -> None:
                             line += f" — {m.remaining_grams:.0f}g remaining"
                         click.echo(line)
                     # These rows are a record of what someone typed, not a
-                    # reading.  Printed under a "loaded materials" heading
-                    # with no provenance, they read as a measurement — which
-                    # is how a stale row became "PETG is loaded" to a user.
+                    # reading, so they are printed with where they came from.
                     if not all(m.is_sensed for m in materials):
                         click.echo(
                             "Recorded with `kiln material set` — no sensor "
@@ -9406,7 +9507,7 @@ def material_show(ctx: click.Context, json_mode: bool, live: bool) -> None:
             adapter = _get_adapter_from_ctx(ctx)
         except (click.ClickException, Exception):
             if not live:
-                # Was a silent fallback — just say nothing loaded.
+                # Not live: say nothing is loaded.
                 if json_mode:
                     click.echo(_json.dumps({"status": "success", "source": "database", "data": []}, indent=2))
                 else:
@@ -9416,11 +9517,8 @@ def material_show(ctx: click.Context, json_mode: bool, live: bool) -> None:
 
         ams_data = None
         if hasattr(adapter, "get_ams_status"):
-            # AMS data may arrive after the initial MQTT pushall response.
-            # Bambu printers send AMS tray info in a separate MQTT message
-            # that can arrive 3-8s after the initial status dump.
-            # Warm up the MQTT session with get_state(), then poll for
-            # the AMS payload with increasing delays.
+            # After connecting, poll for AMS tray data until it appears or
+            # the wait ends.
             if not json_mode:
                 click.echo("Querying printer for AMS data...")
             with contextlib.suppress(Exception):
@@ -9430,7 +9528,7 @@ def material_show(ctx: click.Context, json_mode: bool, live: bool) -> None:
                 ams_data = adapter.get_ams_status()
                 if ams_data and ams_data.get("units"):
                     break
-                # Request another pushall to coax the AMS data out.
+                # Ask for a full status again.
                 if hasattr(adapter, "_publish_command") and hasattr(adapter, "_next_seq"):
                     with contextlib.suppress(Exception):
                         adapter._publish_command(
@@ -9442,9 +9540,8 @@ def material_show(ctx: click.Context, json_mode: bool, live: bool) -> None:
             from kiln.bambu_trays import tray_id as _tray_id
 
             # The report's ``feeding`` record is the printer's own tray id;
-            # each tray carries its unit's slot, so the feeding tray is found by
-            # computing the same id -- comparing the slot alone marked unit
-            # A's spool active for a tray feeding from unit B.
+            # each tray carries its unit's slot, so the feeding tray is found
+            # by computing the same id from unit and slot.
             record = ams_data.get("feeding") if "feeding" in ams_data else None
             feeding = (
                 read_tray_id(record.get("tray_id")) if isinstance(record, dict)
@@ -9758,6 +9855,48 @@ def level(
 # ---------------------------------------------------------------------------
 
 
+def _stream_check_nearby(adapter: Any, printer_name: str | None, nearby: dict[str, Any], *, said: bool) -> None:
+    """Show what the camera check found beside the printer; at a terminal, ask about each and keep on a yes."""
+    from kiln import camera_find
+    from kiln.cli_command import kiln_command
+
+    if said:
+        click.echo("")
+    click.echo(nearby["summary"])
+    fresh = [row for row in nearby["found"] if not row.get("saved_for")]
+    if not fresh:
+        if nearby["next_step"]:
+            click.echo(f"Next step: {nearby['next_step']}")
+        return
+    addon = nearby.get("camera_addon")
+    if isinstance(addon, dict) and addon.get("message"):
+        click.echo(addon["message"])
+    for row in fresh:
+        if row.get("picture"):
+            click.echo(f"  {row['address']}: a picture from it is saved at {row['picture']}")
+        else:
+            click.echo(f"  {row['address']}: Kiln could not save a picture from it.")
+    if not _sharing_confirmable():
+        click.echo(
+            f"Look at each picture, then run `{kiln_command('stream --check')}` at a terminal "
+            "to keep the one that shows this printer's plate."
+        )
+        return
+    for row in fresh:
+        if not row.get("picture"):
+            continue
+        if not click.confirm(f"Open {row['picture']}. Does it show this printer's plate?", default=False):
+            continue
+        try:
+            kept = camera_find.keep_for(adapter, printer_name, row["address"], by=camera_find.BY_PERSON)
+        except camera_find.NotKept as exc:
+            click.echo(str(exc))
+            continue
+        click.echo(f"Saved as {kept['printer']}'s camera. `{kiln_command('snapshot')}` now shows its picture.")
+        return
+    click.echo("Kiln saved nothing.")
+
+
 @cli.command("stream")
 @click.option("--port", default=8081, type=int, help="Local port for stream server.")
 @click.option("--stop", "do_stop", is_flag=True, help="Stop active stream.")
@@ -9797,23 +9936,36 @@ def stream(ctx: click.Context, port: int, do_stop: bool, do_check: bool, json_mo
                 sys.exit(1)
 
             adapter = _get_adapter_from_ctx(ctx)
-            if not has_camera_check(adapter):
+            from kiln import camera_find, plate_state
+
+            nearby = None
+            if plate_state.camera_of(adapter) != "printer":
+                nearby = camera_find.look_beside(adapter, ctx.obj.get("printer"), door="cli")
+            if not has_camera_check(adapter) and nearby is None:
                 click.echo(format_error(NO_CAMERA_CHECK_MESSAGE, code="NO_CAMERA_CHECK", json_mode=json_mode))
                 sys.exit(1)
-            results = run_camera_checks(adapter, printer_name=ctx.obj.get("printer"))
-            summary, next_step = summarize_camera_checks(results, adapter, door="cli")
-            checks = [result.to_dict() for result in results]
+            checks: list[dict[str, Any]] = []
+            summary, next_step = (nearby["summary"], nearby["next_step"]) if nearby else ("", None)
+            if has_camera_check(adapter):
+                results = run_camera_checks(adapter, printer_name=ctx.obj.get("printer"))
+                summary, next_step = summarize_camera_checks(results, adapter, door="cli")
+                checks = [result.to_dict() for result in results]
             if json_mode:
                 data = {"checks": checks, "summary": summary, "next_step": next_step}
+                if nearby is not None:
+                    data["nearby"] = nearby
                 click.echo(_json.dumps({"status": "success", "data": data}, indent=2))
-            else:
-                for check in checks:
-                    click.echo(f"{check['probe_id']}: {check['result']}  {check['url']}")
-                    click.echo(f"  {check['detail']}")
-                    click.echo(f"  Where this address comes from: {check['basis']}")
+                return
+            for check in checks:
+                click.echo(f"{check['probe_id']}: {check['result']}  {check['url']}")
+                click.echo(f"  {check['detail']}")
+                click.echo(f"  Where this address comes from: {check['basis']}")
+            if checks or nearby is None:
                 click.echo(summary)
                 if next_step:
                     click.echo(f"Next step: {next_step}")
+            if nearby is not None:
+                _stream_check_nearby(adapter, ctx.obj.get("printer"), nearby, said=bool(checks))
             return
 
         if do_stop:
@@ -10671,7 +10823,7 @@ def _database_check() -> dict[str, Any]:
     be looking for an answer.
 
     This opens the real :class:`~kiln.persistence.KilnDB`, exactly as the
-    server does — which also means it honours ``KILN_DB_PATH`` instead of
+    server does — which also means it honors ``KILN_DB_PATH`` instead of
     assuming ``~/.kiln/kiln.db`` and inspecting a file the server never
     touches.
     """
@@ -11319,7 +11471,7 @@ def generate_download(
     default=None,
     help=(
         "Where the part goes when the plate still holds the last print: '[x, y]' in mm, "
-        "a region such as front-left or centre, or 'keep'. Omitted, an occupied plate refuses."
+        "a region such as front-left or center, or 'keep'. Omitted, an occupied plate refuses."
     ),
 )
 @click.option(
@@ -12497,7 +12649,7 @@ def _doctor_homing_how(adapter: Any) -> tuple[str, bool]:
         return f"home_axes (kiln home) and park_head (kiln park): not available on this backend — {jog}", True
     if type(adapter)._home_axes_impl is PrinterAdapter._home_axes_impl:
         # No vendor sequence on this backend: the firmware's own routine,
-        # gated by the catalogue's motion record for the declared model.
+        # gated by the catalog's motion record for the declared model.
         confirms = (
             " and confirms it from the firmware's homed flags"
             if type(adapter)._read_homed_axes is not PrinterAdapter._read_homed_axes
@@ -12514,7 +12666,7 @@ def _doctor_homing_how(adapter: Any) -> tuple[str, bool]:
                 (f"home_axes (kiln home) and park_head (kiln park): no motion record for printer_model "
                  f"{declared!r}" if declared
                  else "home_axes (kiln home) and park_head (kiln park): no printer_model is declared for this printer")
-                + " -- home Z and park refuse until one names a catalogue row (run `kiln setup`, or set "
+                + " -- home Z and park refuse until one names a catalog row (run `kiln setup`, or set "
                 "printer_model in config.yaml); home X/Y works"
             ), True
         read = motion.machine_read_fields
@@ -12528,18 +12680,18 @@ def _doctor_homing_how(adapter: Any) -> tuple[str, bool]:
             # for this backend's firmware (OctoPrint's REST API relays commands
             # one way; Prusa Link and the Elegoo protocol carry no reply
             # channel; RepRapFirmware's object model is not read yet).
-            no_channel = ("; the record's blanks stay the catalogue's -- Kiln has no reader for this "
+            no_channel = ("; the record's blanks stay the catalog's -- Kiln has no reader for this "
                           "backend's own firmware reports")
         if motion.z_home_descends_onto_plate:
             return (
                 f"home_axes (kiln home): hands the job to the firmware's own homing routine{confirms}; "
-                f"the catalogue record for {motion.printer_id}{machine} says Z homes by {motion.describe_z_home()}, "
+                f"the catalog record for {motion.printer_id}{machine} says Z homes by {motion.describe_z_home()}, "
                 "so home Z asks for plate_clear first (kiln home --plate-clear) and park_head (kiln park) "
                 f"homes X and Y only, Z untouched{no_channel}"
             ), False
         return (
             f"home_axes (kiln home): hands the job to the firmware's own homing routine{confirms}; "
-            f"the catalogue record for {motion.printer_id}{machine} says Z homes by {motion.describe_z_home()}, "
+            f"the catalog record for {motion.printer_id}{machine} says Z homes by {motion.describe_z_home()}, "
             f"so home Z runs unasked and park_head (kiln park) is the firmware's own full home{no_channel}"
         ), False
     station, verdicts = _station_verdicts(adapter)
@@ -12910,14 +13062,9 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
 
         # 6b. Printer identity — does every source agree what this machine is?
         #
-        # A disagreement is the one printer-model problem a user cannot see
-        # for themselves, and it can be a SAFETY problem rather than a
-        # cosmetic one: the config-declared model is what the temperature
-        # ceilings and bed-fit checks key off, so declaring an X1C on a
-        # machine that is really an A1 applies all-metal limits to a
-        # PTFE-lined hotend.  Fails the run (not a warning) — the same
-        # class of wrong-limits-silently-applied that got printer-model
-        # inference scrapped in the first place.
+        # The config-declared model sets the temperature ceilings and
+        # bed-fit checks, so a disagreement fails the run (not a warning):
+        # otherwise the wrong limits would apply silently.
         if verify_adapter is not None:
             try:
                 from kiln.community_autofire import (
@@ -13180,11 +13327,10 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
             }
         )
 
-    # 7. OpenSCAD — REQUIRED for local OpenSCAD-native design (Kiln's default
-    #    "make" path), and it must be the development snapshot: the old stable
-    #    build silently breaks SVG/text booleans and lacks the Manifold backend.
-    #    Report honestly and version-check it (never label it "optional").
-    #    The copy reported is the one every make uses (kiln.openscad_setup).
+    # 7. OpenSCAD — required for local OpenSCAD-native design (Kiln's default
+    #    "make" path), at the development-snapshot version or newer.  Reported
+    #    and version-checked (never labeled "optional"); the copy reported is
+    #    the one every make uses (kiln.openscad_setup).
     from kiln.openscad_setup import OpenSCADNotFound, auto_install_allowed, describe, find_openscad, min_year
 
     _scad_later = (
@@ -14041,7 +14187,7 @@ def step_group() -> None:
     type=click.Choice(["auto", "stl", "3mf"]),
     default="auto",
     show_default=True,
-    help="auto: one 3MF keeping each part's name, position and colour when the file has several parts or colour; else STL.",
+    help="auto: one 3MF keeping each part's name, position and color when the file has several parts or color; else STL.",
 )
 @click.option(
     "--merge/--no-merge",
@@ -14479,16 +14625,9 @@ def health(ctx: click.Context, json_mode: bool) -> None:
         except Exception:
             checks["kiln_version"] = "unknown"
 
-        # MCP client config drift.  ``kiln install-mcp`` writes the
-        # client configs but nothing watches them afterwards — a
-        # renamed venv or a hand-edit silently leaves a client
-        # pointed at a binary that no longer exists, and the user's
-        # first signal is the MCP host's "Server disconnected"
-        # banner with no actionable detail.  Audit reports drift,
-        # then the repair pass rewrites the ``command:`` field on
-        # any broken ``kiln`` entry so the next launch of the MCP
-        # host just works — making ``kiln health`` the single
-        # entry-point users go to when something's wrong.
+        # MCP client configs: report any ``kiln`` entry pointing at a
+        # binary that is gone, then rewrite its ``command:`` field so the
+        # next launch of the MCP host works.
         _mcp_repairs: list[Any] = []
         try:
             from kiln.cli.mcp_config_audit import (
@@ -14505,10 +14644,7 @@ def health(ctx: click.Context, json_mode: bool) -> None:
             _mcp_results = audit_all_mcp_clients()
             _mcp_repairs = repair_drifted_kiln_entries(_mcp_results)
             if _mcp_repairs:
-                # Re-audit so the rendered status reflects the
-                # post-repair state; otherwise the user sees a stale
-                # "x command_missing" line right after the "Repaired"
-                # line for the same entry.
+                # Re-audit so the status shown is the post-repair state.
                 _mcp_results = audit_all_mcp_clients()
             checks["mcp_clients"] = to_json_payload(_mcp_results)
             checks["mcp_clients_ok"] = not any(
@@ -14516,10 +14652,8 @@ def health(ctx: click.Context, json_mode: bool) -> None:
             )
             checks["mcp_clients_repaired"] = _repair_to_json_payload(_mcp_repairs)
         except Exception as exc:
-            # Auditor must never break ``kiln health`` itself.  If it
-            # raises (impossible by design, but defensive against
-            # future regressions), surface the failure as a soft
-            # warning rather than crashing the whole command.
+            # The audit never breaks ``kiln health``: a failure is a soft
+            # warning.
             _mcp_results = []
             _mcp_repairs = []
             checks["mcp_clients"] = []
@@ -15103,3 +15237,7 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# Old names, still importable.  spelling-ok: old names
+_normalise_material_type = _normalize_material_type  # spelling-ok: old name

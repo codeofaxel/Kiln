@@ -7,7 +7,7 @@ estimate with a time, a weight, and no printability score and no brim
 decision, the only trace of the skip a debug log line.  A person reading the
 result cannot tell "nothing to say" from "nobody looked".
 
-The engine takes the shared CAD door: a STEP is analysed as Kiln's mesh
+The engine takes the shared CAD door: a STEP is analyzed as Kiln's mesh
 of it (:func:`kiln.step_import.ensure_mesh_path`, cached by content), for
 every caller.  Pinned here: the STEP's report equals the same part's as an
 STL; a STEP nothing can convert raises rather than reading as a clean mesh;

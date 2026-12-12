@@ -37,12 +37,12 @@ KEPT_RAW_READS: dict[tuple[str, str], str] = {
         "and in no code; the names are read back from those words, nothing is shown"
     ),
     ("kiln._pro_fleet_fill_bridge", "ask"): (
-        "a ruling built in this door's own shape (an error object carrying its code) is recognised by "
+        "a ruling built in this door's own shape (an error object carrying its code) is recognized by "
         "that shape and relayed whole; nothing in it is read or shown here"
     ),
     ("kiln.plugins.fleet_tools", "_served_route"): (
         "a routing ruling built in this door's own shape (an error object carrying its code) is "
-        "recognised by that shape and relayed whole; nothing in it is read or shown here"
+        "recognized by that shape and relayed whole; nothing in it is read or shown here"
     ),
     ("kiln.plugins.fleet_tools", "_with_runs_in_fleet"): (
         "reads the code inside a routing ruling's own error object, where the route puts it, to add "

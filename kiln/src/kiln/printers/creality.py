@@ -187,7 +187,7 @@ def _has_explicit_port(parsed_url: Any) -> bool:
         return True
 
 
-def _normalise_model_hint(model: str | None) -> str | None:
+def _normalize_model_hint(model: str | None) -> str | None:
     """Return Kiln's local profile key for a Creality model hint."""
     if not model:
         return None
@@ -200,39 +200,39 @@ def _normalise_model_hint(model: str | None) -> str | None:
 
 def _model_local_access_notes(model: str | None) -> list[str]:
     """Return conservative model-specific local-control guidance."""
-    normalised = _normalise_model_hint(model)
-    if normalised in _OFFICIAL_STOCK_FLUIDD_MODELS:
+    normalized = _normalize_model_hint(model)
+    if normalized in _OFFICIAL_STOCK_FLUIDD_MODELS:
         return [
             "Official Creality Wiki guidance for this model documents local Fluidd at http://<printer-ip>:4408.",
             "Fluidd reachability is not enough for Kiln by itself; Kiln still needs a Moonraker /server/info response on a probed port.",
         ]
-    if normalised in _OFFICIAL_ROOT_SERVICE_MODELS:
+    if normalized in _OFFICIAL_ROOT_SERVICE_MODELS:
         notes = [
             "Official Creality firmware/Annex notes for this family point to a root or service-enabled Fluidd/Mainsail/Moonraker path, not a stock Moonraker guarantee.",
             "If Fluidd/Mainsail or Moonraker was installed, verify it after firmware updates because official notes say configuration files may be overwritten.",
         ]
-        if normalised in _UNROOTABLE_2025_REVISIONS:
+        if normalized in _UNROOTABLE_2025_REVISIONS:
             notes.append(
                 "The 2025 revision of this model cannot be rooted, so on a 2025 unit this path is closed; use Creality Print or the printer's own app instead."
             )
         return notes
-    if normalised in _COMMUNITY_FLUIDD_MODELS:
+    if normalized in _COMMUNITY_FLUIDD_MODELS:
         return [
             "Official Creality sources confirm Klipper/LAN-capable firmware for this family, but Fluidd/Moonraker port behavior is community or third-party confirmed.",
             "Try http://<printer-ip>:4408 as a diagnostic hint, then save the printer only after /server/info returns Moonraker JSON.",
         ]
-    if normalised == "sparkx_i7":
+    if normalized == "sparkx_i7":
         # No port is published, so Kiln still has to find Moonraker by probing.
         return [
             "From firmware 1.1.2.4 the i7 starts with root permission off, and its Fluidd backend is unavailable until root permission is turned on in the printer's settings.",
             "Turn root permission on, then use the Creality adapter only if /server/info is reachable; Creality publishes no port for it.",
         ]
-    if normalised in _UNKNOWN_STOCK_MOONRAKER_MODELS:
+    if normalized in _UNKNOWN_STOCK_MOONRAKER_MODELS:
         return [
             "No official stock local Moonraker evidence is known for this Creality profile yet.",
             "Use the Creality adapter only if /server/info is reachable; otherwise keep using Creality Print/cloud/local app paths or another local backend when applicable.",
         ]
-    if normalised in _LEGACY_SERIAL_MODELS:
+    if normalized in _LEGACY_SERIAL_MODELS:
         return [
             "This is a Marlin-era or serial-first Creality profile; use type 'serial' or 'octoprint' unless a separate Moonraker host is installed.",
         ]
@@ -621,7 +621,7 @@ def _looks_like_cfs_slot(data: dict[str, Any]) -> bool:
         "filament_type",
         "type",
         "color",
-        "colour",
+        "colour",  # spelling-ok: firmware field
         "rfid",
         "remain",
         "remaining",
@@ -629,7 +629,7 @@ def _looks_like_cfs_slot(data: dict[str, Any]) -> bool:
     return bool(keys & slot_keys) and bool(keys & material_keys)
 
 
-def _normalise_cfs_slot(data: dict[str, Any], path: str) -> dict[str, Any]:
+def _normalize_cfs_slot(data: dict[str, Any], path: str) -> dict[str, Any]:
     slot = _case_insensitive_get(
         data,
         "boxId",
@@ -654,7 +654,7 @@ def _normalise_cfs_slot(data: dict[str, Any], path: str) -> dict[str, Any]:
     color = _case_insensitive_get(
         data,
         "color",
-        "colour",
+        "colour",  # spelling-ok: firmware field
         "colorCode",
         "tray_color",
         "filamentColor",
@@ -685,16 +685,16 @@ def _extract_cfs_slots(status: dict[str, Any]) -> list[dict[str, Any]]:
     def _visit(value: Any, path: str) -> None:
         if isinstance(value, dict):
             if _looks_like_cfs_slot(value):
-                normalised = _normalise_cfs_slot(value, path)
+                normalized = _normalize_cfs_slot(value, path)
                 key = repr((
-                    normalised.get("slot"),
-                    normalised.get("material"),
-                    normalised.get("color"),
-                    normalised.get("source_path"),
+                    normalized.get("slot"),
+                    normalized.get("material"),
+                    normalized.get("color"),
+                    normalized.get("source_path"),
                 ))
                 if key not in seen:
                     seen.add(key)
-                    slots.append(normalised)
+                    slots.append(normalized)
             for child_key, child_value in value.items():
                 _visit(child_value, f"{path}.{child_key}" if path else str(child_key))
         elif isinstance(value, list):
@@ -716,7 +716,7 @@ def _flag_is_set(value: Any) -> bool:
 
 
 def _active_slot_from_cfs(slots: list[dict[str, Any]]) -> ActiveSlotReading | None:
-    """The one feeding slot among normalised CFS slots, or ``None`` when unsaid."""
+    """The one feeding slot among normalized CFS slots, or ``None`` when unsaid."""
     flagged = [slot for slot in slots if slot.get("loaded") is not None]
     if not flagged:
         return None
@@ -784,7 +784,7 @@ class CrealityAdapter(PrinterAdapter):
     @property
     def printer_model(self) -> str | None:
         """The config-declared model, normalized to Kiln's profile key."""
-        return _normalise_model_hint(self._model)
+        return _normalize_model_hint(self._model)
 
     @property
     def capabilities(self) -> PrinterCapabilities:

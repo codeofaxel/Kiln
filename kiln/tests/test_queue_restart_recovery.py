@@ -1,13 +1,9 @@
 """A print Kiln was starting or printing when it stopped is settled from the
 printer after a restart, never put back in line on a guess.
 
-Until this change ``PrintQueue._reload_from_db`` reset every job it found
-STARTING, PRINTING or PAUSED to QUEUED.  A print that finished while Kiln
-was stopped was therefore started again the moment its printer went idle
-(with the plate wait in front of it, the moment a person cleared the
-plate).  Now those jobs come back as they were, and the scheduler's first
-pass (``JobScheduler._settle_unfinished``) asks the printer and the plate
-record how each one went.
+On reload, STARTING, PRINTING and PAUSED jobs keep their status, and the
+scheduler's first pass (``JobScheduler._settle_unfinished``) asks the
+printer and the plate record how each one went.
 
 A restart here is: one run of Kiln (queue + registry + scheduler) on a queue
 store, a crash or a stop, then a NEW queue on the same store and a NEW
@@ -15,9 +11,6 @@ scheduler with nothing in memory.  The printers are the same fake machines
 (they did not restart), and the plate record is the real one in a per-test
 ``KILN_HOME``.  A fake printer's ``start_print`` writes nothing, so the part
 a real start puts on the plate record is written by the test.
-
-A/B, recorded where it was run: each test that pins a fix names the
-mutation of the source it was run against and the assertion that failed.
 """
 
 from __future__ import annotations
@@ -201,7 +194,7 @@ def _rows(db: str) -> list[tuple]:
 
 
 # ---------------------------------------------------------------------------
-# 1. The incident: a print that finished while Kiln was away
+# 1. A print that finished while Kiln was away
 # ---------------------------------------------------------------------------
 
 
@@ -210,13 +203,6 @@ class TestAPrintThatFinishedWhileKilnWasAway:
         """PRINTING when Kiln stopped; the printer is idle now and the plate
         record holds the part.  The first pass closes the job; nothing is
         started and nothing waits.
-
-        A/B: with ``_reload_from_db`` restored to the old reset (status
-        ``"queued"``, ``started_at=None``, ``_update_job_db`` per row) this
-        fails at ``assert after.status(job) == JobStatus.COMPLETED`` --
-        ``AssertionError: assert <JobStatus.QUEUED: 'queued'> ==
-        <JobStatus.COMPLETED: 'completed'>`` (the job was back in line,
-        held only by the plate wait).
         """
         a = _printer("A", "SER-A")
         job = _left_printing(db, {"A": a})
@@ -235,11 +221,6 @@ class TestAPrintThatFinishedWhileKilnWasAway:
     def test_clearing_the_plate_does_not_print_it_a_second_time(self, db):
         """The reprint itself: after the restart a person clears the plate,
         and the next passes start nothing.
-
-        A/B: with the old reload restored this fails at the last
-        ``a.start_print.assert_not_called()`` -- ``AssertionError: Expected
-        'start_print' to not have been called. Called 1 times. Calls:
-        [call('bracket.gcode')].``
         """
         a = _printer("A", "SER-A")
         job = _left_printing(db, {"A": a})
@@ -359,13 +340,6 @@ class TestPaused:
     def test_a_paused_print_whose_printer_is_idle_now_is_closed_not_looped(self, db, caplog):
         """The queue only ends a job from PRINTING, so a PAUSED job is moved
         there before it is watched for its one reading.
-
-        A/B: with the ``mark_printing`` before the adopt-with-doubt removed
-        from ``_settle_one``, this fails at ``assert after.status(job) ==
-        JobStatus.COMPLETED`` -- ``assert <JobStatus.PAUSED: 'paused'> ==
-        <JobStatus.COMPLETED: 'completed'>``; the log shows ``Error checking
-        job ... Invalid state transition`` on every pass and the job never
-        leaves ``active_jobs``.
         """
         a = _printer("A", "SER-A")
         job = _left_printing(db, {"A": a}, paused=True)
@@ -412,11 +386,6 @@ class TestStarting:
         """Kiln stopped inside the start; the printer is idle and its plate
         record holds nothing.  The job is back in line and the same pass
         starts it, once.
-
-        A/B: with ``_started_on`` returning ``True`` unconditionally this
-        fails at ``a.start_print.assert_called_once_with("bracket.gcode")``
-        -- ``Expected 'start_print' to be called once. Called 0 times.``
-        (the job was closed as a print nobody saw end, and never printed).
         """
         a = _printer("A", "SER-A")
         job = _left_starting(db, {"A": a})
@@ -434,11 +403,6 @@ class TestStarting:
         """Kiln stopped inside the start, but the printer had taken it: the
         plate record holds the part from after the start was sent.  The
         printer is idle now, so it ran; it is closed, never sent again.
-
-        A/B: with ``_started_on`` returning ``False`` unconditionally this
-        fails at ``assert after.status(job) == JobStatus.COMPLETED`` --
-        ``assert <JobStatus.QUEUED: 'queued'> == <JobStatus.COMPLETED:
-        'completed'>`` (back in line behind its own part on the plate).
         """
         a = _printer("A", "SER-A")
         job = _left_starting(db, {"A": a}, took_it=True)
@@ -713,9 +677,7 @@ class TestThePrinterWasRemoved:
 class TestSteadyState:
     def test_a_watched_job_costs_one_read_a_pass_and_is_never_settled(self, db, monkeypatch):
         """One job dispatched and watched by this run: each pass reads its
-        printer once (phase 1), as before phase 0 existed.  Run with
-        ``_settle_unfinished`` made a no-op (phase 0 as it was before this
-        change), the count is the same 5 and the test passes unchanged."""
+        printer once (phase 1), and the restart check adds no reads."""
         a = _printer("A", "SER-A")
         run = _Kiln(db, {"A": a})
         job = run.queue.submit(FILE, printer_name="A", submitted_by="test")
@@ -756,9 +718,8 @@ class TestSteadyState:
 
 class TestTheReload:
     def test_unfinished_jobs_come_back_as_they_were_and_nothing_is_rewritten(self, db, monkeypatch):
-        """A/B: with the old reload restored this fails at ``assert after ==
-        before`` -- the STARTING, PRINTING and PAUSED jobs read back as
-        ``(JobStatus.QUEUED, None)``."""
+        """STARTING, PRINTING and PAUSED jobs read back with their status
+        unchanged, and nothing is rewritten."""
         q = PrintQueue(db_path=db)
         queued = q.submit("a.gcode")
         starting = q.submit("b.gcode")
@@ -828,19 +789,17 @@ def test_same_file(a, b, same):
     assert _same_file(b, a) is same
 
 
-# --- regressions pinned by review (each fails at 5cbf08d2 with the recovery applied) ---
+# --- the scheduler's ending path, outside a restart ---
 
 
 class TestDefectsTheLapFound:
-    """Found by the restart tests themselves and kept here for the engine,
-    not the restart: the phase-1 ending path assumed a watched job is
-    PRINTING in the queue."""
+    """The scheduler's ending path, for jobs a restart does not involve."""
 
     def test_a_job_paused_in_the_queue_whose_printer_goes_idle_ends_without_looping(self, db, caplog):
         """No restart: a watched job the queue holds PAUSED (paused through
         Kiln, then cancelled at the printer's screen) and a printer that goes
-        idle.  The queue refused paused -> completed, logged it every pass,
-        and the job never left the active set."""
+        idle.  The job ends and leaves the active set, with no invalid
+        transition logged."""
         a = _printer("A", "SER-A")
         kiln = _Kiln(db, {"A": a})
         job = kiln.queue.submit(file_name=FILE, printer_name="A", submitted_by="t")
@@ -856,8 +815,8 @@ class TestDefectsTheLapFound:
         assert not [r for r in caplog.records if "Invalid state transition" in r.getMessage()]
 
     def test_a_job_for_a_printer_not_set_up_says_so(self, db):
-        """It said the printer was "busy or not answering", which sent a
-        person to look at a machine Kiln has never been told about."""
+        """A job for a printer Kiln was never told about says the printer
+        is not set up in Kiln."""
         kiln = _Kiln(db, {"A": _printer("A", "SER-A")})
         job = kiln.queue.submit(file_name=FILE, printer_name="garage-mk4", submitted_by="t")
         kiln.ticks(1)
@@ -866,8 +825,8 @@ class TestDefectsTheLapFound:
         assert "garage-mk4, which is not set up in Kiln" in wait["sentence"]
 
     def test_the_restart_check_reads_only_live_jobs(self, db):
-        """Every pass listed and sorted the whole job history to find the few
-        a restart left behind; it now reads only jobs a printer may be on."""
+        """The restart check reads only jobs a printer may be on, not the
+        whole job history."""
         kiln = _Kiln(db, {"A": _printer("A", "SER-A")})
         for i in range(5):
             jid = kiln.queue.submit(file_name=f"done_{i}.gcode", printer_name="A", submitted_by="t")

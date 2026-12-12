@@ -53,7 +53,7 @@ from kiln.fusion_check import TOUCH_GAP_MM
 #: (``_auto_weld_tolerance``).
 WELD_FRACTION = 1e-6
 
-#: How many of its neighbours in a weld bucket each corner is measured against
+#: How many of its neighbors in a weld bucket each corner is measured against
 #: (:func:`_join_near`): the copies of one point an exporter wrote are two, or
 #: a handful where many triangles meet, so the work stays a few passes over
 #: the corners whatever a file holds.
@@ -1053,7 +1053,7 @@ def _faces_lie_on(
     unit_mine = cross[mine] / np.linalg.norm(cross[mine], axis=1)[:, None]
     unit_theirs = cross[theirs] / np.linalg.norm(cross[theirs], axis=1)[:, None]
     plane_mine = np.einsum("ij,ij->i", unit_mine, tri[mine, 0])
-    centre_theirs = tri[theirs].mean(axis=1)
+    center_theirs = tri[theirs].mean(axis=1)
     lo_mine, hi_mine = tri[mine].min(axis=1) - tol, tri[mine].max(axis=1) + tol
     lo_theirs, hi_theirs = tri[theirs].min(axis=1), tri[theirs].max(axis=1)
     shared, measured = 0.0, 0
@@ -1062,7 +1062,7 @@ def _faces_lie_on(
         for c in range(0, len(theirs), _FACE_BLOCK):
             cols = slice(c, c + _FACE_BLOCK)
             lie = unit_mine[rows] @ unit_theirs[cols].T <= -_FACING_COS
-            lie &= np.abs(unit_mine[rows] @ centre_theirs[cols].T - plane_mine[rows, None]) <= tol
+            lie &= np.abs(unit_mine[rows] @ center_theirs[cols].T - plane_mine[rows, None]) <= tol
             for k in range(3):
                 lie &= lo_mine[rows, None, k] <= hi_theirs[None, cols, k]
                 lie &= hi_mine[rows, None, k] >= lo_theirs[None, cols, k]

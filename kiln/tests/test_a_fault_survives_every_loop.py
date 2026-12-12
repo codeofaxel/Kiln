@@ -1,14 +1,7 @@
 """The loops that decide "has this print ended" must see a fault correctly.
 
-Promoting a fault to the headline moves the word every one of these loops
-compares against, so each one had to be re-pointed -- and each is driven here
-rather than asserted about, because a test that inspects ``PrinterState``
-instead of running the loop passes whichever way the loop is wired.  Every
-test in this file was mutation-checked: revert the accessor in the source and
-it fails.
-
-Two accessors, two opposite failure directions, and getting them the wrong
-way round is worse than the bug they fix:
+Each loop is driven here, not asserted about.  Two accessors, two
+directions:
 
 * ``confirmed_state`` -- "has it ENDED".  Looks through a fault, never
   through staleness, because an expired reading is not evidence that anything
@@ -35,15 +28,13 @@ from kiln.printers.base import (
     PrinterStatus,
 )
 
-#: The measured A1 fault: "failed to extrude the filament".
+#: A fault code: "failed to extrude the filament".
 FAULT = 302022663
 
 
 @pytest.fixture(autouse=True)
 def _no_rate_limiting(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two ``send_gcode`` calls in one file otherwise trip the tool limiter,
-    and the second test then passes on a refusal that has nothing to do with
-    the mid-print block it is meant to be checking."""
+    """The tool limiter is off, so each test meets only the block it checks."""
     from kiln.server import _tool_limiter
 
     monkeypatch.setattr(_tool_limiter, "check", lambda *a, **kw: None)
@@ -101,10 +92,9 @@ class TestTheEndingQuestion:
         assert silent.confirmed_state is PrinterStatus.STALE
 
     def test_the_first_layer_watch_survives_a_fault(self) -> None:
-        """The A1 raises a clumping fault on flat first layers.
-
-        Which is exactly when this monitor is looking.  Closing the watch
-        there abandons the print it was opened for.
+        """A fault raised during the first layers, which is when this monitor
+        is watching, must not close the watch; closing it abandons the print
+        it was opened for.
         """
         from kiln.print_monitor import FirstLayerMonitor, MonitorPolicy
 
@@ -124,11 +114,8 @@ class TestTheEndingQuestion:
         assert result.outcome != "print_ended"
 
     def test_the_first_layer_watch_still_sits_through_silence(self) -> None:
-        """The rule the fault fix must not trample.
-
-        A reading that has expired over an idle run state is not evidence the
-        print finished.  ``effective_state`` would say IDLE here and close
-        the watch; that is why these loops do not use it.
+        """A reading that has expired over an idle run state is not evidence
+        the print finished, so the watch stays open.
         """
         from kiln.print_monitor import FirstLayerMonitor, MonitorPolicy
 
@@ -210,8 +197,8 @@ class TestTheEndingQuestion:
         assert "final_state" not in (out.output or "")
 
     def test_the_cli_wait_reports_a_faulted_idle_machine_as_finished(self) -> None:
-        """The branch the fault moved: a machine that latched a code after
-        the print ended still has to produce an ending."""
+        """A machine that latched a code after the print ended still
+        produces an ending."""
         from click.testing import CliRunner
 
         from kiln.cli.main import cli
@@ -222,10 +209,8 @@ class TestTheEndingQuestion:
                 cli, ["wait", "--interval", "1", "--timeout", "5", "--json"]
             )
 
-        # It reached an ending at all -- before, a faulted-idle machine
-        # matched neither branch and the wait ran to its timeout.  The label
-        # it prints is the headline, which is the fault: that is the thing
-        # the person waiting needs to see.
+        # It reaches an ending, and the label it prints is the headline, the
+        # fault.
         assert '"final_state"' in (out.output or "")
         assert '"error"' in (out.output or "")
 
@@ -242,9 +227,7 @@ class TestTheEndingQuestion:
             timeout=1,
             stall_timeout=0,
         )
-        # Without this the loop reads elapsed from epoch 0 and times out on
-        # its first tick, which would make either assertion below pass for
-        # a reason that has nothing to do with the fault.
+        # The loop's clock starts now.
         watcher._start_time = time.time()
         watcher._run()
 
@@ -264,9 +247,7 @@ class TestTheEndingQuestion:
             timeout=30,
             stall_timeout=0,
         )
-        # Without this the loop reads elapsed from epoch 0 and times out on
-        # its first tick, which would make either assertion below pass for
-        # a reason that has nothing to do with the fault.
+        # The loop's clock starts now.
         watcher._start_time = time.time()
         watcher._run()
 
@@ -275,12 +256,9 @@ class TestTheEndingQuestion:
     def test_the_lifecycle_wrap_does_not_file_a_running_print_as_failed(
         self,
     ) -> None:
-        """The worst of them, and it fires on EVERY status read.
-
-        A fault mid-print made "printing -> error" a terminal transition, so
-        the running print was recorded as failed -- and the idempotency
-        ledger then refused the real ending, filing a print that faulted and
-        recovered as a failure for good.
+        """A fault mid-print is not a terminal transition, on every status
+        read: the running print is not recorded as failed, and its real
+        ending is recorded when it comes.
         """
         from kiln.printers.base import _feed_outcome_lifecycle
 
@@ -409,13 +387,9 @@ class TestTheBusyQuestion:
 # ---------------------------------------------------------------------------
 
 
-class TestTheSerialisedWord:
-    """A classifier handed only the headline cannot see through a promotion.
-
-    Neither ``stale`` nor ``error`` appears in any hand-written busy-word set
-    in this codebase, so a printer that went silent or faulted mid-job fell
-    out of every "this machine is working" listing at once.  The object knew;
-    the word did not.
+class TestTheSerializedWord:
+    """A printer that went silent or faulted mid-job stays in every "this
+    machine is working" listing, read from the run state, not the headline.
     """
 
     def test_the_row_helper_sees_through_both_promotions(self) -> None:
@@ -430,9 +404,8 @@ class TestTheSerialisedWord:
         assert row_run_state(plain) == "printing"
 
     def test_the_fleet_row_carries_what_the_classifiers_need(self) -> None:
-        """The row is built by the registry, not by ``to_dict`` -- it had to
-        be taught to carry the displaced state or nothing downstream could
-        see through it."""
+        """The registry's row carries the displaced run state for the
+        classifiers downstream."""
         from kiln.printers.base import row_run_state, status_is_occupied
         from kiln.registry import PrinterRegistry
 
@@ -448,12 +421,7 @@ class TestTheSerialisedWord:
         assert status_is_occupied(row_run_state(row)) is True
 
     def test_the_trim_guard_will_not_kill_a_watch_on_a_faulted_print(self) -> None:
-        """SIGTERM to the servers watching a live print, by a second route.
-
-        The module's own note calls a live print falling out of its
-        active-word set "the dangerous case"; a fault does it as surely as
-        silence does.
-        """
+        """The trim guard keeps a server watching a faulted live print."""
         from kiln import serve_siblings
 
         adapter = _adapter(_state(PrinterStatus.PRINTING, fault=True))
@@ -500,7 +468,7 @@ class TestTheSerialisedWord:
 
 
 class TestTheLastLoops:
-    """Each of these was UNPINNED until it was driven."""
+    """The scheduler and background watch, driven through a fault."""
 
     def test_the_scheduler_does_not_close_a_job_on_a_faulted_print(self) -> None:
         """A fault mid-print is not the job ending."""
@@ -520,11 +488,7 @@ class TestTheLastLoops:
         assert out["failed"] == []
 
     def test_the_scheduler_closes_a_job_on_a_faulted_idle_machine(self) -> None:
-        """The branch the fault actually moved.
-
-        A machine that latched a code after the print ended matched neither
-        the idle branch nor the error one, and the job was left open.
-        """
+        """A machine that latched a code after the print ended closes the job."""
         from kiln.scheduler import JobScheduler
 
         queue, registry, bus = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
@@ -551,7 +515,7 @@ class TestTheLastLoops:
         assert out["completed"] == ["j1"]
 
     def test_the_scheduler_does_not_close_a_job_on_a_silent_printer(self) -> None:
-        """The rule that predates the fault fix, still standing."""
+        """A silent printer's job stays open."""
         from kiln.scheduler import JobScheduler
 
         queue, registry, bus = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
@@ -578,7 +542,7 @@ class TestTheLastLoops:
         assert out["outcome"] not in ("completed", "failed")
 
     def test_the_background_watch_completes_on_a_faulted_idle_machine(self) -> None:
-        """The watch's own IDLE branch, which the fault also moved."""
+        """The watch completes on a machine that is idle with a fault latched."""
         import time
 
         from kiln.plugins.monitoring_tools import _PrintWatcher
@@ -669,13 +633,8 @@ class TestTheLastLoops:
 
 
 class TestNoMidPrintGuardReadsTheBareHeadline:
-    """The rule, pinned once, so the next adapter cannot reopen the hole.
-
-    A guard that refuses an action WHILE A PRINT IS RUNNING is asking what
-    the machine is doing, and the headline is not that.  On OctoPrint and
-    Moonraker the bare read is a no-op today only because neither adapter
-    supplies a staleness budget, so no promotion can reach them -- a
-    coincidence, not a design, and one base.py explicitly expects to end.
+    """A guard that refuses an action WHILE A PRINT IS RUNNING reads the
+    run state, never the bare headline, on every adapter.
     """
 
     @pytest.mark.parametrize(

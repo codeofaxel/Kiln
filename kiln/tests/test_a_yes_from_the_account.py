@@ -955,7 +955,7 @@ _JAR_TOTALS = (
     "; filament_type = PLA;PLA\n"
 )
 
-#: A two-colour plate as a real Bambu print archive carries it: its totals
+#: A two-color plate as a real Bambu print archive carries it: its totals
 #: at the top of the plate's G-code, a project whose fifth filament is TPU,
 #: and a plate that prints only the first two — both PLA.
 _PLATE_GCODE = (
@@ -1473,7 +1473,7 @@ def test_a_print_that_is_nothing_special_carries_no_rows(signed_in, model, obser
 
 
 def _standing_block(tmp_path: pathlib.Path, name: str, size: tuple[float, float, float]) -> pathlib.Path:
-    """A solid block standing on the bed, *size* in millimetres."""
+    """A solid block standing on the bed, *size* in millimeters."""
     trimesh = pytest.importorskip("trimesh")
     mesh = trimesh.creation.box(extents=size)
     mesh.apply_translation((0.0, 0.0, size[2] / 2.0))
@@ -1515,8 +1515,8 @@ def test_the_card_carries_the_parts_check_and_a_ready_part_carries_none(signed_i
 def test_the_card_sends_facts_that_say_a_row_and_never_a_rows_text():
     words = {"mixed_nozzle_experiment": {"sizes": [0.4, 0.6]}}
     assert bridge_client.AskCard(facts={"owner_words": words}).fields() == {"owner_words": words}
-    colours = {"printed": 1, "slicer": "Bambu Studio", "need": "install", "floor": ""}
-    assert bridge_client.AskCard(facts={"colours": colours}).fields() == {"colours": colours}
+    colors = {"printed": 1, "slicer": "Bambu Studio", "need": "install", "floor": ""}
+    assert bridge_client.AskCard(facts={"colours": colors}).fields() == {"colours": colors}
     for facts in (
         {"owner_words": {"some_other_word": {}}},
         {"colours": {"printed": 1, "slicer": "Any slicer at all"}},
@@ -1569,10 +1569,9 @@ def test_the_cards_check_is_ids_and_figures_and_never_a_sentence():
     {"hold": "glue", "brim_mm": 3},
 ])
 def test_the_card_is_sent_a_part_held_down_with_glue_stick(held):
-    """A part whose separate pieces a brim would join is held down with
-    glue stick (with a narrow brim beside it when one leaves them apart):
-    the card is sent that hold as the check states it, and a hold Kiln does
-    not name is still sent nothing."""
+    """A part the check says to hold down a particular way: the card is sent
+    that hold as the check states it, and a hold Kiln does not name is still
+    sent nothing."""
     fact = {"verdict": "check", "reasons": [{"id": "comes_off_bed", **held}]}
     assert bridge_client.AskCard(facts={"part_check": fact}).fields() == {"part_check": fact}
     unknown = {"verdict": "check", "reasons": [{"id": "comes_off_bed", "hold": "tape"}]}

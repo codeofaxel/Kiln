@@ -1,10 +1,7 @@
 """Reading a Bambu printer's own "nozzle clumping detection" switch.
 
-The A1's probing detector drives the toolhead off the bed to feel for a
-blob, and the nozzle leaks a little each time -- the printer's own screen
-says so when the switch is turned on, and asks for the purge tower.  Kiln
-reads whether the switch is on off the machine and says so wherever a user
-meets printer state.  This suite pins:
+Kiln reads whether the switch is on off the machine and says so wherever a
+user meets printer state.  This suite pins:
 
 * one door, ``read_nozzle_clumping_detection``; a backend with no such
   switch returns None, and None is "cannot say", never "off";
@@ -29,8 +26,7 @@ from kiln.printers.base import (
     PrinterStatus,
 )
 
-#: The two raw ``home_flag`` values read off a real A1 with the
-#: screen switch ON and OFF.  Everything else in the report was identical.
+#: Raw ``home_flag`` values with the clumping-detection switch ON and OFF.
 HOME_FLAG_ON = 863978896
 HOME_FLAG_OFF = 847201680
 
@@ -241,7 +237,7 @@ class TestPreflight:
         assert check["enabled"] is True
         assert "purge" in check["message"] or "prime" in check["message"]
         assert "nozzle_clog_detect=False" in check["message"]
-        assert "turns it back on" in check["message"]  # measured: the skip is the switch; Kiln restores it
+        assert "turns it back on" in check["message"]  # Kiln restores the switch it found once the print ends
         assert result["ready"] is True
 
     @patch("kiln.server._get_adapter")
@@ -278,9 +274,8 @@ class TestPreflight:
 
 
 class TestTheSwitchTravelsWithTheNozzleReading:
-    """The hosted nozzle doors already receive this machine's nozzle reading;
-    the switch is one more fact off the same report, so it rides the same
-    observation instead of a second wire."""
+    """The switch rides the same observation as the machine's nozzle
+    reading to the hosted nozzle doors."""
 
     def _wire(self, monkeypatch, machine):
         from kiln.printers.base import NozzleSetting

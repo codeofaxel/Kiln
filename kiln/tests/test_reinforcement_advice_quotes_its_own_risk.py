@@ -1,16 +1,11 @@
 """Reinforcement advice quotes the threshold its risk was flagged against.
 
-A structural risk is surfaced at the public threshold, and Kiln Pro's tuning
-only decides whether a borderline one is a warning or a note.  The advice
-for that risk ("redesign with a minimum ... mm dimension", "reduce the
-height-to-base ratio below ...") quoted Kiln Pro's own tuned value instead,
-which put the tuning in a sentence a paying caller reads and disagreed with
-the risk it answered.  It now quotes the risk's own threshold.
+The advice for a structural risk ("redesign with a minimum ... mm
+dimension", "reduce the height-to-base ratio below ...") quotes the risk's
+own threshold, so it agrees with the risk it answers.
 
 Kiln Pro's tuning is stood in for with numbers no real setting has, so a
-number in a sentence can only have come from the stand-in.  The height
-setting it tunes is the TIPPING ratio (how tall a part may stand on its
-base), read under that name.
+number in a sentence can only have come from the stand-in.
 """
 
 from __future__ import annotations

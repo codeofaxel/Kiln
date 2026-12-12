@@ -74,6 +74,8 @@ OWN_BASES = ("plastic", "family")
 ASSUMED_PLASTIC = "pla"
 #: The plastics read here because the person named none (:func:`assuming`).
 _assumed: ContextVar[frozenset[str]] = ContextVar("kiln_material_limits_assumed", default=frozenset())
+#: True while a check that was named no plastic judges for any plastic (:func:`for_any_plastic`).
+_any_plastic: ContextVar[bool] = ContextVar("kiln_material_limits_any_plastic", default=False)
 
 _DATA = Path(__file__).resolve().parent / "data" / "design_knowledge" / "materials.json"
 
@@ -189,7 +191,7 @@ class MaterialLimits:
 
     def cautions(self) -> list[str]:
         """For a plastic answered with the general figures, what a reply
-        should say beside them: that Kiln does not recognise the name (when
+        should say beside them: that Kiln does not recognize the name (when
         Kiln's design limits answered and could not place it), and for a
         flexible or static-safe plastic what the general figures leave out.
         Empty when its own were read."""
@@ -238,7 +240,7 @@ def _outside_what_they_cover(miss: Miss, *, on_the_line: str, wont: str) -> str 
 #: named: the one name reader every check goes through, so every door says
 #: the same.
 UNRECOGNISED = (
-    "Kiln doesn't recognise the plastic named, so the checks use the general figures; "
+    "Kiln doesn't recognize the plastic named, so the checks use the general figures; "
     "name it the way Kiln lists its plastics (PLA, PETG, ABS, ...) to check it against its own."
 )
 #: What the general figures leave out for a flexible plastic.
@@ -309,7 +311,7 @@ def miss_sentence(miss: Miss) -> str:
 
 
 @lru_cache(maxsize=1)
-def _catalogue() -> dict[str, Any]:
+def _catalog() -> dict[str, Any]:
     try:
         raw = json.loads(_DATA.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -322,7 +324,7 @@ def _public_id(material: str | None) -> str | None:
         return None
     from kiln.catalog_keys import resolve_material_key
 
-    return resolve_material_key(str(material), _catalogue().keys())
+    return resolve_material_key(str(material), _catalog().keys())
 
 
 def _written_words(material: str | None) -> list[str]:
@@ -340,7 +342,7 @@ def _plastic_written_first(material: str | None) -> str | None:
     that the catalog holds names the plastic; a flexible one is read first.
     Read only for what the general figures leave out for that plastic,
     never for a figure."""
-    held = [word for word in _written_words(material) if word in _catalogue()]
+    held = [word for word in _written_words(material) if word in _catalog()]
     flexible = next((word for word in held if _category(word) == _FLEXIBLE_CATEGORY), None)
     return flexible or (held[0] if held else None)
 
@@ -358,7 +360,7 @@ def _written_as_flexible(material: str | None) -> bool:
 
 
 def _category(material_id: str | None) -> str | None:
-    record = _catalogue().get(material_id or "")
+    record = _catalog().get(material_id or "")
     return record.get("category") if record else None
 
 
@@ -440,6 +442,19 @@ def _the_calls_default(material: str) -> bool:
 
 
 @contextlib.contextmanager
+def for_any_plastic() -> Iterator[None]:
+    """Inside the block no plastic is assumed: a check that was named none
+    reads the general figures (:func:`assuming` hands on no plastic, and
+    :func:`limits_for` answers a door's own default with the general
+    figures), with nothing asked of Kiln's servers."""
+    token = _any_plastic.set(True)
+    try:
+        yield
+    finally:
+        _any_plastic.reset(token)
+
+
+@contextlib.contextmanager
 def assuming(material: str | None) -> Iterator[str]:
     """The plastic a check reads: *material* when the person named one, else
     :data:`ASSUMED_PLASTIC`.  Inside the block the assumed plastic's limits
@@ -449,6 +464,9 @@ def assuming(material: str | None) -> Iterator[str]:
     by a tool call that named no plastic (a door's own default) is read as
     the assumed one, under the spelling handed in."""
     plastic = ASSUMED_PLASTIC
+    if _any_plastic.get() and not (isinstance(material, str) and material.strip() and not _the_calls_default(material)):
+        yield ""
+        return
     if isinstance(material, str) and material.strip():
         if not _the_calls_default(material):
             yield material
@@ -483,7 +501,7 @@ def limits_for(
     figures, basis = _general(nozzle, layer)
     name = str(material).strip() if material else ""
     public_id = _public_id(name)
-    if not name:
+    if not name or (_any_plastic.get() and _the_calls_default(name)):
         return MaterialLimits("", None, False, nozzle, layer, figures, basis)
     from kiln import _pro_material_limits_bridge as bridge
 

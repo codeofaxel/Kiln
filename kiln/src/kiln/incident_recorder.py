@@ -1,34 +1,16 @@
 """Incident auto-recording: capture a full evidence envelope on dangerous print failures.
 
-When a print fails in a way that matters for safety or learning — user cancels
-the job before the first significant layer, a nozzle crash is suspected, a
-thermal anomaly trips, or the firmware raises an HMS error — this module
-snapshots every artifact we have about the event into a single, self-contained
-directory under ``~/.kiln/incidents/``.  Each incident directory is a complete
-evidence envelope: it can be zipped, emailed to support, diffed against a
-second incident for pattern mining, or (once anonymized) contributed to the
-community intelligence registry.
+When a print fails in a way that matters for safety (a cancel before the
+first significant layer, a suspected nozzle crash, a thermal anomaly, a
+firmware HMS error), this module copies every artifact about the event into
+one self-contained directory under ``~/.kiln/incidents/``.
 
-Design goals
-------------
-1. **Never crash the caller.**  Incident recording happens *after* a bad
-   event — the caller is usually already in a degraded code path.  A failure
-   inside the recorder (missing file, permission error on an artifact,
-   unserializable status dict) must be logged and swallowed, never raised.
-2. **Copy, never symlink.**  Referenced files (STL, gcode, 3mf, camera JPG)
-   are ``shutil.copy2``'d into the incident directory.  Symlinks would rot
-   as soon as temp files got cleaned up, and the whole point is preserving
-   evidence that outlives the original session.
-3. **Machine + human readable.**  Every incident has ``incident.json`` (full
-   field dump for tooling) *and* ``report.md`` (scannable by a human without
-   tools).  Human comes first when triaging — that's why the markdown is
-   rendered eagerly, not lazily.
-4. **Anonymizable.**  ``export_incident_for_sharing`` is the interface the
-   future community upload will call.  It strips every path / IP / serial
-   that could identify a user, while preserving the fields that matter for
-   learning (printer model, material, bbox, failure type, gcode sample).
-
-This module writes one incident directory per failure in a fixed layout.
+* Recording never raises: a failure inside the recorder is logged and swallowed.
+* Referenced files (STL, gcode, 3mf, camera JPG) are copied in, never linked.
+* Every incident has ``incident.json`` (the full record) and ``report.md``
+  (a short human summary).
+* ``export_incident_for_sharing`` returns an anonymized copy with paths,
+  addresses and serials removed.
 """
 
 from __future__ import annotations
@@ -47,11 +29,7 @@ from typing import Any
 
 from kiln import plain_words as _plain_words
 
-# Module-level lock serializing incident-id generation + dir creation.
-# Fleet deployments can have many printers anomaly at once; perf_counter_ns
-# + sha1 makes collisions astronomically unlikely, but a mutex around the
-# ID-then-mkdir window makes it provably impossible.  Cost is microseconds
-# per incident — irrelevant given incidents are rare.
+# Serializes incident-id generation and directory creation.
 _INCIDENT_ID_LOCK = threading.Lock()
 
 logger = logging.getLogger(__name__)
@@ -108,10 +86,7 @@ def record_incident(
         ``"thermal_anomaly"``, ``"hms_error"``.  Used in the directory name
         and for grouping in analytics.
     printer_status
-        Dict of printer state at the moment the incident fired.  Whatever
-        the caller has (``printer_status()`` MCP output, firmware push_status
-        payload, or a hand-rolled dict of temperatures + flags) is fine —
-        we just serialize it.
+        Dict of printer state at the moment the incident fired; serialized as given.
     printer_id
         Logical printer ID (e.g. ``"default"`` or ``"bambu_a1_shop_02"``).
     stl_path, gcode_path, threemf_path, camera_snapshot_path
@@ -120,15 +95,13 @@ def record_incident(
         don't fail the recording.
     bbox_info
         Optional bounding-box dict (output of the bed_fit / mesh analysis
-        modules).  Critical for crash diagnosis — the nozzle-into-purge-tool
-        incident was explained entirely by a negative-x bbox.
+        modules), recorded for crash diagnosis.
     user_description
         Free-form text from the user describing what they saw.  Shown
         prominently in ``report.md``.
     tool_call_trace
-        Ordered list of tool-call dicts leading up to the incident.  Each
-        entry is expected to have at least ``{"tool": str, "args": dict}``
-        but we don't enforce that — we just serialize whatever's passed.
+        Ordered list of tool-call dicts leading up to the incident, ideally
+        ``{"tool": str, "args": dict}``; serialized as given.
     tags
         Free-form tags for filtering later (e.g. ``["bambu_a1", "A1-mini",
         "off_bed_geometry"]``).
@@ -139,27 +112,23 @@ def record_incident(
     Returns
     -------
     str
-        Absolute path to the created incident directory.  Always populated
-        even if some artifact copies failed — partial evidence is still
-        evidence.
+        Absolute path to the created incident directory, returned even when
+        some artifact copies failed.
     """
     root = Path(root_dir) if root_dir is not None else DEFAULT_INCIDENTS_ROOT
     root.mkdir(parents=True, exist_ok=True)
 
-    # Serialize ID generation + dir creation across threads so two
-    # simultaneous anomalies (e.g. fleet-wide thermal event) can't race
-    # and collide on the same incident_dir.
+    # Two incidents at once never share a directory.
     with _INCIDENT_ID_LOCK:
         incident_id = _generate_incident_id(incident_type)
         incident_dir = root / incident_id
-        # retry-until-unique — hash has ~2^32 space so one retry suffices
+        # One retry with a new id when the directory already exists.
         if incident_dir.exists():
             incident_id = _generate_incident_id(incident_type + "_r")
             incident_dir = root / incident_id
         incident_dir.mkdir(parents=True, exist_ok=True)
 
-    # Assemble the structured record first — paths may get rewritten below
-    # when we copy files in, so we update the record after each copy.
+    # The structured record; artifact entries are added as files are copied.
     record: dict[str, Any] = {
         "incident_id": incident_id,
         "incident_type": incident_type,
@@ -177,8 +146,7 @@ def record_incident(
     if tags is not None:
         record["tags"] = list(tags)
 
-    # Copy evidence files.  We record both the original path (for forensics)
-    # and the copied-in filename (for self-contained replay).
+    # Copy evidence files, recording the original path and the copied name.
     file_inputs = {
         "stl_path": stl_path,
         "gcode_path": gcode_path,
@@ -199,16 +167,13 @@ def record_incident(
     if artifacts:
         record["artifacts"] = artifacts
 
-    # printer_status.json — separate file because it's the most commonly
-    # diffed artifact when triaging.  Kept pretty-printed so humans can
-    # grep it without jq.
+    # printer_status.json, pretty-printed, as its own file.
     _write_json(incident_dir / STATUS_FILENAME, printer_status)
 
     # incident.json — full record in one place for machine readers.
     _write_json(incident_dir / INCIDENT_JSON_FILENAME, record)
 
-    # report.md — human-readable summary.  Generated last so it can reference
-    # everything we wrote above.
+    # report.md — human-readable summary of everything above.
     (incident_dir / REPORT_FILENAME).write_text(
         _render_report(record, artifacts), encoding="utf-8"
     )
@@ -225,13 +190,7 @@ def list_incidents(
     Each returned dict has at least ``incident_id``, ``incident_type``,
     ``path``, and ``recorded_at_utc`` (if the underlying ``incident.json``
     is intact).  Incidents with a corrupt or missing ``incident.json`` are
-    still listed — we fall back to the directory name — because a silently-
-    dropped incident is worse than a partially-parsed one.
-
-    The sort key is directory name (which begins with the incident
-    timestamp), falling back to mtime.  Directory names lead because
-    ``incident_id`` is the canonical ordering and it survives moves; mtime
-    is a safety net for manually created envelopes.
+    still listed by directory name.  Sorted by directory name, then mtime.
     """
     root = Path(root_dir) if root_dir is not None else DEFAULT_INCIDENTS_ROOT
     if not root.exists():
@@ -247,9 +206,7 @@ def list_incidents(
             mtime = 0.0
         entries.append((child.name, mtime, child))
 
-    # Primary sort: name descending (newer timestamps sort later in ISO-ish
-    # ``YYYY-MM-DD_HH-MM-SS`` format, so reverse for newest-first).
-    # Secondary: mtime descending, same reason.
+    # Newest first: by name (it begins with the timestamp), then mtime.
     entries.sort(key=lambda e: (e[0], e[1]), reverse=True)
 
     results: list[dict[str, Any]] = []
@@ -269,16 +226,10 @@ def export_incident_for_sharing(
 ) -> dict[str, Any]:
     """Return an anonymized copy of an incident record.
 
-    Intended for community-intelligence upload.  We keep the fields that
-    help others learn (printer model, material, bbox, failure type, a
-    gcode sample) and strip everything that could identify the user
-    (home paths, hostnames, printer IPs and serials, filenames that might
-    embed project names).
-
-    When ``strip_user_paths`` is False, only the filesystem-level scrub is
-    skipped — we still redact IPs, serials, and MAC-like strings inside
-    serialized values, because the damage from a leaked printer serial is
-    not mitigated by keeping paths verbatim.
+    Keeps printer model, material, bbox, failure type and a gcode sample;
+    removes home paths, hostnames, printer addresses and serials, and file
+    names.  When ``strip_user_paths`` is False, original paths are kept
+    (scrubbed); addresses, serials and MAC-like strings are always redacted.
     """
     root = Path(root_dir) if root_dir is not None else DEFAULT_INCIDENTS_ROOT
     incident_dir = root / incident_id
@@ -288,8 +239,7 @@ def export_incident_for_sharing(
 
     raw = json.loads(incident_path.read_text(encoding="utf-8"))
 
-    # Deep-copy via json round-trip — the record is already JSON so this is
-    # safe and cheaper than a conditional deepcopy.
+    # A deep copy through a JSON round-trip.
     record = json.loads(json.dumps(raw))
 
     # Remove fields that are inherently user-identifying even after scrubbing.
@@ -312,11 +262,8 @@ def export_incident_for_sharing(
             slim[field] = slim_entry
         record["artifacts"] = slim
 
-    # Walk the record and scrub embedded PII from any string.  This covers
-    # printer_status IPs, hostnames in tags, serials in bbox notes, etc.
-    # ``artifacts`` is handled separately above — its nested keys
-    # (``stl_path``, ``gcode_path``, etc.) would otherwise trip the
-    # "pathy key" rule and clobber the already-sanitized entries.
+    # Scrub personal data from every string; ``artifacts`` is scrubbed
+    # separately, keeping its already-slimmed entries.
     artifacts = record.pop("artifacts", None)
     record = _scrub_value(record, strip_user_paths)
     if artifacts is not None:
@@ -324,8 +271,7 @@ def export_incident_for_sharing(
             artifacts, strip_user_paths=False
         )
 
-    # Attach a gcode sample if available and small — first ~100 lines are
-    # enough for diagnosis without leaking the whole toolpath.
+    # Attach the scrubbed start of the gcode, when there is one.
     gcode_sample = _read_gcode_sample(incident_dir)
     if gcode_sample:
         record["gcode_sample"] = gcode_sample
@@ -341,9 +287,7 @@ def export_incident_for_sharing(
 def _generate_incident_id(incident_type: str) -> str:
     """Build ``YYYY-MM-DD_HH-MM-SS_<type>_<hash>``.
 
-    The hash breaks ties when two incidents land in the same second
-    (auto-cancel + recorder in fast succession) and makes the id
-    collision-resistant for test fixtures.
+    The hash keeps two incidents in the same second apart.
     """
     now = datetime.now()
     # Slug the type: letters, digits, underscore only.  Agents pass arbitrary
@@ -358,18 +302,14 @@ def _generate_incident_id(incident_type: str) -> str:
 def _copy_artifact(src: str | Path, dest_dir: Path, dest_name: str) -> str | None:
     """Copy ``src`` into ``dest_dir/dest_name``.  Return the filename or None.
 
-    Failures (missing file, permission denied, cross-device oddities) are
-    logged at WARNING and swallowed — a broken artifact must not take down
-    the whole recording.
+    Failures are logged at WARNING and swallowed.
     """
     src_path = Path(src)
     if not src_path.exists():
         logger.warning("incident artifact missing, skipping: %s", src_path)
         return None
     try:
-        # Preserve the original extension when possible — downstream tools
-        # key off file extension (e.g. the slicer won't open a .gcode named
-        # .stl) and the ``_FILE_FIELDS`` stems are best-guess defaults.
+        # Keep the source file's extension.
         suffix = src_path.suffix
         if suffix and not dest_name.endswith(suffix):
             dest_name = f"{Path(dest_name).stem}{suffix}"
@@ -406,12 +346,7 @@ def _json_default(obj: Any) -> Any:
 
 
 def _render_report(record: dict[str, Any], artifacts: dict[str, dict[str, str]]) -> str:
-    """Render a minimal, scannable markdown report.
-
-    Kept deliberately terse — the full structured record lives in
-    ``incident.json``.  Humans reading ``report.md`` want the five-second
-    answer: what failed, on what printer, what does the agent need to know?
-    """
+    """Render a short markdown report: what failed, on what printer, and what to know."""
     lines: list[str] = []
     lines.append(f"# Incident {record['incident_id']}")
     lines.append("")
@@ -469,11 +404,7 @@ def _render_report(record: dict[str, Any], artifacts: dict[str, dict[str, str]])
 
 
 def _load_incident_meta(path: Path) -> dict[str, Any]:
-    """Return a light metadata dict for ``list_incidents``.
-
-    We only pull a handful of fields so the listing stays cheap even with
-    hundreds of incidents.  The full record is a single JSON read away.
-    """
+    """Return a light metadata dict for ``list_incidents``."""
     meta_path = path / INCIDENT_JSON_FILENAME
     if not meta_path.exists():
         return {"incident_id": path.name, "warning": "incident.json missing"}
@@ -499,12 +430,10 @@ _IPV4_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 #: MAC address, colon- or dash-separated.
 _MAC_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b")
 
-#: User home paths on macOS and Linux.  We replace the whole home segment
-#: with ``<HOME>`` so relative structure is preserved for debuggers.
+#: User home paths on macOS and Linux, replaced with ``<HOME>``.
 _HOME_RE = re.compile(r"/(?:Users|home)/[^/\s\"']+")
 
-#: Bambu-style printer serial (3-char prefix + digits).  Err on the side of
-#: matching too much — false positives in a community dataset are fine.
+#: Printer serial numbers.
 _SERIAL_RE = re.compile(r"\b0[0-9A-Z]{2}[0-9A-Z]{11,}\b")
 
 
@@ -520,9 +449,8 @@ def _scrub_string(value: str) -> str:
 def _scrub_value(value: Any, strip_user_paths: bool) -> Any:
     """Recursively walk a JSON-ish value, scrubbing strings in place.
 
-    ``strip_user_paths`` currently only affects whether we drop keys that
-    look like filesystem paths entirely — the regex scrub always runs,
-    because IPs/serials are never safe to share.
+    ``strip_user_paths`` decides whether keys that name filesystem paths
+    are dropped; the regex scrub always runs.
     """
     if isinstance(value, str):
         scrubbed = _scrub_string(value)
@@ -549,12 +477,7 @@ def _is_pathy_key(key: str) -> bool:
 
 
 def _read_gcode_sample(incident_dir: Path, max_lines: int = 100) -> str | None:
-    """Return the first ``max_lines`` of any copied gcode file, scrubbed.
-
-    The header of a gcode file is where slicer metadata, print bbox, and
-    the first layer start live — exactly what a learning model wants.  The
-    long toolpath tail is irrelevant and would bloat uploads.
-    """
+    """Return the first ``max_lines`` of any copied gcode file, scrubbed."""
     for candidate in incident_dir.glob("job.gcode*"):
         try:
             with candidate.open("r", encoding="utf-8", errors="replace") as fh:

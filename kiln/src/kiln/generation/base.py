@@ -95,6 +95,9 @@ class GenerationJob:
     #: that engine left it open (:func:`kiln.openscad_runner.fast_engine_kept_sentence`);
     #: None otherwise.
     fast_engine_kept: str | None = None
+    #: Set when :attr:`error` is Kiln's own sentence (a setting ignored, a
+    #: part left out), so it is said as written; None otherwise.
+    error_code: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -106,6 +109,8 @@ class GenerationJob:
             data.pop("notes")
         if not self.fast_engine_kept:
             data.pop("fast_engine_kept")
+        if not self.error_code:
+            data.pop("error_code")
         return data
 
 
@@ -261,10 +266,10 @@ class GenerationProvider(ABC):
     noted with no further wiring.
     """
 
-    #: The provider draws in millimetres, so the size a file arrives at is
+    #: The provider draws in millimeters, so the size a file arrives at is
     #: the size it was designed at.  Kiln sends Tripo, Meshy and Stability a
     #: prompt and never a size, so each picks its own scale and the file's
-    #: size is not taken as millimetres.
+    #: size is not taken as millimeters.
     sets_real_size: ClassVar[bool] = False
 
     #: The model is drawn by a service outside this machine, so where it came

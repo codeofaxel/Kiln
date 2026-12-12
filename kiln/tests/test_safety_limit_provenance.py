@@ -31,8 +31,8 @@ import pytest
 import kiln.safety_profiles as sp
 
 #: A curated printer the session's bundled copy holds (a synthetic row from
-#: tests/fixtures/printer_catalogue_test.json): a real printer's limits are
-#: kiln-pro's catalogue and are not in public CI.
+#: tests/fixtures/printer_catalog_test.json): a real printer's limits are
+#: kiln-pro's catalog and are not in public CI.
 _CURATED = "kilntest_open"
 
 _BASE = {
@@ -201,7 +201,7 @@ class TestBothDoorsStampTheSameWay:
 class TestTheGenericFallbackDoesNotBorrowAuthority:
     def test_default_profile_says_generic_not_verified(self) -> None:
         """The default profile's values are Kiln's, but "Kiln-verified"
-        for a machine Kiln does not recognise would claim a specificity
+        for a machine Kiln does not recognize would claim a specificity
         the profile has not earned."""
         note = sp.limits_provenance_note(sp.get_profile("default"))
         assert "generic" in note

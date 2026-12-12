@@ -4,10 +4,10 @@ Kiln sends its own head moves for a home, a park, a wipe, a purge and the
 park before a filament change, and plans them for the model the printer was
 set up as.  A Bambu Lab printer says what it is in its serial number and its
 firmware name, so every one of those doors refuses when that answer names a
-different catalogue printer, and says the one command that settles it.
+different catalog printer, and says the one command that settles it.
 
 The refusal needs proof.  A serial number Kiln has no model for, a printer
-with no model set, a model outside the catalogue, and two answers from the
+with no model set, a model outside the catalog, and two answers from the
 printer that disagree with each other all let the move run.  Stopping,
 pausing, cancelling and reading the printer are never asked.  Setting the
 model is refused the same way.
@@ -250,7 +250,7 @@ class TestOnlyAProvenDisagreementRefuses:
             bambu.home_axes()
 
     @pytest.mark.parametrize("model", ["", "bambu_x1", "widgetco_9000"])
-    def test_no_model_or_one_outside_the_catalogue_is_answered_as_before(self, bambu, monkeypatch, model):
+    def test_no_model_or_one_outside_the_catalog_is_answered_as_before(self, bambu, monkeypatch, model):
         """Not this refusal: these printers keep the answer they already had."""
         from kiln.printer_model_check import move_refusal
 
@@ -343,9 +343,9 @@ class TestTheUpgradeList:
 
         for upgrade, row in maker_upgrades().items():
             fitted_to, becomes = _row(row["fitted_to"]), _row(row.get("becomes"))
-            assert fitted_to is not None, f"{upgrade}: {row['fitted_to']} is not a catalogue model"
+            assert fitted_to is not None, f"{upgrade}: {row['fitted_to']} is not a catalog model"
             if row.get("becomes"):
-                assert becomes is not None, f"{upgrade}: {row['becomes']} is not a catalogue model"
+                assert becomes is not None, f"{upgrade}: {row['becomes']} is not a catalog model"
             takes_a_word = bool(becomes) and row["reports_itself"] is not True and set(row["follows"].values()) == {"becomes"}
             assert (upgrade_between(fitted_to, becomes) == upgrade) is takes_a_word, upgrade
 
@@ -700,7 +700,7 @@ def test_the_move_tools_carry_no_new_argument():
 
 class TestWhatAPlanAskSends:
     """The serial number leaves this computer only as a one-way code, so the ask
-    says which model the machine names itself, as a catalogue model id."""
+    says which model the machine names itself, as a catalog model id."""
 
     @pytest.fixture
     def wire(self, monkeypatch):

@@ -8,7 +8,7 @@ asks ``material_pick`` and, when that has no pick for the part, asks as
 every other plan does.  These pin, with Kiln's servers stood in:
 
 * the reply is rebuilt from what the servers sent and this computer's own
-  catalogue record of the material, and nothing else;
+  catalog record of the material, and nothing else;
 * which wire each plan asks, and what is sent;
 * a miss (signed out, offline, no answer, refused) picks nothing: the reply
   is basic -- the plastics this printer can melt, the cautions for the part,
@@ -134,7 +134,7 @@ class TestTheServedPick:
 
     def test_the_material_is_this_computers_own_record(self, monkeypatch):
         """The served pick names the material; its name, family, heat and
-        chemistry are this computer's catalogue record, and a scored pick
+        chemistry are this computer's catalog record, and a scored pick
         carries no design-limits summary."""
         _plan(monkeypatch, "free")
         _servers(monkeypatch, {bridge.FLOOR_WIRE_TOOL: _ok(_FLOOR_PICK)})
@@ -144,7 +144,7 @@ class TestTheServedPick:
         assert rec.material.thermal == record.thermal and rec.material.chemical == record.chemical
         assert rec.material.design_limits == {} and rec.design_limits_summary == {}
 
-    def test_the_everyday_default_summarises_its_own_design_limits(self, monkeypatch):
+    def test_the_everyday_default_summarizes_its_own_design_limits(self, monkeypatch):
         _plan(monkeypatch, "free")
         fallback = {**_FLOOR_PICK, "material_id": "pla", "reasons": [], "alternatives": [], "fallback": True}
         _servers(monkeypatch, {bridge.FLOOR_WIRE_TOOL: _ok(fallback)})
@@ -409,7 +409,7 @@ class TestAMissPicksNothing:
 
     @pytest.mark.parametrize(("plan", "wire"), [("free", bridge.FLOOR_WIRE_TOOL), ("pro", bridge.WIRE_TOOL)])
     def test_a_material_this_computer_does_not_know_is_shown_as_the_servers_named_it(self, monkeypatch, plan, wire):
-        """A pick of a material newer than this install's catalogue is the
+        """A pick of a material newer than this install's catalog is the
         pick, named as the servers named it, never "didn't answer, wait a
         minute"; nothing this computer cannot vouch for is said about it, and
         the food floor still refuses a material it does not know."""
@@ -427,11 +427,11 @@ class TestAMissPicksNothing:
         assert food["food_safety"]["primary_material_verdict"] == "refuse"
 
     def test_the_basic_reply_reads_nothing_about_a_material(self, monkeypatch):
-        """With every reader of the material catalogue made to fail, the basic
+        """With every reader of the material catalog made to fail, the basic
         reply still comes back whole: it reads the nozzle table, and for a
         part that touches food only the public food-contact floor."""
         def _no(*_a, **_k):
-            raise AssertionError("the basic reply read the material catalogue")
+            raise AssertionError("the basic reply read the material catalog")
 
         _plan(monkeypatch, "free")
         _servers(monkeypatch, {bridge.FLOOR_WIRE_TOOL: _offline})

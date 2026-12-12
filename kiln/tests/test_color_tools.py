@@ -1118,7 +1118,7 @@ class TestObjFaceToTriangle:
 class TestSampleFaceColor:
     """Texture sampling at face UV centroid."""
 
-    def test_returns_grey_fallback_without_uvs(self):
+    def test_returns_gray_fallback_without_uvs(self):
         face = _ObjFace(vertex_indices=[0, 1, 2], uv_indices=[], material="")
         color = _sample_face_color(face, [], None, 0, 0)
         assert color == (128, 128, 128)
@@ -1256,9 +1256,8 @@ class TestBandByZHeight:
         ]
 
     def test_faces_taller_than_the_bands_fill_every_band(self):
-        """The regression this exists for: centroid assignment on tall
-        faces starved bands and striped walls; the split fills each band
-        with exactly its share."""
+        """A wall taller than any band is split so each band holds exactly
+        its share of it."""
         tris = self._wall()
         split, assigns, z_range, planes = _band_by_z_height(tris, 4)
         assert z_range == 40.0
@@ -1284,9 +1283,8 @@ class TestBandByZHeight:
         assert abs(sum(t.area for t in split) - sum(t.area for t in tris)) < 1e-9
 
     def test_band_edges_come_from_vertex_extent_not_centroids(self):
-        """A leaning boundary face used to shrink the band range to the
-        centroid span, shifting every edge inward; the bands divide the
-        model's REAL height now."""
+        """With a leaning boundary face, the bands still divide the model's
+        real height."""
         tris = self._wall(height=30.0)
         split, assigns, z_range, _ = _band_by_z_height(tris, 3)
         assert z_range == 30.0
@@ -1852,9 +1850,7 @@ class TestCappedThroughTheTools:
 
 class TestPaintedFormForSurfaceMethods:
     """normal/random colorings follow the surface, so their printable 3MF
-    is ONE watertight painted object — never the zero-volume sheet split
-    that slicers reject (measured: exit 206, "unable to create convex
-    hull")."""
+    is ONE watertight painted object, never a set of zero-volume sheets."""
 
     def _register(self):
         tools = {}
@@ -1946,12 +1942,12 @@ class TestPaintedFormForSurfaceMethods:
 
 
 # ---------------------------------------------------------------------------
-# Every colouring door says whether its colours are loaded
+# Every coloring door says whether its colors are loaded
 # ---------------------------------------------------------------------------
 
 
-class TestSpoolAdvisoryOnColouringDoors:
-    """The tools that choose colours say whether they are on the printer,
+class TestSpoolAdvisoryOnColoringDoors:
+    """The tools that choose colors say whether they are on the printer,
     as ``colour_availability``, read through ``_spool_advisory``."""
 
     def _tools(self) -> dict[str, Any]:
@@ -1981,8 +1977,8 @@ class TestSpoolAdvisoryOnColouringDoors:
 
         seen: dict[str, Any] = {}
 
-        def fake(colours, *, printer_name=None, adapter=None):
-            seen["colours"] = list(colours)
+        def fake(colors, *, printer_name=None, adapter=None):
+            seen["colours"] = list(colors)
             seen["printer_name"] = printer_name
             if isinstance(reply, Exception):
                 raise reply
@@ -1991,7 +1987,7 @@ class TestSpoolAdvisoryOnColouringDoors:
         monkeypatch.setattr(server, "_spool_advisory", fake)
         return seen
 
-    def test_colour_by_height_asks_about_its_palette(self, monkeypatch):
+    def test_color_by_height_asks_about_its_palette(self, monkeypatch):
         seen = self._fake_advisory(
             monkeypatch, {"verdict": "mismatch", "message": "No red loaded on default."},
         )
@@ -2009,7 +2005,7 @@ class TestSpoolAdvisoryOnColouringDoors:
         assert seen["colours"] == ["#FFFFFF", "#F72323"]
         assert seen["printer_name"] == "bambu_a1"
 
-    def test_colour_by_region_asks_about_its_palette(self, monkeypatch):
+    def test_color_by_region_asks_about_its_palette(self, monkeypatch):
         seen = self._fake_advisory(monkeypatch, {
             "verdict": "true", "message": "ok", "printer": "default", "missing": [],
             "matched": [
@@ -2041,7 +2037,7 @@ class TestSpoolAdvisoryOnColouringDoors:
         assert result["success"] is True
         assert "colour_availability" not in result
 
-    def test_advice_never_fails_a_good_colouring(self, monkeypatch):
+    def test_advice_never_fails_a_good_coloring(self, monkeypatch):
         self._fake_advisory(monkeypatch, RuntimeError("printer exploded"))
         stl = self._stl()
         try:

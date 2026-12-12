@@ -91,5 +91,5 @@ class TestTheCastFitsASmallHost:
         )
         assert out.returncode == 0, out.stderr[-1000:]
         grew_mb = float(out.stdout.strip().splitlines()[-1])
-        # 64 rays per batch grew it by 1,200 MB; the budget, by ~120 MB.
+        # The batched cast must stay within the memory budget this test sets.
         assert grew_mb < 400, f"the cast grew the process by {grew_mb:.0f} MB"

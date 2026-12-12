@@ -550,7 +550,7 @@ class _GenerationAIToolsPlugin:
 
             The result says where the model came from (``came_from``: the
             provider and the prompt) and, when the provider was asked for a
-            shape and not a size, that its numbers are not millimetres
+            shape and not a size, that its numbers are not millimeters
             (``size_check``).  A note beside the file keeps where it came
             from, so the stage and design history can say so later.
 
@@ -863,7 +863,7 @@ class _GenerationAIToolsPlugin:
                     ``slice.filament`` says which.
                 placement: Where the part goes when the plate still holds
                     the last print: ``[x, y]`` in mm, a named region
-                    (``"front-left"``, ``"centre"``, …), or ``"keep"``.
+                    (``"front-left"``, ``"center"``, …), or ``"keep"``.
                     Omitted, an occupied plate refuses before slicing and
                     lists the spots that would work.  The clearance verdict
                     is free; placing and starting a second print on an
@@ -926,7 +926,7 @@ class _GenerationAIToolsPlugin:
                 #
                 # AI-generated meshes go through Kiln's full pre-print
                 # validation gate -- format check, mesh analysis, auto-
-                # scale (catches the AI-models-in-meters bug), watertight
+                # scale (catches a model drawn in meters), watertight
                 # check, auto-repair, the printability check, support
                 # assessment, structural check, bed-fit, and material
                 # check.  Same gate the direct slice_and_print path uses,
@@ -963,7 +963,7 @@ class _GenerationAIToolsPlugin:
                             bed_size_model_id, _build_vol = resolved
                             bed_size_source = "printer_intelligence"
                         elif printer_id:
-                            from kiln.printers.bed_fit import catalogue_printer_id, no_bed_reason
+                            from kiln.printers.bed_fit import catalog_printer_id, no_bed_reason
 
                             return _srv._error_dict(
                                 no_bed_reason(
@@ -972,7 +972,7 @@ class _GenerationAIToolsPlugin:
                                 ),
                                 code=(
                                     "PRINTER_RECORD_UNAVAILABLE"
-                                    if catalogue_printer_id(printer_id)
+                                    if catalog_printer_id(printer_id)
                                     else "UNKNOWN_PRINTER_MODEL"
                                 ),
                             )
@@ -1513,13 +1513,10 @@ class _GenerationAIToolsPlugin:
 
                     variations.append(var_entry)
 
-                # One count per call, not per variant: the user asked
-                # for this template once and got N renders of it.
-                # Counting each variant would let a single call outweigh
-                # a week of real builds.  This tool loads and renders
-                # the template itself rather than going through
-                # generate_from_template, so it needs its own entry --
-                # a second door that would otherwise report nothing.
+                # One count per call, not per variant.  This tool loads
+                # and renders the template itself rather than going
+                # through generate_from_template, so it records its own
+                # entry.
                 if variations:
                     try:
                         from kiln.daily_stats import record_template_use

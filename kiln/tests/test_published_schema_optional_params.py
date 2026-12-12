@@ -84,8 +84,8 @@ def test_the_symptom_tools_publish_their_optionals_without_a_default():
     assert "printer_name" not in (status.get("required") or [])
     assert "default" not in status["properties"]["printer_name"]
     assert "default" not in status["properties"]["detail"]
-    # A non-null default is still told to the agent, in the one field the
-    # measured host preserves.
+    # A non-null default is still told to the agent, in the property's
+    # description.
     assert 'Default: "full".' in status["properties"]["detail"]["description"]
 
     load = _schema(wire["load_filament"])

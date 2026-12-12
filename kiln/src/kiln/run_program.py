@@ -28,10 +28,17 @@ there.  :func:`_prepare` meets them without changing what the child sees:
   is handed over as a copy numbered above 2 (Python's ``posix_spawn`` path
   refuses the low ones) and closed again once the child has started.
 
-A call carrying an option ``posix_spawn`` cannot honour at all
+A call carrying an option ``posix_spawn`` cannot honor at all
 (``preexec_fn``, ``pass_fds``, a user, group or umask, a process group) goes
 to :mod:`subprocess` exactly as given; no launch in Kiln uses one.  On every
 other platform every call goes to :mod:`subprocess` unchanged.
+
+On Linux a program packaged as a Flatpak or an AppImage is started so it can
+run and read the files it is handed (:func:`_packaged`): a Flatpak app's
+launcher becomes ``flatpak run`` with each folder its arguments name shared
+into the sandbox, since an app's own grant reaches the home folder and not
+``/tmp``; an AppImage on a computer without FUSE is told to unpack itself and
+run from that copy.  Every other launch is as given.
 
 The functions mirror :mod:`subprocess` (``run``, ``Popen``,
 ``check_output``, ``call``) and keep its constants and exceptions; a result,
@@ -49,6 +56,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -168,6 +176,94 @@ def _prepare(
     return argv, kw, opened
 
 
+#: Paths Flatpak never shares into a sandbox, which serves its own copies.
+_FLATPAK_RESERVED = (
+    "/app", "/bin", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/proc",
+    "/run/flatpak", "/run/host", "/sbin", "/usr",
+)
+#: The options of a Flatpak launcher that choose what runs: carried over so
+#: the app starts the way its own launcher starts it.
+_FLATPAK_LAUNCHER_OPTIONS = ("--branch", "--arch", "--command")
+#: Where the FUSE library an older AppImage loads may be.
+_FUSE_LIBRARY_GLOBS = ("/usr/lib*/libfuse.so.2*", "/usr/lib*/*/libfuse.so.2*", "/lib*/libfuse.so.2*", "/lib*/*/libfuse.so.2*")
+
+
+def _on_linux() -> bool:
+    return sys.platform.startswith("linux")
+
+
+def _flatpak_app(program: str) -> str | None:
+    """The app a Flatpak launcher starts (a file in a Flatpak ``exports/bin``
+    folder, named for its app), or ``None`` for any other program."""
+    parts = Path(program).parts
+    if len(parts) >= 4 and parts[-2] == "bin" and parts[-3] == "exports" and "flatpak" in parts:
+        return parts[-1]
+    return None
+
+
+def _launcher_options(launcher: str) -> list[str]:
+    """The options *launcher* passes to ``flatpak run`` that choose what runs;
+    none when the launcher cannot be read."""
+    try:
+        with open(launcher, encoding="utf-8", errors="replace") as handle:
+            text = handle.read(8192)
+    except OSError:
+        return []
+    return [word for word in text.split() if word.startswith(tuple(f"{o}=" for o in _FLATPAK_LAUNCHER_OPTIONS))]
+
+
+def _shared_folders(arguments: list[str], cwd: str | None) -> list[str]:
+    """The folders a sandboxed program needs to read and write the files
+    *arguments* and *cwd* name: each path's folder (a folder as itself), never
+    the root or a path Flatpak keeps for itself."""
+    folders: list[str] = []
+    for word in [*arguments, cwd or ""]:
+        value = word.split("=", 1)[1] if word.startswith("-") and "=" in word else word
+        if not os.path.isabs(value):
+            continue
+        folder = os.path.normpath(value if os.path.isdir(value) else os.path.dirname(value))
+        reserved = any(folder == r or folder.startswith(r + "/") for r in _FLATPAK_RESERVED)
+        if folder != "/" and not reserved and os.path.isdir(folder):
+            folders.append(folder)
+    return list(dict.fromkeys(folders))
+
+
+def _fuse_ready() -> bool:
+    """Whether an AppImage can mount itself here: the FUSE device, its mount
+    helper, and the library older AppImages load."""
+    import glob
+
+    return (
+        os.path.exists("/dev/fuse")
+        and bool(shutil.which("fusermount") or shutil.which("fusermount3"))
+        and any(glob.glob(pattern) for pattern in _FUSE_LIBRARY_GLOBS)
+    )
+
+
+def _packaged(args: Any, kwargs: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    """The launch of a program packaged as a Flatpak or an AppImage on Linux,
+    changed only so it can start and read what it is handed (the module's
+    docstring says how); every other launch, and every other platform, as
+    given."""
+    if not _on_linux() or kwargs.get("shell") or kwargs.get("executable"):
+        return args, kwargs
+    argv = [args] if isinstance(args, (str, bytes, os.PathLike)) else list(args)
+    if not argv:
+        return args, kwargs
+    words = [os.fsdecode(os.fspath(word)) for word in argv]
+    app = _flatpak_app(words[0])
+    if app is not None:
+        cwd = kwargs.get("cwd")
+        shared = _shared_folders(words[1:], os.fsdecode(os.fspath(cwd)) if cwd is not None else None)
+        grants = [f"--filesystem={folder}" for folder in shared]
+        return ["flatpak", "run", *_launcher_options(words[0]), *grants, app, *words[1:]], kwargs
+    if words[0].lower().endswith(".appimage") and not _fuse_ready():
+        env = dict(kwargs["env"]) if kwargs.get("env") is not None else dict(os.environ)
+        env.setdefault("APPIMAGE_EXTRACT_AND_RUN", "1")
+        return args, {**kwargs, "env": env}
+    return args, kwargs
+
+
 def _close(opened: list[int]) -> None:
     for fd in opened:
         with contextlib.suppress(OSError):
@@ -177,7 +273,8 @@ def _close(opened: list[int]) -> None:
 def _as_given(call: Callable[..., Any], args: Any, kwargs: dict[str, Any], *, captures_stdout: bool = False) -> Any:
     """Run *call* on the prepared launch; whatever it returns or raises names
     the command as the caller gave it."""
-    prepared, kw, opened = _prepare(args, kwargs, captures_stdout=captures_stdout)
+    launched, given = _packaged(args, kwargs)
+    prepared, kw, opened = _prepare(launched, given, captures_stdout=captures_stdout)
     try:
         result = call(prepared, **kw)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:

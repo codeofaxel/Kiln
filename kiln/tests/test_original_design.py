@@ -946,9 +946,7 @@ class TestAuditOriginalDesignPrintabilityRemedies:
         assert spy["apply_calls"] == []
 
     def test_the_overlay_is_asked_for_the_nozzle_the_check_ran_with(self, monkeypatch):
-        """The overlay scales its floors with the nozzle.  The audit used to
-        leave the size out, so a part checked for a 0.6 mm nozzle got the
-        overlay's depth for its own 0.4 baseline."""
+        """The audit passes the nozzle size to the overlay, so the floors it reports match the nozzle being checked."""
         spy = _install_fake_printability_overlay(monkeypatch, recommended_actions=[])
         with tempfile.TemporaryDirectory() as tmpdir:
             path = _write_stl(tmpdir, _cube_triangles(10.0), "cube.stl")
@@ -1102,12 +1100,7 @@ def _no_kiln_pro(monkeypatch):
 
 
 class TestUnrunGatesAreReported:
-    """An audit must say which checks did not run.
-
-    ready_for_print was computed over a gate list the intent gates were
-    silently missing from, so a design came back clean over checks that
-    were never executed.  Nothing in the report said so.
-    """
+    """An audit must say which checks did not run, so a design never comes back clean over checks that were not executed."""
 
     def test_declared_intent_that_cannot_be_read_is_named(self, monkeypatch):
         _no_kiln_pro(monkeypatch)
@@ -1156,7 +1149,7 @@ class TestUnrunGatesAreReported:
             if not gate.checked:
                 assert gate.passed is False, gate.name
 
-    def test_checked_survives_serialisation(self, monkeypatch):
+    def test_checked_survives_serialization(self, monkeypatch):
         # Callers read the audit as a dict; the distinction has to reach
         # them, not just live on the dataclass.
         _no_kiln_pro(monkeypatch)

@@ -1,18 +1,8 @@
 """A part standing on its whole outline is not graded like a part on one spot.
 
-The bed-contact grade read the share of the bounding-box footprint the part
-touches.  An open tube, a ring, a picture frame or a cookie cutter touches
-only along its outline, so it read as low contact: 15 points off its score,
-"Low bed contact area" in its recommendations, and a 5 or 8 mm brim that
-Kiln's own slice then printed.  PrusaSlicer's stability check (supports off,
-no brim) warns on none of them, at 60 to 200 mm.
-
-Now the grade reads how much of the footprint the contact holds down, so a
-patch of contact that runs around an outline holds the area inside it.  Parts
-it must still caution are kept: a table on four small feet (its feet are far
-apart, but each is its own small spot), a channel on two rails, and a tube
-too slender for its own rim, each of which PrusaSlicer warns about too.
-Every door reads the one grade.
+A part standing on its whole outline (a tube, ring, frame or cookie cutter)
+is not cautioned as low bed contact; a table on small feet, a channel on two
+rails and a slender tube still are.  Every door reads the one grade.
 """
 
 from __future__ import annotations
@@ -73,14 +63,13 @@ def _export(tmp_path_factory, name: str, mesh) -> str:
     return str(path)
 
 
-# Parts standing on their outline, each measured against PrusaSlicer's
-# stability check: no warning at all.  The (grade, brim) a solid-footprint
-# reading would give is in the trailing comment.
+# Parts standing on their outline; none should be cautioned for bed contact.
+# The trailing comment marks each as cautioned under a solid-footprint reading.
 _OUTLINES = {
-    "open_tube_100": lambda: _tube(50.0, 2.0, 30.0),  # high, 5 mm brim
-    "thin_ring_80": lambda: _tube(40.0, 3.0, 10.0),  # medium, 3 mm brim
-    "frame_120x90": lambda: _on_the_bed(_box((0, 0, 0), (120, 90, 8)).difference(_box((3, 3, -1), (117, 87, 9)))),  # medium, 3 mm
-    "cookie_cutter_90": lambda: _wall_along(  # high, 8 mm brim
+    "open_tube_100": lambda: _tube(50.0, 2.0, 30.0),  # cautioned under a solid-footprint reading
+    "thin_ring_80": lambda: _tube(40.0, 3.0, 10.0),  # cautioned under a solid-footprint reading
+    "frame_120x90": lambda: _on_the_bed(_box((0, 0, 0), (120, 90, 8)).difference(_box((3, 3, -1), (117, 87, 9)))),  # cautioned under a solid-footprint reading
+    "cookie_cutter_90": lambda: _wall_along(  # cautioned under a solid-footprint reading
         lambda a: (36 * (1 + 0.25 * np.cos(5 * a)) * np.cos(a), 36 * (1 + 0.25 * np.cos(5 * a)) * np.sin(a)), 1.2, 15.0,
     ),
 }
@@ -160,8 +149,7 @@ def test_a_part_on_its_outline_is_graded_as_standing_on_it(outline_part, tier):
     assert reply["verdict"] == "ready", reply["message"]
     assert not report["adhesion"]["use_raft"], report["adhesion"]
     if "frame" in outline_part:
-        # A frame's sides are walls held at their corners, and the push test
-        # judges them so: its brim is that verdict's, never the contact grade's.
+        # A frame's brim comes from its walls' verdict, never the contact grade.
         assert report["adhesion_force"]["risk_level"] == "marginal", report["adhesion_force"]
         assert report["adhesion"]["brim_width_mm"] == 5, report["adhesion"]
         assert "could come off the bed" in reply["message"], reply["message"]
@@ -212,7 +200,7 @@ def test_every_door_grades_the_tube_the_same(open_tube):
         ),
         "validate_and_prepare": run_full_validation_pipeline(open_tube),
         "kiln validate": CliRunner().invoke(cli, ["validate", open_tube]).output,
-        "recommend_adhesion_settings": _call("recommend_adhesion_settings", model_path=open_tube),
+        "recommend_adhesion_settings": _call("recommend_adhesion_settings", model_path=open_tube, material="PLA"),
     }
     for door, reply in said.items():
         text = reply if isinstance(reply, str) else json.dumps(reply, default=str)

@@ -1,14 +1,8 @@
 """Regression: side-face decoration on a HOLLOW body must land on the wall.
 
 A hollow pen cup's outer FRONT wall (y=0) and the interior surface of its
-BACK wall both face −Y.  Grouped by normal alone they merged into one
-"front" face whose area-weighted centroid floats in the body's interior,
-so the deboss cutter was placed off the material and ``difference()``
-removed nothing — while the tool still reported success.
-
-The engine now splits same-normal groups into distinct parallel planes
-(clustering by offset along the group's own normal) and, for side faces,
-picks the outermost plane — the exterior wall.  These tests pin:
+BACK wall both face −Y; the engine resolves them as distinct parallel
+planes and, for side faces, picks the exterior wall.  These tests pin:
 
 * face resolution to the true wall plane on hollow bodies, in both the
   positive-quadrant and centered coordinate conventions;
@@ -115,15 +109,14 @@ class TestHollowBodySideFaces:
         )
 
     def test_front_face_on_centered_mesh(self, cup_centered_stl):
-        # Same cup translated to [-36,36]^2 — the wall moves, the fix
-        # must follow actual geometry, not any coordinate convention.
+        # Same cup translated to [-36,36]^2: the face follows the actual
+        # geometry, not any coordinate convention.
         face = find_named_face(cup_centered_stl, "front")
         assert face["center"][1] == pytest.approx(-36.0, abs=0.05)
 
     def test_auto_face_never_lands_on_an_interior_plane(self, cup_stl):
-        # Both doors funnel through the same plane selector — the auto
-        # door kept the interior-wall bug for a while after the named
-        # door lost it.
+        # Both doors funnel through the same plane selector; the auto door
+        # resolves the exterior wall just as the named door does.
         from kiln.surface_intelligence import find_largest_flat_face
 
         face = find_largest_flat_face(cup_stl)

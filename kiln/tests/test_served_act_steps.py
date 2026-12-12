@@ -361,11 +361,11 @@ class TestWhatTheAgentIsShown:
         assert served_steps.propose("t", steps)["actions_digest"] == same
 
     def test_a_handed_file_is_named_by_its_name_not_its_path(self, handed_file):
-        """The servers build the file again on the call that runs the
-        actions, in a fresh scratch folder, and this computer saves it under
-        a fresh token: the path differs every call, the file's name does
-        not.  Before this, every upload-and-start proposal came back as a
-        changed list, forever."""
+        """The servers build the file again on the call that runs the actions, in
+        a fresh scratch folder, and this computer saves it under a fresh token:
+        the path differs every call, the file's name does not, and an unchanged
+        upload-and-start proposal still matches the list the agent approved.
+        """
         first = [_act("upload_file", "u", file_path="/srv/scratch/abc/part_resume_L9.3mf", printer_name="voron")]
         second = [_act("upload_file", "u", file_path="/srv/scratch/xyz/part_resume_L9.3mf", printer_name="voron")]
         other = [_act("upload_file", "u", file_path="/srv/scratch/xyz/part_resume_L12.3mf", printer_name="voron")]
@@ -1115,14 +1115,14 @@ class TestAConfigLeavesCutToWhatIsRead:
 
 
 class TestTheSpoolRead:
-    """Every printer's loaded spools, read once, and -- for the colours a
-    fleet colour check asked about -- whether each is loaded there, a spool
+    """Every printer's loaded spools, read once, and -- for the colors a
+    fleet color check asked about -- whether each is loaded there, a spool
     the person recorded, or neither (the matching spools go with the one
     call and are not kept)."""
 
     @pytest.fixture
     def fleet(self, monkeypatch):
-        import kiln.colour_availability as availability
+        import kiln.color_availability as availability
         import kiln.server as server
         from kiln.ams_routing import Tray
         from kiln.multi_material import MultiMaterialStatus
@@ -1147,14 +1147,14 @@ class TestTheSpoolRead:
         monkeypatch.setattr(server, "_resolve_adapter", lambda name=None: adapters[name])
         asked: list = []
 
-        def answer(colours, *, printer_name=None, adapter=None, material=None):
-            asked.append((list(colours), printer_name, adapter.get_multi_material_status(), material))
+        def answer(colors, *, printer_name=None, adapter=None, material=None):
+            asked.append((list(colors), printer_name, adapter.get_multi_material_status(), material))
             return {"printer": printer_name, "colours": [
                 {"colour": "#C12E1F", "state": "loaded", "slot": "slot A1"},
                 {"colour": "#00AE42", "state": "owned", "spool": "Polymaker green PLA"},
             ], "say": "You have Polymaker green PLA but it isn't loaded on a1."}
 
-        monkeypatch.setattr(availability, "colour_availability", answer)
+        monkeypatch.setattr(availability, "color_availability", answer)
         return asked, reading
 
     def _read(self, **step):
@@ -1165,27 +1165,27 @@ class TestTheSpoolRead:
         assert refused is None
         return {p["name"]: p for p in done["printer_facts"]["data"]["printers"]}, done
 
-    def test_each_printers_spools_and_the_asked_colours_on_that_same_reading(self, fleet):
+    def test_each_printers_spools_and_the_asked_colors_on_that_same_reading(self, fleet):
         asked, reading = fleet
-        by_name, _ = self._read(colours=["#C12E1F", "#00AE42"], material="PLA")
+        by_name, _ = self._read(colours=["#C12E1F", "#00AE42"], material="PLA")  # spelling-ok: wire key
         assert by_name["a1"]["loaded_spools"]["loaded_slots"][0]["color"] == "C12E1F"
         assert by_name["a1"]["colour_availability"]["colours"][1]["state"] == "owned"
-        (colours, name, seen, material) = next(a for a in asked if a[1] == "a1")
-        assert colours == ["#C12E1F", "#00AE42"] and material == "PLA"
-        assert seen is reading, "the colours are judged on the reading that was sent"
+        (colors, name, seen, material) = next(a for a in asked if a[1] == "a1")
+        assert colors == ["#C12E1F", "#00AE42"] and material == "PLA"
+        assert seen is reading, "the colors are judged on the reading that was sent"
 
     def test_a_printer_that_fails_is_said_without_its_address(self, fleet):
-        by_name, done = self._read(colours=["#C12E1F"])
+        by_name, done = self._read(colours=["#C12E1F"])  # spelling-ok: wire key
         voron = by_name["voron"]["loaded_spools"]
         assert voron["kind"] == "unknown" and voron["warnings"] == ["the printer could not be read"]
         assert "192.168.1.40" not in json.dumps(done) and "voron.local" not in json.dumps(done)
 
-    def test_no_colours_asked_reads_only_what_is_loaded(self, fleet):
+    def test_no_colors_asked_reads_only_what_is_loaded(self, fleet):
         asked, _ = fleet
         by_name, _ = self._read()
         assert "colour_availability" not in by_name["a1"] and asked == []
 
-    def test_the_colours_come_from_the_calls_own_arguments(self, fleet, monkeypatch):
+    def test_the_colors_come_from_the_calls_own_arguments(self, fleet, monkeypatch):
         asked, _ = fleet
         done, refused = served_steps.read_first(
             "fleet_colour_match",
@@ -1194,10 +1194,10 @@ class TestTheSpoolRead:
         )
         assert refused is None and asked[0][0] == ["#C12E1F", "#00AE42"] and asked[0][3] == "PLA"
 
-    @pytest.mark.parametrize("colours", [["x" * 41], [7], "", None])
-    def test_a_colour_that_is_not_one_asks_nothing(self, fleet, colours):
+    @pytest.mark.parametrize("colors", [["x" * 41], [7], "", None])
+    def test_a_color_that_is_not_one_asks_nothing(self, fleet, colors):
         asked, _ = fleet
-        self._read(colours=colours)
+        self._read(colours=colors)  # spelling-ok: wire key
         assert asked == []
 
     def test_a_reading_comes_back_the_same(self, fleet):

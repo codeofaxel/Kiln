@@ -432,7 +432,7 @@ class TestPrinterIdentity:
             server, "_get_material_tracker", return_value=tracker
         ):
             assert server._material_store_name(adapter) == "default"
-            # With nothing recorded anywhere, the name a user recognises wins.
+            # With nothing recorded anywhere, the name a user recognizes wins.
             assert server._printer_labels(adapter)[0] == "p2s"
 
     def test_unregistered_adapter_falls_back_to_default(self, tracker, empty_registry):

@@ -32,7 +32,7 @@ allowance, a bare ``_write_store``), and previews that write over a file the
 caller named.
 
 Honest bounds: a call on an object whose class nothing names, a lambda, and a
-callable built at runtime are unseen; a store is recognised by its receiver's
+callable built at runtime are unseen; a store is recognized by its receiver's
 or function's name; files a tool writes to a temporary or preview location of
 its own are allowed (rendering a preview is read-only by
 ``kiln.tool_annotations``' own definition), so only a location the CALLER
@@ -75,9 +75,9 @@ _ADAPTER_READ_NAMES = frozenset({
     "external_camera", "frame_source", "disconnect", "head_position",
     # These configure Kiln's own adapter object when it is built; nothing is
     # sent to the printer.
-    "set_safety_profile", "set_external_camera",
+    "set_safety_profile", "set_external_camera", "declare_printer_model",
     # Kiln's side only: opening or finding a connection, switching Kiln's own
-    # push listener, reading a colour or a file Kiln already holds, and
+    # push listener, reading a color or a file Kiln already holds, and
     # packing a file on this computer.
     "connect", "discover", "enable_push_monitoring", "disable_push_monitoring",
     "active_filament_color", "filament_count_3mf", "wrap_gcode_as_3mf",
@@ -718,6 +718,16 @@ def read_only_tools(registry: dict[str, Any]) -> tuple[dict[str, Any], dict[Any,
 #: its tools and kiln-pro's twin for its own.  Public Kiln's check fails a key
 #: no finding of its tools matches.
 DECIDED: dict[str, str] = {
+    "kiln.after_print_question.listed: SQL write UPDATE": (
+        "notes on the print's own row that the question the print owes the "
+        "person was given, so it is given once; the print record itself does "
+        "not change."
+    ),
+    "kiln.binary_gcode._unpacked_copy: store write write": (
+        "unpacks a binary G-code file into a text copy in Kiln's own temporary "
+        "folder, removed when the read ends, so the file can be read as text; "
+        "the person's file is never written."
+    ),
     "kiln.server._sync_printer_renames: SQL write INSERT": (
         "a printer renamed from another Kiln process on this computer (a "
         "terminal beside an app): this process follows the name the person "

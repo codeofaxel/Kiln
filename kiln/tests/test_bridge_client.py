@@ -643,7 +643,7 @@ def test_the_handshake_says_which_computer_this_is_and_what_it_runs(monkeypatch)
     """The relay keeps one presence row per computer and the web page lists
     them by name, so a reader can see that THEIR PC dropped while a Mac on the
     same account stayed up.  That needs the socket to carry a name a person
-    recognises and the platform the page should speak to for it -- in the
+    recognizes and the platform the page should speak to for it -- in the
     header shape an HTTP handshake can carry (printable ASCII, bounded) and
     with macOS's ``.local`` suffix dropped, since nobody calls their machine
     that.  A computer with no readable name sends no header at all."""
@@ -695,7 +695,7 @@ class TestALapsedSignInStillNamesItsAccount:
 
         monkeypatch.delenv("KILN_LICENSE_KEY", raising=False)
         monkeypatch.setenv("KILN_AUTH_HOME", str(tmp_path))
-        monkeypatch.setenv("HOME", str(tmp_path))  # no config.yaml licence either
+        monkeypatch.setenv("HOME", str(tmp_path))  # no config.yaml license either
         if tokens is not None:
             (tmp_path / ".kiln").mkdir()
             (tmp_path / ".kiln" / "auth_tokens.json").write_text(json.dumps(tokens))

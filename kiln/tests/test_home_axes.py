@@ -1,16 +1,10 @@
 """``home_axes`` -- the Home button, from Kiln, on every backend.
 
-A head left low over the plate corner and powered off in fear needs a
-Home button from Kiln, not "through a purge, or with a raw command".
-Every printer screen has a Home button; so does Kiln.
-
 Three tiers, each pinned here:
 
-* a model with a vendor-cited sequence runs it (the A1: raise FIRST, then
-  X, then Z on the strip after heating, then park over the chute);
+* a model with a vendor-cited sequence runs it;
 * a backend without one sends the generic G28 and says the path is unknown;
-* a Bambu model without a record refuses -- its own family never sends a
-  bare G28 from an unknown height, so neither does Kiln.
+* a Bambu model without a record refuses.
 """
 
 from __future__ import annotations
@@ -328,7 +322,7 @@ class TestFirmwareThatReportsHomed:
 
 
 class TestStepMode:
-    """Step mode is the contract every backend honours: plan_only sends
+    """Step mode is the contract every backend honors: plan_only sends
     nothing, step=N sends one described motion, a bad step is refused
     before anything moves.  The served vendor sequences exercise it in
     depth; the public floor pins the shape on the firmware's own routine.
@@ -857,7 +851,7 @@ class TestDoctorWithoutAPlan:
         assert warn is False and "own start-sequence homing" in detail
 
     def test_a_generic_backend_reports_the_firmware_routine_for_both_verbs(self, no_kiln_pro, monkeypatch):
-        """A generic backend's homing line reads the catalogue's motion record for
+        """A generic backend's homing line reads the catalog's motion record for
         the declared model: with none declared it is the declaration door, with a
         model whose Z home lands on the plate it says so and that park leaves Z
         alone, with a model whose Z home cannot touch the plate the full home."""

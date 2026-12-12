@@ -246,9 +246,7 @@ def _on_the_cad(
     def build(scratch: str) -> dict[str, Any]:
         """The kernel's build, refused here when it cost the part a hole.
 
-        Holes are judged on the CAD, where a hole is a face with a radius,
-        not on the mesh: the mesh hole reader loses a hole whose rim was
-        bevelled, and would call a sound lead-in a closed hole.
+        Holes are judged on the CAD, where a hole is a face with a radius.
         """
         kernel = finish_step(source, scratch, treatments=plan.treatments, output_step=scratch_step)
         lost = list(kernel["holes_before_mm"])

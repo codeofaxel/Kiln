@@ -1,9 +1,6 @@
 """``motion_outcomes`` -- what a served motion plan did on a real machine.
 
-A sequence derived from a vendor's start file earns its bench on machines
-Kiln never sees: the walk happens on the owner's own printer and no
-server is in the loop.  So the executor every plan runs through counts
-the outcome -- how far a step walk got, whether the whole walk ran clean,
+The executor every plan runs through counts the outcome -- how far a step walk got, whether the whole walk ran clean,
 which fault code stopped it, why a run was refused -- as classes in the
 daily stats, and the heartbeat carries them like every other counter.
 

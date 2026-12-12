@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kiln3d"
-version = "1.6.0"
+version = "1.6.1"
 description = "Open-source MCP server for 3D printing, from idea to object and every version in between: AI agents design, slice and print on Bambu Lab, Creality, Prusa Link, Elegoo, Moonraker/Klipper, OctoPrint, Duet and USB printers, and Git-style version control lets you branch, merge and undo your designs."
 readme = "README.md"
 license = {text = "AGPL-3.0-or-later"}
@@ -70,8 +70,10 @@ dependencies = [
     # panel silently never appeared: the still image carried the result and no
     # error said why, so the missing half was invisible to the person missing
     # it.  4.1 MB on disk, and its one requirement is the numpy above, so the
-    # marginal cost of the correct behaviour is small.
-    "trimesh>=4.0",
+    # marginal cost of the correct behavior is small.  Held below 5.2.3: from
+    # that release a fast compile's open surface is no longer found, so it is
+    # never rebuilt (tests/test_openscad_runner.py fails on 5.2.3 and 5.2.4).
+    "trimesh>=4.0,<5.2.3",
     # manifold3d is what thickens a mesh (kiln.mesh_offset, behind
     # thicken_mesh_walls and apply_design_reinforcements).  It sat in the
     # developer extra until 2026-11-04, so every plain install refused to
@@ -236,7 +238,7 @@ kiln = [
     "data/scad_libraries/BOSL2/LICENSE",
     "data/scad_libraries/MCAD/*.scad",
     "data/scad_libraries/MCAD/bitmap/*.scad",
-    # MCAD is LGPL-2.1: its licence text and the README that says which
+    # MCAD is LGPL-2.1: its license text and the README that says which
     # files it covers travel with the library.
     "data/scad_libraries/MCAD/lgpl-2.1.txt",
     "data/scad_libraries/MCAD/README.markdown",

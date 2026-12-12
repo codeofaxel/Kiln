@@ -5,7 +5,7 @@ The readers build only the structure as elements and read the mesh as it
 streams past (``kiln.threemf_parser``, "Streaming model parts").  These
 tests pin the three promises that make that safe to rely on:
 
-* the bounded readers (bed-fit box, colour count) answer EXACTLY what the
+* the bounded readers (bed-fit box, color count) answer EXACTLY what the
   full readers answer, down to the sign of a zero;
 * their memory does not grow with the mesh; they stay near the import
   baseline;
@@ -160,7 +160,7 @@ class TestBedFitBoxIsExact:
             assert {k: repr(v) for k, v in got.items()} == {k: repr(v) for k, v in want.items()}, path
 
 
-class TestColourCountIsExact:
+class TestColorCountIsExact:
     def test_bounded_count_equals_the_full_parse(self, tmp_path):
         from kiln.threemf_parser import summarize_3mf_colors
 
@@ -250,7 +250,7 @@ def test_whole_mesh_readers_refuse_past_their_limit_and_bed_fit_still_answers(
         "3D/3dmodel.model": _model(f"<resources>{body}</resources><build>{items}</build>"),
     })
     # 10 tetrahedra hold 90 entries: 40 vertices, 40 triangles, and one
-    # colour signature per object.
+    # color signature per object.
     monkeypatch.setattr(tp, "_MAX_KEPT_MESH_ENTRIES", 89)
     with pytest.raises(UntrustedArchiveError, match="too large to hold whole"):
         parse_colored_3mf(path)
@@ -264,10 +264,10 @@ def test_whole_mesh_readers_refuse_past_their_limit_and_bed_fit_still_answers(
 
 
 def test_bounded_readers_stay_flat_on_a_60_mb_model(tmp_path):
-    """An honest ~60 MB model is answered, and the bed-fit box and the colour
+    """An honest ~60 MB model is answered, and the bed-fit box and the color
     count stay near their import baseline.
 
-    The child stays well under the bound.  It calls the colour count the way
+    The child stays well under the bound.  It calls the color count the way
     the quote does on either tree (the bounded summary when it exists, the
     full parse without it), so this test runs, and fails, on unstreamed
     readers too.  The bound is an order of magnitude, never a margin.

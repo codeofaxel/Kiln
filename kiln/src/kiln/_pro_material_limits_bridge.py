@@ -196,8 +196,7 @@ _ALLOWANCE_MAX_CHARS = 400
 
 def _kept_figure(figure: dict[str, Any]) -> dict[str, Any]:
     """A figure's value, unit and basis, and the sentence saying why it is
-    what it is where the answer gives one (``note``: a static-safe grade's
-    minimum wall is a floor for its electrical property)."""
+    what it is where the answer gives one (``note``)."""
     kept = {key: figure[key] for key in ("value", "unit", "basis") if key in figure}
     note = figure.get("note")
     if isinstance(note, str) and note.strip() and len(note) <= _ALLOWANCE_MAX_CHARS:
@@ -208,9 +207,9 @@ def _kept_figure(figure: dict[str, Any]) -> dict[str, Any]:
 def _kept(answer: dict[str, Any], wanted: tuple[str, ...] = QUANTITIES) -> dict[str, Any]:
     """Only what a check reads, so nothing else an answer carries travels on.
 
-    ``allowance`` is the line Kiln's servers send when they answered this
-    plastic with the general figures because the caller's daily allowance
-    of plastics was used; it is kept to be said, never read as a figure."""
+    ``allowance`` is the line Kiln's servers send when, under the caller's
+    plan, they answered this plastic with the general figures; it is kept to
+    be said, never read as a figure."""
     material_id = answer.get("material_id")
     kept: dict[str, Any] = {
         "known": answer["known"],

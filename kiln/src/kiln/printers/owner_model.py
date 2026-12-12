@@ -2,7 +2,7 @@
 
 For a printer that never says which model it is, a walk may rest on its
 owner's yes to Kiln's own question, in a dialog the assistant cannot answer,
-while its own settings state the catalogue's bed size for that model.  The
+while its own settings state the catalog's bed size for that model.  The
 yes is kept per machine and asked again when either changes."""
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "ANSWER_NO", "ANSWER_UNAVAILABLE", "ANSWER_UNSURE", "ANSWER_YES",
     "KIND_CONFIRMED", "KIND_TO_CONFIRM", "SOURCE_DIALOG", "OwnerModel",
-    "answer_noted", "catalogue_bed_mm", "forget", "note_answer", "question", "record_confirmation",
+    "answer_noted", "catalog_bed_mm", "forget", "note_answer", "question", "record_confirmation",
     "state_of",
 ]
 
@@ -41,17 +41,17 @@ _answer: ContextVar[str] = ContextVar("kiln_owner_model_answer", default="")
 
 _STORE_NAME = "model_confirmations.json"
 _SCHEMA_VERSION = 1
-#: Two bed sizes agree when every side is within this many millimetres.
+#: Two bed sizes agree when every side is within this many millimeters.
 _BED_TOLERANCE_MM = 0.5
 
 
 # ---------------------------------------------------------------------------
-# What the catalogue and the printer say
+# What the catalog and the printer say
 # ---------------------------------------------------------------------------
 
 
-def catalogue_bed_mm(row: str | None) -> tuple[float, float, float] | None:
-    """The bed size the catalogue gives for *row*, or ``None``."""
+def catalog_bed_mm(row: str | None) -> tuple[float, float, float] | None:
+    """The bed size the catalog gives for *row*, or ``None``."""
     if not row:
         return None
     try:
@@ -63,8 +63,8 @@ def catalogue_bed_mm(row: str | None) -> tuple[float, float, float] | None:
             isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 for v in sizes
         ):
             return (float(sizes[0]), float(sizes[1]), float(sizes[2]))
-    except Exception:  # noqa: BLE001 -- no catalogue reading is no match
-        logger.debug("owner model: catalogue bed unreadable", exc_info=True)
+    except Exception:  # noqa: BLE001 -- no catalog reading is no match
+        logger.debug("owner model: catalog bed unreadable", exc_info=True)
     return None
 
 
@@ -107,7 +107,7 @@ def _row_of(adapter: Any) -> str | None:
 
 
 def _others_with_bed(bed: tuple[float, float, float], row: str) -> str | None:
-    """The other models by the same maker whose catalogue bed is *bed*, for the
+    """The other models by the same maker whose catalog bed is *bed*, for the
     refusal sentence: every one of them, joined with "or", or ``None`` when
     there is none.  A single model is never picked from several that share it."""
     try:
@@ -135,7 +135,7 @@ def _others_with_bed(bed: tuple[float, float, float], row: str) -> str | None:
 def question(row: str) -> dict[str, str]:
     """The dialog for *row*: ``{"message", "yes", "no", "unsure"}``.
 
-    The maker is the first word of the catalogue's name for the model, the
+    The maker is the first word of the catalog's name for the model, the
     model the rest of it: one question for every printer that needs it.
     """
     full = _display(row)
@@ -213,7 +213,7 @@ def record_confirmation(adapter: Any, *, how: str) -> bool:
     if how != SOURCE_DIALOG:
         return False
     machine, row, bed = _machine(adapter), _row_of(adapter), _factory_bed(adapter)
-    if not machine or row is None or bed is None or not _same_bed(bed, catalogue_bed_mm(row)):
+    if not machine or row is None or bed is None or not _same_bed(bed, catalog_bed_mm(row)):
         return False
     data = _read() or {"machines": {}}
     data.setdefault("machines", {})[machine] = {
@@ -268,7 +268,7 @@ def state_of(adapter: Any) -> OwnerModel:
             return OwnerModel("", None, None, refusal=(
                 "This printer is not set up as a model Kiln knows, so Kiln cannot tell which moves are its own. "
                 "Set its model with set_printer_model, then try again."))
-        wanted, bed = catalogue_bed_mm(row), _factory_bed(adapter)
+        wanted, bed = catalog_bed_mm(row), _factory_bed(adapter)
         if bed is None:
             return OwnerModel("", row, None, refusal=(
                 f"Kiln could not read the bed size from this printer's own settings, and a walk on a "
@@ -294,3 +294,5 @@ def state_of(adapter: Any) -> OwnerModel:
             "check. Nothing was sent."))
 
 
+# Old names, still importable.  spelling-ok: old names
+catalogue_bed_mm = catalog_bed_mm  # spelling-ok: old name

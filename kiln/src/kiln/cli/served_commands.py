@@ -474,7 +474,7 @@ def ab_report(design_id: str, min_outcomes: int, json_mode: bool) -> None:
 
 @click.group("creator")
 def creator_group() -> None:
-    """The creator credit and licence Kiln puts on your signed files."""
+    """The creator credit and license Kiln puts on your signed files."""
 
 
 @creator_group.command("show")
@@ -492,8 +492,8 @@ def creator_show(json_mode: bool) -> None:
 @click.option("--license-name", default=None)
 @click.option("--license-url", default=None)
 @click.option("--license-text", default=None)
-@click.option("--clear-license", is_flag=True, help="Remove the saved licence terms.")
-@click.option("--license-on/--license-off", default=None, help="Show the licence on your files.")
+@click.option("--clear-license", is_flag=True, help="Remove the saved license terms.")
+@click.option("--license-on/--license-off", default=None, help="Show the license on your files.")
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def creator_set(handle: str, show_on_artifacts: bool | None, links: tuple[str, ...], clear_links: bool,
                 license_name: str | None, license_url: str | None, license_text: str | None,
@@ -512,15 +512,15 @@ def creator_set(handle: str, show_on_artifacts: bool | None, links: tuple[str, .
             if not separator:
                 raise click.UsageError("Each --link must look like LABEL=HTTPS_URL.")
             parsed.append({"label": label, "url": url})
-    licence: dict[str, Any] | None = None
+    license: dict[str, Any] | None = None
     if clear_license:
-        licence = {}
+        license = {}
     elif license_name or license_url or license_text:
-        licence = {k: v for k, v in (("name", license_name), ("terms_url", license_url),
+        license = {k: v for k, v in (("name", license_name), ("terms_url", license_url),
                                      ("terms_text", license_text)) if v}
     _finish(
         _ask("set_creator_credit", handle=handle, show_on_artifacts=show_on_artifacts, links=parsed,
-             default_license=licence, show_license_on_artifacts=license_on),
+             default_license=license, show_license_on_artifacts=license_on),
         json_mode, lambda a: json.dumps({"profile": a.get("profile")}, indent=2),
     )
 

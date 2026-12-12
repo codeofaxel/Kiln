@@ -3,13 +3,10 @@
 A mesh does not know where its edges are; a STEP file does.  The kernel
 replaces each chosen edge with a rolled surface (a fillet) or a flat one (a
 chamfer) and re-trims the faces beside it, so the result is a closed solid
-whose volume is the one geometry gives: a 30 x 20 x 10 mm block with all
-twelve edges rounded at 2 mm comes out at 5,804.6961 mm3, the closed form to
-the fourth decimal.
+whose volume is the one geometry gives.
 
-Two calls, both in a child interpreter (:mod:`kiln.child_interpreter`): a C++
-call cannot be timed out from Python, and a pathological solid must not take
-the server's memory with it.
+Two calls, both in a child interpreter (:mod:`kiln.child_interpreter`), so a
+slow or oversized solid is stopped without stalling the caller.
 
 * :func:`survey_step` reads what every edge IS -- which two faces meet there
   and at what angle, whether the corner is an outside or an inside one, how
@@ -41,8 +38,7 @@ _SEARCH_SHARE = 0.6
 #: Faces that meet at less than this are one smooth surface, not an edge, degrees.
 _SMOOTH_DEG = 1.0
 #: How far off an edge the corner probe steps to tell an outside corner from
-#: an inside one, mm.  Far below any printable feature, far above the kernel's
-#: own tolerance.
+#: an inside one, mm.
 _CORNER_PROBE_MM = 1e-3
 #: Rounding or bevelling an edge never makes the part's box bigger; more
 #: growth than this means a face went somewhere it should not, mm.
@@ -179,12 +175,7 @@ def _normal_on(face: Any, edge: Any, t: float, point: Any) -> Any:
 
 
 def _corner(solid: Any, point: Any, n_a: Any, n_b: Any) -> str:
-    """``outside`` or ``inside``: which side of the edge the material is on.
-
-    Step off the edge along the difference of the two normals, both ways.
-    On an outside corner both steps leave the part; on an inside corner both
-    land in it.
-    """
+    """``outside`` or ``inside``: which side of the edge the material is on."""
     from OCP.BRepClass3d import BRepClass3d_SolidClassifier
     from OCP.TopAbs import TopAbs_IN
 
@@ -240,9 +231,7 @@ def _chains(solid: Any, edges: Any, sharp: list[int]) -> dict[int, int]:
     """Edge id -> chain id, as the kernel itself groups them.
 
     The kernel rounds an edge together with every edge that runs on smoothly
-    from it, so a size is given to a chain, never to one edge of it.  Asked
-    here rather than re-derived: a second opinion on what "smoothly" means is
-    a plan the kernel would not build.
+    from it, so a size is given to a chain, never to one edge of it.
     """
     from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
 
@@ -435,13 +424,10 @@ _ON_THE_EDGE_MM = 1e-6
 def _what_is_left_of(edge: Any, now_edges: list[Any]) -> list[Any]:
     """The edges of the rounded shape that lie along *edge* of the original.
 
-    Found by where they are, not by the kernel's record of what it changed:
-    rounding one rim of a face rebuilds the face, and the record then calls
-    the face's other, untouched edges deleted (measured: the rim of a hole in
-    the top of a post, once the post's outer rim was rounded).  What is left
-    of an edge is every edge of the new shape whose quarter points all lie on
-    it -- the whole edge when nothing touched it, the shortened middle when
-    its corners were rounded, nothing when the rounding consumed it.
+    Found by position: what is left of an edge is every edge of the new
+    shape whose quarter points all lie on it -- the whole edge when nothing
+    touched it, the shortened middle when its corners were rounded, nothing
+    when the rounding consumed it.
     """
     from OCP.BRepAdaptor import BRepAdaptor_Curve
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
@@ -522,9 +508,7 @@ def _finish(solid: Any, request: dict[str, Any]) -> dict[str, Any]:
         grow(pending[:half])
         grow(pending[half:])
 
-    # Rounds as one block, then bevels on top of them: rounds that meet at a
-    # corner are tried together first, and a bevel the kernel cannot build is
-    # found without re-testing them.
+    # Rounds first, then bevels on top of them.
     grow([t for t in plan if t["kind"] == "fillet"])
     grow([t for t in plan if t["kind"] == "chamfer"])
     if shape is None:

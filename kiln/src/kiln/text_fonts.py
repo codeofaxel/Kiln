@@ -112,7 +112,7 @@ TEXT_FONTS: tuple[TextFont, ...] = (
     TextFont(
         id="saira-stencil",
         label="Saira Stencil",
-        note="Stencil letters with bridges, so a cut-through word keeps its centres.",
+        note="Stencil letters with bridges, so a cut-through word keeps its centers.",
         spec="Saira Stencil One:style=Regular",
         ink_mm2=218.1,
         ink_width_mm=42.1,

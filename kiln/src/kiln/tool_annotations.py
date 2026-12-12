@@ -18,7 +18,7 @@ tool.  Three kinds cover the surface:
 
 Every kind also states ``openWorldHint`` as an explicit boolean, because a
 host that reads an unset hint has to guess.  It is ``False`` by default: a
-Kiln tool works on Kiln's own catalogue, the person's own account, designs
+Kiln tool works on Kiln's own catalog, the person's own account, designs
 and printers -- bounded places, even when Kiln's servers do the work.  Pass
 ``open_world=True`` for a tool that reaches public or open-ended places Kiln
 does not own (searching outside model sites, a destination the caller

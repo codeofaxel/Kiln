@@ -21,6 +21,7 @@ SHORT_FILES = (
     "printers/__init__.py",
     "printers/bambu.py",
     "printers/bambu_3mf.py",
+    "printers/bambu_file_tunnel.py",
     "printers/bambu_hms_text.py",
     "printers/base.py",
     "printers/bed_fit.py",

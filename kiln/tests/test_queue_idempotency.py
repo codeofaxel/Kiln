@@ -40,7 +40,7 @@ SUBMISSION = dict(
 
 
 # ---------------------------------------------------------------------------
-# Core queue behaviour
+# Core queue behavior
 # ---------------------------------------------------------------------------
 
 
@@ -70,7 +70,7 @@ class TestSubmitIdempotency:
         assert q.pending_count() == 2
 
     def test_keyless_submissions_unchanged(self):
-        # No key = today's behaviour exactly: every call queues.
+        # No key = today's behavior exactly: every call queues.
         q = PrintQueue()
         a = q.submit(**SUBMISSION)
         b = q.submit(**SUBMISSION)
@@ -328,7 +328,7 @@ class TestSplitPlanKeys:
         keyed = [j.idempotency_key for j in q.list_jobs(status=JobStatus.QUEUED)]
         assert sorted(keyed) == ["plan-key:part:part_0", "plan-key:part:part_1"]
 
-    def test_no_key_preserves_existing_behaviour(
+    def test_no_key_preserves_existing_behavior(
         self, monkeypatch, stub_persistence
     ):
         import kiln.server as srv

@@ -1,29 +1,18 @@
 """Tests for the shared OpenSCAD runner and its startup-crash retry.
 
-Two things are pinned here, and the second matters as much as the first:
+Two things are pinned here:
 
 1. The retry fires for the upstream startup crash and stays out of the way
-   of everything else — above all, a real error in a user's SCAD, which
-   must be reported the first time and not buried under two silent reruns.
-2. Every OpenSCAD invocation in the package actually goes through the
-   runner.  A shared helper nobody calls is the same bug with extra steps,
-   and the only thing standing between this codebase and a nineteenth
-   hand-rolled ``subprocess.run`` is a test that counts them.
+   of everything else — above all, a real error in a user's SCAD, which is
+   reported the first time.
+2. Every OpenSCAD invocation in the package goes through the runner.
 
-A note on how the crash is simulated, because the obvious way is wrong.
+The platform contract and the policy are pinned separately:
 
-Having a child really die of SIGSEGV is the most faithful test and it is
-not worth what it costs: macOS files a diagnostic report and throws a
-"Python quit unexpectedly" dialog for every genuine crash signal, so one
-run of this file buried the developer's screen in popups.  The platform
-contract and the policy are therefore pinned separately:
-
-- one real child, killed with SIGTERM, pins the only platform fact the
-  runner depends on — that a signal death reaches Python as a NEGATIVE
-  return code.  SIGTERM is not a crash signal, so macOS stays quiet;
+- one real child, killed with SIGTERM, pins that a signal death reaches
+  Python as a NEGATIVE return code;
 - the retry policy is driven through a fake :func:`subprocess.run` that
-  returns chosen return codes and counts launches.  That is the layer the
-  runner's decisions live at, and no process has to die to exercise it.
+  returns chosen return codes and counts launches.
 """
 
 from __future__ import annotations
@@ -180,7 +169,7 @@ class TestStartupCrashRetries:
         assert fake.launches == 1
 
     def test_retry_is_logged_not_silent(self, fake_run, caplog):
-        """An invisible retry is an invisible bug — it must reach the log."""
+        """A retry is written to the log."""
         fake_run(FakeOpenSCAD([_SEGV]))
         with caplog.at_level(logging.WARNING, logger="kiln.openscad_runner"):
             run_openscad(CMD, timeout=30, attempts=2)
@@ -359,12 +348,9 @@ class TestRunnerContract:
 
 #: Every module in the package that launches an OpenSCAD binary.
 #:
-#: Each is required to hold ZERO direct ``subprocess`` launches: as of
-#: this test's writing every subprocess call in each of these modules is
-#: an OpenSCAD launch, so the rule can be "none at all" rather than a
-#: guess about which argv is which.  Adding a non-OpenSCAD subprocess
-#: call to one of these will fail this test — at which point tighten the
-#: check, don't delete it.
+#: Each is required to hold ZERO direct ``subprocess`` launches: every
+#: subprocess call in each of these modules is an OpenSCAD launch.  A
+#: non-OpenSCAD subprocess call added to one of these fails this test.
 _OPENSCAD_MODULES = (
     "decoration_helpers.py",
     "design_reasoning.py",
@@ -640,9 +626,8 @@ class TestImportsOnWindowsShapedSignalModule:
 # A mesh the fast engine leaves open is rebuilt with the exact one
 # ---------------------------------------------------------------------------
 
-#: A slab, a step on it, and a ledge rotated into place along the step's top.
-#: OpenSCAD 2026.04.26's Manifold backend writes it as three open pieces with
-#: 42 faces; CGAL writes one closed solid with 28.  Fails at ac3e1cc0.
+#: A slab, a step on it, and a ledge rotated into place along the step's top:
+#: a model the runner must return as one closed solid.
 _LEDGE_ON_A_STEP = """\
 cube([30, 15, 1.2]);
 translate([0, 0, 1.2]) cube([30, 1, 0.6]);
@@ -746,9 +731,8 @@ class TestOpenFastCompilesAreClosedByTheExactEngine:
         assert out.read_text() == _OPEN_STL
 
     def test_a_mesh_past_what_the_exact_engine_can_rebuild_is_left_as_it_is(self, monkeypatch, tmp_path):
-        """Past the limit the exact engine runs out of time and memory (a
-        280,000-triangle relief coaster: 60 s and 3.7 GB, then the fast file
-        stood), so it is not started; neither is the closure check."""
+        """Past the limit the exact engine is not started; neither is the
+        closure check."""
         out = tmp_path / "out.stl"
         fake = _EngineFake(out, [_OPEN_STL, _CLOSED_STL])
         monkeypatch.setattr("kiln.openscad_runner.run_program.run", fake)
@@ -1059,11 +1043,9 @@ class _ExactEngineFails:
 
 
 class TestAFastFileThatStaysIsSaid:
-    """The fast engine's file staying although it is open is the same source
-    coming out another way on a busier machine (a 17-link chain: 83 pieces
-    with the fast engine's file, 17 with the exact one's).  The run says so on
-    its result, ``fast_engine_kept``: what the file is, why the exact engine's
-    file did not replace it, and what to do."""
+    """When the fast engine's file stays although it is open, the run says
+    so on its result, ``fast_engine_kept``: what the file is, why the exact
+    engine's file did not replace it, and what to do."""
 
     @staticmethod
     def _run(monkeypatch, tmp_path, outputs, **kwargs):
@@ -1208,9 +1190,7 @@ class TestTheMakeDoorsSayIt:
 
 
 #: A rounded end and a block that meet face to face, each drawn in a rotated
-#: frame: OpenSCAD 2026.04.26's fast engine writes them as two closed pieces
-#: that share an edge, and its exact engine as one closed solid (1.3 s for a
-#: whole drag-chain link, 53 s for a chain of 17 on an idle machine).
+#: frame: a model the runner must return as one closed solid.
 _BLOCKS_THAT_TOUCH = """$fn = 64;
 module plate(y0, y1) { translate([0,y1,0]) rotate([90,0,0]) linear_extrude(y1 - y0) children(); }
 module band(x0, x1) { union() { translate([x0, 6]) circle(6); translate([x0, 0]) square([x1 - x0, 12]); } }
@@ -1222,8 +1202,7 @@ plate(10.7, 15.0) translate([28.8, 0]) square([8.4, 12]);
 class TestPiecesThatTouchAreJoined:
     """A fast file whose only flaw is closed pieces that touch is joined into
     one closed solid in place, with no second engine: the same source makes
-    the same file however busy the machine is.  A 17-link chain made 83
-    pieces when the exact engine ran out of time and 17 when it did not."""
+    the same file however busy the machine is."""
 
     def test_pieces_that_touch_are_joined_with_no_second_engine(self, monkeypatch, tmp_path):
         trimesh = pytest.importorskip("trimesh")

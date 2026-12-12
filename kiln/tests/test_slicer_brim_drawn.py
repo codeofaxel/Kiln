@@ -1,19 +1,9 @@
 """The brim Kiln decides is the brim the file has, in every slicer it drives.
 
-The defect this pins: Kiln writes the brim it decided as ``brim_width``,
-PrusaSlicer's spelling, and PrusaSlicer draws exactly that.  Kiln's
-Orca-dialect presets never stated ``brim_type``, so OrcaSlicer and
-BambuStudio stayed on their own default, ``auto_brim``, which picks its own
-brim whatever the width.  The person was told one brim and the printer was
-sent another.
-
-A second half surfaced once the brim was real: these two slicers cut a brim
-off at the bed's edge instead of printing it past it, so a brim too wide for
-the room beside a part reached the printer narrower than asked, on the very
-side that holds the part down, while the slice said "kept the 5 mm brim".
-PrusaSlicer prints it past the edge and Kiln refuses with the width that
-fits; that refusal now comes from all three.  And on a multicolour plate the
-prime tower, placed clear of the part, sat on the part's now-real brim.
+Kiln states the brim type in every preset, so the brim it decides is the
+brim drawn in each slicer it drives.  A brim too wide for the room beside a
+part is refused with the width that fits, in all three slicers, and a prime
+tower is kept clear of the part's brim.
 
 The slicer cases read what was drawn from the sliced G-code's own feature
 labels and coordinates, never its config lines (one case reads the width of a
@@ -65,7 +55,7 @@ def _isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(monitor_twin, "_SLICES_FILE", twin / "slices.json")
     monkeypatch.setattr(monitor_twin, "_ACTIVE_FILE", twin / "active.json")
     # The A1's bed, stated where every bed read starts, so the edge cases do
-    # not lean on whichever catalogue record this process holds.
+    # not lean on whichever catalog record this process holds.
     monkeypatch.setitem(bed_fit._BUILD_VOLUME_OVERRIDES, _A1, _A1_BED)
 
 
@@ -145,9 +135,9 @@ class TestTheBrimTypeAsked:
         assert min(xs) > x0 and min(ys) > y0 and max(xs) < x1 and max(ys) < y1, "nothing round the outside"
 
     def test_a_type_prusaslicer_does_not_know_is_drawn_as_prusaslicer_draws_it(self, tmp_path):
-        """PrusaSlicer reads ``auto_brim`` as its default, the brim all round
-        (measured: 2.9.4 wrote ``; brim_type = outer_only``), so the same
-        profile prints the same brim in either slicer."""
+        """A type PrusaSlicer does not know is drawn as PrusaSlicer's default, the
+        brim all round, so the same profile prints the same brim in either slicer.
+        """
         gcode = _slice(_frame(tmp_path), tmp_path, _ORCA, {"brim_width": "5", "brim_type": "auto_brim"})
         for side in _brim_outside(gcode):
             assert side == pytest.approx(5.0, abs=0.5)
@@ -158,18 +148,18 @@ class TestTheBrimTypeAsked:
 # ---------------------------------------------------------------------------
 
 
-def _two_colours(tmp_path: Path) -> str:
+def _two_colors(tmp_path: Path) -> str:
     """Two 20 mm cubes side by side mid-plate, one per filament: a
     multicolour plate, which prints with a prime tower beside it."""
     from kiln.multicolor_3mf import ColorPart, compose_multicolor_3mf
 
     parts = []
-    for name, x, colour, extruder in (("red", 118.0, "#FF0000", 1), ("blue", 142.0, "#0000FF", 2)):
+    for name, x, color, extruder in (("red", 118.0, "#FF0000", 1), ("blue", 142.0, "#0000FF", 2)):
         cube = trimesh.creation.box(extents=(20, 20, 10))
         cube.apply_translation((x, 128, 5))
         stl = tmp_path / f"{name}.stl"
         cube.export(str(stl))
-        parts.append(ColorPart(str(stl), extruder=extruder, color=colour, name=name))
+        parts.append(ColorPart(str(stl), extruder=extruder, color=color, name=name))
     composed = compose_multicolor_3mf(parts, output_path=str(tmp_path / "two.3mf"), printer_id=_A1)
     assert composed["success"], composed
     return composed["output_path"]
@@ -178,7 +168,7 @@ def _two_colours(tmp_path: Path) -> str:
 def _brim_line_pitch(gcode: str) -> float:
     """How far apart the file's first-layer lines sit, from the line width
     and first-layer height it states: a line that tall and that wide, laid
-    beside its neighbour."""
+    beside its neighbor."""
     import math
     import re
 
@@ -191,14 +181,14 @@ def _brim_line_pitch(gcode: str) -> float:
 @pytest.mark.skipif(not _installed(_ORCA), reason="OrcaSlicer not installed")
 @pytest.mark.parametrize("asked", [3.0, 8.0])
 def test_a_multicolour_plate_draws_its_brim_clear_of_the_prime_tower(tmp_path, asked):
-    """OrcaSlicer only: BambuStudio 02.08.02.61 refuses this plate with or
-    without a brim ("found slicing or export error", exit 156).
+    """OrcaSlicer only.
 
     The brim is drawn in whole lines, two at a time on this plate, so it
-    reaches the width asked for or stops less than two lines short of it,
-    the same on every side, and never past it.  How wide a line is follows
-    the profile's first layer, so the bound is read from the file."""
-    gcode = _slice(_two_colours(tmp_path), tmp_path, _ORCA, {"brim_width": f"{asked:g}"})
+    reaches the width asked for or stops less than two lines short of it, the
+    same on every side, and never past it.  How wide a line is follows the
+    profile's first layer, so the bound is read from the file.
+    """
+    gcode = _slice(_two_colors(tmp_path), tmp_path, _ORCA, {"brim_width": f"{asked:g}"})
     xs, ys, (x0, y0, x1, y1) = _brim(gcode)
     assert xs, "the file draws no brim"
     brim = (min(xs), min(ys), max(xs), max(ys))
@@ -278,8 +268,7 @@ class TestABrimAtTheBedEdge:
                 gcode = str(tmp_path / "plate.gcode")
                 Path(gcode).write_bytes(zf.read(name))
         sides = _brim_outside(gcode)
-        # Whole loops: OrcaSlicer fits 2.5 mm of them into 3 (measured), the
-        # same on every side -- nothing cut off on the side at the edge.
+        # Whole loops, the same on every side: nothing cut off on the side at the edge.
         assert max(sides) - min(sides) < 0.1, sides
         assert min(sides) == pytest.approx(3.0, abs=0.6), sides
         assert bed_fit.check_bed_fit(bed_fit.compute_gcode_bbox(gcode), _A1_BED, source="gcode")["ok"]

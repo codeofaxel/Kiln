@@ -2,7 +2,7 @@
 
 Covers:
     - recommend_adhesion() decision matrix (all branches)
-    - diagnose_from_signals() priority-ordered diagnosis
+    - diagnose_from_signals() diagnosis
     - is_bedslinger() lookup
     - failure_symptom_queries() helper
     - AdhesionRecommendation / PrintFailureDiagnosis dataclasses
@@ -104,7 +104,7 @@ class TestIsBedslinger:
         assert is_bedslinger("Bambu_A1") is True
         assert is_bedslinger("ENDER3") is True
 
-    def test_hyphen_normalisation(self):
+    def test_hyphen_normalization(self):
         assert is_bedslinger("bambu-a1") is True
         assert is_bedslinger("ender3-v2") is True
 
@@ -118,14 +118,14 @@ class TestRecommendAdhesion:
     """Covers every branch of the decision matrix."""
 
     def test_extreme_low_contact_pla(self):
-        """contact < 2%, PLA → 8mm brim, no raft."""
+        """Very small bed contact with PLA: brim recommended, no raft."""
         rec = recommend_adhesion(_adhesion(contact_percentage=1.5, adhesion_risk="high"))
         assert rec.brim_width_mm == 8
         assert rec.use_raft is False
         assert "8" in rec.slicer_overrides.get("brim_width", "")
 
     def test_extreme_low_contact_abs(self):
-        """contact < 2%, ABS → 8mm brim + raft."""
+        """Very small bed contact with ABS: brim and raft recommended."""
         rec = recommend_adhesion(
             _adhesion(contact_percentage=1.0, adhesion_risk="high"),
             material="ABS",
@@ -135,7 +135,7 @@ class TestRecommendAdhesion:
         assert rec.slicer_overrides.get("brim_type") is not None or rec.slicer_overrides.get("skirt_distance") is not None
 
     def test_low_contact_high_warp(self):
-        """contact < 5% + warping material → 8mm brim + raft."""
+        """Small bed contact with a warping material: brim and raft recommended."""
         rec = recommend_adhesion(
             _adhesion(contact_percentage=3.5, adhesion_risk="high"),
             material="ASA",
@@ -144,7 +144,7 @@ class TestRecommendAdhesion:
         assert rec.use_raft is True
 
     def test_low_contact_bedslinger(self):
-        """contact < 5% + bedslinger → 8mm brim, no raft."""
+        """Small bed contact on a bed-slinger: brim recommended, no raft."""
         rec = recommend_adhesion(
             _adhesion(contact_percentage=4.0, adhesion_risk="high"),
             material="PLA",
@@ -154,7 +154,7 @@ class TestRecommendAdhesion:
         assert rec.use_raft is False
 
     def test_low_contact_open_frame(self):
-        """contact < 5%, no warp, open frame (default) → 8mm brim."""
+        """Small bed contact, non-warping material, open frame: brim recommended."""
         rec = recommend_adhesion(
             _adhesion(contact_percentage=4.0, adhesion_risk="high"),
             material="PLA",
@@ -163,7 +163,7 @@ class TestRecommendAdhesion:
         assert rec.use_raft is False
 
     def test_low_contact_enclosed(self):
-        """contact < 5%, no warp, enclosed printer → 5mm brim."""
+        """Small bed contact, non-warping material, enclosed printer: a narrower brim is recommended."""
         rec = recommend_adhesion(
             _adhesion(contact_percentage=4.0, adhesion_risk="high"),
             material="PLA",
@@ -173,7 +173,7 @@ class TestRecommendAdhesion:
         assert rec.use_raft is False
 
     def test_medium_risk_warp_material(self):
-        """medium risk + warping material → 8mm brim."""
+        """Medium risk with a warping material: brim recommended."""
         rec = recommend_adhesion(
             _adhesion(contact_percentage=12.0, adhesion_risk="medium"),
             material="ABS",
@@ -182,7 +182,7 @@ class TestRecommendAdhesion:
         assert rec.use_raft is False
 
     def test_medium_risk_bedslinger(self):
-        """medium risk + bedslinger → 5mm brim."""
+        """Medium risk on a bed-slinger: brim recommended."""
         rec = recommend_adhesion(
             _adhesion(contact_percentage=12.0, adhesion_risk="medium"),
             material="PLA",
@@ -191,7 +191,7 @@ class TestRecommendAdhesion:
         assert rec.brim_width_mm == 5
 
     def test_medium_risk_standard(self):
-        """medium risk, no warp, no bedslinger → 3mm brim."""
+        """Medium risk, non-warping material, not a bed-slinger: a narrow brim is recommended."""
         rec = recommend_adhesion(
             _adhesion(contact_percentage=12.0, adhesion_risk="medium"),
             material="PLA",
@@ -199,7 +199,7 @@ class TestRecommendAdhesion:
         assert rec.brim_width_mm == 3
 
     def test_low_risk_tall_abs(self):
-        """low risk + tall model + warping material → 5mm brim."""
+        """Low risk, tall model, warping material: brim recommended."""
         rec = recommend_adhesion(
             _adhesion(contact_percentage=30.0, adhesion_risk="low"),
             material="ABS",
@@ -333,7 +333,7 @@ class TestTheBrimAgreesWithTheRisk:
 
 
 class TestDiagnoseFromSignals:
-    """Covers all priority tiers of diagnosis logic."""
+    """Covers every branch of the diagnosis."""
 
     def test_adhesion_failure_high_risk(self):
         """adhesion_risk='high' → adhesion category."""
@@ -342,7 +342,7 @@ class TestDiagnoseFromSignals:
         assert diag.confidence >= 0.7
 
     def test_adhesion_failure_low_contact(self):
-        """contact_percentage < 5 → adhesion category."""
+        """Very low bed contact → adhesion category."""
         diag = diagnose_from_signals({"contact_percentage": 3.0})
         assert diag.failure_category == "adhesion"
         assert len(diag.recommended_fixes) > 0
@@ -396,7 +396,7 @@ class TestDiagnoseFromSignals:
         assert "brim_width" in diag.slicer_overrides or len(diag.recommended_fixes) > 0
 
     def test_priority_adhesion_over_geometry(self):
-        """Adhesion signals take priority over geometry signals."""
+        """Mixed adhesion and geometry signals yield a single, stable category."""
         diag = diagnose_from_signals({
             "adhesion_risk": "high",
             "contact_percentage": 2.0,
@@ -405,7 +405,7 @@ class TestDiagnoseFromSignals:
         assert diag.failure_category == "adhesion"
 
     def test_priority_thermal_over_geometry(self):
-        """Thermal signals take priority over geometry signals."""
+        """Mixed thermal and geometry signals yield a single, stable category."""
         diag = diagnose_from_signals({
             "tool_temp_actual": 170.0,
             "tool_temp_target": 210.0,

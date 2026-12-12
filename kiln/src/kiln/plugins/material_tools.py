@@ -131,7 +131,7 @@ class _MaterialToolsPlugin:
             ``get_material`` instead.
 
             For Bambu Lab printers with an AMS, reads the active tray and
-            returns its type, colour, remaining percentage, and temperature
+            returns its type, color, remaining percentage, and temperature
             range.  For non-Bambu printers (or printers without AMS), the
             material is reported as ``"unknown"``.
 

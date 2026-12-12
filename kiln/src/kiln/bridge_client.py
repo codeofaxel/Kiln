@@ -8,11 +8,10 @@ reaches the local network; it talks only to ``api.kiln3d.com``, which forwards
 to this held-open socket (tenant-matched, server-side). No printer tech is
 reinvented here — this is transport + local execution of existing tools.
 
-Why dial OUT (not listen): an outbound socket opens no inbound port, needs no
-firewall change, and sidesteps the browser's local-network restrictions that
-make a listening localhost bridge fail in Safari. Auth is the user's sign-in;
-the relay server enforces tenant isolation + its own list of the tools it
-relays, so a call can only ever reach its own account's machine.
+The bridge dials out: it opens no inbound port and needs no firewall change.
+Auth is the user's sign-in; the relay server enforces tenant isolation + its
+own list of the tools it relays, so a call can only ever reach its own
+account's machine.
 
 This computer does not take the server's word for which tools may run: it
 keeps its own list (:data:`BRIDGE_ARGUMENTS`, each tool with the only
@@ -137,7 +136,7 @@ BRIDGE_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
         "cancel_print": frozenset({"printer_name"}),
         "cancel_queued_job": frozenset({"job_id"}),
         # The printer's own record on this computer: the web's rename button
-        # and its model picker, which names a catalogue model only.
+        # and its model picker, which names a catalog model only.
         "rename_printer": frozenset({"printer_name", "new_name"}),
         "set_printer_model": frozenset({"printer_model", "printer_name", "replace"}),
         # The file the printer is printing, for the web's live layer view.
@@ -816,14 +815,9 @@ def _read_license(*, verify: bool = False) -> str:
 
 
 def _running_version() -> str:
-    """The Kiln version THIS process is actually running.
-
-    Frozen at import, which is the point: a ``pip install --upgrade`` while the
-    daemon runs changes the files on disk and changes nothing in here.  Read
-    deliberately from the imported module rather than the installed
-    distribution's metadata, because the two answer different questions —
-    metadata says what pip last put on disk, and what a long-lived daemon is
-    serving is what it loaded.
+    """The Kiln version THIS process is actually running, read from the
+    imported module (frozen at import), not the installed distribution's
+    metadata.
 
     One helper for both readers (the relay handshake and the state file) so the
     version the server sees and the version ``kiln bridge status`` reports can
@@ -854,17 +848,12 @@ _DEVICE_NAME_MAX = 64
 
 
 def _device_name() -> str:
-    """This computer's name, as a person would recognise it, or ``""``.
+    """This computer's name, as a person would recognize it, or ``""``.
 
-    The relay keeps one presence row per computer under the account, and the
-    web page lists them so a reader can see WHICH computer dropped (with one
-    flag for the whole account, a PC whose bridge is off reads "Everything's
-    connected" because another computer on the same account is up).  A row
-    the page can only call "a computer" does
-    not help that reader, so the hostname rides the handshake.  Kept to
-    printable ASCII because it travels as an HTTP header, and a trailing
-    ``.local`` is dropped because macOS appends it and nobody calls their
-    machine that.  Never raises: an unnamed computer is still a computer.
+    Rides the handshake so the web page can say which computer is offline.
+    Kept to printable ASCII (it travels as an HTTP header), with a trailing
+    ``.local`` dropped.  Never raises: an unnamed computer is still a
+    computer.
     """
     try:
         import socket
@@ -882,9 +871,8 @@ def _device_platform() -> str:
     """``windows``, ``macos`` or ``linux`` for this computer, else ``""``.
 
     The web page uses it to say the right words for the computer that is
-    OFFLINE -- which may not be the one the browser is on -- so a Mac's
-    restart instructions never say PowerShell because they were read on a
-    PC.  Only the three platforms the page has words for are named.
+    OFFLINE, which may not be the one the browser is on.  Only the three
+    platforms the page has words for are named.
     """
     import sys
 
@@ -941,12 +929,8 @@ class BridgeClient:
         #: otherwise it is resolved fresh on every use — see :meth:`_bearer`.
         self._pinned_license = license_key
         self._url = relay_url or os.environ.get("KILN_RELAY_URL", _DEFAULT_RELAY_URL)
-        #: The tool caller is built LAZILY (see :meth:`_ensure_tool_caller`).
-        #: Building the default one imports ``kiln.server`` -- FastMCP and
-        #: every plugin, ~10s measured on a Windows PC -- and doing that here
-        #: meant the socket was not even dialled until it finished, so a
-        #: click on "Turn it back on" took 12.8s to read "connected".  The
-        #: bridge now dials first and warms the tools in the background; a
+        #: The tool caller is built lazily (see :meth:`_ensure_tool_caller`):
+        #: the bridge dials first and builds the tools in the background; a
         #: request that arrives before they are ready waits for them.
         self._call_tool: ToolCaller | None = call_tool
         self._tools_lock = threading.Lock()
@@ -1043,14 +1027,9 @@ class BridgeClient:
         """From the warm-up thread: hand the outcome to the loop.
 
         Both effects -- the state-file stamp and the fault frame -- run ON
-        the loop, for two reasons.  The stamp must serialise with the loop's
-        own writes and check the live socket rather than the file: a link
-        that dropped between a read of "connected" here and a write would
-        otherwise be written back as connected.  And the socket is the
-        loop's to send on.  A fault is sent when there is one; a clearing
-        ``null`` only where a fault was sent on this connection (today's
-        once-per-process warm-up never clears, but the hook is kept so a
-        retrying one would not have to grow it).
+        the loop, which owns the socket and checks the live socket before
+        writing.  A fault is sent when there is one; a clearing ``null`` only
+        where a fault was sent on this connection.
         """
         loop = self._loop
         if loop is None:
@@ -1073,10 +1052,8 @@ class BridgeClient:
     def _warm_up(self) -> None:
         """Body of the ``kiln-bridge-tools-warmup`` thread: load the tools,
         tell the loop how that went, then start the stranded cool-down watch
-        that needs them.  It runs beside the dial rather than before it.
-        With the tools missing the watch is
-        not attempted: it would import ``kiln.server`` again and fail the
-        same way, so it gets a placeholder event instead."""
+        that needs them.  It runs beside the dial.  With the tools missing
+        the watch is not attempted and gets a placeholder event instead."""
         self._ensure_tool_caller()
         self._publish_warm_up_result()
         if self._tools_error is None:
@@ -1106,7 +1083,7 @@ class BridgeClient:
         only refuse.  Re-resolving lets
         :func:`kiln.auth_session.resolve_api_bearer` hand back a refreshed
         token, which is the whole reason that resolver exists.  A bearer
-        passed in explicitly is honoured as-is and never re-read.
+        passed in explicitly is honored as-is and never re-read.
         """
         return self._pinned_license or _read_license()
 
@@ -1139,7 +1116,7 @@ class BridgeClient:
         })
         # The version this process runs, the one the state file reports.
         headers[CLIENT_VERSION_HEADER] = _running_version()
-        # Who this computer is, in words a person recognises: the relay files
+        # Who this computer is, in words a person recognizes: the relay files
         # one presence row per fingerprint, and the web page shows each row
         # by this name with its own connected/offline state, so the reader
         # can tell which of their computers dropped.  Sent only when known,
@@ -1181,10 +1158,9 @@ class BridgeClient:
         ``default`` routes as the active printer.
 
         The registry is filled by ``ensure_runtime_config()`` inside the
-        tool caller's build, which runs beside the socket rather than before
-        it; until then an empty registry means "not loaded", not "none", and
-        saying "none" would make the relay route this computer's printers
-        elsewhere.  Never raises: an unreadable registry is an unknown one.
+        tool caller's build; until then an empty registry means "not
+        loaded", not "none".  Never raises: an unreadable registry is an
+        unknown one.
         """
         if getattr(self, "_call_tool", None) is None:
             return None
@@ -1396,9 +1372,9 @@ class BridgeClient:
                     self._fault_sent = None
                     logger.info("bridge connected to relay")
                     write_bridge_state(connected=True, **self._tools_refusal())
-                    # Connected is on disk; NOW pay for the tools, beside the
-                    # socket rather than ahead of it (the ~10s import that
-                    # made a one-click reconnect take 12.8s to show up).
+                    # Connected is on disk; NOW load the tools, beside the
+                    # socket, so a reconnect shows as connected without
+                    # waiting on the tools.
                     self._start_warm_up()
                     # A fault found on an earlier connection is told again on
                     # this one: the relay keeps it per live connection.
@@ -1434,23 +1410,12 @@ class BridgeClient:
             except Exception as exc:
                 bearer = None  # never retry with the credential that just failed
                 write_bridge_state(connected=False)
-                # A handshake refusal is the relay refusing our CREDENTIAL,
-                # and one credential state is unrecoverable from this loop:
-                # a session the server will not renew.  Left unsaid, that
-                # is a retry storm whose every line reads "HTTP 403" and
-                # none reads "run kiln signin" — the one command that fixes
-                # it.
-                #
-                # The resolver's fast path judges by the token's clock, and
-                # the clock cannot see a session revoked server-side: the
-                # relay refuses a clock-valid token (``exp`` still out, the
-                # session gone) and this loop would say nothing, because
-                # every ask comes back ``live``.  So a
-                # SUSTAINED refusal asks the server once per outage — one
-                # refresh exchange — and a session it will not renew is
-                # said once and retried in minutes, not seconds.  A session
-                # it does renew reconnects with the new token on the
-                # ordinary backoff: the refusal was something else.
+                # A handshake refusal (403) is the relay refusing our
+                # credential.  A sustained refusal asks the server once per
+                # outage whether the session renews; one it will not renew
+                # is said once ("run kiln signin") and retried in minutes.
+                # A session it renews reconnects with the new token on the
+                # ordinary backoff.
                 signed_out = False
                 if "403" in str(exc):
                     refusals += 1
@@ -1823,9 +1788,9 @@ class AskCard:
         facts = self.facts if isinstance(self.facts, Mapping) else {}
         # Each owner's word is always sent, with its facts when they check
         # and its plain facts when they do not: the word holds the print on
-        # the card too.  Colours only when its facts check.
+        # the card too.  Colors only when its facts check.
         from kiln.experimental_print import word_facts
-        from kiln.maker_slicer_notes import colours_row
+        from kiln.maker_slicer_notes import colors_row
 
         words = facts.get("owner_words")
         if isinstance(words, Mapping):
@@ -1833,9 +1798,9 @@ class AskCard:
             sent = {word: said for word, said in sent.items() if said is not None}
             if sent:
                 out["owner_words"] = sent
-        colours = facts.get("colours")
-        if isinstance(colours, Mapping) and colours_row(colours):
-            out["colours"] = dict(colours)
+        colors = facts.get("colours")  # spelling-ok: wire key
+        if isinstance(colors, Mapping) and colors_row(colors):
+            out["colours"] = dict(colors)  # spelling-ok: wire key
         check = _part_check_fact(facts.get("part_check"))
         if check:
             out["part_check"] = check
@@ -2570,9 +2535,7 @@ def run_bridge() -> None:
 
     Nothing heavy runs before the dial: the tools and the stranded cool-down
     watch (which needs them) start from the client's warm-up thread once the
-    socket is up, so "connected" is on disk in about a second instead of
-    after a ten-second import -- on every platform, since launchd and
-    systemd run this entry point directly.
+    socket is up.  launchd and systemd run this entry point directly.
     """
     logging.basicConfig(level=logging.INFO)
     client = BridgeClient()

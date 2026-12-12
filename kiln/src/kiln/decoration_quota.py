@@ -1,12 +1,8 @@
 """Decoration quota tracking for free-tier users.
 
-Free-tier users get 3 decorations per calendar month.  When kiln-pro is
-installed and the user has a Pro (or higher) license, the quota is bypassed
-and decorations are unlimited.
-
-The quota is enforced in public Kiln — NOT in kiln-pro — so that free users
-who don't have kiln-pro installed are still subject to the limit.  kiln-pro's
-role is to *unlock* the limit, not enforce it.
+Free-tier users get 3 decorations per calendar month; a Pro (or higher)
+license makes decorations unlimited.  The quota is enforced here, in public
+Kiln.
 
 Usage::
 
@@ -42,6 +38,21 @@ FREE_TIER_DECORATION_LIMIT: int = 3
 
 #: Path to the local quota tracking file.
 DEFAULT_QUOTA_PATH: Path = Path.home() / ".kiln" / "decoration_usage.json"
+
+
+def _counts_here() -> bool:
+    """Whether this process keeps the decoration count.
+
+    A person's own install does.  A server that answers many accounts from
+    one process does not: one file there would be one count for every
+    account, and such a server counts each account's decorations itself.
+    """
+    try:
+        from kiln.runtime_env import is_hosted_multitenant
+
+        return not is_hosted_multitenant()
+    except Exception:  # noqa: BLE001 -- a person's own install, as by default
+        return True
 
 
 # ---------------------------------------------------------------------------
@@ -80,8 +91,7 @@ class DecorationQuota:
     """Thread-safe decoration quota tracker.
 
     Reads/writes a simple JSON file at ``~/.kiln/decoration_usage.json``
-    to track per-month decoration count.  License tier is resolved by
-    trying to import kiln-pro; if absent, the user is on the free tier.
+    to track per-month decoration count.
 
     Parameters:
         quota_path: Override the default quota file path (useful for tests).
@@ -107,19 +117,10 @@ class DecorationQuota:
 
     @staticmethod
     def _is_unlimited(tier: str) -> bool:
-        """Return True if the tier has unlimited decorations.
+        """Return True unless the tier is free: every tier other than free has unlimited decorations.
 
-        Stated as "metering is the free-tier behaviour" rather than as a list
-        of paid tiers.  Two reasons, and the second is why it was rewritten:
-
-        * a paid tier added later is unlimited without anyone remembering to
-          extend a list here, which is the direction that matches the pricing;
-        * the list had to name every tier to work, and one of them is internal.
-          A tier customers cannot buy should not be discoverable in a package
-          they can install.
-
-        ``_get_tier`` returns ``"free"`` on any failure, so an unresolvable
-        caller is metered — the conservative direction is preserved.
+        ``_get_tier`` returns ``"free"`` on any failure, so an unresolvable caller is
+        metered.
         """
         return (tier or "").strip().lower() not in ("", "free")
 
@@ -191,6 +192,8 @@ class DecorationQuota:
             ``(False, error_dict)`` if the quota would be exceeded
             (counter NOT incremented).
         """
+        if not _counts_here():
+            return True, None
         tier = self._get_tier()
         unlimited = self._is_unlimited(tier)
         month = self._current_month()
@@ -222,6 +225,8 @@ class DecorationQuota:
 
     def increment(self) -> None:
         """Unconditionally increment the decoration counter."""
+        if not _counts_here():
+            return
         month = self._current_month()
         with self._lock:
             data = self._read()
@@ -233,13 +238,12 @@ class DecorationQuota:
     def refund(self) -> None:
         """Give back one decoration counted by ``check_and_increment``.
 
-        The quota is consumed up front (check-and-increment), so a pipeline
-        exit that delivers nothing — a compile failure, a no-op boolean, bad
-        content — must hand the slot back or the caller pays for a carve
-        they never received.  Floors at zero, and a month rollover between
-        consume and refund leaves the fresh month's counter alone (there is
-        nothing of this month's to give back).
+        For a pipeline exit that delivers nothing (a compile failure, a no-op
+        boolean, bad content).  Floors at zero, and a month rollover between consume
+        and refund leaves the fresh month's counter alone.
         """
+        if not _counts_here():
+            return
         month = self._current_month()
         with self._lock:
             data = self._read()

@@ -10,15 +10,9 @@ values, which it passes on:
   starved extruder.
 - ``"unknown"`` — neither vocabulary matched.
 
-Flow keywords take precedence over dimensional keywords because flow
-symptoms are typically more specific signals (under-extrusion
-implicates the bore directly), while dimensional symptoms can also
-stem from belt tension or frame settling.
-
-The classifier sits at module scope so the two hook sites
-(``analyze_print_failure_smart`` and ``plan_failure_recovery``) share
-the same canonical vocabulary — adding a synonym in either set
-immediately benefits both hooks.
+When both vocabularies match, the classifier returns ``"flow"``.  The two
+hook sites (``analyze_print_failure_smart`` and ``plan_failure_recovery``)
+share this one vocabulary.
 """
 
 from __future__ import annotations
@@ -29,7 +23,7 @@ from kiln.plugins.recovery_tools import _classify_drift_kind_from_failure
 
 
 class TestEmptyInputsReturnUnknown:
-    """No signal in → no claim about which component matters."""
+    """No signal in → ``"unknown"``."""
 
     def test_both_none_returns_unknown(self):
         assert _classify_drift_kind_from_failure(None, None) == "unknown"
@@ -42,8 +36,7 @@ class TestEmptyInputsReturnUnknown:
 
 
 class TestFlowKeywordsClassify:
-    """Flow vocabulary maps to ``"flow"`` so per-component routing
-    weights bore wear."""
+    """Flow vocabulary maps to ``"flow"``."""
 
     @pytest.mark.parametrize(
         "msg",
@@ -77,8 +70,7 @@ class TestFlowKeywordsClassify:
 
 
 class TestDimensionalKeywordsClassify:
-    """Dimensional vocabulary maps to ``"dimensional"`` so per-component
-    routing weights tip wear."""
+    """Dimensional vocabulary maps to ``"dimensional"``."""
 
     @pytest.mark.parametrize(
         "msg",
@@ -99,10 +91,7 @@ class TestDimensionalKeywordsClassify:
 
 
 class TestFlowTakesPrecedenceOverDimensional:
-    """When both vocabularies match, flow wins — flow symptoms are
-    typically more specific signals that implicate the bore directly,
-    while dimensional symptoms can also stem from belt tension or
-    frame settling."""
+    """When both vocabularies match, the classifier returns ``"flow"``."""
 
     def test_flow_wins_when_both_keywords_present(self):
         msg = "Dimensional drift accompanied by under-extrusion"
@@ -118,8 +107,7 @@ class TestFlowTakesPrecedenceOverDimensional:
 
 
 class TestNeutralFailureMessagesReturnUnknown:
-    """Failure messages that don't carry a tip or bore cue resolve to
-    ``"unknown"`` — the hypothesis falls back to single-scalar wear."""
+    """Failure messages that carry neither vocabulary resolve to ``"unknown"``."""
 
     @pytest.mark.parametrize(
         "msg",

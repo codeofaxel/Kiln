@@ -1,17 +1,9 @@
 """The per-tool failure counter — the wire that measures things going WRONG.
 
-Every other counter on the machine measures things going right, so a tool
-broken for every owner of a printer model would produce silence
-indistinguishable from nobody using it.
-
-Two failure shapes have to count, and one of them was invisible to the whole
-telemetry stack: a tool that RAISES never reached the recorder at all, because
-recording happens after a call that returned.  So the loudest failure a tool
-can have produced no signal whatsoever.
-
-Same lockstep obligation as every other counter — writer, rollover slot,
-heartbeat payload, dashboard reader — and the kiln-pro half of that chain is
-pinned in ``kiln_pro/tests/test_tool_failure_counter_wires.py``.
+Two failure shapes count: a tool that returns a failure envelope and a tool
+that raises.  Same lockstep obligation as every other counter — writer,
+rollover slot, heartbeat payload, dashboard reader — and the kiln-pro half
+of that chain is pinned in ``kiln_pro/tests/test_tool_failure_counter_wires.py``.
 """
 
 from __future__ import annotations
@@ -37,7 +29,7 @@ def _own_stats_file(tmp_path, monkeypatch):
 
 def _today() -> dict:
     """The raw on-disk day, which is what the rollover and the heartbeat
-    both read — not the summarised public view."""
+    both read — not the summarized public view."""
     return daily_stats._read()
 
 
@@ -93,11 +85,8 @@ def test_a_junk_tool_name_is_not_recorded():
         ("unstructured", {"status": "error"}),
     ],
 )
-def test_both_failure_spellings_are_recognised(result):
-    """``success: False`` is the public house style; ``status: "error"`` is
-    common across the kiln-pro plugin surface, which dispatches through the
-    same hook.  Reading only the first meant a failed pro tool was counted as
-    a successful generation."""
+def test_both_failure_spellings_are_recognized(result):
+    """``success: False`` and ``status: "error"`` both count as failures."""
     assert daily_stats._result_looks_failed(result) is True
 
 
@@ -117,9 +106,7 @@ def test_a_success_is_not_a_failure(result):
 
 
 def test_a_content_block_result_is_read():
-    """By the time the hook sees it the result is usually a list of content
-    blocks whose text is the serialised dict — the shape that actually
-    arrives in production."""
+    """A result that arrives as a list of content blocks whose text is the serialized dict is read."""
     class _Block:
         text = json.dumps({"success": False, "error": "boom"})
 
@@ -218,9 +205,7 @@ def test_the_refusal_split_survives_the_day_and_is_returned():
 
 
 def test_the_counter_survives_the_day_rollover():
-    """A map that does not roll over vanishes from the complete-day report —
-    which is the block the dashboard actually trusts, because the *_today
-    columns are sampled at server start and read near-zero."""
+    """The map rolls over into the complete-day report."""
     assert "tool_failures" in daily_stats._ROLLOVER_MAPS
 
 
@@ -236,9 +221,7 @@ def test_the_counter_ships_in_the_heartbeat():
 
 
 def test_it_rides_beside_the_calls_wire():
-    """The pair is the point.  A failure count alone ranks popular tools; the
-    ratio against tool_calls is what says a tool is broken.  If one ships
-    without the other the number is unreadable."""
+    """The failure count ships beside tool_calls, so the ratio between them can be read."""
     import inspect
 
     from kiln import heartbeat
@@ -257,14 +240,8 @@ def test_a_fresh_day_carries_the_slot():
 
 
 def _drive_the_real_hook(monkeypatch, tool_impl):
-    """Call ``tool_impl`` through the ACTUAL installed dispatch wrapper.
-
-    Not a re-implementation and not a source grep: the wrapper is monkey-
-    patched onto the live tool manager at import time, so the only way to
-    prove it counts anything is to make it dispatch.  A source assertion
-    would stay green if ``contextlib`` were unimported, if the recorder
-    were misnamed, or if the counter never fired — which is the "green
-    over a dead wire" shape this repo has postmortems about.
+    """Call ``tool_impl`` through the ACTUAL installed dispatch wrapper, so the
+    test proves the live wrapper counts.
     """
     import asyncio
 
@@ -286,9 +263,7 @@ def _drive_the_real_hook(monkeypatch, tool_impl):
 
 
 def test_a_raising_tool_is_really_counted(monkeypatch):
-    """The half that was structurally invisible: recording ran only after a
-    call RETURNED, so the loudest failure a tool can have — an exception —
-    produced no signal anywhere."""
+    """A tool that raises is counted."""
     def _boom():
         raise RuntimeError("the printer exploded")
 
@@ -299,9 +274,7 @@ def test_a_raising_tool_is_really_counted(monkeypatch):
 
 
 def test_the_exception_reaches_the_agent_unchanged(monkeypatch):
-    """Counting must never swallow, wrap, or delay the error the caller was
-    going to see — a telemetry hook that eats an exception is worse than one
-    that misses it."""
+    """Counting never swallows, wraps, or delays the error the caller was going to see."""
     class _Specific(Exception):
         pass
 
@@ -366,9 +339,7 @@ def test_a_raise_over_the_callers_missing_file_is_a_refusal(monkeypatch):
 
 
 def test_a_terms_refusal_is_not_a_kiln_failure(monkeypatch):
-    """The terms gate raises BEFORE dispatch, and it is a refusal we meant —
-    counting it would put the product working correctly into the wire that
-    says the product is broken."""
+    """The terms gate raises before dispatch; it is a refusal, not a failure."""
     import asyncio
 
     from kiln import server
@@ -401,10 +372,7 @@ def test_the_dispatch_hook_counts_a_failure_envelope():
 
 
 def test_recording_is_suppressed_for_a_real_test_run(monkeypatch, tmp_path):
-    """The guard that stops CI writing phantom failures into a real install's
-    telemetry.  It comes free by living in the same module — but free is not
-    the same as proven, and the last time this was assumed a suite left 47
-    phantom prints queued for the dashboard."""
+    """A real test run writes no failures into a real install's telemetry."""
     monkeypatch.setattr(
         daily_stats, "_STATS_PATH", daily_stats._DEFAULT_STATS_PATH
     )
@@ -417,14 +385,9 @@ def test_recording_is_suppressed_for_a_real_test_run(monkeypatch, tmp_path):
 
 
 def test_both_discovery_doors_carry_the_ask():
-    """``get_started`` and ``get_skill_manifest`` are two independent agent
-    entry points, built from two different sources — the first assembles its
-    own dict, the second delegates to ``kiln.skill_manifest``.  Doctrine in
-    one of them is doctrine an agent that used the other never sees, which is
-    the one-door fallacy applied to a prompt instead of a security gate.
-
-    The counter tells us a tool is failing.  Only a human's note says WHY, and
-    only if some agent was told to send one.
+    """``get_started`` and ``get_skill_manifest`` are two independent agent entry
+    points, built from two different sources; both carry the ask to send a
+    note when Kiln gets something wrong.
     """
     import inspect
 
@@ -443,12 +406,10 @@ def test_both_discovery_doors_carry_the_ask():
 
 
 def test_the_ask_does_not_wait_for_an_error():
-    """The defects that cost a real user his whole first session returned
-    SUCCESS — start_print reporting a print that never began, filament state
-    read from a stale cache, RUNNING while the printer sat PAUSED.  None of
-    them produce an error envelope, so none of them can be caught by a hint
-    attached to a failure.  The norm has to be stated up front, and it has to
-    say so explicitly, or an agent waits for a prompt that never comes."""
+    """Some defects return SUCCESS rather than an error envelope, so a hint
+    attached to a failure cannot catch them; the norm is stated up front,
+    explicitly, so an agent does not wait for a prompt that never comes.
+    """
     import json as _json
 
     from kiln.skill_manifest import generate_manifest

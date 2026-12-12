@@ -1,9 +1,9 @@
-"""The colour-difference module against the formula's published test data.
+"""The color-difference module against the formula's published test data.
 
 ``SHARMA_PAIRS`` is the supplementary test set of Sharma, Wu and Dalal (2005),
 read from the authors' page
 (https://hajim.rochester.edu/ece/sites/gsharma/ciede2000/dataNprograms/ciede2000testdata.txt):
-two CIELAB colours and the expected CIEDE2000 difference, to four
+two CIELAB colors and the expected CIEDE2000 difference, to four
 decimals.  Every pair is checked in both orders, because the formula's hue
 handling is where implementations go wrong and order is where it shows.
 """
@@ -15,7 +15,7 @@ import math
 import pytest
 
 from kiln import ams_routing
-from kiln.colour_distance import (
+from kiln.color_distance import (
     LOOK_BANDS,
     LOOK_NEAR_MAX,
     LOOK_VISIBLE_MAX,
@@ -75,7 +75,7 @@ def test_the_published_set_is_whole():
     assert len(SHARMA_PAIRS) == 34
 
 
-def test_identical_colours_are_zero_apart():
+def test_identical_colors_are_zero_apart():
     lab = hex_to_lab("C12E1F")
     assert delta_e_2000(lab, lab) == 0.0
     assert delta_e_76(lab, lab) == 0.0

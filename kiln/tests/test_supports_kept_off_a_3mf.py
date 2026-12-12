@@ -4,7 +4,7 @@ A slice that turns supports on for one overhang keeps them off the faces the
 verdict said print on their own, by painting those faces as support blockers
 in the file the slicer is handed, for a 3MF as for an STL or OBJ.
 
-A 3MF is somebody's file: colours painted on its faces, several objects, a
+A 3MF is somebody's file: colors painted on its faces, several objects, a
 project's settings.  So the copy handed to the slicer is that file with two
 attributes added to the triangles kept off, and nothing else moved.  These
 tests write 3MFs by hand in the layouts slicers write, then read the copy.
@@ -109,9 +109,9 @@ def _painted(row: str) -> bool:
 
 def test_the_copy_is_the_same_file_with_the_blockers_added(tmp_path: Path) -> None:
     box = _box()
-    colour = {i: ' paint_color="4"' for i in range(6)}
+    color = {i: ' paint_color="4"' for i in range(6)}
     members = {
-        "3D/3dmodel.model": _model(box, attrs=colour),
+        "3D/3dmodel.model": _model(box, attrs=color),
         "Metadata/model_settings.config": "<config><object id=\"1\"/></config>",
         "Metadata/plate_1.png": bytes(range(256)),
     }
@@ -119,7 +119,7 @@ def test_the_copy_is_the_same_file_with_the_blockers_added(tmp_path: Path) -> No
     top = float(box.bounds[1][2])
     decision = _keeping(source, lambda tri: all(abs(v[2] - top) < 1e-9 for v in tri))  # the two top faces
 
-    path, painted = kept_off_input(source, decision, str(tmp_path / "out"), bed_centre=None) if (
+    path, painted = kept_off_input(source, decision, str(tmp_path / "out"), bed_center=None) if (
         tmp_path / "out").mkdir() is None else (None, 0)
 
     assert painted == 2 and path != source and os.path.basename(path) == "part.3mf"
@@ -151,7 +151,7 @@ def test_support_paint_the_person_put_there_is_left_alone(tmp_path: Path) -> Non
     decision = _keeping(source, lambda tri: True)  # every face
 
     (tmp_path / "out").mkdir()
-    path, painted = kept_off_input(source, decision, str(tmp_path / "out"), bed_centre=None)
+    path, painted = kept_off_input(source, decision, str(tmp_path / "out"), bed_center=None)
 
     model = zipfile.ZipFile(path).read("3D/3dmodel.model").decode()
     rows = _rows(model)
@@ -159,6 +159,27 @@ def test_support_paint_the_person_put_there_is_left_alone(tmp_path: Path) -> Non
     assert rows[0].endswith(' paint_supports="4"/>') and rows[1].endswith(' slic3rpe:custom_supports="4"/>')
     assert all(_painted(row) for row in rows[2:])
     assert model.count("xmlns:slic3rpe=") == 1
+
+
+def test_support_paint_under_another_prefix_is_still_the_persons(tmp_path: Path) -> None:
+    """A file written back by Python's XML library binds PrusaSlicer's
+    namespace to a prefix of its own choosing: paint under it is the
+    person's, and a second paint attribute in the same namespace would make
+    the copy a file no slicer can read."""
+    box = _box()
+    theirs = {1: ' ns2:custom_supports="4"'}
+    extra_ns = ' xmlns:ns2="http://schemas.slic3r.org/3mf/2017/06"'
+    source = _archive(tmp_path / "part.3mf", {"3D/3dmodel.model": _model(box, attrs=theirs, extra_ns=extra_ns)})
+    decision = _keeping(source, lambda tri: True)  # every face
+
+    (tmp_path / "out").mkdir()
+    path, painted = kept_off_input(source, decision, str(tmp_path / "out"), bed_center=None)
+
+    model = zipfile.ZipFile(path).read("3D/3dmodel.model")
+    rows = _rows(model.decode())
+    assert painted == len(box.faces) - 1
+    assert rows[1].endswith(' ns2:custom_supports="4"/>')
+    ET.fromstring(model)  # the copy is well-formed: no attribute written twice
 
 
 def test_an_object_placed_twice_is_painted_only_where_both_copies_agree(tmp_path: Path) -> None:
@@ -174,11 +195,11 @@ def test_an_object_placed_twice_is_painted_only_where_both_copies_agree(tmp_path
     first = lambda tri: max(v[0] for v in tri) < 150.0  # noqa: E731
     (tmp_path / "out").mkdir()
 
-    both = kept_off_input(source, _keeping(source, on_top), str(tmp_path / "out"), bed_centre=None)
+    both = kept_off_input(source, _keeping(source, on_top), str(tmp_path / "out"), bed_center=None)
     assert both is not None and both[1] == 2  # two triangles in the file, kept off in both copies
 
     one = kept_off_input(source, _keeping(source, lambda tri: on_top(tri) and first(tri)),
-                         str(tmp_path / "out"), bed_centre=None)
+                         str(tmp_path / "out"), bed_center=None)
     assert one is None
 
 
@@ -198,7 +219,7 @@ def test_a_mesh_kept_in_its_own_model_part_is_painted_there(tmp_path: Path) -> N
     decision = _keeping(source, lambda tri: True)
     (tmp_path / "out").mkdir()
 
-    path, painted = kept_off_input(source, decision, str(tmp_path / "out"), bed_centre=None)
+    path, painted = kept_off_input(source, decision, str(tmp_path / "out"), bed_center=None)
 
     after = zipfile.ZipFile(path)
     assert painted == len(box.faces)
@@ -218,7 +239,7 @@ def test_a_model_written_with_a_prefix_is_handed_over_as_it_is(tmp_path: Path) -
     decision = _keeping(source, lambda tri: True)  # Kiln reads the file; it just does not rewrite it
     (tmp_path / "out").mkdir()
 
-    assert kept_off_input(source, decision, str(tmp_path / "out"), bed_centre=None) is None
+    assert kept_off_input(source, decision, str(tmp_path / "out"), bed_center=None) is None
     assert not list((tmp_path / "out").iterdir())
 
 
@@ -285,9 +306,9 @@ def _support_samples(gcode: str) -> np.ndarray:
     return np.concatenate(samples) if samples else np.zeros((0, 3))
 
 
-def _sliced_through_kiln(source: str, slicer: str, centre, tmp_path, monkeypatch):
+def _sliced_through_kiln(source: str, slicer: str, center, tmp_path, monkeypatch):
     """Slice *source* through Kiln's own slicing step and judge the file:
-    supports under the shelf, none under the lip.  *centre* is where the
+    supports under the shelf, none under the lip.  *center* is where the
     post stands on the bed."""
     from kiln import monitor_twin
     from kiln.slicer import slice_file
@@ -304,7 +325,7 @@ def _sliced_through_kiln(source: str, slicer: str, centre, tmp_path, monkeypatch
                         slicer_path=_SLICERS[slicer], timeout=900)
 
     samples = _support_samples(result.output_path)
-    radius = np.hypot(samples[:, 0] - centre[0], samples[:, 1] - centre[1])
+    radius = np.hypot(samples[:, 0] - center[0], samples[:, 1] - center[1])
     # Between the shelf's top and the lip: only support for the lip stands there.
     under_lip = int(((samples[:, 2] > _SHELF_TOP) & (samples[:, 2] < _LIP_FROM + _LIP_RISE)).sum())
     under_cap = int(((radius > 8.0) & (radius < 20.0) & (samples[:, 2] < 8.0)).sum())
@@ -318,12 +339,12 @@ def _sliced_through_kiln(source: str, slicer: str, centre, tmp_path, monkeypatch
 @pytest.mark.skipif(not _SLICERS, reason="no slicer installed: public CI has none")
 @pytest.mark.parametrize("slicer", list(_SLICERS) or ["none installed"])
 def test_a_3mf_is_sliced_with_supports_under_the_shelf_and_none_under_the_lip(tmp_path, monkeypatch, slicer):
-    centre = (128.0, 128.0)
+    center = (128.0, 128.0)
     part = trimesh.creation.revolve(np.asarray(_POST_AND_CAP, dtype=float), sections=96)
-    part.apply_translation((centre[0], centre[1], 0.0))
+    part.apply_translation((center[0], center[1], 0.0))
     source = _archive(tmp_path / "part.3mf", {"3D/3dmodel.model": _model(part)})
 
-    _sliced_through_kiln(source, slicer, centre, tmp_path, monkeypatch)
+    _sliced_through_kiln(source, slicer, center, tmp_path, monkeypatch)
 
 
 @pytest.mark.skipif("Bambu Studio" not in _SLICERS, reason="Bambu Studio is not installed")
@@ -352,13 +373,13 @@ def test_a_project_bambu_studio_saved_is_sliced_the_same_way(tmp_path, monkeypat
     names = zipfile.ZipFile(project).namelist()
     assert "Metadata/project_settings.config" in names and any(n.startswith("3D/Objects/") for n in names), names
     corners = np.array([v for tri in _judged(str(project)) for v in tri])
-    centre = ((corners[:, 0].min() + corners[:, 0].max()) / 2.0, (corners[:, 1].min() + corners[:, 1].max()) / 2.0)
+    center = ((corners[:, 0].min() + corners[:, 0].max()) / 2.0, (corners[:, 1].min() + corners[:, 1].max()) / 2.0)
 
     from kiln.project_plates import saved_supports
 
     assert (saved_supports(str(project)) or {}).get("support_material") == "1", "the project did not save supports on"
 
-    result = _sliced_through_kiln(str(project), slicer, centre, tmp_path, monkeypatch)
+    result = _sliced_through_kiln(str(project), slicer, center, tmp_path, monkeypatch)
 
     assert result.supports.decided_by == "project"
     assert result.supports.note == "supports on, as the project saved them; none on the parts that print on their own"

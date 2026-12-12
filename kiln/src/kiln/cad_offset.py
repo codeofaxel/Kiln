@@ -1,36 +1,19 @@
 """Thicken a part from its CAD file: every surface moved out, holes kept at size.
 
-A mesh does not know which of its triangles are a wall and which are a screw
-hole; a STEP file does.  So when the part's CAD file is at hand, walls are
-thickened there -- the OpenCascade kernel moves every face of the solid out by
-the asked amount, exactly -- and the result is tessellated once.  Walls grow
-by the asked amount on every face; a wall beside a held hole grows on its
-outer side only.
+Walls grow by the asked amount on every face; a wall beside a held hole grows
+on its outer side only.  Round holes keep their size:
 
-Moving every face also shrinks every hole by twice the amount, which breaks
-the screw that was meant to go in it.  So a hole --
-a concave cylinder whose faces close a full circle around one axis -- keeps its
-size:
+* a hole whose rims are sharp edges is held in place while everything else moves;
+* a hole with a rounded rim moves with the rest and is cut back to its own
+  diameter afterwards, through an open end or down to where a blind floor now
+  sits.
 
-* a hole whose rims are sharp edges is held exactly: its faces are given an
-  offset of zero, and the kernel moves everything else around it;
-* a hole with a rounded rim cannot be held that way -- the kernel carries one
-  offset along every chain of tangent faces, so holding the bore would hold
-  the rounding and the face behind it -- so it moves with the rest and is cut
-  back to its own diameter afterwards.  Each end is probed on the original
-  solid: a closed end (a blind floor) stops the cut where that floor moved to;
-  an open end carries it out past the moved surface.
+Slots, vents and cutouts that are not round move like any other face, and the
+reply says so with the outside size.
 
-Slots, vents and cutouts that are not round are moved like any other face, and
-the reply says so with the outside size: thickening a part changes its fit
-somewhere, and the honest answer names where.
-
-The kernel runs in a child interpreter (:mod:`kiln.child_interpreter`), as
-Kiln's STEP conversion does: a C++ call cannot be timed out from Python, and a
-pathological solid must not take the server's memory with it.  This file is
-that child's script too; the kernel calls it shares with the other kernel
-children, under names every supported kernel version answers to, are
-:mod:`kiln.cad_kernel`'s.
+The kernel runs in a child interpreter (:mod:`kiln.child_interpreter`) with a
+time limit.  This file is that child's script too; shared kernel calls live in
+:mod:`kiln.cad_kernel`.
 """
 
 from __future__ import annotations
@@ -43,12 +26,9 @@ from typing import Any
 
 #: The kernel's tolerance for the offset itself, mm.
 _OFFSET_TOLERANCE_MM = 1e-4
-#: Tessellation of the result: the same bounds Kiln converts a STEP file with,
-#: so a thickened part is as smooth as the part it came from.  Read from
-#: step_import by the parent and handed to the child.
+#: Seconds the child may run before it is stopped.
 _CHILD_TIMEOUT_S = 180
-#: An outward offset grows the box by exactly twice the amount on every axis;
-#: more than this off means some outer face did not move.
+#: How far the box's growth may differ from twice the amount before the result is refused, mm.
 _GROWTH_TOLERANCE_MM = 1e-3
 #: How far past a hole's end the probe looks to tell open from closed, mm.
 _END_PROBE_MM = 0.2
@@ -134,8 +114,7 @@ def _child(request: dict[str, Any]) -> dict[str, Any]:
     for hole in recut:
         start, end = _recut_span(solid, hole, amount)
         axis_point = gp_Pnt(*hole["origin"]).Translated(gp_Vec(*hole["axis"]).Multiplied(start))
-        # A hair over the old radius: cut at exactly it, the rim keeps slivers
-        # that hide the hole from Kiln's own hole detector.
+        # A hair over the old radius, so the re-cut bore leaves a clean rim.
         bore = BRepPrimAPI_MakeCylinder(
             gp_Ax2(axis_point, gp_Dir(*hole["axis"])), hole["radius"] + _RECUT_OVERSIZE_MM, end - start,
         ).Shape()
@@ -148,8 +127,7 @@ def _child(request: dict[str, Any]) -> dict[str, Any]:
     if any(abs(g - 2 * amount) > _GROWTH_TOLERANCE_MM for g in growth):
         return {"refused": f"the outside grew {', '.join(f'{g:g}' for g in growth)} mm instead of {2 * amount:g} on every axis: a face did not move"}
 
-    # Seated where the part was: the offset moved its underside down by the
-    # amount, and a part below the plate is a part the bed-fit gate moves.
+    # Lifted so the thickened part sits where the original sat.
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
     from OCP.gp import gp_Trsf
 
@@ -178,7 +156,7 @@ def _box(shape: Any) -> tuple[float, ...]:
 
 
 def _rims_are_sharp(hole: dict[str, Any], edges_to_faces: Any, tangent_deg: float = 2.0) -> bool:
-    """True when every edge of the hole meets its neighbour at an angle (no rounding)."""
+    """True when every edge of the hole meets its neighbor at an angle (no rounding)."""
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Curve
     from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
@@ -226,9 +204,9 @@ def _recut_span(solid: Any, hole: dict[str, Any], amount: float) -> tuple[float,
     w = axis.Crossed(u)
 
     def inside(t: float, r: float) -> bool:
-        centre = origin.Translated(axis.Multiplied(t))
-        ring = [centre] + [
-            centre.Translated(u.Multiplied(r * math.cos(a)) + w.Multiplied(r * math.sin(a)))
+        center = origin.Translated(axis.Multiplied(t))
+        ring = [center] + [
+            center.Translated(u.Multiplied(r * math.cos(a)) + w.Multiplied(r * math.sin(a)))
             for a in (2 * math.pi * k / 12 for k in range(12))
         ]
         return any(BRepClass3d_SolidClassifier(solid, p, 1e-6).State() == TopAbs_IN for p in ring)

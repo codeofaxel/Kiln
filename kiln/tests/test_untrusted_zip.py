@@ -1,18 +1,12 @@
 """The untrusted-archive guard bounds what a hostile ZIP can cost.
 
-A 3MF / sliced-print / marketplace file is a ZIP a stranger produced, and
-``zipfile``'s whole-member ``read()`` decompresses the real stream however
-small the central directory says the member is — so a member whose header
-lies (declares 1 KB, holds hundreds of MB of deflated zeros) balloons the
-process when read whole.  On the shared 2 GB hosted machine that is an outage.
-
-:mod:`kiln.untrusted_zip` closes it with a per-instance read ceiling applied
-in ``open()`` (so ``zf.read()`` and ``zf.open().read()`` are both bounded with
-no change at any read site) plus a shape pre-check at open.  These tests prove
-the ceiling bounds a bomb, an honest file reads byte-identical, the shape
-check refuses the absurd, and three representative hosted readers that take an
-uploaded 3MF stay bounded on a bomb — the regression proof measured in a
-subprocess (A/B: on the pre-guard raw opens the same bomb peaked ~0.8 GB).
+A 3MF / sliced-print / marketplace file is a ZIP a stranger produced.
+:mod:`kiln.untrusted_zip` bounds a whole-member read with a per-instance read
+ceiling applied in ``open()`` plus a shape pre-check at open.  These tests
+prove the ceiling bounds a member whose header lies, an honest file reads
+byte-identical, the shape check refuses the absurd, and three representative
+hosted readers that take an uploaded 3MF stay bounded, measured in a
+subprocess.
 """
 
 from __future__ import annotations
@@ -31,6 +25,7 @@ from kiln.untrusted_zip import (
     UntrustedArchiveError,
     UntrustedZipFile,
     open_untrusted_zip,
+    replace_member,
 )
 from tests._child_memory import CHILD_PEAK_MB_FUNCTION
 
@@ -102,10 +97,9 @@ class TestHostileArchivesRefused:
             UntrustedZipFile(path)
 
     def test_a_highly_compressible_but_honest_member_is_NOT_refused(self, tmp_path):
-        # No ratio cap: a legit Cura UFP compresses ~693x, so refusing by ratio
-        # would turn away real G-code.  The read ceiling bounds the memory, not
-        # the ratio — this honestly-declared high-ratio member opens fine and
-        # its whole read stays bounded (its delivered size is its honest size).
+        # No ratio cap: the read ceiling bounds memory, so this
+        # honestly-declared high-ratio member opens fine and its whole read
+        # stays bounded (its delivered size is its honest size).
         body = b"; cura\n" + b"G1 X1 Y1 E.1\n" * 500_000  # compresses hundreds of x
         path = _zip(tmp_path / "ufp.gcode.3mf", {"Metadata/plate_1.gcode": body})
         with open_untrusted_zip(path) as zf:
@@ -135,6 +129,29 @@ class TestHostileArchivesRefused:
         err = UntrustedArchiveError("x")
         assert isinstance(err, zipfile.BadZipFile)
         assert isinstance(err, ValueError)
+
+
+class TestReplacingOneMember:
+    def test_a_second_write_replaces_the_member_and_keeps_the_rest(self, tmp_path):
+        path = _zip(tmp_path / "part.3mf", {"3D/3dmodel.model": _TINY_MODEL})
+        assert replace_member(path, "Metadata/note.json", '{"v": 1}')
+        assert replace_member(path, "Metadata/note.json", '{"v": 2}')
+        with zipfile.ZipFile(path) as zf:
+            names = zf.namelist()
+            assert names.count("Metadata/note.json") == 1
+            assert zf.read("Metadata/note.json") == b'{"v": 2}'
+            assert zf.read("3D/3dmodel.model") == _TINY_MODEL
+
+    def test_an_archive_the_guard_refuses_is_left_as_it_was(self, tmp_path):
+        path = _zip(
+            tmp_path / "bz2.3mf",
+            {"3D/3dmodel.model": _TINY_MODEL},
+            method_overrides={"3D/3dmodel.model": zipfile.ZIP_BZIP2},
+        )
+        before = Path(path).read_bytes()
+        assert replace_member(path, "Metadata/note.json", "{}") is False
+        assert Path(path).read_bytes() == before
+        assert sorted(os.listdir(tmp_path)) == ["bz2.3mf"]
 
 
 def test_hosted_readers_stay_bounded_on_a_bomb(tmp_path):

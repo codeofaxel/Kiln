@@ -27,7 +27,6 @@ from kiln.slicer_orca import ini_to_settings
 from kiln.slicer_profiles import (
     get_slicer_profile,
     list_slicer_profiles,
-    resolve_multiextruder_profile,
     resolve_slicer_profile,
 )
 
@@ -78,12 +77,12 @@ class TestTheStartSequenceIsRead:
         assert motion["jerk_x"] == 9
 
     def test_a_calibration_block_that_slows_the_machine_wins(self) -> None:
-        """The X1C sets 10000, then its optional flow-calibration block sets
-        5000 and nothing restores it.  The slower answer is the honest one."""
+        """When the start sequence sets acceleration more than once, the value
+        left in effect is the one the estimate uses."""
         assert start_sequence_motion("bambu_x1c")["accel"] == 5000
 
     def test_an_axis_limit_below_the_working_acceleration_is_kept(self) -> None:
-        """The A2L asks 10000 but caps each axis at 6000."""
+        """A per-axis cap below the requested acceleration is kept."""
         motion = start_sequence_motion("bambu_a2l")
         assert motion["accel"] == 10000
         assert motion["max_accel_x"] == 6000
@@ -120,12 +119,6 @@ class TestTheEstimateCarriesIt:
         settings = _ini(resolve_slicer_profile("bambu_a1", overrides={"infill_acceleration": "30000"}))
         assert settings["machine_max_acceleration_extruding"] == "30000,30000"
 
-    def test_the_multi_extruder_door(self) -> None:
-        _needs_the_a1_record()
-        settings = _ini(resolve_multiextruder_profile("bambu_a1", 4))
-        accel = f"{_working(settings, start_sequence_motion('bambu_a1')):g}"
-        assert settings["machine_max_acceleration_extruding"] == f"{accel},{accel}"
-
     def test_a_callers_own_limit_is_theirs(self) -> None:
         settings = _ini(
             resolve_slicer_profile("bambu_a1", overrides={"machine_max_acceleration_x": "3000,3000"})
@@ -155,8 +148,7 @@ _PRUSA = _find_prusaslicer()
 
 
 def _plate(path: Path) -> str:
-    """A 60 x 40 x 3 mm plate, as ASCII: PrusaSlicer sniffs a binary STL of
-    round coordinates at the origin as ASCII and refuses it."""
+    """A 60 x 40 x 3 mm plate, written as ASCII STL."""
     v = [(0, 0, 0), (60, 0, 0), (60, 40, 0), (0, 40, 0), (0, 0, 3), (60, 0, 3), (60, 40, 3), (0, 40, 3)]
     faces = [(0, 3, 2), (0, 2, 1), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4),
              (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]

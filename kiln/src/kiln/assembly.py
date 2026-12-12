@@ -31,7 +31,7 @@ def _has_pro_license() -> bool:
 
     Asks :mod:`kiln.licensing`, the one name every gate imports: on Kiln's
     hosted server it reads the per-request tier (the process itself holds a
-    licence, so a process check would wave every caller past the cap), and
+    license, so a process check would wave every caller past the cap), and
     on a plain install it reads the plan of the Kiln account signed in on
     this machine.  An unreadable plan is Free.
     """
@@ -74,14 +74,14 @@ def moving_gap_floor_mm() -> float:
     return _DEFAULT_JOINT_CLEARANCES["clearance_fit"][0]
 
 
-#: Decimals of a millimetre a gap is said to, and so judged at, against
+#: Decimals of a millimeter a gap is said to, and so judged at, against
 #: :func:`moving_gap_floor_mm`.
 GAP_JUDGED_DECIMALS = 2
 
 
 def under_moving_gap_floor(gap_mm: float) -> bool:
     """Whether a measured gap is under :func:`moving_gap_floor_mm`, judged
-    the way the gap is said: to the hundredth of a millimetre.  A gap said
+    the way the gap is said: to the hundredth of a millimeter.  A gap said
     as the floor is at it, never under it."""
     return round(float(gap_mm), GAP_JUDGED_DECIMALS) < round(moving_gap_floor_mm(), GAP_JUDGED_DECIMALS)
 
@@ -150,7 +150,7 @@ class AssemblyPart:
     rotation_deg: tuple[float, float, float] = (0.0, 0.0, 0.0)
     material: str = "PLA"
     role: str = "structural"  # "structural", "cosmetic", "fastener", "support"
-    #: The colour the part is shown in on the stage, ``#rrggbb``; ``None``
+    #: The color the part is shown in on the stage, ``#rrggbb``; ``None``
     #: leaves the choice to the stage.  The caller's own statement.
     color: str | None = None
     #: Parts that have to be in place before this one goes on (their ids).
@@ -186,13 +186,13 @@ class AssemblyPart:
 
 
 def _part_color(value: Any, part_id: str) -> str | None:
-    """A part's colour as ``#rrggbb`` in lower case, or ``None`` when none
+    """A part's color as ``#rrggbb`` in lower case, or ``None`` when none
     was given.  Anything else is refused by name."""
     if value is None or value == "":
         return None
     text = str(value).strip().lower()
     if len(text) != 7 or text[0] != "#" or any(c not in "0123456789abcdef" for c in text[1:]):
-        raise ValueError(f"Part '{part_id}' has a colour that is not written #rrggbb: {value!r}")
+        raise ValueError(f"Part '{part_id}' has a color that is not written #rrggbb: {value!r}")
     return text
 
 
@@ -365,10 +365,10 @@ class JointMotion:
     ``axis_direction`` (the stem's direction at rest); ``"gear"`` turns
     about the axis while meshing with part A.
 
-    ``axis_point_mm``: a point on the axis (a ball joint's centre).
-    ``axis_direction``: the axis as a direction; stored normalised.
+    ``axis_point_mm``: a point on the axis (a ball joint's center).
+    ``axis_direction``: the axis as a direction; stored normalized.
     ``range_min`` / ``range_max``: degrees for a hinge, ball or gear, where
-    0 is the pose as modelled and a full turn is 0 to 360; millimetres
+    0 is the pose as modelled and a full turn is 0 to 360; millimeters
     along the axis for a slider.
     ``mating``: the gap class the clearance is judged in.  Left unset it
     follows the kind (:data:`_MOTION_MATING`).
@@ -809,7 +809,7 @@ class Assembly:
             raise ValueError(f"Part '{interface.part_b_id}' not in assembly")
         self.interfaces.append(interface)
 
-    # -- serialisation ----------------------------------------------------
+    # -- serialization ----------------------------------------------------
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -991,9 +991,8 @@ def _write_stl(path: str | Path, triangles: list[tuple[tuple[float, ...], ...]])
         f.write(b"\x00" * 80)  # header
         f.write(struct.pack("<I", len(triangles)))
         for tri in triangles:
-            # Facet normal from vertex winding (right-hand rule): n = (b-a) x (c-a).
-            # A real unit normal, not (0,0,0): PrusaSlicer's binary-STL loader
-            # rejects an all-zero-normal mesh ("Loading of a model file failed").
+            # Facet normal from vertex winding (right-hand rule): n = (b-a) x (c-a),
+            # written as a real unit normal.
             ax, ay, az = tri[0][0], tri[0][1], tri[0][2]
             bx, by, bz = tri[1][0], tri[1][1], tri[1][2]
             cx, cy, cz = tri[2][0], tri[2][1], tri[2][2]
@@ -1147,17 +1146,15 @@ def validate_joint(
     joint that could not be swept says why, and that its gap was not
     checked.
 
-    A joint whose parts have to move is checked against a gap derived
-    for the machine and material rather than a fixed minimum; the
-    printer is taken from ``printer_id`` or, failing that, from the
-    user's active printer.  Free tier and un-configured setups keep the
-    static check.
+    A joint whose parts have to move is checked against the running gap
+    for the machine and material; the printer is taken from
+    ``printer_id`` or, failing that, from the user's active printer.
+    Free tier and un-configured setups keep the standard check.
 
     When kiln-pro is installed AND the interface drives a screw into a
     printed part, the result also carries a ``screw_hole`` block with the
-    compensated self-threading hole (diameter, engagement, torque,
-    chamfer) — Bambu-calibrated on a Bambu X1/P1/A1 + PLA/PETG named by
-    ``printer_id``, otherwise a generic starting point.
+    self-threading hole (diameter, engagement, torque, chamfer) for the
+    printer named by ``printer_id``.
 
     On an install without kiln-pro, a caller whose plan includes Kiln Pro
     gets Kiln Pro's answers for the joint (the glue, the hole a screw
@@ -1296,10 +1293,7 @@ def _validate_joint(
 
     elif jtype == "clearance_fit":
         rules_checked.append("clearance_range")
-        # Validate against the SAME number the recommendation gives, or
-        # the two disagree and a design passes a check it will fail on
-        # the plate: the static minimum is one number for every machine,
-        # so a gap it calls fine can still be one this printer closes.
+        # Validated against the same clearance the recommendation gives.
         # Parts printed apart: one that does not move is judged by the
         # standard minimum, one that moves by the gap for separate prints.
         separately = bool(getattr(interface, "prints_separately", False))
@@ -1343,10 +1337,8 @@ def _validate_joint(
 
         # Which adhesive? Pro+ gets the cited recommendation inline; a caller
         # whose plan does not include it gets a nudge to the adhesive
-        # intelligence.  The recommendation itself is computed and tier-gated
-        # in kiln-pro — nothing curated is decided here.  A paying caller
-        # whose answer did not arrive is told why once (validate_joint) and
-        # never pitched the plan they hold.
+        # intelligence.  A paying caller whose answer did not arrive is told
+        # why once (validate_joint) and never pitched the plan they hold.
         rules_checked.append("adhesive_recommendation")
         hint = _adhesive_hint_for_joint(mat_a, mat_b)
         if hint:
@@ -1585,7 +1577,7 @@ def _judge_measured_gap(
 
 def _stated_across_the_joint(modeled_quantity: str) -> bool:
     """True when a running clearance is the difference of two sizes (a
-    diameter less a diameter, a width less a width), so a centred part has
+    diameter less a diameter, a width less a width), so a centered part has
     half of it on each side."""
     words = modeled_quantity.lower()
     return "diametral" in words or " minus " in words
@@ -1643,7 +1635,7 @@ def validate_assembly(
     any joint validation fails.  Returns the mutated assembly.
 
     ``printer_id`` names the machine a screwed-into-plastic joint's
-    compensated ``screw_hole`` block is calibrated for (see
+    ``screw_hole`` block is for (see
     :func:`validate_joint` for who gets one); omit it and each joint is
     judged generically.
     """
@@ -1974,14 +1966,8 @@ def _record_joints(
     return said
 
 
-# Calibration narrowing — the half-width that the HIGH tier maps to
-# (matches the `confidence_to_band_mm` table in
-# kiln_pro.engineering.calibration_coach).  The ratio
-# `tier_accuracy_mm / _CALIBRATION_REFERENCE_HALF_WIDTH_MM` controls
-# how much we shrink each joint's clearance range.  The reference
-# ±0.20mm matches the LOW tier (no calibration) so a HIGH tier (±0.10)
-# halves the half-width, MEDIUM (±0.18) shaves ~10%, LOW leaves the
-# range unchanged.
+# Calibration narrowing: a better-calibrated printer gets a narrower
+# clearance range; an uncalibrated one keeps the full range.
 _CALIBRATION_REFERENCE_HALF_WIDTH_MM = 0.20
 
 
@@ -1995,38 +1981,22 @@ def get_clearance_recommendation(
 ) -> dict[str, Any]:
     """Return recommended clearance, tolerance, and rationale.
 
-    For flexible materials, clearance is increased by 50%.
-    For brittle materials with snap_fit, a warning is included.
+    Flexible materials get more clearance; brittle materials with
+    snap_fit get a warning.
 
-    When ``printer_id`` is supplied AND kiln-pro is installed, the
-    function consults the user's calibration tier (via
-    ``calibration_coach.calibration_for``) and narrows the clearance
-    range proportionally to the tier's dimensional accuracy.  HIGH tier
-    (±0.10mm) halves the range, MEDIUM (±0.18mm) shaves ~10%, LOW /
-    UNKNOWN leave it unchanged.  The narrowing is centered on the
-    historic midpoint so press-fit interference stays negative and snap-
-    fit clearance stays positive.
+    When ``printer_id`` is supplied and kiln-pro is installed, the
+    clearance range is narrowed according to the user's calibration;
+    press-fit interference stays negative and snap-fit clearance stays
+    positive.  The response always carries a ``calibration_used`` field
+    (empty when no calibration was applied).
 
-    The lookup uses ``material_a`` (the more-rigid material is normally
-    the body of a snap-fit cantilever or the receiver of a press-fit
-    insert; treating it as the calibration anchor keeps the chosen
-    range honest about the part where dimensional drift matters most).
-
-    Free users (kiln-pro not installed) get the historic behaviour
-    exactly, and the response always carries a ``calibration_used``
-    field (empty when no calibration was applied) so downstream
-    consumers can rely on the field's presence.
-
-    For a joint whose parts MOVE, omitting ``printer_id`` no longer
-    means "answer generically": the user's active printer is resolved
-    from their config, because a call site that does not pass a printer
-    is almost never asking to ignore the one they own.  The
+    For a joint whose parts MOVE, omitting ``printer_id`` resolves the
+    user's active printer from their config, and the
     ``running_clearance`` block records whether the machine was supplied
-    or inferred.  With no configured printer — a bare library call, or
-    the hosted server with its empty registry — the static answer
-    stands.  On an install without kiln-pro that gap comes from Kiln's
-    servers; when it does not arrive, the static answer stands and
-    ``warnings`` says why.
+    or inferred.  With no configured printer the standard answer stands.
+    On an install without kiln-pro that gap comes from Kiln's servers;
+    when it does not arrive, the standard answer stands and ``warnings``
+    says why.
     """
     if joint_type in INSERT_JOINT_TYPES:
         # An insert has no clearance to recommend: its pocket is sized to
@@ -2065,10 +2035,9 @@ def get_clearance_recommendation(
     calibration_used: dict[str, Any] = {}
     running_clearance: dict[str, Any] = {}
 
-    # Calibration narrowing — only consulted when caller supplied a
-    # printer_id AND kiln-pro is importable.  Failures degrade silently
-    # to the historic flat-range path; the response shape stays the
-    # same so callers can rely on the calibration_used key.
+    # Calibration narrowing: only when the caller supplied a printer_id
+    # and kiln-pro is importable.  A failure keeps the full range; the
+    # response always carries the calibration_used key.
     if printer_id is not None:
         cal_view = _calibration_view_for_clearance(
             printer_id=printer_id,
@@ -2093,11 +2062,8 @@ def get_clearance_recommendation(
                     f"{effective_range[0]:.2f}-{effective_range[1]:.2f} mm."
                 )
 
-    # A joint that has to MOVE gets a derived gap rather than the middle
-    # of a static band.  This runs after the narrowing above and replaces
-    # its answer for moving joints only: the narrowing shrinks a fixed
-    # range around its historic midpoint, which is a percentage tweak on
-    # a number that was never about this printer or this material.
+    # A joint that has to MOVE gets its own running gap; this runs after
+    # the narrowing above and replaces its answer for moving joints only.
     from kiln._pro_assembly_bridge import asking
 
     with asking() as servers:
@@ -2119,12 +2085,13 @@ def get_clearance_recommendation(
             if running_detail.get("mating_assumed")
             else ""
         )
+        level = running_detail.get("tuned_to_said")
+        tuned = f" That gap is {level}." if level else ""
         rationale_parts.append(
-            f"These parts have to move against each other, so the gap is "
-            f"derived for this printer and material rather than taken from "
-            f"a fixed table: {base_clearance:.2f} mm, leaving about "
+            f"These parts have to move against each other, so they get a "
+            f"running gap: {base_clearance:.2f} mm, leaving about "
             f"{running_detail['expected_as_printed_mm']:.2f} mm of real "
-            f"space once the walls close in.{assumed}"
+            f"space once printed.{tuned}{assumed}"
         )
 
     if flexible:
@@ -2147,20 +2114,10 @@ def get_clearance_recommendation(
         )
 
     if running_clearance:
-        # Make the three numbers agree, AFTER every adjustment above.
-        #
-        # A running clearance is a FLOOR, not a target: more room costs a
-        # little play, less welds the parts together.  A symmetric
-        # tolerance cannot say that, so it is clamped to the distance
-        # actually available above the floor — otherwise a caller reading
-        # `recommended +/- tolerance` designs a gap the recommendation
-        # exists to rule out.  It reached zero-minus-side honestly rather
-        # than pretending there is give that is not there.
-        #
-        # The range has to be recomputed here too: the flexible-material
-        # bump above raises the recommendation without knowing about the
-        # floor, which on TPU put the recommended value outside its own
-        # range.
+        # Make the three numbers agree after every adjustment above: a
+        # running clearance is a floor, so the tolerance never reaches
+        # below it, and the range is recomputed so it contains the
+        # recommendation.
         floor_mm = float(running_clearance["recommended_mm"])
         effective_range = (
             floor_mm,
@@ -2173,12 +2130,8 @@ def get_clearance_recommendation(
             f"together."
         )
 
-    # A recommendation has to lie inside the range it ships with, on
-    # every path.  The flexible-material bump raises the recommendation
-    # without touching the range, which has always reported a threaded
-    # TPU joint as 0.30 mm recommended against a 0.15-0.25 mm range.
-    # Widening the range to contain its own recommendation changes no
-    # advice; it stops the payload contradicting itself.
+    # A recommendation always lies inside the range it ships with; the
+    # range is widened to contain it, which changes no advice.
     effective_range = (
         min(effective_range[0], base_clearance),
         max(effective_range[1], base_clearance),
@@ -2206,24 +2159,7 @@ def _calibration_view_for_clearance(
     printer_id: str,
     material: str,
 ) -> tuple[dict[str, Any], float, str] | None:
-    """Resolve the calibration verdict for ``(printer_id, material)``.
-
-    Lazy-imports ``kiln_pro.engineering.calibration_coach`` so public
-    Kiln keeps working without the pro package installed.  Returns
-    ``None`` when the package is missing OR any error occurs during
-    lookup — the caller falls back to the historic flat-range path.
-
-    The narrow-factor maps the verdict's expected accuracy onto a
-    half-width multiplier:
-
-    - HIGH (±0.10mm) → 0.5  (halves the range)
-    - MEDIUM (±0.18mm) → 0.9 (~10% narrower)
-    - LOW (±0.20mm) → 1.0 (unchanged)
-    - UNKNOWN (±0.30mm) → 1.0 (unchanged — wider would mislead)
-
-    The ratio uses the LOW tier's ±0.20mm as the reference half-width
-    so a no-calibration call returns 1.0 (no change) by construction.
-    """
+    """The calibration verdict for ``(printer_id, material)`` and how much it narrows the range, or ``None`` (missing package or a failed lookup: the caller keeps the full range)."""
     try:
         from kiln_pro.engineering.calibration_coach import (  # type: ignore[import-not-found]
             calibration_for,
@@ -2243,9 +2179,7 @@ def _calibration_view_for_clearance(
     if not isinstance(accuracy_mm, (int, float)) or accuracy_mm <= 0:
         return verdict_block, 1.0, str(tier)
 
-    # Only HIGH and MEDIUM produce a narrowing — LOW / UNKNOWN keep
-    # the historic flat range so we never over-promise on a
-    # poorly-calibrated machine.
+    # A low or unknown calibration keeps the full range.
     if tier in ("low", "unknown"):
         narrow_factor = 1.0
     else:
@@ -2263,32 +2197,18 @@ def _calibration_view_for_clearance(
 #: static once together and is deliberately absent.
 _MOVING_JOINT_TYPES: frozenset[str] = frozenset({"clearance_fit", "loose"})
 
-#: What to assume when the caller has not said what SHAPE is moving.
-#: ``MatingInterface`` records a joint type, not a geometry, so an
-#: unqualified moving joint could be a shaft in a bore or two flat faces
-#: sliding.  A bore closes on the part from both sides and needs about
-#: twice the allowance a single flat gap does, so assuming it is the
-#: erring-loose choice: too generous a gap on a flat joint just adds
-#: play, while too tight a bore seizes.  Callers who know say so.
+#: What to assume when the caller has not said what SHAPE is moving: the
+#: more demanding round-joint case.  Callers who know say so.
 _DEFAULT_MOVING_MATING = "pin_in_bore"
 
 
 def _resolve_printer_for_clearance(explicit: str | None) -> tuple[str | None, bool]:
     """The machine to judge a moving joint against.
 
-    An explicit ``printer_id`` always wins.  Otherwise the user's ACTIVE
-    printer is resolved from their config, because "the caller did not
-    pass a printer" was never a request for a generic answer — it is
-    almost always a call site that predates the parameter.  Without this,
-    a machine-aware clearance only reaches callers who already knew to
-    ask for it, which leaves every existing assembly path on the static
-    table forever.
-
-    Returns ``(printer_id, was_resolved)`` so the response can say the
-    machine was inferred rather than supplied.  ``None`` when there is no
-    configured printer to infer — a bare library call, or the hosted
-    server, which boots with an empty printer registry and therefore
-    keeps the static answer.
+    An explicit ``printer_id`` always wins; otherwise the user's ACTIVE
+    printer is resolved from their config.  Returns ``(printer_id,
+    was_resolved)`` so the response can say the machine was inferred;
+    ``None`` when there is no configured printer.
     """
     if explicit:
         return explicit, False
@@ -2312,40 +2232,22 @@ def _running_clearance_view(
     """Machine-aware running clearance for a joint that has to move.
 
     ``same_print`` is ``False`` for parts printed apart and fitted by hand.
-
-    The static table above answers every printer and every material with
-    one number.  Kiln Pro derives the gap from the material's own
-    behaviour, the printer's calibration and anything measured about how
-    that machine actually prints — so PLA on a calibrated machine and ABS
-    on an unknown one stop getting the same answer.  See
-    https://kiln3d.com/pricing.
-
-    On an install without kiln-pro the gap comes from Kiln's servers
+    Part of Kiln Pro (https://kiln3d.com/pricing); on an install without
+    kiln-pro the gap comes from Kiln's servers
     (:mod:`kiln._pro_assembly_bridge`), which say why once when it does
     not arrive.
 
-    Returns ``None`` — and the caller keeps the historic static path —
-    when the joint does not move, when no printer was named, when the
-    caller's tier does not include it, when the gap does not arrive, or
-    on any error.  Free tier is not a degraded answer here, it is the
-    answer Kiln has always given.
-
-    The tier check is :func:`_has_pro_license`, which resolves the
-    CALLER rather than the process: on the hosted server the process
-    holds a licence for everybody, so asking whether kiln-pro is
-    importable would hand the derivation to every free caller.
+    Returns ``None`` (the caller keeps the standard answer) when the joint
+    does not move, when no printer was named, when the caller's plan does
+    not include it (:func:`_has_pro_license`, which reads the caller's
+    plan), when the gap does not arrive, or on any error.
     """
     if joint_type not in _MOVING_JOINT_TYPES:
         return None
     printer_id, printer_resolved = _resolve_printer_for_clearance(printer_id)
     if not printer_id:
         return None
-    # Resolving calibration scans the filesystem for slicer profiles, and
-    # validating an assembly asks the same question once per interface —
-    # 7 ms a joint that a 20-joint assembly pays twenty times over for one
-    # unchanging fact.  The cache is supplied by the CALLER and lives for
-    # one call on purpose: a longer-lived one would answer a later call
-    # from profiles the user has since edited.
+    # The cache is supplied by the caller and lives for one call.
     key = (joint_type, material, printer_id, mating, same_print)
     if cache is not None and key in cache:
         return cache[key]
@@ -2389,6 +2291,7 @@ def _running_clearance_view(
         "printer_id": printer_id,
         "printer_resolved": printer_resolved,
         "same_print": same_print,
+        "tuned_to_said": str(getattr(verdict, "tuned_to_said", "") or ""),
     }
     result = (verdict.recommended_mm, detail)
     if cache is not None:
@@ -2487,5 +2390,5 @@ def _screw_hole_recommendation(detail: dict[str, Any]) -> str:
         start = "find its size on a test print"
     return (
         f"{size} self-threading hole: {start}, 45° lead-in chamfer "
-        f"(a general starting point, not tuned to this printer)."
+        f"(a general starting point, not tuned to a printer)."
     )

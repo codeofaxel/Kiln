@@ -1,141 +1,17 @@
 """Consumer workflow utilities for users without 3D printers.
 
 Handles the complete journey from 'I need a custom phone stand' to
-receiving a manufactured product — address validation, material
-recommendations, timeline estimates, and onboarding guidance.
+receiving a manufactured product — material recommendations, timeline
+estimates, and onboarding guidance.
 """
 
 from __future__ import annotations
 
 import enum
-import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from kiln.tiers_and_terms import ORDERING_LINE
-
-# ---------------------------------------------------------------------------
-# Address validation
-# ---------------------------------------------------------------------------
-
-# ISO 3166-1 alpha-2 codes for countries supported by fulfillment providers.
-_SUPPORTED_COUNTRIES: dict[str, str] = {
-    "US": "United States",
-    "CA": "Canada",
-    "GB": "United Kingdom",
-    "DE": "Germany",
-    "FR": "France",
-    "NL": "Netherlands",
-    "BE": "Belgium",
-    "AT": "Austria",
-    "CH": "Switzerland",
-    "AU": "Australia",
-    "NZ": "New Zealand",
-    "JP": "Japan",
-    "KR": "South Korea",
-    "SG": "Singapore",
-    "IE": "Ireland",
-    "IT": "Italy",
-    "ES": "Spain",
-    "PT": "Portugal",
-    "SE": "Sweden",
-    "NO": "Norway",
-    "DK": "Denmark",
-    "FI": "Finland",
-    "PL": "Poland",
-    "CZ": "Czech Republic",
-}
-
-# US ZIP code pattern: 5 digits or 5+4.
-_US_ZIP_RE = re.compile(r"^\d{5}(-\d{4})?$")
-# Canadian postal code: A1A 1A1
-_CA_POSTAL_RE = re.compile(r"^[A-Z]\d[A-Z]\s?\d[A-Z]\d$", re.IGNORECASE)
-# UK postcode: various formats
-_UK_POSTAL_RE = re.compile(
-    r"^[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2}$",
-    re.IGNORECASE,
-)
-
-
-@dataclass
-class AddressValidation:
-    """Result of validating a shipping address."""
-
-    valid: bool
-    address: dict[str, str]
-    warnings: list[str] = field(default_factory=list)
-    errors: list[str] = field(default_factory=list)
-    normalized: dict[str, str] = field(default_factory=dict)
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-def validate_address(address: dict[str, str]) -> AddressValidation:
-    """Validate and normalize a shipping address.
-
-    Required fields: street, city, country.
-    Optional but recommended: state, postal_code.
-
-    Args:
-        address: Dict with keys street, city, state, postal_code, country.
-
-    Returns:
-        AddressValidation with errors/warnings and normalized address.
-    """
-    errors: list[str] = []
-    warnings: list[str] = []
-
-    # Required fields
-    street = (address.get("street") or "").strip()
-    city = (address.get("city") or "").strip()
-    country = (address.get("country") or "").strip().upper()
-    state = (address.get("state") or "").strip()
-    postal_code = (address.get("postal_code") or address.get("zip") or "").strip()
-
-    if not street:
-        errors.append("Street address is required.")
-    if not city:
-        errors.append("City is required.")
-    if not country:
-        errors.append("Country code is required (e.g. 'US', 'GB', 'DE').")
-    elif country not in _SUPPORTED_COUNTRIES:
-        errors.append(
-            f"Country '{country}' is not supported for fulfillment shipping. "
-            f"Supported: {', '.join(sorted(_SUPPORTED_COUNTRIES))}."
-        )
-
-    # Postal code validation per country
-    if country and postal_code:
-        if country == "US" and not _US_ZIP_RE.match(postal_code):
-            errors.append(f"Invalid US ZIP code: '{postal_code}'. Expected 5 digits (e.g. 90210).")
-        elif country == "CA" and not _CA_POSTAL_RE.match(postal_code):
-            errors.append(f"Invalid Canadian postal code: '{postal_code}'. Expected A1A 1A1 format.")
-        elif country == "GB" and not _UK_POSTAL_RE.match(postal_code):
-            errors.append(f"Invalid UK postcode: '{postal_code}'.")
-    elif country in ("US", "CA", "GB") and not postal_code:
-        warnings.append(f"Postal code is strongly recommended for {_SUPPORTED_COUNTRIES.get(country, country)}.")
-
-    # State warnings
-    if country == "US" and not state:
-        warnings.append("State is recommended for US addresses.")
-
-    normalized = {
-        "street": street,
-        "city": city,
-        "state": state,
-        "postal_code": postal_code,
-        "country": country,
-    }
-
-    return AddressValidation(
-        valid=len(errors) == 0,
-        address=address,
-        warnings=warnings,
-        errors=errors,
-        normalized=normalized if not errors else {},
-    )
-
 
 # ---------------------------------------------------------------------------
 # Material recommendation engine
@@ -936,25 +812,18 @@ def get_onboarding() -> ConsumerOnboarding:
         ),
         OnboardingStep(
             step=6,
-            title="Validate your shipping address",
-            description=(
-                "We check your address format and postal code before placing the order to prevent delivery issues."
-            ),
-            tool="validate_shipping_address",
-            example='validate_shipping_address(street="123 Main St", city="Austin", state="TX", postal_code="78701", country="US")',
-        ),
-        OnboardingStep(
-            step=7,
             title="Place your order",
             description=(
-                "Confirm the quote, select shipping speed, and place the "
-                "manufacturing order. Your part goes into production."
+                "Confirm the quote and your delivery address, select shipping "
+                "speed, and place the manufacturing order. Kiln checks the "
+                "address, and that the print service ships to its country, "
+                "before anything is ordered."
             ),
             tool="fulfillment_order",
             example='fulfillment_order(quote_id="q-123", shipping_option_id="standard")',
         ),
         OnboardingStep(
-            step=8,
+            step=7,
             title="Track your delivery",
             description=(
                 "Monitor your order through production, quality check, and shipping — from factory to your door."
@@ -972,13 +841,3 @@ def get_onboarding() -> ConsumerOnboarding:
             "and track your order to delivery. " + ORDERING_LINE
         ),
     )
-
-
-# ---------------------------------------------------------------------------
-# Supported countries helper
-# ---------------------------------------------------------------------------
-
-
-def list_supported_countries() -> dict[str, str]:
-    """Return the dict of supported shipping countries (code -> name)."""
-    return dict(_SUPPORTED_COUNTRIES)

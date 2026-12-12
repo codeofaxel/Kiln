@@ -5,11 +5,9 @@ which models printed successfully, which failed, on which printers, with
 which settings. Builds a knowledge graph that enables optimal settings
 prediction for similar models.
 
-The fingerprint includes: file hash (SHA-256), the v1 geometric signature
-(triangle/vertex counts + rounded area and volume — kept stable as the join
-key for pre-v2 history), the v2 geometric signature (area-weighted surface
-integrals; order-, weld- and placement-invariant, sensitive to feature
-relocation), complexity metrics, and material compatibility scores.
+The fingerprint includes a file hash, geometric signatures (v1, kept stable
+as the join key for older history, and v2), complexity metrics, and material
+compatibility scores.
 """
 
 from __future__ import annotations
@@ -44,9 +42,8 @@ class ModelFingerprint:
     overhang_ratio: float  # 0.0 - 1.0
     complexity_score: float  # 0.0 - 1.0 (simple cube=0.1, organic shape=0.9)
     geometric_signature: str  # compact hash of geometry for similarity matching
-    # Successor signature ("v2:" prefix) built from area-weighted surface
-    # integrals — see _geometric_signature_v2.  Defaults to "" so records
-    # rehydrated from pre-v2 rows are honest about not having one.
+    # Successor signature ("v2:" prefix) — see _geometric_signature_v2.
+    # Defaults to "" for records read from rows that have none.
     geometric_signature_v2: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -219,32 +216,12 @@ def _signed_volume_of_triangle(v0: tuple, v1: tuple, v2: tuple) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Geometric signature v2 — area-weighted surface integrals
+# Geometric signature v2
 # ---------------------------------------------------------------------------
 #
-# The v1 signature (four aggregate totals, two of them raw counts) is both
-# under-sensitive and fragile: moving a feature preserves every total, so two
-# genuinely different designs share a signature, while vertex_count depends on
-# exporter welding, so the SAME design re-exported can split.  v2 keys on
-# quantities that are exact integrals over the triangle surface: they ignore
-# triangle order, vertex indexing, and welding entirely, survive any rigid
-# placement (rotation + translation — a plated 3MF matches its as-designed
-# STL), and shift when surface mass moves, so a relocated hole or boss gets
-# its own identity.
-#
-# The identity vector: surface area, enclosed volume, the RMS distance of the
-# surface from its area-weighted centroid, and the two ordered eigenvalue
-# ratios of the surface covariance (the shape's proportions, independent of
-# orientation).  Scale-ful terms quantize into 0.1% relative (log) buckets,
-# ratios into 0.1% absolute buckets — comfortably above the noise a re-export
-# introduces, comfortably below a real design change.  Known accepted merges:
-# mirror images (every term is chirality-blind; they print the same), and
-# feature moves too small to shift any term by 0.1%.  Known accepted splits:
-# a value landing within re-export noise of a bucket edge (STL stores float32
-# coordinates, so that noise is ~1e-7 relative against a 1e-3 bucket — order
-# 1e-4 per term, not zero), and genuine re-tessellation of curved surfaces
-# beyond 0.1%.  Both err toward splitting, which loses a cohort join rather
-# than teaching from the wrong design.
+# A shape identity independent of triangle order, vertex welding and rigid
+# placement, so a plated 3MF matches its as-designed STL.  Mirror images
+# share a signature.  See _geometric_signature_v2.
 
 _V2_LOG_BUCKETS_PER_E = 1000  # ln-space buckets → ~0.1% relative steps
 _V2_RATIO_BUCKETS = 1000  # absolute steps of 0.001 on ratios in [0, 1]
@@ -291,18 +268,12 @@ def _geometric_signature_v2(
 ) -> str:
     """Compute the v2 geometric signature from parsed geometry.
 
-    Uses exact per-triangle integrals (uniform density over each flat
-    triangle), so any tessellation of the same surface — subdivided,
-    re-welded, re-indexed — integrates to the same values:
-
-        E[x]   over a triangle (a, b, c) = (a + b + c) / 3
-        E[x⊗x] over a triangle           = (a⊗a + b⊗b + c⊗c + s⊗s) / 12,
-                                           s = a + b + c
+    The same surface gives the same signature however it is tessellated,
+    welded or indexed.  Returns ``""`` for a surface with no area.
     """
     if surface_area <= _V2_TINY:
         return ""
 
-    # Area-weighted first and second moments of the surface.
     total_a = 0.0
     cx = cy = cz = 0.0
     mxx = myy = mzz = mxy = mxz = myz = 0.0
@@ -330,8 +301,6 @@ def _geometric_signature_v2(
         return ""
 
     cx, cy, cz = cx / total_a, cy / total_a, cz / total_a
-    # Covariance about the centroid — translation drops out here; rotation
-    # drops out below when only eigenvalues are kept.
     vxx = mxx / total_a - cx * cx
     vyy = myy / total_a - cy * cy
     vzz = mzz / total_a - cz * cz
@@ -385,14 +354,9 @@ def fingerprint_model(file_path: str) -> ModelFingerprint:
     if not data:
         raise ValueError("Empty file")
 
-    # CAD is refused here rather than converted, and that is deliberate: the
-    # signatures below count triangles and vertices, which a tessellation
-    # produces rather than the part having them.  Convert the same STEP at a
-    # different tolerance (or on a different backend) and the same part earns
-    # a different signature, so its history would silently fail to join —
-    # a confident "never printed" about a part with a printing record.  Let
-    # the caller convert once, deliberately, and fingerprint that mesh.
-    # Checked after the read so a missing file still says so.
+    # CAD (STEP/STP) is refused here; the caller converts it to a mesh once
+    # and fingerprints that mesh.  Checked after the read so a missing file
+    # still says so.
     from kiln.step_import import is_step_file
 
     if is_step_file(file_path):
@@ -447,15 +411,12 @@ def fingerprint_model(file_path: str) -> ModelFingerprint:
         surface_area += _triangle_area(v0, v1, v2)
         volume += _signed_volume_of_triangle(v0, v1, v2)
 
-        # Overhang detection: normal pointing significantly downward (Z < -0.5)
         if normal[2] < -0.5:
             overhang_count += 1
 
     volume = abs(volume)
     overhang_ratio = overhang_count / triangle_count if triangle_count > 0 else 0.0
 
-    # Complexity score heuristic:
-    # Based on triangle density relative to bounding box volume and vertex ratio
     bbox_vol = max(
         (bounding_box["max_x"] - bounding_box["min_x"])
         * (bounding_box["max_y"] - bounding_box["min_y"])
@@ -463,12 +424,10 @@ def fingerprint_model(file_path: str) -> ModelFingerprint:
         1e-6,
     )
     tri_density = triangle_count / (bbox_vol ** (1 / 3))
-    # Normalise to 0-1 range with a sigmoid-like curve
     complexity_score = min(1.0, max(0.0, 1.0 - 1.0 / (1.0 + tri_density / 100.0)))
 
-    # v1 geometric signature: four aggregate totals.  Kept byte-stable
-    # forever — it is the join key for every pre-v2 print_dna and
-    # community_prints row, and the fallback key dual-key reads use.
+    # v1 geometric signature.  Kept byte-stable: it is the join key for
+    # older history rows.
     sig_data = f"{triangle_count}:{vertex_count}:{round(surface_area, 2)}:{round(volume, 2)}"
     geometric_signature = hashlib.sha256(sig_data.encode()).hexdigest()[:16]
 
@@ -592,11 +551,9 @@ def _row_to_record(row: Any) -> PrintDNARecord:
 def _signature_match_sql(fingerprint: ModelFingerprint) -> tuple[str, list[str]]:
     """SQL predicate + params selecting rows that are this design.
 
-    The one dual-key rule, shared by every signature read: a row that
-    carries a v2 signature must match on v2 (two designs sharing a v1
-    signature is exactly the collision v2 exists to detect), while a row
-    from before v2 shipped matches on v1.  A fingerprint with no v2 of its
-    own (rehydrated from an old row) falls back to v1-only matching.
+    The one rule shared by every signature read: a row that carries a v2
+    signature must match on v2, while a row without one matches on v1.  A
+    fingerprint with no v2 of its own falls back to v1-only matching.
     """
     if fingerprint.geometric_signature_v2:
         return (
@@ -626,7 +583,7 @@ def predict_settings(
 
     db = get_db()
 
-    # Strategy 1: exact file hash match
+    # Exact file-hash match
     rows = db._conn.execute(
         """
         SELECT * FROM print_dna
@@ -641,7 +598,7 @@ def predict_settings(
     if rows:
         return _aggregate_prediction(rows, source="exact_match", printer_model=printer_model)
 
-    # Strategy 2: similar geometric signature (dual-key: v2, v1 fallback)
+    # Matching geometric signature
     sig_sql, sig_params = _signature_match_sql(fingerprint)
     rows = db._conn.execute(
         f"""
@@ -657,7 +614,7 @@ def predict_settings(
     if rows:
         return _aggregate_prediction(rows, source="similar_geometry", printer_model=printer_model)
 
-    # Strategy 3: material defaults on this printer
+    # Material defaults on this printer
     rows = db._conn.execute(
         """
         SELECT * FROM print_dna
@@ -692,7 +649,7 @@ def _aggregate_prediction(
         if settings:
             all_settings.append(settings)
 
-    # Merge settings: use median for numeric values, mode for strings
+    # Merge the settings of the matching prints.
     merged: dict[str, Any] = {}
     if all_settings:
         all_keys = set()
@@ -711,16 +668,13 @@ def _aggregate_prediction(
                 else:
                     merged[key] = round((sorted_vals[n // 2 - 1] + sorted_vals[n // 2]) / 2, 2)
             else:
-                # Mode for non-numeric values
                 from collections import Counter
 
                 merged[key] = Counter(values).most_common(1)[0][0]
 
-    # The rows are other people's prints on other people's machines, and the
-    # settings dict they carry is free-form — whatever the recording caller
-    # put in it.  A median over that is a fine starting point and a poor
-    # ceiling, so hold it under this machine's curated limits before handing
-    # it back.  Tighter-than-curated medians pass through untouched.
+    # Settings drawn from other prints are held within this machine's
+    # curated limits before they are returned; values already inside those
+    # limits pass through unchanged.
     from kiln.safety_profiles import clamp_settings_to_profile
 
     merged = clamp_settings_to_profile(merged, printer_model).settings
@@ -728,7 +682,6 @@ def _aggregate_prediction(
     n_prints = len(rows)
     confidence_map = {"exact_match": 0.9, "similar_geometry": 0.7, "material_default": 0.4}
     base_confidence = confidence_map.get(source, 0.3)
-    # Adjust by sample size
     sample_factor = min(1.0, n_prints / 10.0)
     confidence = round(base_confidence * sample_factor, 2)
 
@@ -750,14 +703,13 @@ def find_similar_models(
 ) -> list[PrintDNARecord]:
     """Find geometrically similar models in the print DNA database.
 
-    Currently uses geometric signature matching (exact signature match
-    implies high geometric similarity). Future versions may use more
-    granular similarity metrics.
+    Returns prints whose geometric signature matches, and below a
+    *threshold* of 1.0 also prints of similar size.
 
     :param fingerprint: The reference fingerprint.
     :param limit: Maximum results.
-    :param threshold: Similarity threshold (0.0 - 1.0). Currently only
-        exact signature matches (threshold < 1.0) are returned.
+    :param threshold: Similarity threshold (0.0 - 1.0); 1.0 returns exact
+        signature matches only.
     """
     from kiln.persistence import get_db
 
@@ -766,7 +718,7 @@ def find_similar_models(
     sig_sql, sig_params = _signature_match_sql(fingerprint)
 
     if threshold >= 1.0:
-        # Exact geometric signature match only (dual-key: v2, v1 fallback)
+        # Exact geometric signature match only
         rows = db._conn.execute(
             f"""
             SELECT * FROM print_dna
@@ -777,8 +729,7 @@ def find_similar_models(
             (*sig_params, fingerprint.file_hash, limit),
         ).fetchall()
     else:
-        # Include same geometric signature (exact similarity)
-        # plus fuzzy matches based on complexity and surface area ranges
+        # Include the same geometric signature plus similar designs
         sa_lo = fingerprint.surface_area_mm2 * threshold
         sa_hi = fingerprint.surface_area_mm2 / max(threshold, 0.01)
         vol_lo = fingerprint.volume_mm3 * threshold
@@ -843,9 +794,8 @@ def design_match_sql(
         params.append(file_hash)
 
     if geometric_signature or geometric_signature_v2:
-        # Same dual-key rule the prediction path uses: a row carrying a v2
-        # must match on v2 (two designs can share a v1), while a row from
-        # before v2 existed still joins through v1.
+        # Same rule as the prediction path: a row carrying a v2 matches on
+        # v2, a row without one on v1.
         if geometric_signature_v2:
             sig_sql = (
                 "(geometric_signature_v2 = ?"

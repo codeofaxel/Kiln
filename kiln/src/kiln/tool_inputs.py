@@ -2,7 +2,7 @@
 
 An MCP host shows a model each tool's input schema.  A parameter with no
 ``description`` there is a name and a type and nothing else, so the model
-guesses what to pass (a printer's name or its id, millimetres or metres),
+guesses what to pass (a printer's name or its id, millimeters or meters),
 and a directory grading the server marks the tool incomplete.  Kiln's tools
 already describe their inputs, in the ``Args:`` block or the ``:param x:``
 lines of their docstrings; the schema the SDK builds from the signature
@@ -198,7 +198,7 @@ def install(mcp: Any) -> bool:
     """Describe every tool on ``mcp``, now and as later ones register.
 
     Idempotent.  Returns False when ``mcp`` has no tool registry this module
-    recognises (then nothing is described, and the caller should know).
+    recognizes (then nothing is described, and the caller should know).
     """
     manager = getattr(mcp, "_tool_manager", None)
     tools = getattr(manager, "_tools", None)

@@ -43,15 +43,11 @@ _WARN_TRIANGLES = 2_000_000
 _MAX_DIMENSION_MM = 1000.0
 _MIN_DIMENSION_MM = 0.1
 #: A mesh is flat when all its points lie within a hair of one plane: a sheet
-#: with no thickness, not a thin part.  The hair is measured against the mesh,
-#: never in millimetres, because flatness is asked before the file's units are
-#: known: a real 0.8 mm plate saved in metres is 0.0008 thick, and a fixed
-#: micron called it flat.  Two allowances, the larger wins.  A hundred-
-#: thousandth of the part's own size: a real part's thinnest side is seldom
-#: under a thousandth of its longest (one 0.2 mm layer across a 256 mm bed is
-#: 0.0008).  And a millionth of how far its points sit from the origin: STL
-#: stores 32-bit floats, whose rounding grows with distance from zero and can
-#: give a flat sheet placed far out a measurable thickness.
+#: with no thickness, not a thin part.  The hair is relative to the mesh, not
+#: in millimeters, because flatness is asked before the file's units are
+#: known.  It is the larger of a fraction of the part's size and a fraction of
+#: its distance from the origin, the latter covering 32-bit float rounding in
+#: STL.
 _FLAT_FRACTION_OF_SIZE = 1e-5
 _FLAT_FRACTION_OF_POSITION = 1e-6
 #: A triangle with less area than this is a line or a point.
@@ -88,7 +84,7 @@ def convert_to_stl(
             replacing the input extension with ``.stl``.
         facts: When given, filled with what the read decided that the STL
             alone does not show: ``read_scale`` for a GLB, what its numbers
-            were multiplied by to be millimetres
+            were multiplied by to be millimeters
             (:func:`kiln.mesh_frame.gltf_unit_scale`).  Taken from the one
             read the conversion makes, never a second one.
 
@@ -437,11 +433,9 @@ def read_stl_triangles(path: str | Path) -> numpy.ndarray:
     """``(N, 3, 3)`` float64 corners of every triangle in a binary or ASCII STL.
 
     The array twin of :func:`_parse_stl` for callers that only need the
-    coordinates.  ``_parse_stl`` builds Python tuples, several hundred bytes
-    a triangle; a binary file is read here in one numpy call.  Measured on a
-    330k-triangle mesh, a bounding box took 178 MB through the tuples and
-    46 MB through this.  Raises ``ValueError`` when the file is not the STL
-    it claims to be, with the same reason ``_parse_stl`` gives.
+    coordinates; a binary file is read here in one numpy call rather than as
+    Python tuples.  Raises ``ValueError`` when the file is not the STL it
+    claims to be, with the same reason ``_parse_stl`` gives.
     """
     import numpy as np
 
@@ -597,11 +591,9 @@ def _parse_stl_binary(
 
         triangles = []
         vertex_set: set[tuple[float, ...]] = set()
-        # Each corner is shared by ~6 triangles; one tuple per distinct corner
-        # instead of one per use is about a third of the memory on a closed
-        # mesh (178 MB -> 66 MB parsing a 330k-triangle sphere).
-        # The set still decides the returned order, the one callers have
-        # always seen.
+        # One tuple per distinct corner rather than one per use, so memory
+        # scales with distinct corners.  The set still decides the returned
+        # order.
         shared: dict[tuple[float, ...], tuple[float, ...]] = {}
 
         for _ in range(tri_count):
@@ -1244,9 +1236,7 @@ def _write_binary_stl(
 
     Each triangle is a tuple of three ``(x, y, z)`` vertex tuples.
     A real unit facet normal (computed from vertex winding) is written for
-    every facet.  PrusaSlicer's binary-STL loader rejects an all-zero-normal
-    mesh ("Loading of a model file failed"), so we cannot rely on the old
-    "slicers recompute from winding" assumption.
+    every facet, so the file loads in slicers that require normals.
 
     A path naming another mesh format (a door that edits a GLB, OBJ, 3MF or
     STEP in place defaults to the input's own path) is written beside it as
@@ -1267,11 +1257,8 @@ def _write_binary_stl(
         fh.write(struct.pack("<I", len(triangles)))
 
         for tri in triangles:
-            # Facet normal from vertex winding (right-hand rule): n = (b-a) x (c-a).
-            # We write a real unit normal instead of (0, 0, 0) because
-            # PrusaSlicer's binary-STL loader rejects an all-zero-normal mesh
-            # ("Loading of a model file failed") — even though many slicers
-            # would recompute it from winding.
+            # Facet normal from vertex winding (right-hand rule):
+            # n = (b-a) x (c-a), written as a real unit normal, never (0, 0, 0).
             ax, ay, az = tri[0][0], tri[0][1], tri[0][2]
             bx, by, bz = tri[1][0], tri[1][1], tri[1][2]
             cx, cy, cz = tri[2][0], tri[2][1], tri[2][2]
@@ -1307,8 +1294,8 @@ def _parse_glb(
 
     Read through :func:`kiln.mesh_frame.load_mesh`, the door every mesh
     read goes through, so each part sits where the file's scene graph
-    places it, the model stands Z-up, and a file saved in metres is in
-    millimetres: the same geometry the 3D stage, the renders and the slicer
+    places it, the model stands Z-up, and a file saved in meters is in
+    millimeters: the same geometry the 3D stage, the renders and the slicer
     get.  *facts*, when given, receives ``read_scale``, the scale that read
     applied.
 
@@ -1389,12 +1376,12 @@ def _parse_3mf(
     Walks every ``<build>`` item, and every ``<component>`` beneath it,
     applying the build-item and component transforms so the triangles
     land where a slicer would place them, and scaling by the model
-    ``unit`` so the result is in millimetres.  An object placed twice on
+    ``unit`` so the result is in millimeters.  An object placed twice on
     the plate contributes its triangles twice — this is the geometry
     that gets printed, not the resource list.  Objects that live in
     other model parts of the archive (``p:path``) are followed.  The walk
     itself is :class:`kiln.threemf_parser._ModelArchive`, shared with the
-    colour parser so both readers see the same plate; colors, paint
+    color parser so both readers see the same plate; colors, paint
     states, and slicer metadata are not read here.
 
     Returns:
@@ -1415,7 +1402,7 @@ def _placed_3mf_meshes(
     *,
     with_ordinals: bool = False,
 ) -> list[tuple[Any, ...]]:
-    """Every mesh the build places, in millimetres, as
+    """Every mesh the build places, in millimeters, as
     ``(placed_object, vertices, triangles)`` — the plate as a slicer sees it.
 
     The 3MF readers in this module (:func:`_parse_3mf`,
@@ -1573,7 +1560,7 @@ def _parse_mesh_file(
 def _measured(value: float) -> float:
     """*value* rounded for a report, never to zero: two decimals at any size
     a printer makes, four significant figures below one.  A scene exported in
-    metres holds a 100,000 mm3 part as 0.0001, which two decimals read as no
+    meters holds a 100,000 mm3 part as 0.0001, which two decimals read as no
     volume at all, and the cost estimate then refused a well-formed file."""
     if value == 0 or abs(value) >= 1:
         return round(value, 2)
@@ -1666,7 +1653,7 @@ def measure_mesh(
     file_path: str, layer_height_mm: float = _DEFAULT_LAYER_HEIGHT_MM,
 ) -> MeshAnalysis:
     """:func:`analyze_mesh`'s measurements alone: size, volume, surface area,
-    centre of mass and overhangs, each the number :func:`analyze_mesh` gives.
+    center of mass and overhangs, each the number :func:`analyze_mesh` gives.
 
     The pieces, the seal, the mesh-check score and its issues are not read,
     so ``printability_issues`` holds only why a file could not be read.  For
@@ -2328,12 +2315,9 @@ def export_3mf(
                  Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" />
 </Relationships>"""
 
-    # Generate thumbnail (best-effort).  Same canonical-preview door the
-    # Bambu wraps use — this call once handed a list of PATHS to a
-    # function that takes parsed geometry, raised on every export, and a
-    # bare ``except Exception: pass`` kept it quiet.  No colour is
-    # declared in this bare geometric export, so the render is neutral —
-    # never an invented colour.
+    # Generate thumbnail (best-effort) through the same canonical-preview
+    # door the Bambu wraps use.  No color is declared in this bare
+    # geometric export, so the render is neutral, never an invented color.
     thumbnail_data: bytes | None = None
     try:
         from kiln.multicolor_3mf import render_plate_preview
@@ -2394,11 +2378,8 @@ def _count_components(
 # ---------------------------------------------------------------------------
 
 #: A unit mix-up multiplies every coordinate by a FIXED conversion, so the
-#: repair is one of a short list of real factors — never a free choice of
-#: size.  Scaling a model to a "reasonable" target height instead is what
-#: this replaced: it lands near the right answer only for the one input
-#: whose true size happened to be that height, and is wrong by construction
-#: for every other, including the ones it correctly detects as mis-exported.
+#: repair is one of a short list of real conversion factors, never a free
+#: choice of size.
 _UNIT_CONVERSIONS: tuple[tuple[str, float], ...] = (
     ("meters", 1000.0),
     ("centimeters", 10.0),
@@ -2406,11 +2387,9 @@ _UNIT_CONVERSIONS: tuple[tuple[str, float], ...] = (
     ("microns", 0.001),
 )
 
-#: The band a real printable object's largest dimension falls in.  The floor
-#: is one FDM feature — under a millimetre a 0.4mm nozzle has no object to
-#: lay down.  The ceiling is the largest build volume in Kiln's own catalog
-#: (Elegoo OrangeStorm Giga, 1000mm), so a part that fits SOME machine Kiln
-#: knows about is never mistaken for a unit error.
+#: The band a real printable object's largest dimension falls in; a part
+#: that fits SOME machine in Kiln's catalog is never mistaken for a unit
+#: error.
 _PRINTABLE_MIN_MM = 1.0
 _PRINTABLE_MAX_MM = 1000.0
 
@@ -2445,7 +2424,7 @@ class _UnitVerdict:
         from inches; picking one is a guess wearing a measurement's clothes.
     ``oversize``
         Bigger than any machine in the catalog, and a microns reading would
-        land it printable.  Unlike the sub-millimetre side, there are TWO
+        land it printable.  Unlike the sub-millimeter side, there are TWO
         real explanations up here: a microns export, or a model genuinely
         this big that the user means to cut up with split_mesh_to_fit —
         a workflow Kiln ships tools for.  Shrinking would act on a guess
@@ -2824,12 +2803,7 @@ def optimize_orientation(
             else:
                 rotated = _rotate_triangles(triangles, rx, ry)
 
-            # Score: minimize overhangs, maximize bed contact.
-            # The plate sits at whatever this rotation makes the lowest
-            # point — the model gets dropped onto it below.  Measuring
-            # bed contact against an absolute z=0 scored every candidate
-            # orientation of a mesh not authored at the origin as zero
-            # bed contact, leaving the score to overhang count alone.
+            # Score this rotation with the model resting on the plate.
             rot_bed_z = _mesh_bed_z(rotated)
             overhang_count = 0
             bed_contact = 0.0
@@ -2948,12 +2922,8 @@ def estimate_support_volume(file_path: str) -> dict[str, Any]:
     if errors:
         raise ValueError(f"Failed to parse: {'; '.join(errors)}")
 
-    # One engine for the number as for the verdict: the printability read
-    # knows which downward faces a slicer bridges, reaches sideways or
-    # prints on their own, and its volume is of the faces the slice holds
-    # up (kiln.printability._support_volume_of).  A count of its own --
-    # every face past 45 degrees projected to the plate -- reports support
-    # for a wall of holes that needs none.
+    # The support volume comes from the same printability engine as the
+    # verdict (kiln.printability._support_volume_of).
     from kiln.printability import analyze_printability, support_verdict, verdict_block
 
     report = analyze_printability(str(path), include_hole_detection=False)
@@ -3830,41 +3800,13 @@ def design_scorecard(
 # CAD intake report — three bands, and deliberately no letter
 # ---------------------------------------------------------------------------
 #
-# A CAD file gets an intake report, not a report card.
+# A CAD file gets an intake report in three bands (from the user's file,
+# from Kiln's mesh copy with the copy named, and about Kiln's artifact) and
+# no letter grade, because a mesh-derived grade would describe Kiln's
+# tessellation rather than the part.
 #
-# WHY NOT JUST GRADE IT.  ``design_scorecard`` weights four factors
-# 35/25/20/20, and the Quality factor is triangle density plus degenerate
-# count — a grade of KILN's tessellation, not of the user's design.  Kiln
-# chooses the converter and the density, so that fifth of the score is a
-# property of this machine's setup rather than of the part: the same file
-# assessed on two machines can come out a whole letter apart, and the more
-# faithful conversion is not reliably the one that scores better.
-#
-# A measurement that moves when the instrument changes and the object does
-# not is not a measurement.  Whether it crosses a letter depends on how near
-# a boundary a part happens to sit, so the dependence is in every score and
-# merely invisible in most — stable right up until it silently is not, with
-# nothing on the page saying which case you are holding.
-#
-# Two fixes were rejected before this one.  Dropping Quality and
-# re-weighting the other three into a new composite gives two scales that
-# look alike, are named alike, and mean different things — worse than one
-# scale, because nothing on the page tells you which you are holding.
-# Grading the mesh and captioning it "approximate" leaves the letter doing
-# the talking; nobody reads the caption.
-#
-# So: three bands that say plainly whose numbers they are, and no letter.
-# The bands are not a presentation choice.  They are the three different
-# ANSWERS available about a CAD file, and merging any two of them is how a
-# fact about Kiln's copy ends up being read as a fact about the part.
-#
-# THE BOUND, stated because it is real and not closed here: this routes on
-# the file in front of it.  A user who runs ``import_step_file`` and then
-# hands the resulting STL back still gets a letter — the mesh carries no
-# mark saying it was born from CAD, and the conversion record travels with
-# the call rather than with the file.  Closing that needs provenance on
-# emitted meshes, which is a larger piece of work than this one.  What is
-# closed is the path a CAD user actually takes: hand Kiln the STEP.
+# Known bound: an STL produced by ``import_step_file`` and handed back is
+# graded as a mesh, since meshes carry no CAD provenance.
 
 def _exact_band(exact: Any) -> dict[str, Any]:
     """Band 1 — the file's own geometry, or an honest reason there is none."""
@@ -4100,7 +4042,7 @@ def cad_intake_report(
     # while the shared conversion door goes by EXTENSION.  So a STEP saved as
     # .txt arrives here, reads exactly — the kernel does not care what it is
     # called — and then passes straight through the door as "already a mesh".
-    # Analysing it as one produces a bare "unsupported format", which is the
+    # Analyzing it as one produces a bare "unsupported format", which is the
     # wrong half of the truth: the format is supported, the NAME is not.
     if mesh_path == file_path:
         raise ValueError(
@@ -4151,10 +4093,9 @@ def cad_intake_report(
         },
         # Band 3 — about Kiln's artifact.  Counted, never scored.
         #
-        # Deliberately no mesh path.  It earned nothing once every geometry
-        # door converted for itself — an agent that wants to render or slice
-        # passes the CAD file — and on hosted it would be a server temp path
-        # the caller cannot reach and should not be shown.
+        # No mesh path: an agent that wants to render or slice passes the
+        # CAD file, and on hosted it would be a server temp path the caller
+        # cannot reach.
         "about_our_copy": {
             "triangle_count": tri,
             "vertex_count": analysis.vertex_count,
@@ -4283,10 +4224,8 @@ def remove_floating_regions(
 
     Pieces are grouped into the solids they print as
     (:mod:`kiln.mesh_bodies`), so a piece that shares a surface with the
-    part or sinks into it is the part and is never removed: a Blender donut
-    keeps its icing and every sprinkle.  Counting every separate run of
-    triangles as a "component" and keeping only the largest would delete
-    them all.
+    part or sinks into it is the part and is never removed: a donut keeps
+    its icing and every sprinkle.
 
     Args:
         file_path: Path to the STL file.
@@ -4447,7 +4386,7 @@ def can_print_now(
         auto_fix: Whether to attempt automatic repairs.
         output_path: Where to write the fixed file (only used with auto_fix).
         printer_bed_mm: The bed to hold the part to, as (x, y, z)
-            millimetres; ``None`` when the caller states none.
+            millimeters; ``None`` when the caller states none.
         printer_id: Optional supported printer model id.  When provided and
             ``printer_bed_mm`` is omitted, printer intelligence supplies the
             build volume.
@@ -4569,11 +4508,8 @@ def can_print_now(
             "fix": "Run with auto_fix=True, or extend them until they overlap the part",
         })
 
-    # Supports are the printability analyzer's call, not the steepest
-    # facet's: the quick check read any downward face past 60° as needing
-    # supports, so a part whose only overhangs are short ceilings a slicer
-    # bridges came back "printable_with_supports" while analyze_printability
-    # said it needed none.
+    # Supports are the printability analyzer's call, so this check and
+    # analyze_printability always agree on whether a part needs supports.
     from kiln.printability import (
         analyze_printability,
         passes,
@@ -5240,18 +5176,12 @@ EST_INFILL_PERCENT = 20.0
 #: the floor a slicer holds a small layer to so it can cool.
 _EST_LAYER_OVERHEAD_S = 3.0
 _EST_MIN_LAYER_TIME_S = 5.5
-#: Extra per-layer time for materials printed hot and enclosed.  Carried over
-#: from the estimator this replaced; it was not part of the fit above.
+#: Extra per-layer time for materials printed hot and enclosed.
 _EST_HOT_MATERIAL_EXTRA_S = 1.0
 _EST_HOT_MATERIALS = frozenset({"abs", "asa", "nylon", "pc"})
 
-#: How far a real slice sat from this estimate in that same comparison: the
-#: sliced time was between 0.41x and 2.13x of the figure, median 1.05x.  The
-#: printer is most of that spread — the same part took 2.9 times longer on
-#: the slowest profile than on the fastest — and this function is not told
-#: which printer.  Rounded outward, it is the range every result carries.
-#: Nine further slices, of three other parts on three other profiles and not
-#: used in the fit, all fell inside it (0.44x to 1.62x).
+#: The range every result carries, as a multiple of the estimate.  Most of
+#: the uncertainty comes from the printer, which this function is not told.
 EST_TIME_RANGE = (0.4, 2.2)
 
 
@@ -5265,14 +5195,10 @@ def deposited_volume_mm3(
 ) -> tuple[float, float]:
     """Plastic a print of this solid lays down: ``(shell, infill)`` in mm³.
 
-    The shell is the surface times the wall thickness, and it can never be
-    more than the solid itself: a thin-walled part is all wall, and its two
-    faces counted separately would otherwise "deposit" more plastic than the
-    part contains.  What is left inside is filled at *infill_percent*.
-
-    Against the 36 slices above this ran 1% to 35% over the sliced filament
-    volume and never under, the flat plate being the 35%; on the nine
-    held-out slices, from 4% under to 11% over.
+    The shell is the surface times the wall thickness, capped at the solid's
+    own volume so a thin-walled part is all wall; what is left inside is
+    filled at *infill_percent*.  It is an estimate; slicing the part gives
+    the real figure.
     """
     volume = max(0.0, float(volume_mm3))
     shell = min(volume, max(0.0, float(surface_area_mm2)) * wall_layers * line_width_mm)
@@ -5304,9 +5230,9 @@ def estimate_print_time_from_mesh(
         seconds  = layers * max(plastic / layers / flow + overhead, floor)
 
     It is a planning figure, and it says how rough it is: ``range_seconds``
-    is where a real slice landed around this number when the two were
-    compared (see :data:`EST_TIME_RANGE`).  Supports are not included.  When
-    a slicer is installed, slicing the part is the real answer.
+    is the range a real slice may land in around this number (see
+    :data:`EST_TIME_RANGE`).  Supports are not included.  When a slicer is
+    installed, slicing the part is the real answer.
 
     Args:
         file_path: Path to mesh file.
@@ -5380,9 +5306,9 @@ def estimate_print_time_from_mesh(
     # Filament weight from the same deposited plastic, at the material's own
     # density.  Read from the cost estimator's table rather than restated;
     # imported here because that module imports this one.
-    from kiln.cost_estimator import BUILTIN_MATERIALS, DEFAULT_MATERIAL
+    from kiln.cost_estimator import BUILTIN_MATERIALS, DEFAULT_MATERIAL, resolve_material
 
-    profile = BUILTIN_MATERIALS.get(material.upper()) or BUILTIN_MATERIALS[DEFAULT_MATERIAL]
+    profile = resolve_material(material) or BUILTIN_MATERIALS[DEFAULT_MATERIAL]
     filament_g = plastic_mm3 / 1000.0 * profile.density_g_per_cm3
 
     return {
@@ -5430,7 +5356,7 @@ def extract_model_from_3mf(
     every item and component, following the production extension's
     ``p:path`` into the ``3D/Objects/object_N.model`` parts a BambuStudio /
     OrcaSlicer project keeps its meshes in — and writes the placed
-    geometry as one binary STL, in millimetres.
+    geometry as one binary STL, in millimeters.
 
     Build-item and component transforms and the model ``unit`` ARE
     applied: the STL is the plate as the slicer would place it, so a
@@ -5574,7 +5500,7 @@ def list_plate_objects(
     * **area_mm2** – footprint area on the plate
     * **layer_height_mm** – per-object layer height
 
-    Also returns plate-level metadata: bed type, filament colours,
+    Also returns plate-level metadata: bed type, filament colors,
     nozzle diameter, and whether sequential printing was enabled.
 
     Use this to discover available objects before calling
@@ -5828,8 +5754,7 @@ def extract_plate_object_gcode(
         raise ValueError(f"No gcode found in {file_path}")
 
     # Safety check: absolute extrusion (M82) would produce wrong E values
-    # after filtering.  Bambu Studio always uses M83 (relative), but guard
-    # against hand-edited or non-Bambu files.
+    # after filtering, so a file that uses only M82 is refused.
     has_m82 = "\nM82" in gcode_text or gcode_text.startswith("M82")
     has_m83 = "\nM83" in gcode_text or gcode_text.startswith("M83")
     if has_m82 and not has_m83:
@@ -6405,21 +6330,8 @@ def detect_holes(
     mesh_extent_xyz = (float(extent[0]), float(extent[1]), float(extent[2]))
 
     # Single global pass: edge-adjacency flood fill, with a normal-cohesion
-    # gate on every edge crossing.  Cylinder walls (consecutive normals
-    # differing by ~360°/segments) flow together; box edges (90° between
-    # neighbouring face normals → cosine 0) break the BFS so the cylinder
-    # cluster never merges with the surrounding flat geometry.  Each
-    # triangle belongs to exactly one cluster, so the per-axis-pass
-    # "claiming" trick the old detector needed is gone too.
-    #
-    # Threshold 0.45 sits comfortably below cos(60°) = 0.5 — the
-    # adjacent-triangle angle a six-segment cylinder produces — so the
-    # ``0.4999…`` floating-point noise that lands right at the cos(60°)
-    # boundary doesn't shatter sparse cylinders.  Below ~0.4 the BFS
-    # starts bridging chamfered box edges (a 60° chamfer to its
-    # adjacent flat face has cos 0.5), which would re-introduce the
-    # cluster-contamination problem we solve via the per-cluster
-    # axis-perpendicularity filter inside ``_cluster_circular_holes``.
+    # gate on every edge crossing, so a cylinder's wall forms one cluster
+    # and box edges stop it; each triangle belongs to exactly one cluster.
     # The edges are read once, as arrays, and handed to the clustering and
     # the wall search, which both key and fold along the same edges.
     edges = _MeshEdges(corners, candidate_idx, tri_normals)
@@ -6851,11 +6763,7 @@ def _all_eigvecs_3x3(
 
 # A detected hole with this many or fewer distinct facet directions
 # (snapped to 10° bins around the recovered axis) is classified as a
-# polygonal pocket rather than a smooth bore.  Standard CAD exports
-# tessellate round holes at 24-48 segments; nut traps and intentional
-# polygonal pockets land at 6-8.  The boundary at 8 captures both hex
-# (6) and octagonal (8) pockets while leaving 12-segment "coarse-but-
-# round" holes on the smooth side.
+# polygonal pocket rather than a smooth bore.
 _POLYGONAL_FACET_THRESHOLD: int = 8
 
 
@@ -7070,7 +6978,7 @@ _SMOOTH_RIM_COS: float = 0.9
 #: many times as deep as the facets it runs into.  A bore with rounded
 #: mouths is far deeper than one facet of its rounds; the row of facets
 #: that happens to stand upright at the throat of a flared opening, or
-#: round the inside of a hollow ball, is as deep as its neighbours.
+#: round the inside of a hollow ball, is as deep as its neighbors.
 _BAND_DEPTH_RATIO: float = 3.0
 
 #: Rejections the printability notices speak of (``printability.py``).
@@ -7514,10 +7422,10 @@ def _validate_cluster_against_axis(
         return None
 
     # Step 7: inward-normal check (rejects outward-facing pillars).  A
-    # centroid at the centre has no radial direction and is left out.
-    off_centre = radii >= 1e-9
-    radial = (du[:, None] * u_v + dv[:, None] * v_v)[off_centre] / radii[off_centre, None]
-    inward_dot_sum = float((tri_normals[filtered][off_centre] * radial).sum())
+    # centroid at the center has no radial direction and is left out.
+    off_center = radii >= 1e-9
+    radial = (du[:, None] * u_v + dv[:, None] * v_v)[off_center] / radii[off_center, None]
+    inward_dot_sum = float((tri_normals[filtered][off_center] * radial).sum())
     if inward_dot_sum >= 0.0:
         if diagnostics is not None:
             diagnostics["pillar_clusters"] = (

@@ -1,27 +1,19 @@
 """Compile 2D marks (SVG vector art or bi-level raster logos) into OpenSCAD geometry.
 
 The decoration pipeline carves or raises a *mark* — a logo, wordmark, or
-piece of line art — on a model face.  The only construction that survives
-every OpenSCAD version and every mesh complexity is native ``polygon()``
-geometry inside a boolean (``import()`` of SVGs silently no-ops in
-``difference()`` on some versions, and ``surface()`` heightmaps carve the
-whole rectangular tile — background, frame and all — instead of just the
-ink).  This module is the single compiler from *any* mark source to that
-proven representation:
+piece of line art — on a model face, emitted as native ``polygon()``
+geometry inside a boolean.  This module is the single compiler from *any*
+mark source to that representation:
 
-* :func:`parse_svg_to_mark` — a real SVG parser (paths with the full
-  command set, shapes, groups, transforms, even-odd holes), replacing the
-  regex extraction that only understood ``<polygon>``/``<rect>``/``<circle>``
-  and therefore dropped every ``<path>``-based logo on the floor.
-* :func:`trace_image_to_mark` — a bi-level raster tracer (threshold →
-  boundary walk → simplification) so a PNG/JPG logo carves as crisp
-  vector strokes instead of a pixel-stepped heightmap with a tile frame.
+* :func:`parse_svg_to_mark` — parses SVG (paths with the full command set,
+  shapes, groups, transforms, even-odd holes).
+* :func:`trace_image_to_mark` — traces a bi-level PNG/JPG logo into vector
+  rings.
 
 Both produce a :class:`MarkGeometry`: rings **centered on the origin** in
-OpenSCAD's Y-up frame, with exact content bounds.  Centering here means
-the downstream placement math cannot be wrong — the emboss generator's
-translate/scale composes around ``(0, 0)`` regardless of viewBox origins,
-whitespace padding, or image margins.
+OpenSCAD's Y-up frame, with exact content bounds, so the emboss
+generator's translate/scale composes around ``(0, 0)`` regardless of
+viewBox origins, padding, or image margins.
 
 Zero third-party dependencies beyond Pillow (already optional-required by
 the image pipeline); the SVG side is pure stdlib.
@@ -42,9 +34,7 @@ Point = tuple[float, float]
 Ring = list[Point]
 
 # Curve flattening: segments per cubic/quadratic Bezier, and the maximum
-# angular step when sampling elliptical arcs.  16 segments keeps chord
-# error < 0.1% of the curve span — invisible at FDM scale — while staying
-# tiny in the emitted SCAD.
+# angular step when sampling elliptical arcs.
 _BEZIER_SEGMENTS = 16
 _ARC_MAX_STEP_RAD = math.radians(6.0)
 
@@ -69,10 +59,7 @@ _SPECK_DIAG_FRACTION = 0.002
 # tolerance the heightmap side uses to call a tone "the field".
 _FIELD_DEADBAND = 16
 
-# A mark is FLAT: every pixel is ink or field, and only the anti-aliased
-# edge between them is anything else.  A photograph is SHADED.  This is the
-# share of a 256 px thumbnail whose tone changes gently from pixel to
-# pixel, above which the image is a photograph whatever its histogram says.
+# Thresholds that tell a FLAT mark (ink and field) from a SHADED photograph.
 _MARK_MAX_SHADED_FRACTION = 0.5
 _SHADED_GRADIENT_MIN = 1.0
 _SHADED_GRADIENT_MAX = 24.0
@@ -126,19 +113,9 @@ class MarkGeometry:
         holes (letter counters, the inner band of an outlined mark)
         render correctly without any winding bookkeeping.
 
-        The union is wrapped in a tiny ``offset(delta=+eps)``.  Art
-        routinely contains sub-polygons that touch edge-on without
-        overlapping (a glyph stem meeting its diagonal, tangent strokes);
-        unioning tangent regions leaves a degenerate contact that
-        extrudes into pinched edges — 4+ triangles meeting along one
-        line, a non-manifold defect no mesh repair pass can sew (it is
-        not a hole).  Growing the evaluated region by eps first turns
-        every tangency into a real overlap, so the union comes out as one
-        clean contour and the extrusion is watertight.  eps is 0.05% of
-        the mark's largest dimension — microns at print scale, far below
-        anything a nozzle can express.  Growing only (never shrinking
-        back) is deliberate: a grow-then-shrink closing re-creates the
-        near-tangency on the way back in.
+        The union is grown by a tiny ``offset(delta=+eps)`` (0.05% of the
+        mark's largest dimension) so regions that touch edge-on merge into
+        one watertight contour; it is not shrunk back afterwards.
 
         The output must NOT be wrapped in OpenSCAD ``fill()`` by callers:
         fill() erases exactly the holes this representation preserves.
@@ -889,7 +866,7 @@ def _stroke_segments_to_rings(
             rings.append(ring)
 
     if not closed and linecap in ("round", "square"):
-        # Outward direction at each end: away from the neighbouring point.
+        # Outward direction at each end: away from the neighboring point.
         for end, out in ((pts[0], (-dirs[0][0], -dirs[0][1])), (pts[-1], dirs[-1])):
             nx, ny = -out[1] * hw, out[0] * hw
             if linecap == "round":
@@ -953,13 +930,11 @@ def parse_svg_to_mark(
     extracted (e.g. an SVG made entirely of ``<text>``) — callers fall
     back to OpenSCAD's own ``import()`` in that case.
 
-    White fills are treated as background and skipped (standard logo
-    semantics: dark ink on light ground), and so is a filled ``<rect>``
-    that covers the whole canvas whatever its colour — a dark-theme
-    export paints its ground as a rect, and carving it turned a line-art
-    mark into a square pocket.  Subpaths of one element keep even-odd
-    containment, so letter counters and outlined bands carve as true
-    holes.
+    White fills are treated as background and skipped (dark ink on light
+    ground), and so is a filled ``<rect>`` that covers the whole canvas
+    whatever its color, since that is the ground of a dark-theme export.
+    Subpaths of one element keep even-odd containment, so letter counters
+    and outlined bands carve as true holes.
     """
     # XML hardening for user-supplied SVGs: stdlib ElementTree already
     # refuses external-entity expansion, and billion-laughs requires
@@ -1155,7 +1130,7 @@ def _load_flattened_grayscale(image_path: str, max_dim: int):
     (:func:`kiln.image_to_surface._open_grayscale`), so the trace door
     and the heightmap door cannot drift apart.  A private ``Image.open``
     beside the shared alpha resolver drifts the day the shared door learns
-    something new -- that a logo's COLOURS can be the ink where its
+    something new -- that a logo's COLORS can be the ink where its
     brightness is not (a red mark on an equal-brightness green would carve
     as noise here), or that an image's size is read from its header before
     it is decoded.  A second ``open`` is a second door, however much of
@@ -1198,12 +1173,9 @@ def is_bilevel_image(image_path: str) -> bool:
         img = _load_flattened_grayscale(image_path, 256)
     except Exception:  # noqa: BLE001 — unreadable image: let the main path report it
         return False
-    # Judge the CONTENT, not the canvas.  A small photograph on a large
-    # empty field (a cut-out exported on a big transparent canvas) is
-    # mostly field, and the field's pixels are as decisive as any mark's —
-    # at 30% coverage a full-range gradient passed as bi-level and was
-    # traced into a silhouette.  Cropping to what is actually drawn lets
-    # the photograph's own mid-tones cast the vote.
+    # Judge the CONTENT, not the canvas: crop to what is actually drawn
+    # before deciding, so a small picture on a large empty field is judged
+    # by its own tones.
     content = img.point(lambda v: 255 if v < 255 - _FIELD_DEADBAND else 0).getbbox()
     if content:
         # Keep a margin of field around the content: a solid mark cropped
@@ -1286,20 +1258,12 @@ def trace_image_to_mark(
 ) -> MarkGeometry | None:
     """Trace a bi-level raster into crisp, origin-centered polygon rings.
 
-    Threshold (Otsu by default) → walk the ink/ground boundary along
-    pixel edges (ink kept on the left, so outers come out CCW and holes
-    CW) → Douglas-Peucker, which collapses the pixel staircase into
-    straight strokes and smooth curves.  The tolerance is a pixel and a
-    half: resampling a large source to ``max_dim`` and thresholding it
-    leaves the edge of a slanted stroke wobbling by about 1.3 px in a
-    long beat, and a sub-pixel tolerance (0.75 measured 300 vertices on
-    a six-segment outline, 592 on one slanted stroke) keeps every wobble
-    as a vertex — a staircase carved into the part.  At 1.5 the outline
-    is its 14 corners, the stroke is under ten, and 50-pixel glyphs keep
-    their shapes; on a 60 mm mark the tolerance is 0.11 mm, well under a
-    nozzle width.  The result
-    carves ONLY the ink: no tile frame, no background carve, no mirror —
-    and a tiny mesh instead of a 100k-triangle heightmap.
+    Outer rings come out counter-clockwise and holes clockwise.  The
+    simplification tolerance (*simplify_px*) defaults to a pixel and a
+    half, which collapses the pixel staircase into straight strokes and
+    smooth curves while small glyphs keep their shapes.  The result carves
+    ONLY the ink: no tile frame, no background carve, no mirror, and a
+    small mesh rather than a heightmap.
 
     Returns ``None`` when the image is unreadable or traces to nothing.
     """

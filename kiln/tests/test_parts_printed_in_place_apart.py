@@ -398,7 +398,7 @@ _LABEL = re.compile(r";\s*(?:TYPE|FEATURE)\s*:\s*(.+)")
 
 def _support_points(gcode: str) -> np.ndarray:
     """Every support extrusion in the file, sampled every quarter
-    millimetre: rows of (x, y, z).  Reads each driven slicer's labels and
+    millimeter: rows of (x, y, z).  Reads each driven slicer's labels and
     relative or absolute extrusion."""
     points: list[tuple[float, float, float]] = []
     x = y = z = last_e = 0.0
@@ -447,11 +447,11 @@ def _slice(tmp_path, monkeypatch):
     profile = resolve_slicer_profile("bambu_a1")
     shape = re.search(r"^bed_shape\s*=\s*(.+)$", Path(profile).read_text(), re.M).group(1)
     corners = np.array([[float(v) for v in p.split("x")] for p in shape.split(",")])
-    centre = (corners.min(axis=0) + corners.max(axis=0)) / 2
+    center = (corners.min(axis=0) + corners.max(axis=0)) / 2
 
     def slice_(stl: Path, slicer: str):
         lo, hi = trimesh.load(str(stl)).bounds
-        shift = np.array([centre[0] - (lo[0] + hi[0]) / 2, centre[1] - (lo[1] + hi[1]) / 2, -lo[2]])
+        shift = np.array([center[0] - (lo[0] + hi[0]) / 2, center[1] - (lo[1] + hi[1]) / 2, -lo[2]])
         result = slice_file(str(stl), output_dir=str(tmp_path / "out"), profile=profile,
                             slicer_path=_SLICERS[slicer], material="PLA", timeout=900)
         return result, _support_points(result.output_path) - shift

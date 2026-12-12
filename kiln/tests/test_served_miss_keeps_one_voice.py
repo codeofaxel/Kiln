@@ -76,7 +76,7 @@ def _signed_out_misses():
     pick_printer = {"printer_has_enclosure": False, "printer_has_direct_drive": True, "max_hotend_temp_c": 260}
     return {
         _pro_routing_bridge.WIRE_TOOL: lambda: _pro_routing_bridge.pick("a shelf bracket")[1],
-        "intent_materials/catalogue": lambda: _pro_routing_bridge.catalogue()[1],
+        "intent_materials/catalog": lambda: _pro_routing_bridge.catalog()[1],
         _pro_substitution_bridge.WIRE_TOOL: lambda: _pro_substitution_bridge.ask("PLA").miss,
         _pro_material_pairing_bridge.WIRE_TOOL: lambda: _pro_material_pairing_bridge.co_print("pla", "petg")[1],
         _pro_material_pairing_bridge.MIX_TOOL: lambda: _pro_material_pairing_bridge.mix_check(["PLA", "PETG"])[1],

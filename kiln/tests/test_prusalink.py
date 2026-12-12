@@ -11,6 +11,7 @@ import pytest
 import requests
 
 from kiln.printers.base import (
+    CameraStreamError,
     PrinterError,
     PrinterStatus,
 )
@@ -181,8 +182,8 @@ class TestGetState:
 
     def test_attention_during_a_job_is_paused_not_failed(self):
         """A Prusa showing a prompt mid-print (a filament change, a feed
-        problem) is waiting for a person.  Reading it as ERROR made the
-        watchers report a healthy print as failed."""
+        problem) is waiting for a person, so it is reported as waiting, not
+        as an error."""
         a = _adapter()
         resp = _mock_response(json_data={
             "printer": {"state": "ATTENTION"},
@@ -635,22 +636,143 @@ class TestDeleteFile:
 # ---------------------------------------------------------------------------
 
 
+_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+
+#: PrusaLink's own answer to GET /api/v1/cameras on a Raspberry Pi (prusa/link/web/cameras.py).
+_LISTED = {"camera_list": [{"camera_id": "cam1", "config": {"name": "Pi camera"}, "connected": True}]}
+
+
+def _picture(content: bytes = _PNG, *, age_s: int = 5, interval_s: int = 31, status_code: int = 200) -> MagicMock:
+    """A /api/v1/cameras/snap answer stamped as PrusaLink stamps it: taken, taken plus the interval, sent."""
+    from email.utils import format_datetime
+    from datetime import datetime, timedelta, timezone
+
+    sent = datetime(2026, 12, 11, 12, 0, 0, tzinfo=timezone.utc)
+    taken = sent - timedelta(seconds=age_s)
+    resp = _mock_response(status_code=status_code, content=content)
+    resp.headers = {
+        "Last-Modified": format_datetime(taken, usegmt=True),
+        "Expires": format_datetime(taken + timedelta(seconds=interval_s), usegmt=True),
+        "Date": format_datetime(sent, usegmt=True),
+    }
+    return resp
+
+
+def _camera_routes(cameras: MagicMock, snap: MagicMock | Exception | None = None):
+    """A session that answers the camera list and the picture by path, and counts the pictures asked for."""
+    asked: list[str] = []
+
+    def request(method: str, url: str, **kwargs: Any) -> MagicMock:
+        path = urlsplit(url).path
+        asked.append(path)
+        if path == "/api/v1/cameras":
+            return cameras
+        if path == "/api/v1/cameras/snap":
+            if isinstance(snap, Exception):
+                raise snap
+            return snap
+        raise AssertionError(f"unexpected request {path}")
+
+    return request, asked
+
+
+class TestCamera:
+    """PrusaLink says it has a camera only when the printer lists a connected one."""
+
+    def test_a_listed_connected_camera_is_a_camera(self):
+        a = _adapter()
+        request, _ = _camera_routes(_mock_response(json_data=_LISTED))
+        with patch.object(a._session, "request", side_effect=request):
+            assert a.has_camera is True
+            assert a.snapshot_source == "printer"
+            assert a.capabilities.can_snapshot is True
+
+    def test_the_spec_s_bare_list_is_read_too(self):
+        a = _adapter()
+        cameras = _mock_response()
+        cameras.json.return_value = _LISTED["camera_list"]
+        request, _ = _camera_routes(cameras)
+        with patch.object(a._session, "request", side_effect=request):
+            assert a.has_camera is True
+
+    @pytest.mark.parametrize(
+        "cameras",
+        [
+            _mock_response(json_data={"camera_list": []}),
+            _mock_response(json_data={"camera_list": [{"camera_id": "cam1", "connected": False}]}),
+            _mock_response(status_code=404, ok=False),
+        ],
+        ids=["none listed", "listed, not connected", "printer firmware, no camera list"],
+    )
+    def test_no_connected_camera_is_no_camera(self, cameras):
+        a = _adapter()
+        request, asked = _camera_routes(cameras)
+        with patch.object(a._session, "request", side_effect=request):
+            assert a.has_camera is False
+            assert a.snapshot_source is None
+            assert a.get_snapshot() is None
+        assert "/api/v1/cameras/snap" not in asked
+
+    def test_an_unreadable_list_is_no_camera_never_a_fault(self):
+        a = _adapter()
+        with patch.object(a._session, "request", side_effect=requests.ConnectionError("down")):
+            assert a.has_camera is False
+
+    def test_the_answer_is_kept_for_a_minute(self):
+        a = _adapter()
+        request, asked = _camera_routes(_mock_response(json_data=_LISTED))
+        with patch.object(a._session, "request", side_effect=request):
+            assert a.has_camera and a.has_camera and a.has_camera
+        assert asked.count("/api/v1/cameras") == 1
+
+
 class TestSnapshot:
     def test_snapshot_success(self):
         a = _adapter()
-        resp = _mock_response(content=b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
-        with patch.object(a._session, "request", return_value=resp):
+        request, _ = _camera_routes(_mock_response(json_data=_LISTED), _picture())
+        with patch.object(a._session, "request", side_effect=request):
             data = a.get_snapshot()
 
-        assert data == b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+        assert data == _PNG
 
     def test_snapshot_no_camera(self):
         a = _adapter()
-        _mock_response(status_code=204, ok=False)
         with patch.object(a._session, "request", side_effect=Exception("no camera")):
             data = a.get_snapshot()
 
         assert data is None
+
+    def test_a_camera_with_no_picture_yet_says_so(self):
+        a = _adapter()
+        request, _ = _camera_routes(_mock_response(json_data=_LISTED), _picture(b"", status_code=204))
+        with patch.object(a._session, "request", side_effect=request):
+            with pytest.raises(CameraStreamError, match="hasn't taken a picture yet") as caught:
+                a.get_snapshot()
+        assert caught.value.code == "CAMERA_NO_CURRENT_PICTURE"
+
+    def test_an_old_picture_is_not_the_printer_now(self):
+        a = _adapter()
+        request, _ = _camera_routes(_mock_response(json_data=_LISTED), _picture(age_s=600, interval_s=31))
+        with patch.object(a._session, "request", side_effect=request):
+            with pytest.raises(CameraStreamError, match="10 minutes ago") as caught:
+                a.get_snapshot()
+        assert caught.value.code == "CAMERA_NO_CURRENT_PICTURE"
+
+    def test_a_picture_with_no_time_on_it_is_not_trusted(self):
+        a = _adapter()
+        picture = _picture()
+        picture.headers = {}
+        request, _ = _camera_routes(_mock_response(json_data=_LISTED), picture)
+        with patch.object(a._session, "request", side_effect=request):
+            with pytest.raises(CameraStreamError, match="didn't say when"):
+                a.get_snapshot()
+
+    def test_a_camera_gone_since_the_list_is_no_camera(self):
+        a = _adapter()
+        request, _ = _camera_routes(_mock_response(json_data=_LISTED), _mock_response(status_code=404, ok=False))
+        with patch.object(a._session, "request", side_effect=request):
+            assert a.get_snapshot() is None
+            assert a.has_camera is False
 
 
 # ---------------------------------------------------------------------------

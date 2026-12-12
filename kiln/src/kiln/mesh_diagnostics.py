@@ -426,7 +426,7 @@ def _analyze_normals(mesh: Any) -> NormalsReport:
                 adj = mesh.face_adjacency
                 adj_edges = mesh.face_adjacency_edges
                 # A face with no area has no side to face, so its winding
-                # says nothing about its neighbour's: counted here, every
+                # says nothing about its neighbor's: counted here, every
                 # zero-area sliver of a bevel reads as an inverted normal
                 # too, one defect said twice.  The degenerate count says them.
                 flat = _flat_faces(mesh)
@@ -566,19 +566,10 @@ def _detect_detached_attachment(
 ) -> bool:
     """Is a secondary component an unfused ATTACHMENT rather than debris?
 
-    Two signals together: a non-largest component that is substantial
-    (not a support sliver or internal fragment), and a body pair that
-    TOUCHES — a gap no printer can resolve (the fusion check's exact
-    measurement).  Either alone stays classified as ordinary floating
-    fragments; both together mean "remove the isolated piece" would
-    delete part of the user's model.
-
-    Deliberately narrower than the fusion check's ``near`` band, which
-    also covers designed clearances: a print-in-place hinge sits a few
-    tenths of a millimeter from its housing on purpose, and telling
-    someone to fuse it would destroy the design.  A pair at ~0mm cannot
-    be a designed clearance — nothing prints at that gap — so this is
-    the one relation that carries fix-it advice unqualified.
+    True when a non-largest, substantial component touches another body
+    (the fusion check's exact measurement); only this case carries
+    unqualified fix-it advice, and pieces with a designed clearance are
+    left alone.
     """
     if not has_fragments or len(components) < 2:
         return False

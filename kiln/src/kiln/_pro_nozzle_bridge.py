@@ -246,7 +246,7 @@ def consult_recorded_nozzle(printer_id: str) -> dict[str, Any]:
 
     ``{"diameter_mm": float | None, "material": str | None, "answered": bool,
     "positions": list | None}``.  ``diameter_mm`` and ``material`` are set
-    only for a record a person or the machine stated; a catalogue default is
+    only for a record a person or the machine stated; a catalog default is
     nobody's record and comes back ``None``, and so does a material nobody
     knows.  ``positions`` is the owner's statement of each nozzle position,
     when the record holds one (:func:`recorded_positions_of`), else ``None``.
@@ -263,7 +263,7 @@ def consult_recorded_nozzle(printer_id: str) -> dict[str, Any]:
         # Asked of the store each time, never remembered: the read is local,
         # the record can change between two checks, and a process that
         # answers for more than one account must not hand one caller's
-        # nozzle to the next.  Only the record is asked for: a catalogue
+        # nozzle to the next.  Only the record is asked for: a catalog
         # default is nobody's record, so nothing here looks one up.
         try:
             from kiln_pro.nozzle_intelligence.store_resolver import recorded_nozzle

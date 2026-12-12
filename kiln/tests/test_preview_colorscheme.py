@@ -1,7 +1,7 @@
 """Guard: every OpenSCAD preview render MUST use Kiln's colorscheme.
 
 Kiln's preview system renders through OpenSCAD with
-``--colorscheme=DeepOcean`` (a dark background + high-contrast grey
+``--colorscheme=DeepOcean`` (a dark background + high-contrast gray
 model) — the look every product preview shares. A render that omits
 ``--colorscheme`` falls back to OpenSCAD's default "Cornfield" theme
 (a yellow model on cream) — off-brand output.

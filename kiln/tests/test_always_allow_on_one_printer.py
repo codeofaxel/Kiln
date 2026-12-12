@@ -152,7 +152,7 @@ def _install_result_line() -> None:
         _result_line_installed = True
 
 
-def _png(width: int = 640, height: int = 480, grey: int = 128) -> bytes:
+def _png(width: int = 640, height: int = 480, gray: int = 128) -> bytes:
     """A real PNG the snapshot screen accepts: big enough, mid-bright, and
     varied enough not to read as a blank frame."""
     import struct
@@ -162,7 +162,7 @@ def _png(width: int = 640, height: int = 480, grey: int = 128) -> bytes:
     for y in range(height):
         row = b"\x00"
         for x in range(width):
-            v = (grey + ((x * 7 + y * 13) % 90)) % 256
+            v = (gray + ((x * 7 + y * 13) % 90)) % 256
             row += bytes((v, v, v))
         rows += row
 
@@ -601,7 +601,7 @@ class TestNoOtherDoor:
         ],
     )
     def test_a_record_with_no_end_that_the_writer_did_not_write_is_closed(self, garage, tmp_path, row):
-        """An entry dropped into the file: no end is honoured only as the
+        """An entry dropped into the file: no end is honored only as the
         whole of what the terminal door writes.  A/B: with the door check
         removed from ``Window.from_dict`` the first three rows start the
         print."""
@@ -622,7 +622,7 @@ class TestNoOtherDoor:
 
     def test_the_whole_record_is_what_the_writer_writes(self, garage, tmp_path, no_rate_limit):
         """The control for the test above: the same hand-written row with
-        nothing changed IS honoured — so each row there is refused for the
+        nothing changed IS honored — so each row there is refused for the
         one thing it changed, not because hand-written rows never work."""
         record = {
             "id": "w_handmade", "set_by": "os_user:someone", "set_at": time.time(), "until": None,
@@ -741,10 +741,9 @@ class TestAPrintUnderIt:
         assert out["success"] is False, out
 
     def test_the_line_never_says_started_for_a_start_the_adapter_turned_away(self, garage, at_terminal):
-        """Seen live: the adapter's safety gate refused a file, the tool's
-        result still read ``accepted`` (the printer had not been heard from
-        since), and the line said "Started without asking".  The line now
-        says started only when the adapter did."""
+        """The result line says started only when the adapter accepted the
+        start; a start its safety gate refused never reads as "Started
+        without asking", whatever the printer's last status says."""
         import types
 
         _turn_on()
@@ -1965,7 +1964,7 @@ class TestFromTheAccountPage:
     def test_a_status_read_makes_the_copy_without_asking_about_cameras(self, account, monkeypatch):
         """Status shows always allow turned on from the account page before
         any print.  Making that copy looks through no camera and asks no
-        catalogue: what it says about the bed is decided at its first start.
+        catalog: what it says about the bed is decided at its first start.
         A/B: with the copy deciding it when it is made this fails — a status
         read fetches a picture."""
         printer = _CameraPrinter("SERIAL-A")

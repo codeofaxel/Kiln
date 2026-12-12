@@ -65,9 +65,9 @@ class TestFeedbackTypeEnum:
 
 
 class TestPrintFeedbackDataclass:
-    """PrintFeedback to_dict() serialises enum."""
+    """PrintFeedback to_dict() serializes enum."""
 
-    def test_to_dict_serialises_feedback_type(self):
+    def test_to_dict_serializes_feedback_type(self):
         fb = PrintFeedback(
             original_prompt="a phone stand",
             feedback_type=FeedbackType.PRINTABILITY,
@@ -91,9 +91,9 @@ class TestPrintFeedbackDataclass:
 
 
 class TestImprovedPromptDataclass:
-    """ImprovedPrompt to_dict() serialises nested feedback."""
+    """ImprovedPrompt to_dict() serializes nested feedback."""
 
-    def test_to_dict_serialises_feedback_list(self):
+    def test_to_dict_serializes_feedback_list(self):
         fb = PrintFeedback(
             original_prompt="a vase",
             feedback_type=FeedbackType.PRINTABILITY,
@@ -533,7 +533,7 @@ def _mock_printer_profile(
 
 
 class TestEnhancePromptProvider:
-    """enhance_prompt_with_design_intelligence honours provider limits."""
+    """enhance_prompt_with_design_intelligence honors provider limits."""
 
     @patch("kiln.design_intelligence.get_printer_design_profile", return_value=None)
     @patch("kiln.design_intelligence.get_design_constraints")
@@ -1320,7 +1320,7 @@ class TestPromptSanityGate:
         )
         contradictions = [f for f in result.failures if f.kind == "contradiction"]
         # Detection still depends on the regex matching — this is a
-        # softer surface; we accept either behaviour but if it does
+        # softer surface; we accept either behavior but if it does
         # match, the contradiction must be flagged.
         if contradictions:
             assert any("wall thickness" in f.message for f in contradictions)

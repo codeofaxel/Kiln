@@ -90,7 +90,7 @@ _workers: list[threading.Thread] = []
 
 
 def store_path() -> Path:
-    # Resolved at call time so a moved HOME (tests, sandboxes) is honoured.
+    # Resolved at call time so a moved HOME (tests, sandboxes) is honored.
     return Path.home() / ".kiln" / "print_lineage.json"
 
 
@@ -387,7 +387,7 @@ def note_sliced_with(output_path: str | None, sliced_with: dict[str, Any] | None
 def note_one_nozzle(output_path: str | None, one_nozzle: dict[str, Any] | None) -> bool:
     """Keep, on the record of the sliced file at *output_path*, that a print
     Kiln would slice for more than one nozzle was sliced for one, and whether
-    its colours were lost (:mod:`kiln.maker_slicer_notes`): ``one_nozzle`` on
+    its colors were lost (:mod:`kiln.maker_slicer_notes`): ``one_nozzle`` on
     the record and in every answer about a print of that file
     (:func:`resolve`).  ``False`` when the file has no record.  Never
     raises."""
@@ -584,6 +584,11 @@ def _answer(record: dict[str, Any], matched_by: str) -> dict[str, Any]:
         **({"sliced_with": record["sliced_with"]} if isinstance(record.get("sliced_with"), dict) else {}),
         **({"one_nozzle": record["one_nozzle"]} if isinstance(record.get("one_nozzle"), dict) else {}),
         **({"material_swap": record["material_swap"]} if isinstance(record.get("material_swap"), dict) else {}),
+        # Where each filament's color came from, and a multi-color file
+        # sliced into fewer colors with whether the person agreed
+        # (kiln.slicer.carry_color_notes, kiln.printers.print_gate).
+        **({"slot_colors": record["slot_colors"]} if isinstance(record.get("slot_colors"), dict) else {}),
+        **({"colors_flattened": record["colors_flattened"]} if isinstance(record.get("colors_flattened"), dict) else {}),
     }
 
 

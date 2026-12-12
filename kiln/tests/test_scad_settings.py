@@ -2,8 +2,7 @@
 certain and a measured build confirms it, and refused otherwise.
 
 OpenSCAD ignores an argument a module has no parameter for and builds the
-default size: the catalog's gear rack asked for ``height=10`` (BOSL2 calls
-that size ``width``) and came out 7.16 mm tall.  Each case compiles through
+default size.  Each case compiles through
 :func:`kiln.parametric.compile_scad_source` (the provider every OpenSCAD door
 compiles through) and measures the part.  Skipped where OpenSCAD is absent.
 """
@@ -150,9 +149,8 @@ def test_the_measuring_builds_share_one_time_budget(tmp_path, monkeypatch):
 
 
 def test_a_shape_of_openscads_own_is_read_and_measures(tmp_path):
-    """``cylinder(height=10)`` built 1 mm tall and was refused with "Kiln
-    could not read its definition": the shape is part of the language, so
-    there was no source to read its settings from."""
+    """``cylinder(height=10)``, a shape of the language itself with no source
+    to read, is corrected to ``h=10`` and builds 10 mm tall."""
     build = compile_scad_source("cylinder(height=10, d=5);\n", output_path=str(tmp_path / "c.stl"))
 
     assert build.corrected_source == "cylinder(h=10, d=5);\n"
@@ -231,10 +229,9 @@ def test_every_setting_listed_for_openscads_own_shapes_is_one_it_takes(tmp_path)
 
 @pytest.mark.parametrize("written", ["{outside}", "../outside/secret.scad", "lib/../../outside/secret.scad", "link.scad"])
 def test_a_library_named_outside_the_folders_is_never_opened(tmp_path, written):
-    """The names a design includes or uses came straight from the caller's
-    code and were joined to each library folder unchecked, so on Kiln's
-    server a design could make Kiln open and read any file it named: an
-    absolute path, one climbing out with "..", or a link pointing out."""
+    """A name a design includes or uses that points outside the library
+    folders (an absolute path, one climbing out with "..", or a link
+    pointing out) is never opened."""
     from kiln.scad_settings import find_definition
 
     outside = tmp_path / "outside"
@@ -262,10 +259,8 @@ def test_a_library_inside_the_folders_is_still_read(tmp_path):
 
 
 def test_a_line_of_thousands_of_calls_is_refused_before_it_is_read():
-    """Every call on the line that passes the ignored setting was looked up
-    in the source and its libraries, once each, re-reading the source every
-    time: 4,000 calls on one line held the check for 75 s.  Past a handful
-    the compile is refused, quickly, saying why."""
+    """A line passing the ignored setting to many calls is bounded: past a
+    handful the compile is refused, quickly, saying why."""
     import time
 
     from kiln.scad_settings import resolve

@@ -1,16 +1,8 @@
 """mark_geometry — the 2D mark compiler (SVG parse + raster trace).
 
-Regression backstops for the logo-deboss engine failure modes:
-
-* ``<path>``-based SVGs dropped entirely (regex parser saw only
-  polygon/rect/circle) → mis-placed ``import()`` fallback.
-* Offset-origin viewBoxes placing the mark off the face.
-* Raster logos carved as whole-tile heightmaps: background carve +
-  perimeter frame + pixel staircase + vertically mirrored content.
-* ``fill()`` erasing even-odd holes (letter counters, outline bands).
-
-If any of these regress, a user's logo renders as the amateur artifact
-set again — these tests are the structural proof they cannot.
+Pins: ``<path>``-based SVGs are parsed; offset-origin viewBoxes land on the
+face; raster logos trace to outlines, not heightmaps; even-odd holes (letter
+counters, outline bands) are kept.
 """
 
 import logging
@@ -70,11 +62,9 @@ class TestSvgParser:
         assert scad.count("],[") >= 1  # second path present
 
     def test_to_scad_grows_union_to_dissolve_tangencies(self):
-        # Sub-polygons that touch edge-on without overlapping (a glyph
-        # stem meeting its diagonal) extrude into pinched, non-manifold
-        # edges unless the evaluated region is grown by an epsilon so the
-        # tangency becomes a real overlap.  The wrap must GROW only —
-        # a grow-then-shrink closing re-creates the near-tangency.
+        # Sub-polygons that touch edge-on must extrude as one manifold
+        # solid; the evaluated region is grown by a small epsilon and is
+        # never shrunk back.
         from kiln.mark_geometry import MarkGeometry
 
         tangent = MarkGeometry(
@@ -644,8 +634,8 @@ class TestRasterTrace:
         assert areas[0] < areas[1]  # hole strictly inside outer
 
     def test_no_frame_no_background(self, tmp_path):
-        # THE framelessness regression: geometry must exist ONLY where
-        # ink is — nothing at the image border, no full-tile ring.
+        # Geometry must exist ONLY where ink is — nothing at the image
+        # border, no full-tile ring.
         p = _write_png(
             tmp_path, "mark.png", lambda d: d.rectangle([80, 40, 119, 59], fill=0)
         )
@@ -658,13 +648,12 @@ class TestRasterTrace:
     def test_orientation_not_mirrored(self, tmp_path):
         # Ink square in the image's TOP-LEFT corner region.  After
         # compile (centered, Y-up), it must sit at negative-x POSITIVE-y.
-        # The old stencil heightmap rendered this upside down.
         p = _write_png(
             tmp_path, "corner.png", lambda d: d.rectangle([10, 10, 40, 30], fill=0),
         )
         m = trace_image_to_mark(p)
         assert m is not None
-        # Add a second anchor so the mark isn't recentred onto itself.
+        # Add a second anchor so the mark isn't recentered onto itself.
         p2 = _write_png(
             tmp_path,
             "corner2.png",
@@ -687,8 +676,8 @@ class TestRasterTrace:
         assert cx < 0 and cy > 0  # image-top-left → math-top-left
 
     def test_transparent_background_is_ground_not_ink(self, tmp_path):
-        # RGBA logo with transparent background: the old pipeline's
-        # bare convert('L') turned transparency into solid black ink.
+        # RGBA logo with transparent background: transparent pixels are
+        # not ink.
         from PIL import Image, ImageDraw
 
         img = Image.new("RGBA", (100, 100), (0, 0, 0, 0))
@@ -729,7 +718,7 @@ class TestEmbossIntegration:
         with open(svg_p, "w") as f:
             f.write(OFFSET_VIEWBOX_SVG)
         info = prepare_svg_for_emboss(svg_p, str(tmp_path))
-        # Tangency-dissolving grow wrap, then the union of polygon groups.
+        # Tangent strokes merge into one clean outline.
         assert info["openscad_polygons"].startswith("offset(delta=")
         assert "union()" in info["openscad_polygons"]
         assert info["openscad_polygons_fill_safe"] is False
@@ -783,18 +772,9 @@ class TestEmbossIntegration:
         assert "difference" in scad
 
     def test_tangent_glyph_rings_deboss_is_watertight(self, tmp_path):
-        """Replays the pinched-edge incident with the geometry that caused it.
-
-        The rings below are the arm and stem of a real wordmark glyph, taken
-        from the mesh that surfaced this: one even-odd group whose sub-strokes
-        run tangent, the curve-flattened arm grazing the stem's straight edge.
-        Extruded as-is they produce edges carrying four triangles — a pinch no
-        repair pass can sew, because it is not a hole.  The grow-by-epsilon
-        wrap in to_scad() has to dissolve the tangency at the source.
-
-        Straight-edged stand-ins do NOT reproduce this (tangent squares union
-        cleanly); the flattened curve against a straight edge is the case that
-        does, which is why the fixture is real geometry rather than a sketch.
+        """Tangent sub-strokes of one even-odd group (a curved arm grazing a
+        straight stem, from a real glyph) extrude to a manifold mesh with no
+        edge shared by more than two triangles.
         """
         import subprocess
 
@@ -847,8 +827,8 @@ class TestEmbossIntegration:
         assert "fill()" in block2  # legacy hull-fragment path keeps the glue
 
 
-# Real tangent sub-strokes of a wordmark glyph — the geometry that
-# produced the pinched edges this module's regression test replays.
+# Real tangent sub-strokes of a wordmark glyph, used by the watertight
+# deboss test.
 _GLYPH_ARM = [
     (-32.1040, -33.9120), (-32.1040, -4.1200), (-31.6079, -3.5162),
     (-31.1115, -2.9130), (-30.6149, -2.3102), (-30.1180, -1.7080),
@@ -912,11 +892,8 @@ def _write_cube_stl(path: str, size: float) -> None:
 class TestWhiteInkTransparency:
     """The light variant of a brand mark: white ink, transparent surround.
 
-    Flattened onto white it is invisible, so before the alpha-as-ink
-    fallback the trace door raised ValueError and the heightmap fallback
-    produced a blank part.  The mark's geometry lives in the alpha
-    channel, and ink colour never changes carve geometry — the white
-    variant must trace exactly like the dark variant.
+    Ink color never changes carve geometry — the white variant must trace
+    exactly like the dark variant.
     """
 
     def _logo(self, tmp_path, fill):
@@ -942,7 +919,7 @@ class TestWhiteInkTransparency:
         dark = trace_image_to_mark(self._logo(tmp_path, (0, 0, 0, 255)))
         assert white is not None and not white.is_empty
         assert dark is not None and not dark.is_empty
-        # Same alpha coverage -> same traced geometry, whatever the colour.
+        # Same alpha coverage -> same traced geometry, whatever the color.
         assert white.width == pytest.approx(dark.width, rel=0.02)
         assert white.height == pytest.approx(dark.height, rel=0.02)
         assert sum(len(g) for g in white.groups) == sum(
@@ -1084,10 +1061,8 @@ _KILN_LOGO = Path(__file__).resolve().parents[2] / "docs" / "assets" / "kiln-log
 class TestRealLogoReachesTheTraceDoor:
     """The Kiln logo is white and orange line art on a transparent field.
 
-    ``image_style="auto"`` routes a mark to the trace door only when the
-    bi-level detector says so, and the detector read the flattened image —
-    on which the white strokes had already vanished.  The logo was routed
-    to photo relief, and even an explicit trace caught only the orange.
+    Under ``image_style="auto"`` it must be traced, catching both the white
+    and the orange strokes.
     """
 
     def test_detector_sees_a_mark(self):
@@ -1108,10 +1083,8 @@ class TestRealLogoReachesTheTraceDoor:
 
 class TestTraceCollapsesTheStaircase:
     def test_slanted_stroke_traces_to_its_corners(self, tmp_path):
-        """A steep slanted stroke, resampled to the trace size and
-        thresholded, wobbles by about a pixel in a long beat; a sub-pixel
-        tolerance kept every wobble as a vertex (592 of them here) and the
-        carve showed a staircase along every slope."""
+        """A steep slanted stroke traces to a straight edge, not a staircase
+        of pixel-scale vertices."""
         from PIL import Image, ImageDraw
 
         from kiln.mark_geometry import trace_image_to_mark

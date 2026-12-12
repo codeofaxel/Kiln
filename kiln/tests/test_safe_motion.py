@@ -6,7 +6,7 @@ Coverage areas:
 - Canonical sequence builders (lift+home, resume preamble, abort,
   firmware-resume positioning)
 - Occupied-region extraction from real sliced gcode and a gcode-3MF
-- Park-point planning against real catalogue bed geometries
+- Park-point planning against real catalog bed geometries
   (corner-origin bedslinger, CoreXY, enclosed) including refusal paths
 - Klipper homing-config analysis (safe_z_home / probe / endstop)
 """
@@ -248,10 +248,10 @@ class TestOccupiedRegion:
 
 
 # ---------------------------------------------------------------------------
-# Park planning against catalogue geometries
+# Park planning against catalog geometries
 # ---------------------------------------------------------------------------
 
-#: The session fixture's synthetic printers (see ``test_catalogue_geometries_resolve``).
+#: The session fixture's synthetic printers (see ``test_catalog_geometries_resolve``).
 BEDSLINGER = "kilntest_open"      # 220 x 220 x 250, corner origin
 COREXY = "kilntest_enclosed"      # 256 x 256 x 256
 LARGE = "kilntest_big"            # 350 x 350 x 400
@@ -264,19 +264,19 @@ def _region(x0: float, x1: float, y0: float, y1: float, margin: float = 10.0) ->
 
 
 class TestParkPlanning:
-    def test_catalogue_geometries_resolve(self):
+    def test_catalog_geometries_resolve(self):
         # The geometries these tests rely on, verified against the session
         # fixture's synthetic rows: a 220 mm corner-origin bedslinger, a
         # 256 mm enclosed CoreXY and a 350 mm large-format machine
-        # (tests/fixtures/printer_catalogue_test.json).  A real printer's bed
+        # (tests/fixtures/printer_catalog_test.json).  A real printer's bed
         # is served from its record, so the planner is exercised on rows a
         # public install always holds.
         assert get_build_volume(BEDSLINGER) == (220.0, 220.0, 250.0)
         assert get_build_volume(COREXY) == (256.0, 256.0, 256.0)
         assert get_build_volume(LARGE) == (350.0, 350.0, 400.0)
 
-    def test_bedslinger_centre_part_parks_clear(self):
-        # Corner-origin 220 mm bedslinger, 60x60 part centred on the bed.
+    def test_bedslinger_center_part_parks_clear(self):
+        # Corner-origin 220 mm bedslinger, 60x60 part centered on the bed.
         park = plan_park_point(BEDSLINGER, _region(80, 140, 80, 140))
         assert park.ok is True
         x, y = park.xy
@@ -631,7 +631,7 @@ _PARK_CONFIG = {
 
 class TestPlanLivePark:
     def test_proven_route_to_far_corner(self):
-        # Part in the centre; home at origin corner (from config).
+        # Part in the center; home at origin corner (from config).
         region = _region(80, 140, 80, 140)
         route = plan_live_park(
             BEDSLINGER, home_xy_from_config(_PARK_CONFIG), region,
@@ -757,7 +757,7 @@ class TestStopAfterLine:
 
 
 # ---------------------------------------------------------------------------
-# Homing behaviour from the machine's own config
+# Homing behavior from the machine's own config
 # ---------------------------------------------------------------------------
 
 
@@ -801,7 +801,7 @@ class TestBedRectFromConfig:
 
 class TestBedRectOverride:
     """A machine's own config beats the catalogue — and covers printers
-    the catalogue has never heard of."""
+    the catalog has never heard of."""
 
     _RECT = (-13.0, 256.0, 0.0, 256.0)
 

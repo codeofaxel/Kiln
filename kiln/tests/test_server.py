@@ -393,9 +393,8 @@ class TestStartPrint:
     @patch.dict("os.environ", {"KILN_SKIP_PREVIEW_GATE": "1"})
     @patch("kiln.server._get_adapter")
     def test_success(self, mock_get_adapter):
-        # KILN_SKIP_PREVIEW_GATE=1 bypasses the preview-token gate added
-        # in d1ef6f4 (incident-#0 safety hardening); production paths go
-        # through issue_preview_token() + preview_token=.
+        # KILN_SKIP_PREVIEW_GATE=1 bypasses the preview-token gate;
+        # production paths go through issue_preview_token() + preview_token=.
         adapter = MagicMock(spec=OctoPrintAdapter)
         adapter.start_print.return_value = PrintResult(
             success=True, message="Started printing benchy.gcode."
@@ -465,10 +464,8 @@ class TestCancelPrint:
 
     @patch("kiln.server._get_adapter")
     def test_preserve_temperatures_restores_targets(self, mock_get_adapter):
-        """preserve_temperatures=True re-asserts pre-cancel targets so the
-        Bambu firmware's default cool-on-cancel behaviour doesn't kill bed
-        adhesion when the caller plans to start a resume 3MF immediately
-        (mid-print decoration swap workflow)."""
+        """preserve_temperatures=True re-asserts the pre-cancel bed and nozzle
+        targets after the cancel instead of letting the printer cool to idle."""
         adapter = MagicMock(spec=OctoPrintAdapter)
         adapter.cancel_print.return_value = PrintResult(success=True, message="Print cancelled.")
         state = MagicMock()
@@ -507,13 +504,10 @@ class TestCancelPrint:
     @patch("kiln.server._get_adapter")
     def test_preserve_temperatures_default_false_preserves_legacy(self, mock_get_adapter):
         """Without the opt-in, cancel_print does not re-assert temperature
-        targets — the printer cools to idle as before.
+        targets — the printer cools to idle.
 
-        Note: get_state() IS called once during cancel (Layer 6 early-cancel
-        incident capture added in d0d076b7), but no set_*_temp calls fire
-        and no preserved_temperatures field is returned.  The legacy
-        contract is "don't keep heaters warm," not "don't touch the
-        adapter at all."
+        get_state() is called once during cancel, but no set_*_temp calls
+        fire and no preserved_temperatures field is returned.
         """
         adapter = MagicMock(spec=OctoPrintAdapter)
         adapter.cancel_print.return_value = PrintResult(success=True, message="Print cancelled.")
@@ -1007,7 +1001,7 @@ class TestSendGcode:
 # ---------------------------------------------------------------------------
 
 class TestGetAdapter:
-    """Tests for the _get_adapter lazy-initialisation function."""
+    """Tests for the _get_adapter lazy-initialization function."""
 
     def test_missing_host(self, monkeypatch):
         """Missing KILN_PRINTER_HOST raises RuntimeError."""
@@ -1762,7 +1756,7 @@ class TestRegisterPrinter:
         assert "my-moonraker" in fresh_registry
 
     def test_an_unknown_printer_model_is_recorded_and_said_so(self, monkeypatch):
-        """A model the catalogue does not know is recorded once its make is
+        """A model the catalog does not know is recorded once its make is
         said (kiln.printer_declaration), and the door says what the home/park
         gate will say later.  With no make it is refused, never guessed.
         (The unknown printer is one Kiln has no row for, the Switchwire; a
@@ -1777,7 +1771,7 @@ class TestRegisterPrinter:
             printer_model="Voron Trident",
         )
         assert result["success"] is True
-        assert not any("catalogue row" in w for w in result.get("warnings", []))  # a name the row lists
+        assert not any("catalog row" in w for w in result.get("warnings", []))  # a name the row lists
 
         result = register_printer(
             name="mystery2", printer_type="moonraker", host="http://klipper.local",
@@ -1793,9 +1787,9 @@ class TestRegisterPrinter:
         )
         assert result["success"] is True
         warning = "\n".join(result["warnings"])
-        assert "'voron_switchwire' is not a catalogue row" in warning
+        assert "'voron_switchwire' is not a catalog row" in warning
         assert "home_axes / park_head will refuse" in warning
-        assert "Closest catalogue rows: voron_trident" in warning
+        assert "Closest catalog rows: voron_trident" in warning
         assert fresh_registry.get("mystery2").declared_printer_model() == "voron_switchwire"
 
     def test_moonraker_no_api_key(self, monkeypatch):
@@ -2824,7 +2818,7 @@ class TestRecentEvents:
 # ---------------------------------------------------------------------------
 
 class TestGetThingiverse:
-    """Tests for the _get_thingiverse lazy-initialisation function."""
+    """Tests for the _get_thingiverse lazy-initialization function."""
 
     def test_missing_token(self, monkeypatch):
         import kiln.server as mod
@@ -3608,10 +3602,8 @@ class TestWrapGcodeAs3mf:
 class TestMapPrinterHintToProfileId:
     """Direct unit tests for the slice-profile hint resolver.
 
-    Regression guard: every Bambu model Kiln ships a slicer profile for
-    must resolve from a free-form hint, including the canonical id.  The
-    A2L previously fell through to None (no branch) even though its
-    profile shipped — this pins it and the siblings against re-breakage.
+    Every Bambu model Kiln ships a slicer profile for must resolve from a
+    free-form hint, including the canonical id.
     """
 
     def test_a2l_hints_resolve(self):
@@ -3764,12 +3756,14 @@ class TestResliceWithOverrides:
         from kiln.slicer import SlicerNotFoundError
 
         with patch("kiln.slicer.slice_file") as mock_slice:
-            mock_slice.side_effect = SlicerNotFoundError("No slicer found")
+            mock_slice.side_effect = SlicerNotFoundError("No slicer is installed where Kiln can find it.")
             result = reslice_with_overrides(input_path=str(stl))
 
         assert result["success"] is False
         assert result["error"]["code"] == "SLICER_NOT_FOUND"
-        assert "PrusaSlicer or OrcaSlicer" in result["error"]["message"]
+        assert result["error"]["message"] == (
+            "Kiln couldn't reslice the model: No slicer is installed where Kiln can find it."
+        )
 
     @patch("kiln.server._check_auth", return_value=None)
     @patch("kiln.slicer_profiles.validate_profile_for_printer")
@@ -4391,11 +4385,9 @@ class TestMonitorPrint:
 class TestMonitorPrintStaleness:
     """The report says when it is describing the past.
 
-    The incident this covers: a printer paused at layer 0 with an error was
-    reported as printing, off a cache that had stopped advancing.  The report
-    already had a staleness detector, and it was structurally unreachable at
-    the moment it was needed — it keys on printer-reported elapsed time, which
-    the Bambu adapter only computes above 0% completion.
+    A status cache that has stopped advancing is reported as stale even before
+    the print shows any progress, so a paused printer is not reported as
+    printing.
     """
 
     def _adapter(self, state_fields: dict, job_fields: dict):
@@ -4859,8 +4851,8 @@ class TestResolveUseAms:
         assert result["ams_mapping"] == [2]
 
     def test_auto_routes_despite_tray_now_255(self):
-        """A1/AMS Lite reports tray_now='255' even with trays loaded; auto
-        must still route to AMS.  This is the headline regression."""
+        """On an A1 with AMS Lite, auto must route to AMS whenever trays are
+        loaded."""
         from kiln.server import _resolve_use_ams
 
         adapter = MagicMock()
@@ -4937,8 +4929,8 @@ class TestResolveUseAms:
         assert result["selection"] == {"slot": 0, "name": "A1", "type": "PLA", "color": ""}
 
 
-class TestWrapGcodeSaysWhetherColoursAreLoaded:
-    """wrap_gcode_as_3mf is a colouring door when filament colours are given."""
+class TestWrapGcodeSaysWhetherColorsAreLoaded:
+    """wrap_gcode_as_3mf is a coloring door when filament colors are given."""
 
     _AMS = {
         "units": [{"unit_id": "0", "trays": [
@@ -4949,7 +4941,7 @@ class TestWrapGcodeSaysWhetherColoursAreLoaded:
 
     @patch("kiln.server._resolve_effective_printer_name", return_value="default")
     @patch("kiln.server._get_adapter")
-    def test_colours_given_are_checked_against_the_spools(self, mock_get_adapter, _name):
+    def test_colors_given_are_checked_against_the_spools(self, mock_get_adapter, _name):
         adapter = MagicMock(spec=BambuAdapter)
         adapter.wrap_gcode_as_3mf.return_value = "/tmp/output.3mf"
         adapter.get_ams_status.return_value = self._AMS
@@ -4968,7 +4960,7 @@ class TestWrapGcodeSaysWhetherColoursAreLoaded:
         assert "ams_advisory" not in result
 
     @patch("kiln.server._get_adapter")
-    def test_no_colours_given_means_nothing_to_say(self, mock_get_adapter):
+    def test_no_colors_given_means_nothing_to_say(self, mock_get_adapter):
         adapter = MagicMock(spec=BambuAdapter)
         adapter.wrap_gcode_as_3mf.return_value = "/tmp/output.3mf"
         mock_get_adapter.return_value = adapter

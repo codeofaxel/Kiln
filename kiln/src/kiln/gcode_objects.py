@@ -10,7 +10,7 @@ begin and end, in its own dialect:
 * Klipper (PrusaSlicer, OrcaSlicer, SuperSlicer with object labelling):
   ``EXCLUDE_OBJECT_START NAME=part_1`` / ``EXCLUDE_OBJECT_END``.  The name
   is what Klipper's ``EXCLUDE_OBJECT`` takes.
-* PrusaSlicer (Marlin flavour): ``; printing object cube.stl id:0 copy 1``
+* PrusaSlicer (Marlin flavor): ``; printing object cube.stl id:0 copy 1``
   and ``; stop printing object ...``; each copy is its own object.
 * Marlin cancel-object: ``M486 S3`` starts object 3 and ``M486 S-1`` ends
   it; the index is what ``M486 P`` takes.

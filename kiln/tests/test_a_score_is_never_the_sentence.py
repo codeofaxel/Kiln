@@ -287,11 +287,8 @@ class TestTheVerdictDoorsSayNoScore:
 
 
 def test_auto_orient_models_description_sells_no_plan_and_names_no_hint_field():
-    """OpenAI's scan of the hosted ChatGPT door held auto_orient_model for
-    review: of every tool on that door it was the one whose description named
-    a plan ("when the signed-in plan includes Kiln Pro") and the hint field a
-    free caller is told about (``upgrade_hint``).  A description says what the
-    tool does; the plan is said once, at the wall, by the reply itself."""
+    """A tool's description says what the tool does and names no plan or
+    upgrade hint; the plan is said once, at the wall, by the reply itself."""
     from kiln import server
 
     tool = {t.name: t for t in server.mcp._tool_manager.list_tools()}["auto_orient_model"]

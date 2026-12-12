@@ -1,7 +1,7 @@
 """A ``Tool`` object's schema is read through ``mcp_compat`` on either SDK.
 
 SDK 2 renamed the field ``input_schema`` and kept ``inputSchema`` only as a
-serialisation alias, which plain attribute access does not see.  The
+serialization alias, which plain attribute access does not see.  The
 ``tools/list`` mutator that strips ``default`` from every published schema
 read ``tool.inputSchema``, found nothing on SDK 2, and quietly published
 every default — the one thing it exists to prevent.  Each test here runs a

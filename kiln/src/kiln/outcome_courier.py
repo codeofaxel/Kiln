@@ -30,7 +30,7 @@ nozzle sizes it used; and how much plastic it used
 (:func:`kiln.material_used.fields_of`: the grams, where the figure came from
 in one word, the filament's type words and grams per extruder).  No printer
 name, serial, address, file name, settings, spool
-id, spool name or colour; a system string in ``notes`` with no label (a
+id, spool name or color; a system string in ``notes`` with no label (a
 hook's "auto-recorded ...") stays here.
 
 Not sent: a print of a file that is no kept design (no version to mark), a

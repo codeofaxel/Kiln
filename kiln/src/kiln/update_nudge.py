@@ -1,50 +1,31 @@
 """Attach the update offer to the first tool result of a session.
 
-The nudge already exists on three surfaces — the CLI banner, the MCP
-server instructions, and the ``update`` block on ``get_started`` /
-``kiln_health`` — and yet ``upgrade_kiln`` has never been recorded
-firing.  The plausible reason: the instructions surface is one sentence
-inside a long preamble an agent reads once on connect, and a session
-that never calls ``get_started`` sees nothing else.  A structured field
-riding the FIRST tool result of the session is in the agent's working
-context at the exact moment it is composing a reply, which is as close
-to unmissable as a hosted-agent surface gets.
+The offer rides the first tool result as a structured field, attached
+through the lowlevel handler (:func:`kiln.mcp_compat.wrap_call_tool_result`),
+the same path :mod:`kiln.local_stage` uses.
 
-Mechanics mirror :mod:`kiln.local_stage`, the one attach path measured
-to actually work: the tool-manager hook the telemetry counters use runs
-with ``convert_result=True``, so a dict mutation there is silently lost;
-only the lowlevel handler (via :func:`kiln.mcp_compat.wrap_call_tool_result`)
-sees the real result object.
+Behavior contract:
 
-Behaviour contract:
-
-* at most ONE attach per process — a nudge, not a nag;
-* never on a failure-shaped result (an error is a bad moment to upsell
-  an upgrade, and the agent should relay the error undistracted);
+* at most ONE attach per process;
+* never on a failure-shaped result;
 * never on a result that already carries an update block (``get_started``
   / ``kiln_health`` own that surface);
-* never on the hosted multi-tenant server — its package version is the
-  SERVER's, and telling a web user to pip-upgrade is nonsense;
+* never on the hosted multi-tenant server, whose package version is the
+  server's;
 * payload is exactly :func:`kiln.version_check.check_for_update`'s dict
-  (one contract, defined once) plus the agent-contract sentence the
-  server instructions already carry;
-* every attach records ``shown_tool_result`` in the daily stats, so the
-  aggregate reports can finally show whether the nudge converts —
-  attaches with no recorded upgrade attempts and attempts with no
-  successes are different product failures needing different fixes.
+  plus the agent-contract sentence the server instructions already carry;
+* every attach records ``shown_tool_result`` in the daily stats.
 
 When Kiln's servers have said this install is below the version they
 require (:func:`kiln.version_check.required_update`), the first result
-carries that instead, whatever its shape, because the person needs it before
-anything else: "Kiln X is required. Update now?" and one line of why.  Said
-once a day across sessions, so a reconnect does not repeat it.  A Kiln whose
-copy on disk is already new enough, while the one running is not, restarts
-itself onto it (:mod:`kiln.update_restart`); only when it cannot is the
-person told that a restart finishes it.  Nothing is said unless the servers
-said it.
+carries that instead, whatever its shape: "Kiln X is required. Update
+now?" and one line of why, said once a day across sessions.  A Kiln whose
+copy on disk is already new enough, while the one running is not,
+restarts itself onto it (:mod:`kiln.update_restart`); only when it cannot
+is the person told that a restart finishes it.  Nothing is said unless
+the servers said it.
 
-Never raises: an upgrade hint that breaks a tool result would be the
-tail wagging the dog.
+Never raises.
 """
 
 from __future__ import annotations
@@ -118,8 +99,8 @@ def _required_block(required: dict, restart: str = "") -> dict:
             block["note"] = _RESTARTING_NOTE
         elif restart == "after_print":
             block["say"] = (
-                f"Kiln {target} is installed. Kiln will restart onto it after the print it's "
-                "watching finishes, the next time Kiln is used."
+                f"Kiln {target} is installed. Kiln will restart onto it once no printer is "
+                "printing and every printer can be checked, the next time Kiln is used."
             )
             block["note"] = _RESTARTING_NOTE
         return block

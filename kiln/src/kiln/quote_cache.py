@@ -84,7 +84,7 @@ class CachedQuote:
         return time.time() >= self.expires_at
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialise to a plain dict suitable for JSON output."""
+        """Serialize to a plain dict suitable for JSON output."""
         data = asdict(self)
         data["is_expired"] = self.is_expired
         return data
@@ -120,7 +120,7 @@ class QuoteCacheConfig:
                 )
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialise to a plain dict suitable for JSON output."""
+        """Serialize to a plain dict suitable for JSON output."""
         return asdict(self)
 
 
@@ -296,7 +296,7 @@ class QuoteCache:
         :param material: Material identifier.
         :param quantity: Part quantity.
         :param quote_id: The quote's own id.
-        :returns: SHA-256 hex digest of the normalised concatenation.
+        :returns: SHA-256 hex digest of the normalized concatenation.
         """
         raw = (
             f"{provider.lower().strip()}|{service_type.lower().strip()}|{material.lower().strip()}"

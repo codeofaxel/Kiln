@@ -12,16 +12,12 @@ decoration to a face of a generated STL.  Doing this correctly requires:
 - **Auto-detecting fit problems** — text falling off the side,
   dropping into a cutout, shrinking below the FDM legibility floor
 
-Reinventing any of those is exactly how text juts off a nameplate, a
-license-plate frame's cutout comes out half-depth, and a multi-line
-extrude breaks.  The pieces below wrap the canonical
-:mod:`kiln.emboss_generator` + :mod:`kiln.surface_intelligence` engine
-so every caller gets the correct path with one function call.
+The pieces below wrap the canonical :mod:`kiln.emboss_generator` +
+:mod:`kiln.surface_intelligence` engine, one function call per job.
 
 These helpers are the **single supported path** for adding decoration
-to a custom-generated STL.  Hand-rolling ``linear_extrude(text(...))``
-SCAD inline is an antipattern — every custom product decoration
-must route through the emboss engine instead.
+to a custom-generated STL: every custom product decoration routes
+through the emboss engine.
 
 SIZING CONTRACT (the text-sizing seam)
 --------------------------------------
@@ -35,7 +31,7 @@ The LAYOUT layer decides, the engine executes:
   the real inscribed width at each line's band.  Because its sizes are
   computed from real metrics, the engine's overflow guard never fires
   for them: the size this helper requests is the size that ships.
-- :func:`kiln.emboss_generator.generate_emboss_scad` honours explicit
+- :func:`kiln.emboss_generator.generate_emboss_scad` honors explicit
   sizes that fit VERBATIM and clamps down — always warning — only on
   genuine overflow (face box, or an elliptical face's rim).  Its auto
   mode fills the caller's box exactly; margins are a layout concern.
@@ -101,18 +97,10 @@ def _render_post_flip_preview(
     """Render a PNG showing what the user sees AFTER physically flipping
     the decorated object along its natural flip axis.
 
-    This is the mandatory verification preview for bottom-face
-    engravings — the human approval gate at the inspection-bundle
-    surface depends on seeing the post-flip orientation rather than
-    the print-orientation view (which hides the engraving on the
-    bottom face).
-
-    Implementation mirrors the canonical Kiln OpenSCAD render pattern
-    used by :mod:`kiln.model_visualizer` and :mod:`kiln.multicolor_3mf`:
-    write a tiny SCAD that ``import()``s the STL with a wrapping
-    transformation, call OpenSCAD with ``--imgsize 800,600
-    --colorscheme DeepOcean`` and a 3/4 camera, save the resulting
-    PNG to *output_dir* under *filename*.
+    This is the required verification preview for bottom-face
+    engravings, shown in the post-flip orientation.  Rendered through
+    OpenSCAD with Kiln's preview colors and a 3/4 camera, saved to
+    *output_dir* under *filename*.
 
     :param decorated_stl: Path to the decorated STL (engine output).
     :param flip_axis: ``"x"`` for an X-axis physical flip (natural
@@ -148,9 +136,8 @@ def _render_post_flip_preview(
     png_path = os.path.join(output_dir, filename)
     scad_path = os.path.join(output_dir, filename.replace(".png", ".scad"))
 
-    # Pre-rotate the imported STL by the user's natural physical
-    # flip.  Rendered top-down via the canonical 3/4 camera so the
-    # post-flip bottom face is what fills the frame.
+    # Pre-rotate the imported STL by the user's natural physical flip, so the
+    # bottom face fills the canonical 3/4 view.
     if flip_axis == "x":
         flip_clause = "rotate([180, 0, 0])"
     elif flip_axis == "y":
@@ -163,12 +150,8 @@ def _render_post_flip_preview(
     with open(scad_path, "w", encoding="utf-8") as fh:
         fh.write(scad_body)
 
-    # ``--autocenter --viewall`` lets OpenSCAD frame the rotated STL
-    # without us having to know its bounding box ahead of time — the
-    # post-flip transformation moves the object off origin and a
-    # fixed camera distance crops the engraving out of frame.
-    # Supersample: render oversized then Lanczos-downscale for crisp
-    # edges — one shared knob governs every OpenSCAD preview surface.
+    # ``--autocenter --viewall`` frames the rotated STL whatever its bounding
+    # box.  Supersampled through the one knob every OpenSCAD preview shares.
     ss = effective_supersample()
     cmd = [
         openscad,
@@ -205,36 +188,26 @@ def _render_post_flip_preview(
     return png_path
 
 
-# FDM legibility floor — text smaller than this disappears into layer
-# lines on a 0.4mm nozzle / 0.2mm layer-height print.  Empirical, not
-# a hard physical limit — at 4mm cap-height "Bold" stays readable but
-# "Regular" already softens.  Below this the helper auto-warns.
+# FDM legibility floor: the smallest font size the helper accepts for a
+# 0.4mm nozzle / 0.2mm layer-height print.  Below this the helper warns.
 _FDM_TEXT_LEGIBILITY_FLOOR_MM = 4.0
 
 
-# Emboss/deboss depth legibility floor — the carving needs at least
-# ~3x the nozzle diameter of vertical structure for the engraving to
-# read at arm's-length.  Calibrated against the 1.2mm A1 (0.4mm
-# nozzle) empirical floor calibrated from print testing; at 3x
-# this extrapolates to 1.8mm on a 0.6mm Prusa MK4 nozzle and 0.75mm
-# on a 0.25mm precision nozzle.  Used by :func:`emboss_text_on_face`
-# and :func:`emboss_text_lines_on_face` to refuse depth values that
-# would render as illegible smears on the user's printer.
+# Emboss/deboss depth legibility floor: 3x the nozzle diameter (1.2mm on a
+# 0.4mm nozzle, 1.8mm on 0.6mm, 0.75mm on 0.25mm).  Used by
+# :func:`emboss_text_on_face` and :func:`emboss_text_lines_on_face` to refuse
+# depth values below it.
 _DEPTH_LEGIBILITY_FLOOR_MULTIPLIER = 3.0
 
 
 def _depth_legibility_floor_mm(nozzle_diameter_mm: float) -> float:
     """Minimum ``depth_mm`` for emboss/deboss text to read at arm's length.
 
-    Returns ``nozzle_diameter_mm × 3``.  Anything below this is a
-    legibility risk — the carving walls don't have enough vertical
-    structure to survive shrinkage, sag, and layer-line interference.
-
-    Calibrated against the Bambu A1 (0.4mm nozzle → 1.2mm floor)
-    per empirical print testing.
+    Returns ``nozzle_diameter_mm × 3``; for a 0.4 mm nozzle the floor is
+    1.2 mm.
 
     :param nozzle_diameter_mm: The active printer's nozzle diameter.
-    :returns: Floor depth in millimetres.
+    :returns: Floor depth in millimeters.
     """
     return nozzle_diameter_mm * _DEPTH_LEGIBILITY_FLOOR_MULTIPLIER
 
@@ -270,9 +243,8 @@ class DepthBelowLegibilityFloor(ValueError):
     (e.g. "use depth_mm >= 1.8 on a 0.6mm nozzle") without re-deriving
     the floor.
 
-    Refuses to produce a preview / SCAD / STL of text that will print as
-    an illegible smear.  A clear actionable error beats a
-    "preview-of-broken" output.
+    Raised instead of producing a preview / SCAD / STL of text that will
+    print illegibly.
 
     Example:
 
@@ -633,13 +605,6 @@ def fit_text_to_strip(
     benefits from the same "will it fit / would it overflow / would
     it be too small to read" check.
 
-    A license-plate frame's text dropping into the cutout is the
-    canonical example: a band 24mm tall housing text auto-sized
-    to 15mm with valign=center has its bottom at -7.5mm relative to
-    the band centre, which on that frame falls inside the 152mm
-    plate cutout window.  Catching that here, before the SCAD ships,
-    means users never see a visibly broken render.
-
     :param text: The string to fit.
     :param strip_width_mm: Available width in mm.
     :param strip_height_mm: Available height in mm.
@@ -650,7 +615,7 @@ def fit_text_to_strip(
     :param min_size_mm: Minimum legible font size in mm.  Defaults to
         the FDM legibility floor (4mm at 0.4mm nozzle / 0.2mm layer).
     :param char_aspect: Average glyph width as a fraction of font
-        size (default 0.6 — empirical for Liberation Sans Bold).
+        size (default 0.6, for Liberation Sans Bold).
         Raise to 0.7 for serif fonts, drop to 0.5 for condensed.
     :param raise_on_no_fit: When ``True`` and the text cannot fit
         legibly, raise :class:`TextDoesNotFitError` instead of
@@ -752,25 +717,22 @@ def compute_text_line_layout(
     This is the sizing half of :func:`emboss_text_lines_on_face`, pure
     math over the face dict so it can be tested and reused without an
     emboss compile.  Sizes come from the engine's MEASURED glyph metrics
-    (:func:`kiln.emboss_generator.measure_text_block_mm`) — one cached
-    sub-second probe per (text, font) — so the width used here is the
-    width that ships.  When no OpenSCAD binary is available the
-    0.6-per-char legacy estimate keeps the layout functional (coarse
-    beats broken; the engine's guard also degrades to the same
-    estimate, so the two layers still agree).
+    (:func:`kiln.emboss_generator.measure_text_block_mm`), so the width
+    used here is the width that ships.  When no OpenSCAD binary is
+    available a 0.6-per-character estimate is used, the same one the
+    engine falls back to.
 
     Constraints applied, in order:
 
     1. Width: every line's measured run at its hierarchy ratio stays
        within 0.85 of the usable box (``face_w x line_scale``, further
-       clamped by *min_edge_margin_mm* — the same clamp the engine
-       applies, mirrored here so the engine never has to re-fit).
+       clamped by *min_edge_margin_mm*, the same clamp the engine
+       applies).
     2. Height: the primary line's measured glyph height fits its strip
        (``face_h x line_scale / n``) at the same 0.85 margin.
     3. Rim: on an elliptical face every line's corners must sit inside
-       the inscribed ellipse at that line's band — the bounding box
-       lies about available width near a coaster's rim.  All lines
-       shrink by ONE factor so the hierarchy ratios survive exactly.
+       the inscribed ellipse at that line's band.  All lines shrink by
+       ONE factor so the hierarchy ratios survive exactly.
     4. Floor: any line below the FDM legibility floor raises
        :class:`TextDoesNotFitError` with actionable suggestions.
 
@@ -1040,8 +1002,8 @@ def emboss_text_on_face(
         drops it to 0.75mm.
     :param scale: Fraction of the face the text spans (0.0–1.0).
         Engine auto-sizes the font so the text fits at this scale.
-    :param offset_x_mm: Horizontal offset from face centre in mm.
-    :param offset_y_mm: Vertical offset from face centre in mm.
+    :param offset_x_mm: Horizontal offset from face center in mm.
+    :param offset_y_mm: Vertical offset from face center in mm.
     :param font: OpenSCAD font specifier.
     :param font_size_mm: Explicit font size in mm.  When 0 (default),
         the engine auto-sizes to fit the face.  Pass a positive value
@@ -1104,13 +1066,8 @@ def emboss_text_on_face(
             nozzle_note=nozzle_note,
         )
 
-    # 1. Detect target face.  Auto here means LARGEST, not top-first: the
-    # products calling this build a canvas and hand it over unnamed — a
-    # wedge nameplate's angled face is the whole product and is largest by
-    # area, while its literal top is a millimetre-tall edge.
-    # A caller that already resolved the face against the undecorated body
-    # hands it in; re-resolving here would measure it off geometry this
-    # same helper carved on the previous call.
+    # 1. Detect target face: the named one, else the largest.  A face the caller
+    # already resolved against the undecorated body is used as given.
     if face is None:
         face = resolve_decoratable_face(body_stl, face_name, auto="largest")
 
@@ -1120,19 +1077,13 @@ def emboss_text_on_face(
     else:
         os.makedirs(output_dir, mode=0o700, exist_ok=True)
     if output_stl is None:
-        # Stable name based on text + offsets so repeated calls overwrite
-        # rather than accumulate.
+        # Stable name based on text + offsets, so repeated calls overwrite.
         slug = "".join(c if c.isalnum() else "_" for c in text)[:24]
         output_stl = os.path.join(output_dir, f"with_{slug}.stl")
 
-    # 2b. Smart-flip selection for bottom-face engravings.  The engine
-    # always emits a face-aligning rotation (``rotate([180, 0, 0])``
-    # for the bottom face); for tall-narrow faces where the user's
-    # natural physical flip is around the long Y axis, we additionally
-    # inject ``mirror([1, 0, 0])`` between the rotation and the text
-    # extrude so the engraving reads correctly after that flip.  See
-    # :func:`select_bottom_face_flip` for the aspect-ratio decision +
-    # mandatory geometric self-inspection.
+    # 2b. Bottom-face engravings on tall-narrow faces get a mirror between the
+    # face rotation and the text extrude, so the engraving reads correctly after
+    # the natural flip; see :func:`select_bottom_face_flip`.
     is_bottom_face = face.get("normal", [0, 0, 1])[2] < -0.9
     additional_pre_text_transform = ""
     if is_bottom_face:
@@ -1141,16 +1092,12 @@ def emboss_text_on_face(
             face_height_mm=face.get("height_mm", 0.0),
         )
         if flip_decision["transformation"] == "mirror([1, 0, 0])":
-            # Engine's outer rotation handles the face alignment; the
-            # mirror is the SUPPLEMENT that flips text for the long-Y
-            # physical flip.  ``select_bottom_face_flip`` only returns
-            # this for genuinely tall-narrow faces — wide-shallow + near-
-            # square stay on the engine's default (no mirror).
+            # The engine's rotation aligns the face; the mirror is added only
+            # for the faces ``select_bottom_face_flip`` picks it for.
             additional_pre_text_transform = "mirror([1, 0, 0])"
 
-    # 3. Build the emboss SCAD via the engine — this handles
-    # face-normal-aware rotation, auto-text-sizing to fit the face,
-    # and the linear_extrude depth correctly.
+    # 3. Build the emboss SCAD via the engine (face-normal-aware rotation,
+    # auto-sizing, extrude depth).
     content_info: dict[str, Any] = {
         "type": "openscad_text",
         "text": text,
@@ -1191,11 +1138,9 @@ def emboss_text_on_face(
         if collect_warnings is not None and note not in collect_warnings:
             collect_warnings.append(note)
 
-    # 3b. Surface the engine's fit verdicts.  A clamp (explicit size too
-    # big, offset off the face, rim-fit on a round face) is information
-    # the user acted on — swallowing it here is how a silently-resized
-    # engraving reaches a printer.  Log always; hand to the caller's
-    # sink when one was provided.
+    # 3b. Surface the engine's fit verdicts (an explicit size clamped, an offset
+    # off the face, a rim fit on a round face): always logged, and handed to the
+    # caller's sink when one was provided.
     for engine_warning in scad_result.get("warnings") or []:
         _logger.warning("emboss_text_on_face(%r): %s", text, engine_warning)
         if collect_warnings is not None:
@@ -1209,20 +1154,9 @@ def emboss_text_on_face(
             f"{compile_result.get('error', 'unknown error')}"
         )
 
-    # 5. MANDATORY post-flip preview for bottom-face engravings.
-    # The engraving is invisible in the print-orientation view (it
-    # lives on the underside), so the inspection-bundle preview
-    # surface would mislead the human approver.  Render a separate
-    # PNG showing what the user sees AFTER the natural physical
-    # flip, save it alongside the STL.  Best-effort: render
-    # failures do not block the emboss — the STL is the load-
-    # bearing artifact.  Pattern mirrors :func:`kiln.model_visualizer`'s
-    # OpenSCAD render path.
-    #
-    # Suppressed by multi-line callers so the chained per-line emboss
-    # path doesn't render the preview once per line — the
-    # :func:`emboss_text_lines_on_face` wrapper does a single render
-    # against the final cumulative STL.
+    # 5. Post-flip preview for bottom-face engravings, saved beside the STL.
+    # Best-effort: a render failure does not block the emboss.  Multi-line
+    # callers suppress it here and render once against the final STL.
     is_bottom_face = face.get("normal", [0, 0, 1])[2] < -0.9
     if emit_post_flip_preview and is_bottom_face and output_dir:
         flip_decision = select_bottom_face_flip(
@@ -1259,11 +1193,8 @@ def emboss_text_lines_on_face(
 
     Each line is sized to fit a proportional strip of the face — line 1
     is the primary (full strip), line 2 the secondary (~70% as tall),
-    line 3 the tertiary (~50%).  Without this, the engine's auto-sizer
-    independently maxes each line to fill the face, which produces
-    "JOHN" at 22mm and "CEO" at 50mm (CEO has fewer chars → less
-    width-clamped → larger).  See decoration_helpers test fixtures for
-    the regression that pinned this.
+    line 3 the tertiary (~50%), so a later line is never larger than an
+    earlier one.
 
     Sizing is MEASURED (see :func:`compute_text_line_layout` and the
     module-level SIZING CONTRACT): every line's font size comes from the
@@ -1275,9 +1206,9 @@ def emboss_text_lines_on_face(
     band, never the square bounding box.
 
     Each line is positioned at a different *offset_y_mm* relative to
-    the face centre — top line at +line_spacing/2 if 2 lines, etc.
+    the face center — top line at +line_spacing/2 if 2 lines, etc.
 
-    For per-line scale customisation pass ``hierarchy=[1.0, 0.6, 0.4]``
+    For per-line scale customization pass ``hierarchy=[1.0, 0.6, 0.4]``
     or call :func:`emboss_text_on_face` directly per line.
 
     :param depth_mm: Depth of the emboss/deboss in mm.  ``None``
@@ -1313,11 +1244,10 @@ def emboss_text_lines_on_face(
     if not lines:
         return body_stl
 
-    # Resolve depth against the printer-specific legibility floor —
-    # same contract as :func:`emboss_text_on_face`.  Checked once at the
-    # top so every per-line call shares the same error path.  A depth
-    # nobody named stays unnamed: each line is cut at the legibility depth,
-    # or fitted to the part under it when that is too thin for it.
+    # Resolve depth against the printer-specific legibility floor, as in
+    # :func:`emboss_text_on_face`, once for every line.  A depth nobody named
+    # stays unnamed: each line is cut at the legibility depth, or fitted to the
+    # part under it when that is too thin for it.
     nozzle_diameter_mm, nozzle_note = _legibility_nozzle(nozzle_diameter_mm, collect_warnings)
     floor_mm = _depth_legibility_floor_mm(nozzle_diameter_mm)
     if depth_mm is not None and depth_mm < floor_mm - 1e-6:  # 1µm tolerance for float quirks
@@ -1328,20 +1258,15 @@ def emboss_text_lines_on_face(
             nozzle_note=nozzle_note,
         )
 
-    # Resolve the face once, against the UNDECORATED body, and hand that
-    # same dict to every per-line call below.  The carves are chained
-    # (line 2's input mesh is line 1's output), so each line is anchored
-    # to the real face and never to the previous line's glyphs.
+    # Resolve the face once, against the UNDECORATED body, and hand that same
+    # dict to every per-line call, so each line is anchored to the real face.
     from kiln.surface_intelligence import resolve_decoratable_face
 
     if face is None:
         face = resolve_decoratable_face(body_stl, face_name, auto="largest")
 
-    # All sizing decisions — measured glyph metrics, the 0.85 visual
-    # margin, hierarchy ratios, elliptical-face inscribed fitting, and
-    # the legibility-floor refusal — live in compute_text_line_layout.
-    # The sizes it returns fit the engine's box by construction, so the
-    # engine honours them verbatim: requested size == shipped size.
+    # Every sizing decision lives in compute_text_line_layout, whose sizes the
+    # engine uses as given.
     layout = compute_text_line_layout(
         lines,
         face=face,
@@ -1380,18 +1305,14 @@ def emboss_text_lines_on_face(
             output_stl=(
                 os.path.join(output_dir, f"line_{i}.stl") if output_dir else None
             ),
-            # Suppress per-line post-flip rendering — we render once
-            # below against the final cumulative STL.  Skipping
-            # intermediate renders saves ~1s per line of OpenSCAD time.
+            # Per-line preview off; one render below against the final STL.
             emit_post_flip_preview=False,
             collect_warnings=collect_warnings,
             **kwargs,
         )
 
-    # MANDATORY post-flip preview for bottom-face engravings — same
-    # contract as the single-line helper.  Done once against the
-    # final cumulative STL so the rendered PNG shows the COMPLETE
-    # multi-line layout, not just the first line.
+    # Post-flip preview for bottom-face engravings, once against the final
+    # STL, so it shows the whole multi-line layout.
     if face_name == "bottom" or (
         face_name is None
         and current != body_stl

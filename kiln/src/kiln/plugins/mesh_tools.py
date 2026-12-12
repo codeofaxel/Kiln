@@ -348,7 +348,7 @@ class _MeshToolsPlugin:
             mm and, where two overlap, the volume they share (they print
             fused).  It is what a print-in-place part (gears in a ring, a
             pin in its knuckles) is designed against.  Bodies are numbered
-            as the fusion findings number them, and each one's centre, box
+            as the fusion findings number them, and each one's center, box
             and volume say which part it is.
 
             :param file_path: Path to a mesh (.stl, .obj, .glb, .3mf) or a CAD
@@ -481,21 +481,15 @@ class _MeshToolsPlugin:
                 census = count_non_manifold_edges(file_path)
             except Exception as exc:
                 # Not retryable: a file these parsers cannot read will not
-                # parse on the second attempt either, and the old generic
-                # code told an agent to keep trying.
+                # parse on the second attempt either.
                 return _error_dict(
                     f"Kiln couldn't analyze the edges: {_plain_words.said(exc)}.", code="UNREADABLE_INPUT"
                 )
 
             # Whether a conversion HAPPENED is the path changing, never the
-            # record being present.  ``resolve_mesh_input`` returns the input
-            # string unchanged for a mesh and a fresh temp path for CAD,
-            # whereas the record is honestly None for a cache entry whose
-            # sidecar predates it or went unreadable — so keying off the
-            # record would, on exactly that entry, report a converted STEP as
-            # "measured directly on your file".  That is the lie this whole
-            # branch exists to prevent, and it would surface only rarely,
-            # which is the worst way for it to surface.
+            # record being present: ``resolve_mesh_input`` returns the input
+            # string unchanged for a mesh and a fresh temp path for CAD, so a
+            # converted STEP is never reported as measured on the file itself.
             converted = file_path != source_path
             response: dict[str, Any] = {
                 "success": True,
@@ -564,7 +558,7 @@ class _MeshToolsPlugin:
 
         @mcp.tool(annotations=read_only("Mesh quality scorecard"))
         def mesh_quality_scorecard(
-            file_path: str, material: str = "pla", printer_id: str = "",
+            file_path: str, material: str = "", printer_id: str = "",
         ) -> dict:
             """Assess a model — a review in words for a mesh, an intake
             report for a CAD file.  Neither carries a score or a grade.
@@ -598,8 +592,10 @@ class _MeshToolsPlugin:
 
             :param file_path: Path to a mesh (.stl, .obj, .glb) or a CAD file
                 (.step, .stp).
-            :param material: Material the printability verdict is judged for
-                (default ``"pla"``).
+            :param material: Material the printability verdict is judged for.
+                Left empty, no plastic is assumed: the verdict is checked with
+                general figures, no one plastic's, and ``no_plastic_named``
+                says so.
             :param printer_id: Optional printer the printability verdict is
                 judged for.
             :returns: Dict with the printability verdict and each area's notes
@@ -607,11 +603,9 @@ class _MeshToolsPlugin:
             """
             from kiln.server import _error_dict
 
-            # Routed by CONTENT, not by extension: a parser that believes the
-            # extension describes the file in the wrong format's vocabulary,
-            # which is how an STL reader once called a real STEP export
-            # corrupt.  The conversion door below still goes by extension —
-            # the report says so when the two disagree.
+            # Routed by CONTENT, not by extension.  The conversion door below
+            # still goes by extension; the report says so when the two
+            # disagree.
             from kiln.step_import import looks_like_step, resolve_mesh_input
 
             if looks_like_step(file_path):
@@ -623,26 +617,26 @@ class _MeshToolsPlugin:
                     return refusal
                 try:
                     from kiln.generation.validation import cad_intake_report
-                    from kiln.material_limits import assuming
+                    from kiln.named_plastic import judged_for_any_plastic, say_when_unnamed
 
-                    with assuming(material) as plastic:
-                        return {
+                    with judged_for_any_plastic(material) as plastic:
+                        return say_when_unnamed(material, {
                             "success": True,
                             **cad_intake_report(
                                 file_path, mesh_path, conversion,
                                 material=plastic,
                                 printer_id=printer_id or None,
                             ),
-                        }
+                        })
                 except Exception as exc:
                     return _error_dict(f"Kiln couldn't read the drawing: {_plain_words.said(exc)}.")
 
             try:
                 from kiln.generation.validation import design_scorecard
-                from kiln.material_limits import assuming
+                from kiln.named_plastic import judged_for_any_plastic, say_when_unnamed
 
-                with assuming(material) as plastic:
-                    return {
+                with judged_for_any_plastic(material) as plastic:
+                    return say_when_unnamed(material, {
                         "success": True,
                         "subject": "mesh",
                         **design_scorecard(
@@ -650,7 +644,7 @@ class _MeshToolsPlugin:
                             material=plastic,
                             printer_id=printer_id or None,
                         ),
-                    }
+                    })
             except Exception as exc:
                 return _error_dict(f"Kiln couldn't build the scorecard: {_plain_words.said(exc)}.")
 
@@ -1047,10 +1041,10 @@ class _MeshToolsPlugin:
             asked: a finish on the bed or facing down whose surface overhangs
             past what the printer bridges, and by how much.
 
-            A mesh with no CAD file behind it is refused: rounding on a mesh
-            left an open surface and a bigger part on every part measured.  A
-            part made from an OpenSCAD script is rounded in its script; the
-            refusal names it.
+            A mesh with no CAD file behind it is refused, since this tool
+            rounds edges only on the CAD file's exact faces.  A part made
+            from an OpenSCAD script is rounded in its script; the refusal
+            names it.
 
             AGENT DISPLAY CONTRACT: a result carries a before|after self-check
             of the part.  Look at it and write what changed before calling
@@ -1251,7 +1245,7 @@ class _MeshToolsPlugin:
             :param file_path: Path to the STL file.
             :param bed_x_mm: Build plate X dimension, in mm.  Give both, or
                 neither.  With a printer on record for this person the part
-                is centred on that printer's bed whatever is given here; a
+                is centered on that printer's bed whatever is given here; a
                 smaller size is kept.  With no printer and nothing given, a
                 256 mm plate is used and the reply says nobody chose it.
             :param bed_y_mm: Build plate Y dimension, in mm.
@@ -1267,9 +1261,9 @@ class _MeshToolsPlugin:
             if err := _check_auth("generate"):
                 return err
             try:
+                from kiln.assumed_bed import plate_for_door
                 from kiln.cad_follow import watch
                 from kiln.generation.validation import center_on_bed
-                from kiln.assumed_bed import plate_for_door
 
                 watched = watch(file_path)
                 bed, bed_x_mm, bed_y_mm, _plate_printer = plate_for_door(
@@ -1289,7 +1283,7 @@ class _MeshToolsPlugin:
                 response.update(watched.follow(response.get("path") or output_path or file_path))
                 fields = printer_fields(bed)
                 if fields:
-                    # A plate: its two lengths, the bed that was centred on.
+                    # A plate: its two lengths, the bed that was centered on.
                     fields["bed_dims_mm"] = [bed_x_mm, bed_y_mm]
                 response.update(fields)
                 response[REPLY_KEY] = bed.to_dict()
@@ -2017,14 +2011,19 @@ class _MeshToolsPlugin:
             # Which way up it stands, judged but never rewritten here: this
             # door writes no geometry, so a part that lies wrong is shown as
             # it is and the result says what turn stands it (kiln.arrival_pose).
+            from kiln.arrival import announce
+            from kiln.stage_link import _SLICED_SUFFIXES
+
+            # A file that arrived from a generator or a marketplace says
+            # where it came from (kiln.arrival).
+            announce(result, file_path)
+            if os.path.splitext(staged)[1].lower() in _SLICED_SUFFIXES:
+                # A sliced file drawn from its own lines stands the way its
+                # slicer placed it: there is no pose to judge.
+                return result
             from kiln.arrival_pose import stand_up
 
             pose = stand_up(mesh_input, may_turn=False)
-            # A file that arrived from a generator or a marketplace says
-            # where it came from (kiln.arrival).
-            from kiln.arrival import announce
-
-            announce(result, file_path)
             result["pose"] = {k: v for k, v in pose.items() if k not in ("schema", "judged_at")}
             return result
 
@@ -2035,7 +2034,7 @@ class _MeshToolsPlugin:
         @mcp.tool(annotations=read_only("Estimate printed weight"))
         def estimate_mesh_weight(
             file_path: str,
-            material: str = "pla",
+            material: str = "",
             infill_percent: float = 20.0,
             wall_thickness_mm: float = 1.2,
         ) -> dict:
@@ -2048,6 +2047,7 @@ class _MeshToolsPlugin:
             :param file_path: Path to a mesh (.stl, .obj, .glb, .3mf) or a CAD
                 file (.step, .stp), which is converted automatically.
             :param material: Material name (pla, abs, petg, tpu, nylon, etc.).
+                Name it: called without one, Kiln asks which and works nothing out.
             :param infill_percent: Infill percentage 0-100 (default 20).
             :param wall_thickness_mm: Perimeter wall thickness in mm (default 1.2).
             :returns: Dict with volume, weight estimates, bounding box.
@@ -2056,6 +2056,10 @@ class _MeshToolsPlugin:
 
             if err := _check_auth("design:analyze"):
                 return err
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             # STEP in, mesh out — the one shared door, so a part that arrives
             # as CAD is estimated as it is instead of refused layers down.
             from kiln.step_import import resolve_mesh_input
@@ -2086,7 +2090,7 @@ class _MeshToolsPlugin:
             file_path: str,
             layer_height_mm: float = 0.2,
             print_speed_mm_s: float = 60.0,
-            material: str = "pla",
+            material: str = "",
         ) -> dict:
             """Rough print time estimate from mesh geometry (STL/OBJ/GLB; a STEP file is converted first).
 
@@ -2103,10 +2107,15 @@ class _MeshToolsPlugin:
                 file (.step, .stp), which is converted automatically.
             :param layer_height_mm: Layer height for slicing.
             :param print_speed_mm_s: Average print speed in mm/s.
-            :param material: Material hint (affects per-layer overhead).
+            :param material: The plastic the time is for (affects per-layer overhead).
+                Name it: called without one, Kiln asks which and works nothing out.
             :returns: Dict with estimated time, its range, layer count,
                 deposited plastic, assumptions, and note.
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             from kiln.server import _error_dict
 
             # STEP in, mesh out — the one shared door, so a part that arrives

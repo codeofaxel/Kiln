@@ -1,4 +1,4 @@
-"""The catalogue's coarse ``firmware`` label follows the cited firmware family.
+"""The catalog's coarse ``firmware`` label follows the cited firmware family.
 
 Every printer row carries two statements of one fact: a coarse top-level
 ``firmware`` label and a precise ``motion.firmware_family`` that is cited
@@ -23,11 +23,11 @@ from kiln.motion_facts import (
     label_agrees_with_family,
 )
 
-_CATALOGUE = Path(__file__).resolve().parents[1] / "src" / "kiln" / "data" / "printer_intelligence.json"
+_CATALOG = Path(__file__).resolve().parents[1] / "src" / "kiln" / "data" / "printer_intelligence.json"
 
 
 def _rows() -> dict[str, dict]:
-    data = json.loads(_CATALOGUE.read_text(encoding="utf-8"))
+    data = json.loads(_CATALOG.read_text(encoding="utf-8"))
     rows = data.get("printers", data)
     return {k: v for k, v in rows.items() if isinstance(v, dict) and not k.startswith("_")}
 
@@ -42,7 +42,7 @@ def test_a_stored_label_agrees_with_its_cited_family(printer_id: str) -> None:
     ``firmware`` label of its own, so the label is DERIVED from the cited
     family and cannot contradict it.  The stored labels live on the served
     records, and that every one agrees with its row's cited family here is
-    pinned in kiln-pro (``tests/test_printer_catalogue_numbers.py``).  What
+    pinned in kiln-pro (``tests/test_printer_catalog_numbers.py``).  What
     this holds, row by row, is that every roster row cites a family the
     vocabulary knows, so the derivation never falls through to a default.
     """

@@ -1,12 +1,11 @@
 """Every door into ``visualize_model`` declares its own window, or none.
 
 The engine assumes no deadline.  The MCP tools are the callers with a
-request window (~60 s observed), so each hands the engine
+request window, so each hands the engine
 :func:`kiln.model_visualizer.host_window_deadline`; ``compare_renders``
-hands the ONE instant it was given to every model it renders, so four
-models share a clock instead of each starting a fresh one; the CLI has
-no window and passes nothing.  Pinned per door, because a budget that
-one door forgets is the original bug with a different sign on it.
+hands the one instant it was given to every model it renders, so the
+models share a clock; the CLI has no window and passes nothing.  Pinned
+per door.
 """
 
 from __future__ import annotations

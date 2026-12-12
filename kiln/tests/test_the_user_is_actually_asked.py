@@ -59,7 +59,7 @@ def test_a_yes_covers_the_print_it_was_asked_about():
 
 def test_a_yes_does_not_cover_the_next_file():
     """The whole failure this guards: 'approved' with nothing attached
-    authorises whatever runs next."""
+    authorizes whatever runs next."""
     token = set_consent(_granted())
     try:
         assert consent_for(file_name="something_else.3mf", printer_name="garage") is None
@@ -75,7 +75,7 @@ def test_a_yes_does_not_cover_the_other_machine():
         reset_consent(token)
 
 
-def test_the_same_print_is_recognised_through_a_path_or_a_case_change():
+def test_the_same_print_is_recognized_through_a_path_or_a_case_change():
     """A tool is handed /tmp/Benchy.3MF and the printer reports benchy.3mf.
 
     Same print.  A consent that refused the second would teach users to
@@ -942,7 +942,7 @@ class TestARetryBesideTheFailedPart:
         assert self._bed_line(ctx) == "This printer has no camera Kiln can use, so the bed was not checked first."
 
     def test_a_rescaled_mesh_is_another_part_asked_about_once_on_the_file_named(self, monkeypatch, tmp_path):
-        """The pre-print check rescales a part drawn in metres: what would
+        """The pre-print check rescales a part drawn in meters: what would
         print is not what the person was shown.  Refused in plain words with
         nothing sent, and the file the refusal names prints once the person
         is shown it and asked about it -- one question, never a dead end."""
@@ -1872,10 +1872,8 @@ def test_the_module_does_not_reach_for_the_sdk():
 
 def test_nothing_in_the_dialog_explains_the_implementation():
     """Hosts render the schema's class name as the title and its docstring
-    as the description, so both are user-visible surface.
-
-    Found live: the first version put "the spec allows only flat
-    primitives" in front of the person being asked to approve a print.
+    as the description, so both must read as plain words to the person being
+    asked, with no protocol or implementation detail.
     """
     captured: dict = {}
 

@@ -7,7 +7,7 @@ from typing import Any
 
 from octoprint_cli.output import format_bytes, format_time
 
-# Recognised G-code file extensions.
+# Recognized G-code file extensions.
 _GCODE_EXTENSIONS = {".gcode", ".gco", ".g"}
 
 # Size thresholds (bytes).
@@ -184,7 +184,7 @@ def check_temperatures(
 def validate_file(file_path: str) -> dict[str, Any]:
     """Validate a local G-code file before upload.
 
-    Checks that the file exists, is readable, has a recognised extension,
+    Checks that the file exists, is readable, has a recognized extension,
     has a non-zero size, and is within the 2 GB limit.
 
     Args:

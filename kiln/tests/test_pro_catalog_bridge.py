@@ -1,12 +1,12 @@
 """A printer's record reaches every public door, and a miss is worded once.
 
-The bundled data files are a roster; a catalogued printer's limits, variants
-and spec sheet come through ``kiln._pro_catalogue_bridge`` -- kiln-pro here,
+The bundled data files are a roster; a cataloged printer's limits, variants
+and spec sheet come through ``kiln._pro_catalog_bridge`` -- kiln-pro here,
 else served and kept on this computer, else the record last kept, else the
 generic floor.  Each wire is proved A/B: the same call with the wire cut
 gives the floor.  ``kilntest_served`` is a roster-only row in the session
-fixture: a catalogued printer whose record is not bundled, which is what
-every catalogued printer looks like to an install without kiln-pro.
+fixture: a cataloged printer whose record is not bundled, which is what
+every cataloged printer looks like to an install without kiln-pro.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import json
 
 import pytest
 
-from kiln import _pro_catalogue_bridge as bridge
+from kiln import _pro_catalog_bridge as bridge
 from kiln import design_intelligence as di
 from kiln import printer_intelligence as pi
 from kiln import safety_profiles as sp
@@ -247,9 +247,9 @@ class TestServed:
         assert pi.roster_firmware("a printer nobody makes") is None
         assert pi.roster_firmware("default") is None
 
-    def test_a_roster_printer_is_a_catalogue_printer_before_its_record_arrives(self):
-        assert bed_fit.catalogue_printer_id(SERVED_ID) == SERVED_ID
-        assert bed_fit.catalogue_printer_id("a printer nobody makes") is None
+    def test_a_roster_printer_is_a_catalog_printer_before_its_record_arrives(self):
+        assert bed_fit.catalog_printer_id(SERVED_ID) == SERVED_ID
+        assert bed_fit.catalog_printer_id("a printer nobody makes") is None
         assert SERVED_ID in sp.list_profiles() and SERVED_ID in pi.list_intel_profiles()
         assert sp.match_display_name("Kilntest Served 200") == SERVED_ID
 
@@ -349,7 +349,7 @@ class TestSignedOut:
 
     """The session fixture seals the served door as a signed-out install."""
 
-    def test_a_catalogued_printer_is_the_floor(self):
+    def test_a_cataloged_printer_is_the_floor(self):
         profile = sp.get_profile(SERVED_ID)
         assert profile.id == "default" and profile.max_hotend_temp == 240.0
         assert bridge.why_unanswered(SERVED_ID) == "signed_out"
@@ -392,7 +392,7 @@ class TestSignedOut:
             sp.get_profile(SERVED_ID)
         assert calls == [SERVED_ID]
 
-    def test_an_override_saved_under_a_catalogue_name_is_clamped_to_the_floor_without_the_record(
+    def test_an_override_saved_under_a_catalog_name_is_clamped_to_the_floor_without_the_record(
         self, monkeypatch, tmp_path
     ):
         """State drift the save-time check cannot see: an override saved while
@@ -414,7 +414,7 @@ class TestSignedOut:
         assert profile.max_hotend_temp == 240.0 and profile.max_bed_temp == 80.0
         assert profile.curated_base is False
         # Reached by prefix under a spelling the roster does not list, the
-        # override's OWN key still names the catalogue printer: still the floor.
+        # override's OWN key still names the catalog printer: still the floor.
         assert sp.get_profile(SERVED_ID + "x").max_hotend_temp == 240.0
         # An unknown name a person confirmed keeps standing, as it always has.
         sp.set_local_printer_override(
@@ -425,7 +425,7 @@ class TestSignedOut:
         assert sp.get_profile("acme_zed").max_hotend_temp == 320.0
 
     def test_a_roster_name_with_no_record_is_held_to_the_floor_for_overrides(self):
-        """A typed 500 C under a catalogue name stands unclamped only if the
+        """A typed 500 C under a catalog name stands unclamped only if the
         name's record is held; signed out, it is a number Kiln cannot
         vouch for, and a person confirms it like any unknown printer's."""
         assert sp.limits_above_floor(SERVED_ID, {"max_hotend_temp": 500}) == ("max_hotend_temp",)
@@ -453,14 +453,14 @@ class TestTheSignedOutInstall:
     themselves off.  The flow ceiling the generic row states still caps
     the slice."""
 
-    def test_a_roster_printer_keeps_its_rated_bed_and_centre(self):
+    def test_a_roster_printer_keeps_its_rated_bed_and_center(self):
         """Signed out, the roster's RATED bed (the
         fixture row's safety volume, as kiln-pro writes the real rows) stands
         in for the record's, so the bed gates, the park planner and the
         Bambu end sequence still have the machine's real edges.  The
         ceilings stay generic; a printer the roster does not list has none."""
         assert sp.get_profile(SERVED_ID).id == "default"  # signed out: no record
-        assert bed_fit.catalogue_printer_id(SERVED_ID) == SERVED_ID
+        assert bed_fit.catalog_printer_id(SERVED_ID) == SERVED_ID
         assert bed_fit.get_build_volume(SERVED_ID) == (200.0, 200.0, 210.0)
         assert bed_fit.resolve_build_volume(SERVED_ID) == (SERVED_ID, (200.0, 200.0, 210.0))
         from kiln.printers import bambu_3mf
@@ -470,7 +470,7 @@ class TestTheSignedOutInstall:
 
     def test_the_slice_is_generic_on_the_printers_rated_bed_and_says_so(self):
         """The generic profile is given the roster's rated bed, so the part
-        is centred on the machine's own plate and the print-start gate
+        is centered on the machine's own plate and the print-start gate
         judges the same edges the slicer drew for (on the slicer's own
         200 mm default, a part a smaller machine can print would be refused
         at the gate).  The settings stay generic and the file still says
@@ -486,10 +486,10 @@ class TestTheSignedOutInstall:
         assert di.get_printer_design_profile(SERVED_ID).resolved_from == "generic"
 
     def test_a_bambu_file_builds_around_the_rated_plate(self, served, monkeypatch):
-        """The A1's end sequence parks around the bed centre.  Signed out,
+        """The A1's end sequence parks around the bed center.  Signed out,
         the template expands around the roster's RATED plate (refusing the
         build would leave a signed-out Bambu owner unable to print through
-        Kiln at all); with the record in hand the record's centre wins; a
+        Kiln at all); with the record in hand the record's center wins; a
         printer the roster does not list is refused, told so, and never
         handed a guess."""
         from kiln.printers import bambu_3mf, bed_fit
@@ -577,7 +577,7 @@ class TestSetupChokepoint:
     def test_the_bridge_is_on_the_hosted_doors_roster(self):
         from kiln.served_answer import HOSTED_DOORS
 
-        assert HOSTED_DOORS["kiln._pro_catalogue_bridge"][0] == "served_answer"
+        assert HOSTED_DOORS["kiln._pro_catalog_bridge"][0] == "served_answer"
 
 
 # ---------------------------------------------------------------------------
@@ -587,22 +587,22 @@ class TestSetupChokepoint:
 
 class TestLocal:
     def test_a_reader_with_no_file_is_not_available(self, monkeypatch):
-        """A pip-installed kiln-pro has the reader and no catalogue file; the
+        """A pip-installed kiln-pro has the reader and no catalog file; the
         bridge must go to the served door, not hand every printer the floor."""
         import importlib.util
         import sys
         import types
 
         reader = types.ModuleType("kiln_pro.device_intelligence.printer_catalogue")
-        reader.catalogue_present = lambda: False
+        reader.catalogue_present = lambda: False  # spelling-ok: kiln-pro name
         monkeypatch.setitem(sys.modules, "kiln_pro.device_intelligence.printer_catalogue", reader)
         # The module fixture stubs ``available``; read the real one off a
         # fresh load of the bridge's source.
-        spec = importlib.util.spec_from_file_location("_fresh_catalogue_bridge", bridge.__file__)
+        spec = importlib.util.spec_from_file_location("_fresh_catalog_bridge", bridge.__file__)
         fresh = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(fresh)
         assert fresh.available() is False
-        reader.catalogue_present = lambda: True
+        reader.catalogue_present = lambda: True  # spelling-ok: kiln-pro name
         assert fresh.available() is True
 
     def test_with_kiln_pro_here_the_local_answer_is_final(self, monkeypatch):
@@ -632,17 +632,17 @@ class TestLocal:
         assert pi.get_printer_intel(SERVED_ID).hotend_type == "ptfe_lined"
         assert bridge.kept_record(SERVED_ID) is None
 
-    def test_an_older_kiln_pro_catalogue_with_four_blocks_still_answers(self, monkeypatch):
-        """Public main beside a kiln-pro whose catalogue predates the
+    def test_an_older_kiln_pro_catalog_with_four_blocks_still_answers(self, monkeypatch):
+        """Public main beside a kiln-pro whose catalog predates the
         ``compat`` block: the record is whole for the four loaders, and the
         compatibility check answers that printer from the floor."""
         import sys
         import types
 
         four = {k: v for k, v in RECORD.items() if k != "compat"}
-        catalogue = types.ModuleType("kiln_pro.device_intelligence.printer_catalogue")
-        catalogue.printer_record = lambda key: json.loads(json.dumps(four)) if key == SERVED_ID else None
-        monkeypatch.setitem(sys.modules, "kiln_pro.device_intelligence.printer_catalogue", catalogue)
+        catalog = types.ModuleType("kiln_pro.device_intelligence.printer_catalogue")
+        catalog.printer_record = lambda key: json.loads(json.dumps(four)) if key == SERVED_ID else None
+        monkeypatch.setitem(sys.modules, "kiln_pro.device_intelligence.printer_catalogue", catalog)
         monkeypatch.setattr(bridge, "available", lambda: True)
         assert sp.get_profile(SERVED_ID).max_hotend_temp == 280.0
         assert bridge.printer_record(SERVED_ID) is not None

@@ -1,19 +1,7 @@
-"""A part that needs supports is charged for it once, by area.
+"""A part that needs supports is charged for it once.
 
-Charged naively, one flat underside pays three times: ``overhangs`` for the
-share of the mesh's TRIANGLES that hang over (so the same mushroom loses
-4 points at one mesh resolution and 8 at another), ``bridging`` for the
-same underside again whenever any region needs supports (a sphere loses 5
-points for a 7 mm "bridge" under the 10 mm a slicer spans unaided), and
-``supports`` a third time from a volume estimate that clamps at 100 % under
-any wide ceiling.  Up to 60 points for one fact, so a part that only needs
-supports, standing well on the plate, reads F.
-
-So the ``supports`` block charges the share of the part's underside, seen
-from below, that supports must hold up: nothing for the first tenth, then in
-a straight line to 30 points for all of it.  The ``bridging`` block charges
-only a bridge longer than the self-support limit that the area did not
-already pay for.  Every other charge is unchanged, and no part scores lower.
+A part that needs supports is charged for that once, not again under a
+related heading.  Every other charge is unchanged, and no part scores lower.
 """
 
 from __future__ import annotations
@@ -28,11 +16,7 @@ trimesh = pytest.importorskip("trimesh")
 #: The blocks a part's need for supports is charged under.
 _SUPPORT_TERMS = ("overhangs", "bridging", "supports")
 
-#: Scores measured on the public path with the double charges in place, for
-#: the parts below.  Removing a double charge can only raise a score, so no
-#: part may score lower than it did.  (The ABS plate's figure carries its
-#: warping charge for a standard bed, which the support charge does not
-#: touch.)
+#: The floor each part below must score at or above on the public path.
 _BEFORE = {
     "block": 100, "mushroom_x0": 26, "mushroom_x4": 22, "t_shape": 54, "sphere": 58,
     "bridge_part": 68, "chamfer_45": 70, "tab_3mm": 100, "cantilever": 49, "column": 84,
@@ -135,9 +119,8 @@ def _split(mesh, times: int):
 
 
 #: Three parts whose underside needs supports, built with the overhanging
-#: piece's mesh split ``k`` times.  Measured at 3bbda204, by triangle count,
-#: the three support charges together went 34-38, 34-38 and 32-38 points
-#: across k = 0..4, and the beam read 68 at k=0 and 62 at k=4.
+#: piece's mesh split ``k`` times; the support charge must be the same for
+#: every k.
 _SPLIT = {
     "mushroom": lambda k: trimesh.util.concatenate([_box((-1.5, -1.5, 0), (1.5, 1.5, 25)),
                                                     _split(_box((-40, -40, 25), (40, 40, 27)), k)]),
@@ -172,8 +155,7 @@ def test_the_charge_does_not_move_with_the_mesh(name, tmp_path, monkeypatch):
 @pytest.mark.parametrize("name", ["t_shape", "bridge_part"])
 def test_a_part_that_only_needs_supports_still_prints(reports, name):
     """A bar on a post and a beam across two posts stand well on the plate
-    and need supports under one face each.  Charged three times for that
-    face they read 54 and 68; charged once they clear the printable line."""
+    and need supports under one face each; they clear the printable line."""
     from kiln.printability import _PRINTABLE_SCORE_MIN
 
     report = reports[name]
@@ -182,9 +164,8 @@ def test_a_part_that_only_needs_supports_still_prints(reports, name):
 
 
 def test_a_bridge_a_slicer_spans_costs_nothing(reports):
-    """The sphere's bottom flat reads a 7 mm span, under the 10 mm a slicer
-    bridges unaided, and was charged 5 points as a bridge on top of the
-    overhang it is part of."""
+    """A short span a slicer bridges unaided, part of an overhang already
+    charged, is not charged again as a bridge."""
     from kiln.printability import _MAX_SELF_SUPPORTING_BRIDGE_MM
 
     report = reports["sphere"]
@@ -218,9 +199,9 @@ def test_no_part_scores_lower_than_before(reports, name):
 
 
 def test_the_charge_is_the_share_of_the_underside_held_up(reports):
-    """The supports block states the area it charges for, so a reader can
-    check the points: the mushroom's cap is nearly its whole underside, the
-    chamfer ring about a third of the block's."""
+    """The supports block states the area it charges for: the mushroom's
+    cap is nearly its whole underside, the chamfer ring about a third of the
+    block's."""
     mushroom = reports["mushroom_x0"].supports
     assert mushroom.support_area_percentage > 95
     assert mushroom.score_deduction in (-30, -29)
@@ -228,12 +209,12 @@ def test_the_charge_is_the_share_of_the_underside_held_up(reports):
     assert chamfer.support_area_mm2 == pytest.approx(144, rel=0.02)
     assert chamfer.underside_area_mm2 == pytest.approx(400, rel=0.02)
     assert chamfer.support_area_percentage == pytest.approx(36, abs=0.5)
-    assert chamfer.score_deduction == -8  # (36 - 10) / 90 of 30 points
+    assert chamfer.score_deduction == -8  # the charge expected for this overhang
 
 
 def test_a_small_share_held_up_costs_nothing(tmp_path, monkeypatch):
     """A 40 mm block with a 6 mm tab out of one side at half height needs
-    supports under the tab, a sliver of its underside: it costs nothing."""
+    supports under the tab, a sliver of its underside, and is not charged."""
     from kiln.printability import analyze_printability
 
     _block_kiln_pro(monkeypatch)
@@ -250,7 +231,7 @@ def test_a_small_share_held_up_costs_nothing(tmp_path, monkeypatch):
 def test_a_cylinder_on_its_side_holds_up_its_lower_flanks(tmp_path, monkeypatch):
     """A 20 mm cylinder lying on its side needs supports from the line it
     rests on up to where its sides lean 45 degrees, about half its underside
-    seen from below; it must not read as a tenth and be charged nothing."""
+    seen from below, and is charged for it."""
     from kiln.printability import analyze_printability
 
     _block_kiln_pro(monkeypatch)

@@ -1,15 +1,11 @@
 """Which agent host drives the server — the handshake, once, into the heartbeat.
 
-The MCP ``initialize`` handshake is the only thing a stdio server is told
-about the app on the other end: a ``clientInfo`` name and version and the
-capabilities the host declares.  These tests pin the whole local chain —
-the read of that handshake (with the two real hosts measured:
-Claude's desktop chat as ``claude-ai`` declaring Apps, Claude
-Code as ``claude-code`` declaring elicitation and marking its entry point
-in the environment), the once-per-process record, the two maps the day
-file carries across midnight, and the heartbeat that ships them — and the
-honesty rule underneath: the model is ``unknown`` unless a host volunteers
-it, because the protocol never sends one.
+These tests pin the whole local chain: the read of the MCP ``initialize``
+handshake (the client name, version and declared capabilities, plus a
+host's own entry-point marker where it sets one), the once-per-process
+record, the two maps the day file carries across midnight, and the
+heartbeat that ships them.  The model is ``unknown`` unless a host
+volunteers it.
 """
 
 from __future__ import annotations
@@ -195,8 +191,7 @@ def test_claude_codes_marker_describes_only_claude_code():
 
 
 def test_coworks_name_keeps_the_app_and_drops_the_users_label():
-    """Cowork names its client after the server name the person chose; that
-    label is theirs, never sent, and never splits one app into many rows."""
+    """A client name the person chose is theirs: it is never sent, and never splits one app into many rows."""
     for chosen in ("kiln", "Adams Printer Kiln", "k"):
         params = {**COWORK, "clientInfo": {"name": f"local-agent-mode-{chosen}",
                                            "version": "1.0.0"}}
@@ -279,7 +274,7 @@ def test_no_session_is_no_host_not_unknown():
 )
 def test_the_host_is_named_the_way_a_person_names_it(client, person):
     """For the words a person reads ("Claude asked from your Mac"): an app
-    they would recognise, or nothing — never a guess."""
+    they would recognize, or nothing — never a guess."""
     from kiln.mcp_compat import client_info
 
     params = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": client}
@@ -403,7 +398,7 @@ def test_a_real_connection_records_the_host_it_names(pipeline, monkeypatch):
     from kiln import server
 
     # This suite may itself run under Claude Code; its marker must not
-    # colour a host that is not asking as Claude Code.
+    # color a host that is not asking as Claude Code.
     for var in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "ANTHROPIC_MODEL"):
         monkeypatch.delenv(var, raising=False)
     tools = server.mcp._tool_manager._tools
@@ -597,7 +592,7 @@ def test_the_dispatch_chokepoint_records_the_host():
     assert "_record_agent_host(mcp, context)" in src
 
 
-# --- regressions pinned by review (each fails at dedaa065) ---
+# --- regressions pinned ---
 
 
 @pytest.mark.parametrize(

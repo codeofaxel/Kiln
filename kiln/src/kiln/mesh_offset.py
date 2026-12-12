@@ -1,28 +1,18 @@
-"""Thicken a mesh with no CAD file: a true outward offset, round holes kept at size.
+"""Thicken a mesh with no CAD file: an outward offset, round holes kept at size.
 
-A true offset is the Minkowski sum of the part with a ball: every point of the
-surface moves out by the ball's radius, faces stay flat, convex edges round
-over, and nothing can cross.
+Every point of the surface moves out by the asked amount.
 
 * **The ball** has 8 segments.  Its vertices sit on the sphere, so a face lying
   between them moves up to 0.07 mm less than asked (walls aligned to an axis
-  are exact).  16 segments halve that and cost five times the memory -- 1.6 GB
-  on the enclosure, past what the hosted server can spare.
-* **The sum is built in batches** of per-triangle hulls, each forced to
-  evaluate: manifold3d is lazy, and one unforced union holds the whole tree.
-* **Round holes are cut back** to their own diameter, 0.005 mm over (a cut at
-  exactly the old size leaves slivers at the rim that hide the hole from Kiln's
-  own detector).  Each end is judged on the original mesh: a floor stops the
-  cut where the offset moved it; an open end carries it out past the moved
-  surface.  Only holes on the x, y or z axis are found by the detector, so a
-  tilted hole shrinks -- and the measured check that follows refuses the
-  result rather than call that kept.
-* **The result is welded at float32** before it is written: the union leaves
-  sub-micron edges that every STL reader would otherwise see as non-manifold.
+  are exact).
+* **Round holes are cut back** to their own diameter, 0.005 mm over, through an
+  open end or down to where a floor now sits.  Only holes on the x, y or z axis
+  are kept; a tilted hole shrinks, and the measured check that follows refuses
+  the result rather than call it kept.
+* **The result is a closed solid** at the precision the STL is written in.
 
-Runs in a child interpreter (:mod:`kiln.child_interpreter`) for the same
-reasons as :mod:`kiln.cad_offset`; this file is the child's script too, so the
-part below the line imports nothing of Kiln.
+Runs in a child interpreter (:mod:`kiln.child_interpreter`); this file is the
+child's script too, so the part below the line imports nothing of Kiln.
 """
 
 from __future__ import annotations
@@ -32,16 +22,14 @@ import os
 import sys
 from typing import Any
 
-#: Segments of the offset ball -- see the module docstring for the trade.
+#: Segments of the offset ball.
 _BALL_SEGMENTS = 8
 #: Per-triangle hulls unioned before each forced evaluation.
 _BATCH = 1000
-#: Above this many triangles the mesh is simplified first, by 0.01 mm: the sum
-#: grows with the triangle count, and 0.01 mm is below what a nozzle prints.
+#: Above this many triangles the mesh is simplified first, by 0.01 mm.
 _SIMPLIFY_ABOVE = 30_000
 _SIMPLIFY_TOLERANCE_MM = 0.01
-#: Past this many triangles (after simplifying) a mesh offset is refused: the
-#: measured cost was 26 s and 0.7 GB at 82k triangles.
+#: Past this many triangles (after simplifying) a mesh offset is refused as too large.
 _MAX_TRIANGLES = 120_000
 #: A re-cut hole is cut this much over its old radius, mm.
 _RECUT_OVERSIZE_MM = 0.005
@@ -94,8 +82,7 @@ def _child(request: dict[str, Any]) -> dict[str, Any]:
 
     from kiln.mesh_frame import load_mesh
 
-    # Offset the part as Kiln stands it: a glTF read raw would come back
-    # thickened and lying on its side.
+    # Offset the part as Kiln stands it.
     original = load_mesh(request["mesh"], force="mesh")
     solid = mf.Manifold(mf.Mesh64(
         vert_properties=np.asarray(original.vertices, dtype=np.float64),
@@ -120,7 +107,7 @@ def _child(request: dict[str, Any]) -> dict[str, Any]:
             for tri in triangles[start:start + _BATCH]
         ]
         grown = mf.Manifold.batch_boolean([grown, *hulls], mf.OpType.Add)
-        grown.num_tri()  # force evaluation: manifold3d is lazy
+        grown.num_tri()  # force evaluation
 
     cutters = [_cutter(mf, np, original, hole, amount) for hole in request["holes"]]
     if cutters:
@@ -157,24 +144,24 @@ def _inside(np: Any, mesh: Any, points: Any) -> bool:
     return False
 
 
-def _ring(np: Any, centre: Any, axis: Any, radius: float, n: int = 12) -> Any:
+def _ring(np: Any, center: Any, axis: Any, radius: float, n: int = 12) -> Any:
     u = np.cross(axis, [1.0, 0.0, 0.0]) if abs(axis[0]) < 0.9 else np.cross(axis, [0.0, 1.0, 0.0])
     u = u / np.linalg.norm(u)
     w = np.cross(axis, u)
     angles = 2 * np.pi * np.arange(n) / n
-    return centre[None] + radius * (np.cos(angles)[:, None] * u[None] + np.sin(angles)[:, None] * w[None])
+    return center[None] + radius * (np.cos(angles)[:, None] * u[None] + np.sin(angles)[:, None] * w[None])
 
 
 def _cutter(mf: Any, np: Any, original: Any, hole: dict[str, Any], amount: float) -> Any:
     """A cylinder that restores *hole* to its diameter, judged end by end on *original*."""
     axis = np.array(_AXES[hole["axis"]])
     p = hole["position"]
-    centre = np.array([p["x_mm"], p["y_mm"], p["z_mm"]])
+    center = np.array([p["x_mm"], p["y_mm"], p["z_mm"]])
     radius = hole["diameter_mm"] / 2.0
     half = hole["depth_mm"] / 2.0
     ends = []
     for sign in (-1.0, 1.0):
-        end = centre + sign * half * axis
+        end = center + sign * half * axis
         probe = end + sign * 0.2 * axis
         if _inside(np, original, np.vstack([_ring(np, probe, axis, 0.9 * radius, 8), probe[None]])):
             ends.append(end - sign * (amount - 0.01) * axis)  # a floor: it moved in by the amount

@@ -6,7 +6,7 @@
       "refused": "a command Kiln will not send or start a file with: `command`, an optional `with` (the parameter letter that makes it harmful), and `why` in one sentence.",
       "ignored": "a command the firmware takes without acting on it: `command` and `why` in one sentence."
     },
-    "rule": "Keys are catalogue printer ids. A printer with no row has no rule; nothing here is carried to a sibling model."
+    "rule": "Keys are catalog printer ids. A printer with no row has no rule; nothing here is carried to a sibling model."
   },
   "printers": {
     "anycubic_kobra_2_neo": {

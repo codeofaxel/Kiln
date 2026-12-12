@@ -1,26 +1,15 @@
 """The structural analysis reads a file's units the way every other door does.
 
-Blender exports in metres, so its donut reads 0.088 mm across.  Every
-printability, validation and mesh door answers that file with the units
-question (``kiln.generation.validation.unit_verdict``) and presents no other
-measurement as the part's.  A structural analysis that judges the 0.088 mm
-file against risk sizes meant for real parts gives the same donut 1
-critical risk and 0 warnings in metres and 1 critical and 20 warnings in
-millimetres, and every door around it (the plan, the risk list, the
-reinforcements, the slicer settings, the design audit, the generation
-feedback) says those counts as the part's.
-
 The analysis reads every file through one entry
 (``kiln.design_reasoning._read_part``): a file smaller than anything a
 printer makes is answered with the units question, nothing is rescaled, and
 no risk is judged, counted, scored or acted on until its size is settled.
-Each test below calls the real tool and checks the metres file and the same
-object in millimetres side by side.
+Each test below calls the real tool and checks the meters file and the same
+object in millimeters side by side.
 
-A glTF is read in metres, the unit its format names
-(``kiln.mesh_frame.gltf_unit_scale``): the Blender donut's GLB reads 88 mm
-across and is judged like the millimetre STL, so the metres file here is the
-STL saved in metres, a format that names no unit.
+A glTF is read in meters, the unit its format names
+(``kiln.mesh_frame.gltf_unit_scale``), so the meters file here is an STL, a
+format that names no unit.
 """
 
 from __future__ import annotations
@@ -34,8 +23,8 @@ pytest.importorskip("trimesh", reason="the corpus files are read with trimesh")
 
 from tests import _real_exports as rx  # noqa: E402
 
-METRES = ("donut_m.stl",)
-#: The same donut saved to the glTF specification: read in metres, 88 mm.
+METERS = ("donut_m.stl",)
+#: The same donut saved to the glTF specification: read in meters, 88 mm.
 GLTF = "donut.glb"
 MM = "donut_mm.stl"
 
@@ -47,7 +36,7 @@ DOORS = {
     "recommend_design_reinforcements": {},
     "assess_load_bearing": {},
     "design_improvement_plan": {},
-    "infer_print_settings": {},
+    "infer_print_settings": {"material": "PLA"},
     "apply_design_reinforcements": {},
     "audit_original_design": {"requirements": "holds a donut"},
     "analyze_generation_feedback": {"original_prompt": "a donut"},
@@ -81,9 +70,9 @@ COUNTING = ("analyze_structural_risks", "recommend_design_reinforcements", "desi
             "apply_design_reinforcements", "audit_original_design")
 
 
-@pytest.mark.parametrize("rel", METRES)
+@pytest.mark.parametrize("rel", METERS)
 @pytest.mark.parametrize("door", COUNTING)
-def test_a_metres_file_is_answered_with_its_units_question_and_no_count(door, rel, tmp_path):
+def test_a_meters_file_is_answered_with_its_units_question_and_no_count(door, rel, tmp_path):
     reply, _staged = _door(door, rel, tmp_path)
     assert reply.get("success"), reply
     assert rx.asks_units(reply) and "0.088mm" in rx.all_text(reply), reply
@@ -93,7 +82,7 @@ def test_a_metres_file_is_answered_with_its_units_question_and_no_count(door, re
         assert not rx._SAYS_STRUCTURAL_COUNTS.search(text), f"{door}({rel}): {text}"
     assert not reply.get("risks") and not reply.get("reinforcements"), reply
 
-    # The same object in millimetres is counted as before.
+    # The same object in millimeters is counted as usual.
     judged, _ = _door(door, MM, tmp_path)
     assert judged.get("success") and not rx.asks_units(judged), judged
     assert rx.read_claims(judged).structural or any(
@@ -101,8 +90,8 @@ def test_a_metres_file_is_answered_with_its_units_question_and_no_count(door, re
 
 
 @pytest.mark.parametrize("door", COUNTING)
-def test_a_gltf_saved_in_metres_is_read_in_metres_and_judged(door, tmp_path):
-    """The donut's GLB is 0.088 across as written and 88 mm read in metres;
+def test_a_gltf_saved_in_meters_is_read_in_meters_and_judged(door, tmp_path):
+    """The donut's GLB is 0.088 across as written and 88 mm read in meters;
     it is judged as the part it is, and no units question is asked."""
     reply, _staged = _door(door, GLTF, tmp_path)
     assert reply.get("success"), reply
@@ -112,7 +101,7 @@ def test_a_gltf_saved_in_metres_is_read_in_metres_and_judged(door, tmp_path):
         rx._SAYS_STRUCTURAL_COUNTS.search(t) for t in _sentences(reply)), reply
 
 
-@pytest.mark.parametrize("rel", METRES)
+@pytest.mark.parametrize("rel", METERS)
 def test_the_plan_is_the_units_question_and_nothing_counted(rel, tmp_path):
     from kiln.design_reasoning import analyze_structural_risks, generate_improvement_plan, recommend_reinforcements
     from kiln.generation.validation import unit_verdict
@@ -139,7 +128,7 @@ def test_the_plan_door_opens_with_the_question(tmp_path):
     assert isinstance(judged["critical_count"], int) and judged["summary"][0].isdigit(), judged["summary"]
 
 
-def test_reinforcing_a_metres_file_writes_nothing_and_leaves_it_as_it_was(tmp_path):
+def test_reinforcing_a_meters_file_writes_nothing_and_leaves_it_as_it_was(tmp_path):
     reply, staged = _door("apply_design_reinforcements", "donut_m.stl", tmp_path)
     before = hashlib.sha256(staged.read_bytes()).hexdigest()
     assert reply["applied"] == [] and reply["skipped"] == [], reply
@@ -150,8 +139,8 @@ def test_reinforcing_a_metres_file_writes_nothing_and_leaves_it_as_it_was(tmp_pa
     assert reply["before_score"] is None and reply["after_score"] is None, reply
 
 
-@pytest.mark.parametrize("rel", METRES)
-def test_slicer_settings_for_a_metres_file_are_defaults_that_claim_nothing(rel, tmp_path):
+@pytest.mark.parametrize("rel", METERS)
+def test_slicer_settings_for_a_meters_file_are_defaults_that_claim_nothing(rel, tmp_path):
     reply, _ = _door("infer_print_settings", rel, tmp_path)
     judged, _ = _door("infer_print_settings", MM, tmp_path)
     assert reply["confidence"] == "low", reply
@@ -160,7 +149,7 @@ def test_slicer_settings_for_a_metres_file_are_defaults_that_claim_nothing(rel, 
     assert judged["support_reason"] and judged["confidence"] != "low", judged
 
 
-@pytest.mark.parametrize("rel", METRES)
+@pytest.mark.parametrize("rel", METERS)
 def test_the_load_analysis_recommends_no_orientation_for_a_part_it_did_not_judge(rel, tmp_path):
     reply, _ = _door("assess_load_bearing", rel, tmp_path)
     judged, _ = _door("assess_load_bearing", MM, tmp_path)
@@ -181,13 +170,13 @@ def test_the_audit_says_the_structural_check_did_not_run(tmp_path):
     assert gate["checked"] is True and gate["message"][0].isdigit(), gate
 
 
-@pytest.mark.parametrize("rel", METRES)
-def test_generation_feedback_on_a_metres_file_opens_with_the_question(rel, tmp_path):
+@pytest.mark.parametrize("rel", METERS)
+def test_generation_feedback_on_a_meters_file_opens_with_the_question(rel, tmp_path):
     reply, _ = _door("analyze_generation_feedback", rel, tmp_path)
     assert reply["message"].startswith("This model measures"), reply["message"]
     assert "No issues detected" not in reply["message"], reply["message"]
     improved, _ = _door("improve_generation_prompt", rel, tmp_path)
     assert improved["message"].startswith("This model measures"), improved["message"]
-    # The same object in millimetres gets the structural feedback.
+    # The same object in millimeters gets the structural feedback.
     judged, _ = _door("analyze_generation_feedback", MM, tmp_path)
     assert any(f.get("feedback_type") == "structural" for f in judged["feedback"]), judged

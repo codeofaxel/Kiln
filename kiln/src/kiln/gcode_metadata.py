@@ -41,24 +41,16 @@ from kiln.gcode import (
 
 logger = logging.getLogger(__name__)
 
-# Bambu Studio writes its whole settings block at the TOP, and it runs to
-# about line 560 (measured on its files for the A1 mini, P1P, P1S, P2S, X1C,
-# X1E and H2S) — printer model at 371, nozzle size at 312.  A 200- or
-# 300-line window read the material and missed the rest.
+# The number of lines read from the top of a G-code file, where slicers
+# write their settings block.
 _MAX_HEADER_LINES: int = 1000
-# PrusaSlicer writes its totals (estimated printing time, filament used) at
-# the END of the file — a header-only scan answered "unknown" for time and
-# filament on every PrusaSlicer gcode, which is Kiln's primary slicer.
-# 1000, not a mirror of the header window: PrusaSlicer appends its whole
-# config dump (~350+ lines) AFTER the totals, so a small tail window reads
-# only config and misses the numbers it exists to find.  OrcaSlicer's
-# totals and settings start about 745 lines (21 KB) from the end.
+# The number of lines read from the end of a G-code file, where some
+# slicers write their totals (estimated time, filament used) and settings.
 _MAX_FOOTER_LINES: int = 1000
 _FOOTER_BYTES: int = 64 * 1024
 #: The most of a file's top that is read, however few line breaks it has.
-#: Bambu Studio's 560-line settings block is about 45 KB.  A budget in
-#: bytes, not only lines, is what keeps one enormous line — or a package
-#: member that unpacks to gigabytes — from being read whole.
+#: A budget in bytes, not only lines, keeps one enormous line, or a package
+#: member that unpacks to gigabytes, from being read whole.
 _HEADER_BYTES: int = 1024 * 1024
 
 
@@ -117,9 +109,8 @@ def _read_window(fh: BinaryIO, size: int, *, tail: bool) -> list[str]:
 def read_head_and_tail(file_path: str) -> list[str]:
     """:func:`head_and_tail` of a file on disk, reading only its two ends.
 
-    The tail is taken from the final 64 KB, which holds the last
-    :data:`_MAX_FOOTER_LINES` lines of every slicer's output measured
-    (OrcaSlicer's totals and settings run to about 21 KB).
+    The tail is taken from the final 64 KB, enough to hold the last
+    :data:`_MAX_FOOTER_LINES` lines.
 
     :raises OSError: when the file cannot be read.
     """
@@ -303,13 +294,13 @@ _RE_S_PARAM = re.compile(r"[Ss]\s*(\d+\.?\d*)")
 
 
 # ---------------------------------------------------------------------------
-# Material normalisation
+# Material normalization
 # ---------------------------------------------------------------------------
 
 
 def _normalize_material(raw: str) -> str:
-    """Normalise a material name: uppercase, stripped, common aliases unified."""
-    normalised = raw.strip().upper()
+    """Normalize a material name: uppercase, stripped, common aliases unified."""
+    normalized = raw.strip().upper()
     # Unify common aliases
     _ALIASES: dict[str, str] = {
         "POLYLACTIC ACID": "PLA",
@@ -317,7 +308,7 @@ def _normalize_material(raw: str) -> str:
         "ACRYLONITRILE BUTADIENE STYRENE": "ABS",
         "THERMOPLASTIC POLYURETHANE": "TPU",
     }
-    return _ALIASES.get(normalised, normalised)
+    return _ALIASES.get(normalized, normalized)
 
 
 # ---------------------------------------------------------------------------

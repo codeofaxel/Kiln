@@ -362,7 +362,7 @@ class TestTheWayIn:
         assert out["step"] == "limits_intro"
         assert out["ask"].startswith("Kiln already knows how the Bambu Lab A1 moves its head. Kiln can learn how steep")
 
-    def test_later_is_honoured_and_lesson_limits_still_starts_it(self, server):
+    def test_later_is_honored_and_lesson_limits_still_starts_it(self, server):
         _step(server, lesson="limits")
         out = _step(server, "later")
         assert out["step"] == "later" and 'lesson="limits"' in out["message"]

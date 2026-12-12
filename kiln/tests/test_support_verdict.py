@@ -1,15 +1,8 @@
 """One answer to "does this part need supports?", at every door.
 
-Three answers is what grows without one: a report that says a part needs
-supports when any face past the threshold hangs in the air and no bridge or
-sideways reach saves it; an assessment that says so only when more than 5 %
-of the surface AREA overhangs; a CLI and slice chokepoint adding a floor of
-1 % of the triangles on top of the first.  A desk stand with a 70 mm
-cantilevered arm then comes back "needs supports" from the report, "no
-supports" from the pre-print check, and -- were the stand a finely meshed
-base with a small arm -- "no supports" from the slice.
-Every door reads :func:`kiln.printability.support_verdict`; this file
-feeds the same meshes to each of them and asserts one answer.
+The report, the pre-print check, the CLI and the slice all read
+:func:`kiln.printability.support_verdict`; this file feeds the same meshes
+to each of them and asserts one answer.
 """
 
 from __future__ import annotations
@@ -60,13 +53,13 @@ def _write_stl(path: Path, facets: list[_Tri]) -> str:
     return str(path)
 
 
-#: (name, faces, needs supports) -- the shapes that told the three rules apart.
+#: (name, faces, needs supports) -- the shapes every door must agree on.
 CASES: list[tuple[str, list[_Tri], bool]] = [
     ("box", _box(0, 0, 0, 20, 20, 10), False),
     # A 10 mm post with 20 mm of arm each side: every rule's easy case.
     ("T_cantilever", _box(20, 0, 0, 10, 10, 30) + _box(0, 0, 30, 50, 10, 4), True),
-    # The stand's shape: a big base and a small cantilever.  2.4 % of the
-    # surface area and 0.1 % of the faces overhang, under both old floors.
+    # The stand's shape: a big base and a small cantilever that needs
+    # supports.
     ("fine_base_small_cantilever",
      _cylinder(50, 50, 0, 40, 10) + _box(10, 45, 0, 6, 6, 30) + _box(0, 45, 30, 16, 6, 3), True),
     # An 8 mm slot ceiling a slicer bridges: 20 % of the area overhangs and
@@ -169,9 +162,8 @@ def test_the_slice_supports_exactly_the_faces_the_verdict_counted(tmp_path: Path
 @pytest.mark.parametrize(("name", "faces", "needs"), CASES, ids=[c[0] for c in CASES])
 def test_the_slices_own_reading_is_the_reports(tmp_path: Path, name: str, faces: list[_Tri], needs: bool) -> None:
     """``judge_supports`` is the support half of ``analyze_printability``
-    lifted out, so the slice can read a part in a fraction of the time
-    (3.6 s against 16 s on a 200,000-face part); it must give the report's
-    answer, to the word."""
+    lifted out so the slice can read a part without the full report; it
+    must give the report's answer, to the word."""
     from kiln.printability import analyze_printability, judge_supports, support_verdict
 
     path = _write_stl(tmp_path / f"{name}.stl", faces)
@@ -225,11 +217,9 @@ def test_a_memory_cap_is_said_not_read_as_no(tmp_path: Path, monkeypatch) -> Non
 
 
 def test_the_assessment_keeps_no_angle_or_bridge_number_of_its_own(tmp_path: Path) -> None:
-    """support_profiles.json said PLA bridges 50 mm and overhangs from 55
-    degrees while the engine refused 30 mm and judged from 45: two numbers
-    for one noun, and the assessment's sentence could cite the one the
-    verdict never used.  The table now carries handling only; the angle and
-    the bridge limit are the verdict's."""
+    """The support-profile table carries handling only; the overhang angle
+    and bridge limit come from the verdict, so the assessment always cites
+    the figure the verdict used."""
     import json
 
     from kiln import support_assessment

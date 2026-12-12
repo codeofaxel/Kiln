@@ -1,61 +1,37 @@
 """What is on the build plate, as far as Kiln can honestly say.
 
-Every motion Kiln sends an idle printer starts the same way: raise the
-head a few millimetres, then travel.
-A travel collision on that family is SILENT -- no fault code, no
-read-back -- and the vendor's own Z home on the mini presses the nozzle
-onto the plate.  Whether either is safe depends on one fact the printer
-cannot report: **is there a part on the plate, and how tall is it?**
+The printer cannot report whether a part is on the plate, and a travel or
+a Z home can strike one without any error.  This module is the record
+that answers it: written when Kiln starts a print and when it sees one
+end (a part is on the plate), when a person says the plate is empty
+(``plate_clear=True`` on ``home_axes`` or ``park_head``, or ``kiln plate
+clear``), and by a LOOK through the machine's camera (:func:`look`,
+:func:`mark_from_camera`).
 
-This module is the record that answers it.  Written at the two moments
-Kiln can be sure of -- a print Kiln started (the plate now holds a part),
-and a print seen ending (the part is still there) -- by a person who
-says the plate is empty (``plate_clear=True`` on ``home_axes`` or
-``park_head``, or ``kiln plate clear``), and by a LOOK through the
-machine's camera (:func:`look`, :func:`mark_from_camera`).
+**The camera is a source.**  A machine with a camera, its own or one
+registered against it (``camera_snapshot_url``), can answer without
+anyone walking to it.  Kiln fetches and screens the frame; the looking is
+done by the agent or the person, recorded in ``source``.  A camera with
+nobody to look through it leaves the record ``unknown``.
 
-**The camera is a source here, not an afterthought.**  A machine with a
-camera -- the printer's own, or one the person registered against it
-(``camera_snapshot_url``), which works on every adapter -- can answer
-"is there a part on the plate" without anyone walking to it.  Kiln fetches
-the frame and screens it for usability; the LOOKING is done by eyes that
-can see, the agent's or the person's, and their answer lands here with
-who did the looking recorded in ``source``.  Kiln ships no local vision
-model and does not pretend to: a camera with nobody to look through it
-leaves the record ``unknown`` and says a camera could settle it.
-
-The two directions are deliberately not symmetric, for the same reason
-the default is ``unknown``.  A look that says "something is there" is
-acted on immediately -- it can only ever stop a motion, never start one --
-and it overrides a ``clear`` record, because a stale ``clear`` is how the
-head meets a part.  A look that says "empty" is recorded as ``clear``
-with the camera as its source, which is what lets a fleet route onto it;
-the one motion that must never act on a look, the Z home that presses the
-nozzle onto the plate, asks on its own call every time regardless of the
-record (see :meth:`~kiln.printers.base.PrinterAdapter._plate_gate`), so
-it is unaffected.  Read by every door that moves the head:
-:meth:`~kiln.printers.base.PrinterAdapter.home_axes`,
+A look that says "something is there" is acted on at once (it can only
+stop a motion) and overrides a ``clear`` record.  A look that says
+"empty" is recorded as ``clear`` with the camera as its source.  The Z
+home asks on its own call every time, whatever the record (see
+:meth:`~kiln.printers.base.PrinterAdapter._plate_gate`).  Read by every
+door that moves the head (:meth:`~kiln.printers.base.PrinterAdapter.home_axes`,
 :meth:`~kiln.printers.base.PrinterAdapter.park_head`, the ``plate_status``
-tool, ``kiln plate`` and ``kiln doctor`` -- and, because the file a print
-starts from carries the maker's own start sequence (which drives the head
-across the plate), by every door that starts a print (:func:`start_refusal`)
-and every door that slices for one
+tool, ``kiln plate``, ``kiln doctor``), every door that starts a print
+(:func:`start_refusal`) and every door that slices for one
 (:func:`kiln.plugins.slicer_tools._apply_plate_placement`).
 
-**The default is "unknown", and unknown refuses.**  This is the opposite of
-the engagement record next door (``printers/engagement.py``), whose torn or
-missing file reads as "no engagement" so a bookkeeping fault never locks a
-user out of their printer.  Here the failure directions are not symmetric:
-a torn file that read as "clear" would send the head across a part a
-few millimetres up, silently.  A torn file that reads as "unknown" costs the person one
-look at the plate.  So a missing file, a malformed one, a future schema,
-and a machine with no record all read as ``unknown`` -- and the gates treat
-``unknown`` exactly as they did before this record existed: ask.
+**The default is "unknown", and unknown refuses.**  A missing or
+malformed file, a future schema, and a machine with no record all read
+as ``unknown``, and the gates ask.
 
 The record is per machine, keyed by :func:`kiln.registry.machine_fingerprint`
-(serial, else address), so it survives a process restart and a DHCP lease
-change, and so two printers never share a plate.  Same store shape and
-atomic write as the engagement record.  Nothing here raises into a caller.
+(serial, else address), so two printers never share a plate.  Nothing
+here raises into a caller.
 """
 
 from __future__ import annotations
@@ -66,6 +42,7 @@ import logging
 import os
 import re
 import tempfile
+import time
 import zipfile
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -148,6 +125,12 @@ PLATE_CHANGED_CODE = "PLATE_CHANGED_SINCE_PLAN"
 #: allow, a queued job): a part can lift off the bed as it cools, so the
 #: person looks first.
 RECOVERY_NEEDS_A_YES_CODE = "RECOVERY_NEEDS_A_YES"
+#: A recovery file Kiln made, started while the plate record does not hold
+#: the part it picks up again: seen or said empty, another print in its
+#: place, or no record at all.  It never starts, on any yes: on an empty
+#: plate it would print in the air, and a part there now is not the one it
+#: was made for.
+RECOVERY_PART_GONE_CODE = "RECOVERY_PART_NOT_ON_PLATE"
 #: What a person is told when the plate holds a part and the file has no
 #: quiet-start plan to open with.  The wrap says it when it refuses to write
 #: a printer file (a file with the printer's own start would home Z onto the
@@ -176,17 +159,15 @@ def pretty_job_name(file_name: str | None) -> str:
             break
     return " ".join(base.replace("_", " ").replace("-", " ").split()) or "the last part"
 
-#: A G-code body longer than this is not scanned for its height: a scan
-#: cut short would report a height that is too LOW, which is the dangerous
-#: direction, so a file over the cap reports no height at all.
+#: A G-code body longer than this is not scanned for its height and
+#: reports no height at all.
 _MAX_SCAN_BYTES = 256 * 1024 * 1024
 _SCAN_CHUNK = 4 * 1024 * 1024
 
-#: PrusaSlicer writes ``;Z:<height>`` at every layer change; Kiln's own
-#: slicer output and Kiln-wrapped 3MFs carry these in the body.  The largest
-#: one is the part's top.
+#: A ``;Z:<height>`` layer comment in the body; the largest one is the
+#: part's top.
 _Z_COMMENT_RE = re.compile(rb";Z:(\d+(?:\.\d+)?)")
-#: Bambu Studio / OrcaSlicer write the height once, in the header block.
+#: The height stated once, in the header block.
 _MAX_Z_HEADER_RE = re.compile(r"^;\s*max_z_height:\s*(\d+(?:\.\d+)?)", re.MULTILINE)
 
 
@@ -523,6 +504,15 @@ class PlateState:
             f"stuck down, then start it again and say yes. {look}"
         ).strip()
 
+    def recovery_part_gone_sentence(self, file_name: str | None, job: str) -> str:
+        """Why a recovery whose part the plate record no longer holds never starts."""
+        shown = os.path.basename(str(file_name or "")) or "This file"
+        return (
+            f"{shown} picks {job} up again on the part the print stopped on, and Kiln's record does not "
+            f"have that part on the plate now: {self.describe()}. Kiln won't start it: on an empty plate "
+            f"it would print in the air. Print {job} again from the start."
+        )
+
     def start_refusal_sentence(self) -> str:
         """Why no print starts while the plate holds the last one."""
         return (
@@ -663,6 +653,12 @@ def start_hold(
     (:func:`kiln.resume_provenance.yes_for_this_print`).  Started on any
     other yes it is held with :data:`RECOVERY_NEEDS_A_YES_CODE`.  Any other
     file, or a recovery of a different job, is held as before.
+
+    A resume file Kiln made never starts onto a plate the record does not
+    say is occupied: held with :data:`RECOVERY_PART_GONE_CODE`, whoever says
+    yes.  So a look at the plate, or any other write of the record, can
+    only hold a recovery or drop it; only the person's yes, with its part on
+    record, starts one.
     """
     if resume:
         return None
@@ -671,6 +667,8 @@ def start_hold(
     except Exception:  # noqa: BLE001 -- an unreadable record reads as unknown, which passes
         return None
     if not state.occupied:
+        if file_name and _resume_kiln_made(adapter, file_name) is not None:
+            return RECOVERY_PART_GONE_CODE, state
         return None
     contract = quiet_start_contract_for(file_name, local_path=local_path)
     if contract is not None:
@@ -699,6 +697,18 @@ def _recovery_of_this_plate(adapter: Any, file_name: str) -> bool:
         return False
 
 
+def _resume_kiln_made(adapter: Any, file_name: str) -> Any:
+    """The record of a resume file Kiln made on this machine, when
+    *file_name* is one (:func:`kiln.resume_provenance.made_here`), else
+    ``None``."""
+    try:
+        from kiln.resume_provenance import made_here
+
+        return made_here(file_name, adapter=adapter)
+    except Exception:  # noqa: BLE001 -- unreadable is not a resume file
+        return None
+
+
 def start_refusal(
     adapter: Any, *, resume: bool = False, file_name: str | None = None, local_path: str | None = None,
 ) -> dict[str, Any] | None:
@@ -713,7 +723,7 @@ def start_refusal(
     saved to ``snapshot_path`` for eyes to judge; see :func:`offer_look`).
     The reason is physical: the file a print starts from carries the
     maker's own start sequence, which drives the head across the plate at
-    a few millimetres, so a part left there is hit before the first layer.  A *resume* is that same job,
+    a few millimeters, so a part left there is hit before the first layer.  A *resume* is that same job,
     still on the plate where it paused, and passes.
 
     A QUIET-START file passes too, when its contract names this plate as
@@ -733,17 +743,32 @@ def start_refusal(
     if code == RECOVERY_NEEDS_A_YES_CODE:
         # The part is meant to be there; whether it is still stuck down is
         # what the person checks, from the picture, before saying yes.
-        offer = offer_look(adapter, state)
+        found = recovery_look(file_name or "", adapter=adapter)
+        if found is None:
+            found = RecoveryLook(job=state.parts_named(), offer=offer_look(adapter, state))
         return {
             "success": False,
             "error": {
                 "code": RECOVERY_NEEDS_A_YES_CODE,
-                "message": state.recovery_needs_a_yes_sentence(file_name, offer.sentence),
+                "message": state.recovery_needs_a_yes_sentence(file_name, found.for_the_agent()),
                 "retryable": False,
             },
             "plate": state.to_dict(),
             "occupancy": state.occupancy(None),
-            **offer.fields(),
+            **found.fields(),
+        }
+    if code == RECOVERY_PART_GONE_CODE:
+        # Nothing to look at: no answer about this plate starts the file.
+        made = _resume_kiln_made(adapter, file_name or "")
+        job = pretty_job_name(made.job) if made is not None else "the print"
+        return {
+            "success": False,
+            "error": {
+                "code": RECOVERY_PART_GONE_CODE,
+                "message": state.recovery_part_gone_sentence(file_name, job),
+                "retryable": False,
+            },
+            "plate": state.to_dict(),
         }
     if code == PLATE_CHANGED_CODE:
         # Planned beside a part and the plate has changed since: the remedy
@@ -860,14 +885,17 @@ def plate_occupancy(adapter: Any) -> PlateState:
 def _write_state(
     adapter: Any, *, status: str, source: str, job: PlateJob | None, note: str,
     jobs: tuple[PlateJob, ...] | list[PlateJob] | None = None,
-    look: dict[str, Any] | None = None,
+    look: dict[str, Any] | None = None, replaces: bool = False,
 ) -> None:
+    """Write this machine's plate row.  *replaces*: the parts written are a
+    new print in place of every part on record, whatever their names."""
     machine = machine_id(adapter)
     if not machine:
         return
     all_jobs = list(jobs) if jobs else ([job] if job is not None else [])
     try:
         store = _read_store() or {"machines": {}}
+        before = PlateState.from_dict(machine, store.get("machines", {}).get(machine))
         row: dict[str, Any] = {
             "status": status,
             "source": source,
@@ -887,6 +915,18 @@ def _write_state(
         _write_store(store)
     except Exception:  # noqa: BLE001 -- bookkeeping never breaks the motion it describes
         logger.debug("plate-state write failed", exc_info=True)
+        return
+    # A part the record no longer holds takes every recovery of it along:
+    # the file stays Kiln's, and never picks that part up again.
+    staying = {j.file for j in all_jobs} if status == "occupied" and not replaces else set()
+    gone = [j.file for j in before.jobs if j.file not in staying] if before.occupied else []
+    if gone:
+        try:
+            from kiln.resume_provenance import drop_recoveries
+
+            drop_recoveries(adapter, gone)
+        except Exception:  # noqa: BLE001 -- a recovery not dropped is still held: its part is off the record
+            logger.debug("recoveries of parts off the plate not dropped", exc_info=True)
 
 
 def forget_file(file_names: set[str] | list[str]) -> int:
@@ -902,13 +942,17 @@ def forget_file(file_names: set[str] | list[str]) -> int:
         store = _read_store()
         machines = store.get("machines") if isinstance(store.get("machines"), dict) else {}
         unnamed = 0
-        for row in machines.values():
+        for machine, row in machines.items():
             if not isinstance(row, dict):
                 continue
             for job in [row.get("job"), *(row.get("jobs") or [])]:
                 if isinstance(job, dict) and os.path.basename(str(job.get("file") or "")) in names:
                     job["file"] = ""
                     unnamed += 1
+                    # A part the record cannot name is no recovery's part.
+                    from kiln.resume_provenance import drop_recoveries
+
+                    drop_recoveries(None, names, machine=machine)
             if isinstance(row.get("note"), str) and any(n in row["note"] for n in names):
                 row["note"] = ""
         if unnamed:
@@ -950,13 +994,17 @@ def mark_occupied(
         if isinstance(job, dict):
             job = PlateJob.from_dict(job)
         previous = read(adapter)
+        replaces = job is not None and not (keep_previous and previous.occupied)
         if job is None:
             jobs = list(previous.jobs) if previous.occupied else []
-        elif keep_previous and previous.occupied:
+        elif not replaces:
             jobs = [*previous.jobs, job]
         else:
             jobs = [job]
-        _write_state(adapter, status="occupied", source=source, job=jobs[-1] if jobs else None, jobs=jobs, note=note)
+        _write_state(
+            adapter, status="occupied", source=source, job=jobs[-1] if jobs else None, jobs=jobs, note=note,
+            replaces=replaces,
+        )
     except Exception:  # noqa: BLE001
         logger.debug("mark_occupied failed", exc_info=True)
 
@@ -1093,7 +1141,7 @@ def remember_camera(adapter: Any, source: str | None, how: str = CAMERA_SEEN) ->
     look: a camera that does not answer today is a camera that is not
     answering, not a printer that never had one.  Written once per source;
     a look that only confirms what is known writes nothing, and neither
-    does the printer's own camera on a model whose make or catalogue
+    does the printer's own camera on a model whose make or catalog
     already says it ships with one: there is nothing to learn.  Never
     raises.
     """
@@ -1138,7 +1186,7 @@ def knows_a_camera(adapter: Any) -> str | None:
     backend says every machine it drives leaves the factory with one
     (``camera_fitted_at_factory``), Kiln has had a picture through the
     printer's own connection before, the person said it has one, or
-    Kiln's catalogue says its model ships with one (the word kept on this
+    Kiln's catalog says its model ships with one (the word kept on this
     computer; nothing is asked here, see :mod:`kiln._pro_camera_bridge`).
     ``None`` also for a backend that cannot read a camera at all.
     """
@@ -1153,7 +1201,7 @@ def knows_a_camera(adapter: Any) -> str | None:
 def _fitted_by_make_or_model(adapter: Any) -> bool:
     """True when this machine's own camera is known without anything Kiln
     kept for it: its backend says every machine it drives leaves the
-    factory with one, or the catalogue's word kept for its model is that
+    factory with one, or the catalog's word kept for its model is that
     the model ships with one.  Never raises."""
     try:
         if adapter.camera_fitted_at_factory is True:
@@ -1164,28 +1212,33 @@ def _fitted_by_make_or_model(adapter: Any) -> bool:
         from kiln import _pro_camera_bridge
         from kiln.camera_words import FITTED
 
-        return _pro_camera_bridge.kept_word(adapter.camera_catalogue_model()) == FITTED
+        return _pro_camera_bridge.kept_word(adapter.camera_catalog_model()) == FITTED
     except Exception:  # noqa: BLE001 -- no word kept is no knowledge
         return False
 
 
-def keep_catalogue_word(model: str, word: str) -> None:
-    """Keep the catalogue's word about a printer MODEL on this computer,
+def keep_catalog_word(model: str, word: str, *, find: Any = False) -> None:
+    """Keep the catalog's word about a printer MODEL on this computer,
     with when it was told (:mod:`kiln._pro_camera_bridge` is the one
     writer).  About a model, not a machine, so it is keyed by the model
-    as the person spelled it.  Never raises."""
+    as the person spelled it.  *find*, when given, is what the catalog said
+    about where the model's camera answers on the network: a mapping, or
+    ``None`` for "nowhere of its own".  Never raises."""
     key = str(model or "").strip().lower()
     if not key or not word:
         return
     try:
         store = _read_store() or {"machines": {}}
-        store.setdefault("camera_words", {})[key] = {"word": str(word), "at": _now_iso()}
+        row: dict[str, Any] = {"word": str(word), "at": _now_iso()}
+        if find is None or isinstance(find, dict):
+            row["find"] = dict(find) if find else None
+        store.setdefault("camera_words", {})[key] = row
         _write_store(store)
     except Exception:  # noqa: BLE001 -- not kept costs one more ask later
-        logger.debug("catalogue camera word not kept", exc_info=True)
+        logger.debug("catalog camera word not kept", exc_info=True)
 
 
-def catalogue_word_on_record(model: str) -> tuple[str, float] | None:
+def catalog_word_on_record(model: str) -> tuple[str, float] | None:
     """``(word, seconds since it was told)`` for *model*, or ``None`` when
     this computer has never been told.  Never raises."""
     key = str(model or "").strip().lower()
@@ -1201,9 +1254,27 @@ def catalogue_word_on_record(model: str) -> tuple[str, float] | None:
         return None
 
 
+def catalog_find_on_record(model: str) -> tuple[dict[str, Any] | None, float] | None:
+    """``(where the model's camera answers or None, seconds since told)``
+    for *model*, or ``None`` when this computer was never told either way.
+    Never raises."""
+    key = str(model or "").strip().lower()
+    if not key:
+        return None
+    try:
+        row = (_read_store().get("camera_words") or {}).get(key)
+        if not isinstance(row, dict) or "find" not in row:
+            return None
+        find = row["find"] if isinstance(row["find"], dict) else None
+        age = _seconds_since(str(row.get("at") or ""))
+        return (dict(find) if find else None), (float("inf") if age is None else max(0.0, age))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _note_still(adapter: Any) -> None:
     """Count, for Kiln's own learning, that this printer model gave a still
-    picture and through whose camera -- so a model the catalogue has
+    picture and through whose camera -- so a model the catalog has
     wrong, or does not know, shows up.  Once a day; never raises."""
     try:
         from kiln.streaming import note_still
@@ -1225,7 +1296,14 @@ def look(adapter: Any) -> PlateLook:
     """
     camera = camera_of(adapter)
     if camera is None:
-        return PlateLook(False, None, why="this printer has no camera Kiln can read, and none is registered for it")
+        why = "this printer has no camera Kiln can read, and none is registered for it"
+        try:
+            from kiln import camera_find
+
+            found_how = camera_find.pointer(adapter, door="tool")
+        except Exception:  # noqa: BLE001 -- the reason stands without the pointer
+            found_how = ""
+        return PlateLook(False, None, why=f"{why}. {found_how}".rstrip(". ") if found_how else why)
     try:
         frame = adapter.get_snapshot()
     except Exception as exc:  # noqa: BLE001
@@ -1304,7 +1382,7 @@ def mark_from_camera(
             jobs = list(previous.jobs) if keep else ([job] if job is not None else [])
             _write_state(
                 adapter, status="occupied", source=source, job=jobs[-1] if jobs else None, jobs=jobs, note=note,
-                look=judged,
+                look=judged, replaces=not keep,
             )
             return "occupied"
         _write_state(adapter, status="clear", source=source, job=None, note=note, look=judged)
@@ -1641,6 +1719,150 @@ def offer_look(adapter: Any, state: PlateState | None = None, *, say_so: str = S
         )
 
 
+def _whose_camera(camera: str | None) -> str:
+    return "the camera you registered for it" if camera == "user_supplied" else "this printer's own camera"
+
+
+@dataclass(frozen=True)
+class RecoveryLook:
+    """A look at the plate for a recovery onto the part still on it.
+
+    The picture is for the person: whether the part is still stuck down is
+    theirs to say, by saying yes to the print itself.  The same look, taken
+    once (:func:`offer_look`), is what every door shows before that yes --
+    the approval dialog, the terminal, the code on this computer's screen --
+    and what a start held for want of it hands an agent to show them.  No
+    answer about the picture starts the print (:func:`start_hold`).
+    ``job`` names the print it picks up again, as a sentence names it.
+    """
+
+    job: str
+    offer: LookOffer
+    machine: str = ""
+    file_name: str = ""
+
+    def check_line(self) -> str:
+        """What the person checks before they say yes."""
+        return (
+            f"This picks {self.job} up again on the part still on the plate. A part can lift off the bed as it "
+            "cools: check it is still stuck down before you say yes."
+        )
+
+    def picture_line(self) -> str:
+        """Where the person sees the plate now, or why Kiln has no picture of it."""
+        camera = self.offer.look.camera
+        if self.offer.snapshot_path:
+            return f"Here is the plate now, through {_whose_camera(camera)}: {self.offer.snapshot_path}."
+        if camera is None:
+            return "This printer has no camera Kiln can read, so look at the plate yourself."
+        why = (self.offer.look.why or "it gave no picture").rstrip(". ")
+        whose = _whose_camera(camera)
+        return f"{whose[0].upper()}{whose[1:]} could show it, but {why}, so look at the plate yourself."
+
+    def for_the_person(self) -> str:
+        """The line a person reads before they say yes: the check, and the picture."""
+        return f"{self.check_line()} {self.picture_line()}"
+
+    def for_the_agent(self) -> str:
+        """What an agent is told beside the picture: it is for the person."""
+        if self.offer.snapshot_path:
+            shown = (
+                f"Here is the plate now, through {_whose_camera(self.offer.look.camera)}: "
+                f"{self.offer.snapshot_path} (or call look_at_plate to see it). Show it to the person before "
+                "they answer."
+            )
+        else:
+            shown = "Kiln has no picture of the plate, so the person looks at it themselves before they answer."
+        return (
+            f"{shown} Only their own yes to this print starts it onto the part; a look at the picture does not. "
+            f"If the part has come off, print {self.job} again from the start: this file will not start on an "
+            "empty plate."
+        )
+
+    def fields(self) -> dict[str, Any]:
+        """The look's own keys (:meth:`LookOffer.fields`), settled by the person's yes."""
+        fields = self.offer.fields()
+        fields["look"]["settle_with"] = "persons_yes"
+        return fields
+
+
+#: The recovery look taken for the call being served:
+#: ``(machine, file, taken_at_monotonic, look)``.  One frame per call: the
+#: question to the person takes it, the refusal that follows reads it.
+_recovery_look_noted: ContextVar[tuple[str, str, float, RecoveryLook] | None] = ContextVar(
+    "kiln_plate_recovery_look", default=None,
+)
+_RECOVERY_LOOK_READ_WITHIN_S = 30.0
+
+
+def note_recovery_look(found: RecoveryLook | None) -> None:
+    """Record the recovery look taken for this call; ``None`` forgets it."""
+    _recovery_look_noted.set(None if found is None else (found.machine, found.file_name, time.monotonic(), found))
+
+
+def recovery_look(file_name: str, *, adapter: Any = None, printer_name: str | None = None) -> RecoveryLook | None:
+    """For a recovery Kiln made for the print still on this plate
+    (:func:`kiln.resume_provenance.recovery_on_plate`): the look the person
+    is shown before they say yes to it, or ``None`` for any other file.
+
+    One frame per call: a look noted for this call, this machine and this
+    file (:func:`note_recovery_look`) is used again; otherwise one is taken
+    (:func:`offer_look`).  *adapter*, else the printer *printer_name* names.
+    Never raises, never moves a head, never writes the record.
+    """
+    try:
+        if adapter is None:
+            from kiln.print_signoff import find_printer
+
+            adapter = find_printer(printer_name)
+        from kiln.resume_provenance import recovery_on_plate
+
+        record = recovery_on_plate(file_name, adapter=adapter)
+        if record is None:
+            return None
+        machine, name = machine_id(adapter), os.path.basename(str(file_name))
+        noted = _recovery_look_noted.get()
+        if noted is not None and noted[:2] == (machine, name) and time.monotonic() - noted[2] <= _RECOVERY_LOOK_READ_WITHIN_S:
+            return noted[3]
+        return RecoveryLook(
+            job=pretty_job_name(record.job), offer=offer_look(adapter), machine=machine, file_name=name,
+        )
+    except Exception:  # noqa: BLE001 -- unreadable is not a recovery
+        logger.debug("recovery look failed", exc_info=True)
+        return None
+
+
+def recoveries_waiting(adapter: Any, state: PlateState | None = None) -> list[str]:
+    """The printer-side names of the recovery files Kiln made that wait to
+    pick a part on this plate up again, as the record stands (*state*, else
+    read now).  A write that takes the part off the record drops them
+    (:func:`kiln.resume_provenance.drop_recoveries`).  Never raises."""
+    try:
+        state = state if state is not None else read(adapter)
+        if not state.occupied:
+            return []
+        from kiln.resume_provenance import records_for
+
+        on_plate = {os.path.basename(j.file).lower() for j in state.jobs}
+        return sorted({
+            name for record in records_for(adapter) if record.job in on_plate and not record.part_gone
+            for name in record.uploaded_as
+        })
+    except Exception:  # noqa: BLE001 -- unreadable is none waiting
+        return []
+
+
+def recoveries_dropped_sentence(names: list[str], state: PlateState) -> str:
+    """What an agent is told when a write takes off the record the part
+    *names* (recovery files) were made to pick up again."""
+    files = ", ".join(names)
+    job = state.parts_named()
+    return (
+        f"The plate is on record as clear, so {files} will not start: {'it picks' if len(names) == 1 else 'they pick'} "
+        f"{job} up again on a part that is not there. Print {job} again from the start."
+    )
+
+
 def mark_unknown(adapter: Any, why: str) -> None:
     """Forget what was known; the next motion asks again."""
     _write_state(adapter, status="unknown", source="reset", job=None, note=why)
@@ -1704,19 +1926,13 @@ def _union_bbox(objects: Any) -> list[float] | None:
 def geometry_of(path: str, *, plate_number: int = 1) -> tuple[list[float] | None, float | None]:
     """``(footprint_mm, max_z_mm)`` for a local G-code or 3MF, each ``None`` when not derivable.
 
-    Height: the largest PrusaSlicer ``;Z:`` layer comment in the body wins.
-    Kiln slices with PrusaSlicer and its Bambu wrapper keeps the body, so
-    that covers every file Kiln made.  The header's ``max_z_height`` is
-    trusted only where it is provably a slicer's own: a standalone G-code
-    (Kiln never writes a header into one), or a 3MF whose plate JSON lists
-    objects -- Kiln's wrapper writes an EMPTY ``bbox_objects`` and a
-    ``max_z_height`` that falls back to 10.0 when the body has no layer
-    comments, and a fallback read as a real height is exactly the wrong
-    direction for a clearance check.
+    Height: the largest ``;Z:`` layer comment in the body; the header's
+    ``max_z_height`` only where it is a slicer's own (a standalone G-code,
+    or a 3MF whose plate JSON lists objects).
 
-    Footprint: the union of the plate JSON's object boxes, so only a real
-    Bambu Studio / OrcaSlicer export has one.  A file that yields nothing is
-    still a part on the plate; the caller records it with no size.
+    Footprint: the union of the plate JSON's object boxes.  A file that
+    yields nothing is still a part on the plate; the caller records it with
+    no size.
     """
     try:
         if zipfile.is_zipfile(path):
@@ -1806,14 +2022,9 @@ def declared_model_of(adapter: Any) -> str | None:
     """The model *adapter* was declared with, lower-cased, or ``None``.
 
     The one accessor every motion door reads,
-    :meth:`~kiln.printers.base.PrinterAdapter.declared_printer_model`:
-    ``_printer_model`` (the Bambu adapter's own copy) or the safety profile
-    every config.yaml door binds with ``set_safety_profile`` -- so a Klipper
-    or Marlin machine declared in config.yaml records its model at print
-    start exactly as a Bambu does.  Never the global resolver: that answers
-    for the default printer, and a second machine's plate must not carry
-    the first machine's model.  A duck-typed object without the accessor
-    is read by the same function, unbound, so there is one definition.
+    :meth:`~kiln.printers.base.PrinterAdapter.declared_printer_model`, for
+    every adapter alike; never the default printer's model.  A duck-typed
+    object without the accessor is read by the same function, unbound.
     """
     try:
         accessor = getattr(adapter, "declared_printer_model", None)
@@ -1851,12 +2062,9 @@ def mark_occupied_by_start(
 
 
 def raise_clearance_mm(station: dict[str, Any] | None) -> float | None:
-    """How high the vendor's own first raise lifts the head before it travels.
-
-    ``raise_before_travel.probe_up_mm - back_down_mm`` from the station
-    record; ``None`` without a record.
-    A part on the plate at least this tall stands in the path of the very
-    next move (home X crosses the head's current row at this height).
+    """How high the vendor's own first raise lifts the head before it travels,
+    read from the model's station record; ``None`` without a record.  A part
+    on the plate at least this tall stands in the path of the very next move.
     """
     try:
         r = (station or {}).get("raise_before_travel")
@@ -1897,7 +2105,7 @@ def plan_motion_around_plate(
       no plan, and public Kiln refuses and asks the person as it would have.
 
     *printer_model* is the model the adapter is declared as now, resolved
-    by the door that asks (the catalogue key its own motion facts came
+    by the door that asks (the catalog key its own motion facts came
     from).  It travels to the planner as the station record's
     ``printer_id`` -- a station of its own when the door has none -- so
     the planner plans for the connected machine and refuses when the

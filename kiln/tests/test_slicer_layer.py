@@ -169,7 +169,7 @@ class TestWitnessed:
 # ---------------------------------------------------------------------------
 
 
-class TestSliceFileHonoursTheNote:
+class TestSliceFileHonorsTheNote:
     def _run(self, monkeypatch, part: str, profile: str):
         import kiln.slicer as slicer_mod
 
@@ -212,7 +212,7 @@ class TestSliceFileHonoursTheNote:
 
 class TestTheCopiesCarryIt:
     def test_a_placed_copy_is_sliced_in_the_designed_layers(self, relief_part: str, tmp_path: Path, monkeypatch):
-        """``_placed_slice`` hands the slicer a centred or placed COPY; the
+        """``_placed_slice`` hands the slicer a centered or placed COPY; the
         note follows it, or the chokepoint would read the original's note
         beside a file it is not about."""
         from kiln.plugins import slicer_tools

@@ -361,11 +361,11 @@ def _resolve_pipeline_adapter(printer_name: str | None) -> Any:
     """Resolve the adapter a pipeline step should talk to.
 
     Never reach for the raw ``kiln.server`` registry global here: it stays
-    ``None`` until the server's registry initialiser runs, and a step that
+    ``None`` until the server's registry initializer runs, and a step that
     reads it directly raises, has the exception swallowed into a failed
     "Upload failed" step, and fails every pipeline upload with a registered
     printer.  This is the shared door for the pipelines (the same one
-    ``retry_print_with_fix`` uses): ``_resolve_adapter`` initialises the
+    ``retry_print_with_fix`` uses): ``_resolve_adapter`` initializes the
     registry, handles the default-printer case for a falsy name, and falls
     back to config.yaml.
     """
@@ -450,8 +450,10 @@ def _owner_asks(
 
 def _slice_step_data(result: Any) -> dict[str, Any]:
     """What a slice step records: the file, the slicer, the filament it was
-    weighed with, the nozzle it was sliced for and whether it carries
-    supports."""
+    weighed with, the nozzle it was sliced for, whether it carries supports,
+    the colors a multicolor file asked for that the slice prints in fewer
+    filaments (its sentence is in the step's message too), and where each
+    filament's color came from."""
     data: dict[str, Any] = {"output_path": result.output_path, "slicer": result.slicer}
     staged = getattr(result, "stage_mesh_path", None)
     if staged:
@@ -471,6 +473,12 @@ def _slice_step_data(result: Any) -> dict[str, Any]:
     speeds = getattr(result, "speed_by_height", None)
     if isinstance(speeds, dict):
         data["speed_by_height"] = speeds
+    flattened = getattr(result, "multicolor_flattened", None)
+    if isinstance(flattened, dict):
+        data["multicolor_flattened"] = flattened
+    sources = getattr(result, "slot_colors", None)
+    if isinstance(sources, list):
+        data["slot_colors"] = sources
     return data
 
 
@@ -649,15 +657,13 @@ def _target_printer_id(printer_id: str | None, printer_name: str | None) -> str 
 
     A pipeline is one job aimed at one machine, so the profile it slices
     with, the bed it is measured against and the firmware limits its
-    G-code is scanned for have to name the same printer.  Callers who
-    aim by ``printer_name`` never passed ``printer_id``, which left the
-    bed-fit and safety steps with nothing to check against — they
-    silently skipped while the slice went ahead.
+    G-code is scanned for have to name the same printer, including when
+    the caller aims by ``printer_name`` alone.
 
     Resolved through the server's one resolver so a pipeline and a
     single-shot tool cannot disagree about what a printer is.  Falls
     back to the caller's own ``printer_id`` if the server module is
-    unavailable (import cycles during partial initialisation).
+    unavailable (import cycles during partial initialization).
     """
     try:
         import kiln.server as _server
@@ -1010,9 +1016,9 @@ def quick_print(
                     message="Kiln can't start the print: it has no printer connection or no file name.",
                     duration_seconds=time.time() - step_start,
                 )
-            # Resolve AMS routing through the shared resolver so the A1
-            # tray_now="255" quirk can't silently route to the external
-            # spool when trays are loaded.  Mirrors slice_and_print + the
+            # Resolve AMS routing through the shared resolver so a misleading
+            # reported tray state can't silently route to the external spool
+            # when trays are loaded.  Mirrors slice_and_print + the
             # start_print MCP tool.  Lazy import avoids a server<->pipelines
             # import cycle (R1).  Non-Bambu adapters return use_ams=False
             # and we leave the kwarg ABSENT so the Bambu adapter's own
@@ -1027,8 +1033,8 @@ def quick_print(
                 ams_mapping,
                 adapter,
                 material=material,
-                # The G-code just sliced says which colours it wants, so
-                # each extruder is routed to the tray of that colour.
+                # The G-code just sliced says which colors it wants, so
+                # each extruder is routed to the tray of that color.
                 file_path=ctx.get("gcode_path"),
             )
             ams_warnings = list(ams_decision.get("warnings") or [])
@@ -1535,7 +1541,7 @@ def reslice_and_print(
                 # Every 3MF and raw G-code goes through the shared resolver.
                 # A multi-material 3MF deferred to the adapter feeds extruder
                 # N from slot N whatever is loaded there; the resolver reads
-                # the colours the file wants and matches them to the trays.
+                # the colors the file wants and matches them to the trays.
                 # When it cannot read them, the deferral stands.  Lazy import
                 # avoids the server<->pipelines cycle (R1).
                 from kiln.server import _resolve_use_ams

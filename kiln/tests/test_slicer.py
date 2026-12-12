@@ -355,8 +355,8 @@ class TestOnePrintFromStartToEnd:
         assert _one_print_faults(bambu, tools=2) == []
 
     def test_a_file_that_prints_every_copy_in_one_filament_is_caught(self):
-        one_colour = "\n".join(line for line in ONE_PRINT.splitlines() if line not in ("T0", "T1"))
-        assert _one_print_faults(one_colour, tools=2) == ["prints every copy in one filament"]
+        one_color = "\n".join(line for line in ONE_PRINT.splitlines() if line not in ("T0", "T1"))
+        assert _one_print_faults(one_color, tools=2) == ["prints every copy in one filament"]
 
     def test_a_file_with_no_layers_is_caught(self):
         assert _one_print_faults("G28\nM104 S200\n", tools=2) == ["holds no layers Kiln can read"]
@@ -410,9 +410,9 @@ class TestSliceMulticolorCopies:
             assert f.read().startswith(ONE_PRINT)
 
     def test_a_plate_that_came_back_in_one_filament_is_refused_in_plain_words(self, tmp_path):
-        one_colour = "\n".join(line for line in ONE_PRINT.splitlines() if line not in ("T0", "T1"))
+        one_color = "\n".join(line for line in ONE_PRINT.splitlines() if line not in ("T0", "T1"))
         with pytest.raises(SlicerError) as refused:
-            self._sliced(tmp_path, one_colour)
+            self._sliced(tmp_path, one_color)
         said = str(refused.value)
         assert "prints every copy in one filament, so it is not handed over" in said
         assert "OrcaSlicer and Bambu Studio give each copy its own filament" in said
@@ -426,12 +426,9 @@ class TestSliceMulticolorCopies:
 
 class TestCrashAfterFinishing:
     """A slicer killed by a signal AFTER writing complete G-code must not
-    read as failure.  PrusaSlicer 2.9.4's CLI segfaults in its
-    object-conflict bookkeeping (Print::export_gcode → ConflictResult
-    assignment) on stacked parts meeting at an exactly-coincident plane —
-    the shape Kiln's banded multicolor compose produces — after the file
-    is fully exported.  Salvage is narrow: signal deaths only, and only
-    with the summary footer present; a reported error exit never salvages."""
+    read as failure.  Salvage is narrow: signal deaths only, and only with
+    the summary footer present; a reported error exit never salvages.
+    """
 
     def _run(self, tmp_path, returncode, gcode_body, *, stale_body=None):
         stl = tmp_path / "model.stl"
@@ -571,14 +568,8 @@ def _write_cube(path: str, size: float = 20.0) -> str:
 
 @pytest.mark.skipif(_real_prusaslicer() is None, reason="needs a real PrusaSlicer")
 class TestBundledProfilesActuallySlice:
-    """Drive the real binary, because mocks cannot see this failure class.
-
-    Every slicer test in this file mocks ``subprocess.run``, which is why a
-    profile that PrusaSlicer refuses outright shipped: the refusal is a clean
-    ``exit 0`` with no output file, so nothing short of the real binary
-    distinguishes it from success.  Seven bundled Bambu profiles were in that
-    state — see ``TestRelativeExtrusionNeedsLayerReset`` in
-    ``test_slicer_profiles.py`` for the mechanism.
+    """Drive the real binary to confirm each bundled profile actually
+    produces G-code; mocked subprocess calls cannot check that.
     """
 
     def _slice(self, printer_id: str, tmp_path) -> str:
@@ -660,7 +651,7 @@ class TestSlicerCliFamily:
 
         assert slicer_cli_family(self._info("/x/OrcaSlicer", "OrcaSlicer-2.3.2:")) == "bambu"
 
-    def test_bambustudio_is_recognised_by_filename(self):
+    def test_bambustudio_is_recognized_by_filename(self):
         """Its --version is itself an invalid option, so the banner is a log line."""
         from kiln.slicer import slicer_cli_family
 
@@ -763,7 +754,7 @@ class TestRealBinariesClassifyCorrectly:
 class TestTheSliceNamesTheMeshItStaged:
     """Every slice door spreads or nests ``SliceResult.to_dict()``, so the
     one place to say which mesh the stage shows is here: the mesh the
-    slicer was handed, absolute — the centred copy when the bed-fit gate
+    slicer was handed, absolute — the centered copy when the bed-fit gate
     moved it, the painted 3MF when that is what was sliced."""
 
     def test_the_result_carries_stage_mesh_path(self, tmp_path):

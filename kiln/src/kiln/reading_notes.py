@@ -1,16 +1,10 @@
 """What reading a file showed about it, said once in the reply of the call.
 
-A file in the wrong unit is the commonest thing wrong with a real export: a
-scene exported in metres, the default of the programs that write most of
-them, reads as a part a thousandth of its size.  The judgement of what a size
-says about units is one function (:func:`kiln.generation.validation.unit_verdict`),
-but a door says it only if the door asks, and the doors that read a mesh
-number in the dozens.  Most of them reported a 0.088 mm bounding box and said
-nothing else.
-
-So the asking moved to the readers.  Kiln's mesh readers note the size of
-every file they read (:func:`note_size`); a size below anything a printer
-makes becomes the units sentence, kept on the running call
+Kiln's mesh readers note the size of every file they read
+(:func:`note_size`), so any reply that read a mesh carries the units
+sentence whichever door was asked.  What a size says about units is judged
+by :func:`kiln.generation.validation.unit_verdict`; a size below anything a
+printer makes becomes the units sentence, kept on the running call
 (:func:`kiln.tool_context.call_notes`).  The tool-dispatch chokepoint hands
 each reply to :func:`attach`, which adds the sentences the reply does not
 already say under ``units_question``, once each.  A door that states the units
@@ -79,7 +73,7 @@ class _WrittenNote:
         fmt = _FORMAT_NAMES.get(suffix, suffix.lstrip(".").upper())
         kept = (
             "your STEP file is unchanged" if fmt == "STEP"
-            else f"{os.path.basename(self.requested)} is unchanged, and its colours and materials are not carried"
+            else f"{os.path.basename(self.requested)} is unchanged, and its colors and materials are not carried"
         )
         return (
             f"Written as STL to {self.written}, the format every slicer reads, rather than as "

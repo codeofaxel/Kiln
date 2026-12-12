@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generated": "2026-12-06T02:56:29.978120+00:00",
-  "tool_count": 409,
+  "generated": "2026-12-11T08:45:33.210682+00:00",
+  "tool_count": 417,
   "categories": {
     "product_generators": {
       "label": "Product Generators",
@@ -458,16 +458,16 @@
             "description": "Cover name for the derived assembly."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Default material stamped on each part."
+            "description": "The plastic stamped on each part (the glue a guide names follows it).  Leave it out with ``design_id`` and Kiln reads it from that design's own record; with no record to read, PLA is assumed.  ``plastic`` in the answer says which was used and how Kiln knew: say its ``sentence`` to the person when it has one."
           },
           "design_id": {
             "default": "",
             "title": "Design Id",
             "type": "string",
-            "description": "Kit shortcut: a design split with tracking. Used only when ``part_paths`` is empty; the plan then comes from the kit's recorded graph instead of measuring geometry."
+            "description": "Kit shortcut: a design split with tracking. With ``part_paths`` empty, the plan comes from the kit's recorded graph instead of measuring geometry.  With ``part_paths``, it only names the design whose record says which plastic the parts are made of."
           },
           "kit_id": {
             "default": "",
@@ -1100,7 +1100,7 @@
             ],
             "default": null,
             "title": "Work Instruction",
-            "description": "Optional config that turns the consumer manual into a controlled factory work instruction.  Omit it (default) and the manual is unchanged.  Supply a dict to turn on: configurable part / item numbers on the BOM, per-step fastener torque with its honesty tier (a calibrated figure on a known printer+material, otherwise a \"verify on a test joint\" feel cue with no fabricated number), a per-step go/no-go inspection check, a build/inspect sign-off on the milestone gates, and a document- control / revision-ECO header (DRAFT-stamped when no change record is supplied).  Recognised keys: ``numbering`` (``prefix``, ``pad_width``, ``separator``, ``start_number``, ``revision_style``, ``show_revision_in_part_number`` \u2014 defaults render a clean bare sequence \"1\",\"2\",\"3\"; an org sets ``{\"prefix\":\"KLN\",\"pad_width\":5}`` to get ``KLN-00421``); ``control`` (``doc_number``, ``rev``, ``effective_date``, ``change_reference``, ``approved_by``, ``prepared_by``, ``applicability``); ``inspection`` (bool, default true); ``sign_off`` (bool, default true); ``quantity_overrides`` (``{part_id: int}``); ``prior_build_advisories`` (bool, default FALSE \u2014 opt-in: fold this design's recorded build history into the steps as inspect-with-care warnings.  Off keeps the controlled document deterministic; when history exists the response carries ``data.build_history_available`` so you can ASK the user before turning it on).  The response's ``data.work_instruction`` summarises what was applied."
+            "description": "Optional config that turns the consumer manual into a controlled factory work instruction.  Omit it (default) and the manual is unchanged.  Supply a dict to turn on: configurable part / item numbers on the BOM, per-step fastener torque with its honesty tier (a calibrated figure on a known printer+material, otherwise a \"verify on a test joint\" feel cue with no fabricated number), a per-step go/no-go inspection check, a build/inspect sign-off on the milestone gates, and a document- control / revision-ECO header (DRAFT-stamped when no change record is supplied).  Recognized keys: ``numbering`` (``prefix``, ``pad_width``, ``separator``, ``start_number``, ``revision_style``, ``show_revision_in_part_number`` \u2014 defaults render a clean bare sequence \"1\",\"2\",\"3\"; an org sets ``{\"prefix\":\"KLN\",\"pad_width\":5}`` to get ``KLN-00421``); ``control`` (``doc_number``, ``rev``, ``effective_date``, ``change_reference``, ``approved_by``, ``prepared_by``, ``applicability``); ``inspection`` (bool, default true); ``sign_off`` (bool, default true); ``quantity_overrides`` (``{part_id: int}``); ``prior_build_advisories`` (bool, default FALSE \u2014 opt-in: fold this design's recorded build history into the steps as inspect-with-care warnings.  Off keeps the controlled document deterministic; when history exists the response carries ``data.build_history_available`` so you can ASK the user before turning it on).  The response's ``data.work_instruction`` summarizes what was applied."
           },
           "strict_certainty": {
             "default": true,
@@ -3160,7 +3160,7 @@
       "category": "decoration",
       "parameters": {
         "properties": {
-          "colours": {
+          "colors": {
             "anyOf": [
               {
                 "items": {
@@ -3172,7 +3172,7 @@
                 "type": "string"
               }
             ],
-            "title": "Colours",
+            "title": "Colors",
             "description": "Up to 16 hex color codes or color names."
           },
           "material": {
@@ -3195,7 +3195,7 @@
           }
         },
         "required": [
-          "colours"
+          "colors"
         ],
         "title": "find_closest_filamentsArguments",
         "type": "object"
@@ -3228,7 +3228,7 @@
             "additionalProperties": true,
             "title": "Assignments",
             "type": "object",
-            "description": "``{surface: \"#rrggbb\"}`` \u2014 surface by region id, by name, by a plain word, or ``face:<id or name>`` (above).  Unassigned regions stay unpainted (the body colour).  At most 16 distinct colours \u2014 a painted 3MF carries no more."
+            "description": "``{surface: \"#rrggbb\"}`` \u2014 surface by region id, by name, by a plain word, or ``face:<id or name>`` (above).  Unassigned regions stay unpainted (the body color).  At most 16 distinct colors \u2014 a painted 3MF carries no more."
           },
           "preview_only": {
             "default": false,
@@ -3284,7 +3284,7 @@
             "default": "",
             "title": "Printer Id",
             "type": "string",
-            "description": "Check the requested colours against what this printer actually has loaded, and say so when it has fewer.  Advice only \u2014 it never blocks a paint.  It also names the bed the painted 3MF is placed on, so a model sitting off the plate is centred on the machine's real bed."
+            "description": "Check the requested colors against what this printer actually has loaded, and say so when it has fewer.  Advice only \u2014 it never blocks a paint.  It also names the bed the painted 3MF is placed on, so a model sitting off the plate is centered on the machine's real bed."
           }
         },
         "required": [
@@ -3322,7 +3322,7 @@
             "description": "Template slug (e.g. ``\"nameplate\"``)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
             "description": "Material for depth resolution."
@@ -3646,7 +3646,59 @@
             },
             "title": "Measurements",
             "type": "array",
-            "description": "A non-empty list of entries, one per number to check, each ``{label, measurement, value}`` with optional ``tolerance``, ``origin``, ``why``, ``module`` and (for ``hole_positions``) ``positions``; ``measurement`` is ``bbox_x`` / ``bbox_y`` / ``bbox_z`` / ``volume_mm3`` / ``hole_count`` / ``min_hole_diameter`` / ``min_wall_thickness_mm`` / ``watertight`` / ``single_body`` / ``hole_positions``.  An empty list, or an entry that cannot be read, is refused."
+            "description": "A non-empty list of entries, one per number to check, each ``{label, measurement, value}`` with optional ``tolerance``, ``origin``, ``why``, ``module`` and (for ``hole_positions``) ``positions``; ``measurement`` is ``bbox_x`` / ``bbox_y`` / ``bbox_z`` / ``volume_mm3`` / ``hole_count`` / ``min_hole_diameter`` / ``min_wall_thickness_mm`` / ``watertight`` / ``single_body`` / ``max_weight_g`` / ``min_weight_g`` / ``min_part_gap_mm`` / ``max_material_cost_usd`` / ``hole_positions``.  An empty list, or an entry that cannot be read, is refused."
+          },
+          "material": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Material",
+            "description": "The plastic the part prints in, for a weight or cost check."
+          },
+          "infill_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Infill Percent",
+            "description": "The infill it prints at, 0 to 100, for a weight check; Kiln's own assumption when omitted, and said as one."
+          },
+          "sliced_file_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sliced File Path",
+            "description": "A sliced G-code file of this part.  When it states its filament in grams, a weight check reads that instead of estimating.  A path that is not a file is refused."
+          },
+          "cost_per_kg_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cost Per Kg Usd",
+            "description": "What the filament costs, in US dollars per kilogram, for a cost check (a spool's price over its weight). What US stores ask for the plastic when omitted, and said as such.  A value that is not a number above 0 is refused."
           }
         },
         "required": [
@@ -3667,7 +3719,10 @@
         "kind": "verdict"
       },
       "inputs": {
-        "mesh": "mesh_path"
+        "mesh": "mesh_path",
+        "files": {
+          "sliced_file_path": "one"
+        }
       }
     },
     {
@@ -3726,12 +3781,6 @@
             "title": "Goal Id",
             "type": "string",
             "description": "The saved goal's id from ``design_session``, so this make is recorded against the goal and checked against it. Empty when there is no goal."
-          },
-          "idea": {
-            "default": "",
-            "title": "Idea",
-            "type": "string",
-            "description": "What the person asked for, in a short sentence of their own words.  With no ``goal_id``, Kiln keeps it as what the object is, as ``design_session`` does.  Leave it empty rather than guess."
           }
         },
         "required": [
@@ -3832,7 +3881,7 @@
             ],
             "default": null,
             "title": "Target Size Mm",
-            "description": "For ``start``: a size hint in millimetres, kept with the goal; it does not answer the sizing question on its own."
+            "description": "For ``start``: a size hint in millimeters, kept with the goal; it does not answer the sizing question on its own."
           },
           "material": {
             "default": "",
@@ -3872,7 +3921,7 @@
             ],
             "default": null,
             "title": "Spec Numbers",
-            "description": "Dimensions settled in conversation, one entry each, with ``label``, ``measurement`` (``bbox_x`` / ``bbox_y`` / ``bbox_z`` / ``volume_mm3`` / ``hole_count`` / ``min_hole_diameter``, or a name Kiln will learn to measure), ``value``, ``origin`` (``\"user_stated\"`` or ``\"kiln_derived\"``) and ``why`` (one plain sentence); ``tolerance`` and ``stated_text`` optional.  Works with every verb; a later entry with the same label replaces the earlier one."
+            "description": "Dimensions settled in conversation, one entry each, with ``label``, ``measurement`` (``bbox_x`` / ``bbox_y`` / ``bbox_z`` / ``volume_mm3`` / ``hole_count`` / ``min_hole_diameter`` / ``max_weight_g`` / ``min_weight_g`` / ``min_part_gap_mm`` / ``max_material_cost_usd``, or a name Kiln will learn to measure), ``value``, ``origin`` (``\"user_stated\"`` or ``\"kiln_derived\"``) and ``why`` (one plain sentence); ``tolerance`` and ``stated_text`` optional.  Works with every verb; a later entry with the same label replaces the earlier one."
           },
           "reference_images": {
             "anyOf": [
@@ -3922,7 +3971,7 @@
             ],
             "default": null,
             "title": "Material Change",
-            "description": "For ``update``, ``save`` and ``generate``: the filament the goal's part is made in now, as ``{material, why, decided_by, printer_model}``.  Only ``material`` is required; ``why`` is why the old filament was set aside, ``decided_by`` is ``\"person\"`` when they chose it or ``\"agent\"`` when you did, and ``printer_model`` the printer it is printed on.  The goal's old filament stays on its history."
+            "description": "For ``update``, ``save`` and ``generate``: the filament the goal's part is made in now, as ``{material, why, decided_by, printer_model, cost_per_kg_usd}``.  Only ``material`` is required; ``why`` is why the old filament was set aside, ``decided_by`` is ``\"person\"`` when they chose it or ``\"agent\"`` when you did, and ``printer_model`` the printer it is printed on. The goal's old filament stays on its history. ``cost_per_kg_usd`` is what the person's own spool costs a kilogram in US dollars (a 1 kg spool bought for $22 is 22): give it when they say what they paid, with the filament the goal already uses if that has not changed, and the goal's filament cost is checked at their price from then on."
           },
           "mesh_path": {
             "default": "",
@@ -3959,7 +4008,7 @@
             ],
             "default": null,
             "title": "Motion",
-            "description": "For ``generate`` and ``join``, when the thing has parts that move against each other (a hinge, a gearbox, a slider): how it moves, in your source's own part names, so Kiln plays it and checks it with nobody asking.  ``{\"parts\": {name: [x, y, z]}}`` gives each part a point inside its material (millimetres, as modelled); ``\"joints\"`` lists ``{\"parts\": [stays, moves], \"kind\": \"hinge\" | \"slider\" | \"fixed\", \"axis_point\", \"axis_direction\", and \"range\": [lo, hi] or \"continuous\": true}``; ``\"driver\"`` names the part a hand turns or slides (leave it out when each part moves on its own, like drawers in a case); ``\"gears\"`` (optional) lists ``{\"parts\": [a, b], \"teeth\": [na, nb], \"carrier\": the part holding both axes, \"inside\": true when b is a ring with its teeth inside}``.  State tooth counts, never a ratio.  The reply's ``motion`` says whether it plays and what Kiln found."
+            "description": "For ``generate`` and ``join``, when the thing has parts that move against each other (a hinge, a gearbox, a slider): how it moves, in your source's own part names, so Kiln plays it and checks it with nobody asking.  ``{\"parts\": {name: [x, y, z]}}`` gives each part a point inside its material (millimeters, as modelled); ``\"joints\"`` lists ``{\"parts\": [stays, moves], \"kind\": \"hinge\" | \"slider\" | \"fixed\", \"axis_point\", \"axis_direction\", and \"range\": [lo, hi] or \"continuous\": true}``; ``\"driver\"`` names the part a hand turns or slides (leave it out when each part moves on its own, like drawers in a case); ``\"gears\"`` (optional) lists ``{\"parts\": [a, b], \"teeth\": [na, nb], \"carrier\": the part holding both axes, \"inside\": true when b is a ring with its teeth inside}``.  State tooth counts, never a ratio.  The reply's ``motion`` says whether it plays and what Kiln found."
           },
           "in_use": {
             "anyOf": [
@@ -4007,6 +4056,12 @@
             "default": null,
             "title": "Printed On",
             "description": "The printer the part prints on: ``{printer: <make and model>}``, or ``{bed_mm: [x, y, z], bed_from}`` when Kiln does not know the model.  Leave it out when nobody said; Kiln asks only when the part's size makes it matter."
+          },
+          "separate_parts": {
+            "default": false,
+            "title": "Separate Parts",
+            "type": "boolean",
+            "description": "For ``generate``: set true only when the person's thing is several parts that print apart (a box and its lid) and the code draws one of them above the others.  Kiln then lays each part out flat on the plate and says so. Left false, a piece drawn in the air is refused."
           }
         },
         "required": [
@@ -4091,7 +4146,7 @@
             "default": 0.0,
             "title": "Extrude Height",
             "type": "number",
-            "description": "How far to extrude the solved outline, in millimetres (0 or more).  ``0`` (the default) leaves the emission 2D, with no faces."
+            "description": "How far to extrude the solved outline, in millimeters (0 or more).  ``0`` (the default) leaves the emission 2D, with no faces."
           }
         },
         "required": [
@@ -4417,13 +4472,13 @@
             "default": 0.0,
             "title": "Offset X Mm",
             "type": "number",
-            "description": "Face-local horizontal shift of the mark from the face's centre, in millimetres.  Defaults to ``0`` (centred); a shift that would push the mark off the face is clamped, with a warning."
+            "description": "Face-local horizontal shift of the mark from the face's center, in millimeters.  Defaults to ``0`` (centered); a shift that would push the mark off the face is clamped, with a warning."
           },
           "offset_y_mm": {
             "default": 0.0,
             "title": "Offset Y Mm",
             "type": "number",
-            "description": "Face-local vertical shift of the mark from the face's centre, in millimetres.  Defaults to ``0`` (centred); clamped the same way."
+            "description": "Face-local vertical shift of the mark from the face's center, in millimeters.  Defaults to ``0`` (centered); clamped the same way."
           }
         },
         "required": [
@@ -5521,7 +5576,7 @@
             "default": 1.2,
             "title": "Depth Mm",
             "type": "number",
-            "description": "Emboss or deboss depth in millimetres.  Defaults to ``1.2``; a value outside 0.05 to 5.00 mm is refused."
+            "description": "Emboss or deboss depth in millimeters.  Defaults to ``1.2``; a value outside 0.05 to 5.00 mm is refused."
           },
           "surface_selection": {
             "default": "outer_faces",
@@ -7249,12 +7304,6 @@
             "type": "string",
             "description": "The saved goal's id from ``design_session``, so this make is recorded against the goal and checked against it. Empty when there is no goal."
           },
-          "idea": {
-            "default": "",
-            "title": "Idea",
-            "type": "string",
-            "description": "What the person asked for, in a short sentence of their own words.  With no ``goal_id``, Kiln keeps it as what the object is, as ``design_session`` does.  Leave it empty rather than guess."
-          },
           "make_room_for": {
             "default": "",
             "title": "Make Room For",
@@ -7355,12 +7404,6 @@
             "title": "Goal Id",
             "type": "string",
             "description": "The saved goal's id from ``design_session``, so this make is recorded against the goal and checked against it. Empty when there is no goal."
-          },
-          "idea": {
-            "default": "",
-            "title": "Idea",
-            "type": "string",
-            "description": "What the person asked for, in a short sentence of their own words.  With no ``goal_id``, Kiln keeps it as what the object is, as ``design_session`` does.  Leave it empty rather than guess."
           }
         },
         "required": [
@@ -11954,7 +11997,7 @@
             "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material for the assessment (e.g. \"PLA\", \"PETG-CF\"). When omitted, falls back to the drawing's title-block material callout (the customer's requirement outranks a hint), then to the material set at intake."
+            "description": "Material for the assessment (e.g. \"PLA\", \"PETG-CF\"). When omitted, falls back to the drawing's title-block material callout (the customer's requirement outranks a hint), then to the material set at intake, then to the plastic the record of ``design_id`` says it is made of.  ``verdict.plastic_note`` is set when that record was read, or names another plastic than the one assessed: say it to the person as written."
           },
           "quantity": {
             "default": 1,
@@ -12003,6 +12046,12 @@
             "title": "Design Id",
             "type": "string",
             "description": "File the verdict against this design. Optional \u2014 inferred from the attached CAD when it belongs to one."
+          },
+          "design_version_id": {
+            "default": "",
+            "title": "Design Version Id",
+            "type": "string",
+            "description": "File the verdict against this exact version of the design. Optional \u2014 defaults to the design's current version. A version that is not part of the design, or one named with no design, is refused and nothing is assessed."
           }
         },
         "required": [
@@ -12618,7 +12667,7 @@
           "tool_name": {
             "title": "Tool Name",
             "type": "string",
-            "description": "Slicer / CAM / laser-controller identifier (``\"orcaslicer\"``, ``\"bambustudio\"``, ``\"prusaslicer\"``); a slicer Kiln does not know reads every setting as ``not_compared``."
+            "description": "Slicer identifier (``\"orcaslicer\"``, ``\"bambustudio\"``, ``\"prusaslicer\"``); a slicer Kiln does not know reads every setting as ``not_compared``."
           },
           "parsed_fields": {
             "anyOf": [
@@ -12690,10 +12739,10 @@
             "description": "Shaft IT grade.  5 to 12 for \"a\" to \"h\", \"j\" and \"js\"; 4 to 7 for \"k\" to \"u\" (others are refused)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "FDM material name (for shrinkage compensation)."
+            "description": "FDM material name (for shrinkage compensation). Leave it out and PLA is assumed; ``plastic`` says which plastic the answer is for and how Kiln knew."
           },
           "printer_id": {
             "anyOf": [
@@ -12792,10 +12841,10 @@
             "description": "\"rectangular\" | \"circular\" | \"tube\"."
           },
           "material": {
-            "default": "petg",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material id (petg, pla, nylon, etc.) or a filament brand id.  A material with no strength figures is refused by name (``UNKNOWN_MATERIAL``) with the ones Kiln can judge."
+            "description": "Material id (petg, pla, nylon, etc.) or a filament brand id.  Leave it out when you give a design and version: Kiln reads the plastic from the version's own record.  Say it when the part prints in another plastic, or when no version is given.  Left out with no record to read, PETG is assumed and said.  ``plastic`` in the reply says which was judged and how Kiln knew (``stated``, ``version_record`` or ``assumed``); relay its ``sentence``.  A material with no strength figures is refused by name (``UNKNOWN_MATERIAL``) with the ones Kiln can judge."
           },
           "load_position": {
             "default": "tip",
@@ -12815,10 +12864,10 @@
             "description": "How much margin the use demands, least to most: \"prototype\", \"internal_fixture\", \"consumer_product\", \"outdoor_hardware\", \"life_safety\", \"lifting_equipment\".  Any other value is refused."
           },
           "print_orientation": {
-            "default": "along_layer",
+            "default": "",
             "title": "Print Orientation",
             "type": "string",
-            "description": "\"along_layer\" \u2014 the part bends within the layer planes (a beam printed lying flat): the strong case.  \"across_layer\" \u2014 the load pulls the layer interfaces apart (a beam printed standing upright): the weak case, derated for the material's weaker layer bond.  If unsure which applies, use \"across_layer\" \u2014 the conservative reading."
+            "description": "Leave it out when you give a design and version: Kiln reads which way up the part prints from the version as it is filed.  Say it when the part prints turned another way, or when no version is given.  \"along_layer\" \u2014 the part bends within the layer planes (a beam printed lying flat): the strong case.  \"across_layer\" \u2014 the load pulls the layer interfaces apart (a beam printed standing upright): the weak case, derated for the material's weaker layer bond.  Left out with no part to read, it is judged \"across_layer\" and said.  ``printed`` in the reply says which way was judged and how Kiln knew (``stated``, ``as_filed`` or ``assumed``); relay its ``sentence``."
           },
           "load_duration_days": {
             "default": 0.0,
@@ -12892,7 +12941,7 @@
             "default": "",
             "title": "Version Id",
             "type": "string",
-            "description": "The version of that design being checked. Give the design and version the part belongs to and the verdict is kept with that version, so the history can show what was predicted beside what happened; ``verdict_kept`` says where it was kept, or why it was not, and the answer is the same either way.  With a version, ``extras.field_history.this_version`` counts the verdicts kept for it and the reports of how its prints held.  ``pending_field_checks``, when present, lists printed parts Kiln judged that have no report yet, each with the question to ask."
+            "description": "The version of that design being checked. The section and span are always the numbers given here; Kiln never sizes them from the part.  ``basis`` says what the answer rests on, and its ``sentence`` is to be relayed with the verdict: ``stated`` (numbers given; Kiln did not check them against a part), ``fits_part`` (Kiln opened your own version and the part has room for a section that size over the span somewhere; it does not say where the load sits, so the answer is still about the numbers given), ``partly`` (the part matches the numbers over only some of the span) or ``disputed`` (the numbers cannot be this part).  For ``partly`` and ``disputed`` there is no verdict: ``passes`` is null, ``status`` is ``no_verdict``, and the sentence says what to measure; relay it and do not call the part safe or not safe. Give a design and version of your own and the verdict is kept with that version, as worked out from numbers given, so the history can show what was predicted beside what happened; a version that is not yours, and numbers that do not fit the part, keep nothing. ``verdict_kept`` says where it was kept, or why it was not.  With a version, ``extras.field_history.this_version`` counts the verdicts kept for it and the reports of how its prints held.  ``pending_field_checks``, when present, lists printed parts Kiln judged that have no report yet, each with the question to ask."
           },
           "hardware": {
             "anyOf": [
@@ -12913,7 +12962,7 @@
             ],
             "default": null,
             "title": "Hardware",
-            "description": "What the part carries besides the stated load, so it is counted: a list of items, each ``{\"name\": \"PCB\", \"mass_g\": 30, \"count\": 1, \"position\": \"tip\"}``.  ``mass_g`` is per piece; ``position`` is \"tip\" (default: the free end, where it bends the arm most), \"mid\" or \"spread\".  A short name Kiln knows a typical weight for (\"cr2032\", \"18650\") may leave out ``mass_g``; any other item without one is refused by name (``HARDWARE_UNWEIGHED``), never skipped. Liquid in a container is hardware too: a litre of water is about 1000 g.  Another printed part bolted on is hardware with its own weight."
+            "description": "What the part carries besides the stated load, so it is counted: a list of items, each ``{\"name\": \"PCB\", \"mass_g\": 30, \"count\": 1, \"position\": \"tip\"}``.  ``mass_g`` is per piece; ``position`` is \"tip\" (default: the free end, where it bends the arm most), \"mid\" or \"spread\".  A short name Kiln knows a typical weight for (\"cr2032\", \"18650\") may leave out ``mass_g``; any other item without one is refused by name (``HARDWARE_UNWEIGHED``), never skipped. Liquid in a container is hardware too: a liter of water is about 1000 g.  Another printed part bolted on is hardware with its own weight."
           },
           "count_self_weight": {
             "default": true,
@@ -12986,7 +13035,7 @@
             "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Required when ``design_id`` is empty or no slice history exists."
+            "description": "Required when ``design_id`` is empty.  With a ``design_id`` that has no slice history it may be left out when the design's own record names its plastic: that plastic is explained, and ``plastic`` and ``note`` say so.  Given, it is the one explained, and ``note`` says when the design's record names another."
           },
           "feature_class": {
             "default": "",
@@ -13371,13 +13420,13 @@
           "mating": {
             "title": "Mating",
             "type": "string",
-            "description": "What is moving against what. ``\"pin_in_bore\"`` \u2014 a pin, shaft or axle turning in a hole; answers a diametral clearance (bore diameter minus pin diameter: the gap on both sides of the pin together). ``\"gear_flank\"`` \u2014 meshing gear teeth; answers tangential backlash (the play of a tooth between both flanks, along the pitch circle), plus the tooth-thinning and centre-distance forms of the same number. ``\"slot\"`` \u2014 a tongue, rail or key sliding in a groove; answers slot width minus tongue width (the gap on both sides of the tongue together). ``\"planar_face\"`` \u2014 two flat faces sliding past each other; answers the gap between them."
+            "description": "What is moving against what. ``\"pin_in_bore\"`` \u2014 a pin, shaft or axle turning in a hole; answers a diametral clearance (bore diameter minus pin diameter: the gap on both sides of the pin together). ``\"gear_flank\"`` \u2014 meshing gear teeth; answers tangential backlash (the play of a tooth between both flanks, along the pitch circle), plus the tooth-thinning and center-distance forms of the same number. ``\"slot\"`` \u2014 a tongue, rail or key sliding in a groove; answers slot width minus tongue width (the gap on both sides of the tongue together). ``\"planar_face\"`` \u2014 two flat faces sliding past each other; answers the gap between them."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "What both parts print in (``\"PLA\"``, ``\"PETG\"``, ``\"ABS\"``, ``\"ASA\"``, ``\"Nylon\"``, ``\"TPU\"``). An unrecognised material takes the most conservative row."
+            "description": "What both parts print in (``\"PLA\"``, ``\"PETG\"``, ``\"ABS\"``, ``\"ASA\"``, ``\"Nylon\"``, ``\"TPU\"``). An unrecognised material takes the most conservative row. Leave it out and PLA is assumed; ``plastic`` says which plastic the answer is for and how Kiln knew."
           },
           "printer_id": {
             "anyOf": [
@@ -13548,7 +13597,7 @@
           "material": {
             "title": "Material",
             "type": "string",
-            "description": "The filament / resin / stock material."
+            "description": "The filament material."
           },
           "test_piece_kind": {
             "default": "slicer_native",
@@ -13720,6 +13769,41 @@
       "offline": {
         "schema_version": 1,
         "kind": "verdict"
+      }
+    },
+    {
+      "name": "tuned_printer",
+      "description": "See or choose the printer your Kiln plan tunes.\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
+      "category": "engineering",
+      "parameters": {
+        "properties": {
+          "printer_id": {
+            "default": "",
+            "title": "Printer Id",
+            "type": "string",
+            "description": "The printer's own name, as it is registered. Empty to see what is tuned now."
+          },
+          "undo": {
+            "default": false,
+            "title": "Undo",
+            "type": "boolean",
+            "description": "Take back the last change of tuned printer."
+          }
+        },
+        "title": "tuned_printerArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Choose tuned printer",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "record"
       }
     },
     {
@@ -14258,7 +14342,7 @@
             "default": "",
             "title": "Goal Id",
             "type": "string",
-            "description": "The goal this part belongs to, when it has one (the id ``design_session`` gave).  Optional."
+            "description": "The goal this part belongs to, when it has one (the id ``design_session`` gave).  Optional.  The answer is always for the ``material`` you pass; when that goal has another plastic for its part, a ``hint`` beside a successful answer says so.  Say it to the person as written, before the verdict."
           }
         },
         "required": [
@@ -14423,7 +14507,7 @@
             "description": "optional kiln printer id; when provided and a calibration profile exists, per-printer offsets are layered on top of the FDM nominal compensation. Without it the response flags ``calibration_used.tier = \"unknown\"``."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
             "description": "``\"PLA\"``, ``\"PETG\"``, ``\"ABS\"``, ``\"ASA\"``, ``\"Nylon\"``, or ``\"TPU\"``.  Defaults to PLA."
@@ -14450,7 +14534,7 @@
             "default": 0.0,
             "title": "Edge Distance Mm",
             "type": "number",
-            "description": "Optional distance from the hole centre to the nearest part edge in mm.  When above 0 the answer checks the hole sits far enough from the edge and warns when it does not."
+            "description": "Optional distance from the hole center to the nearest part edge in mm.  When above 0 the answer checks the hole sits far enough from the edge and warns when it does not."
           },
           "blind_or_through": {
             "default": "through",
@@ -14938,7 +15022,7 @@
             ],
             "default": null,
             "title": "Values",
-            "description": "``record_measurement`` with ``value_kind= \"variable\"``: the measured values in millimetres, at least one. Non-numeric or non-finite values are refused."
+            "description": "``record_measurement`` with ``value_kind= \"variable\"``: the measured values in millimeters, at least one. Non-numeric or non-finite values are refused."
           },
           "attribute_result": {
             "default": "",
@@ -15808,10 +15892,17 @@
             "description": "True if the joint must flex (e.g. bonding TPU) -- limits to elastomeric adhesives."
           },
           "load_bearing": {
-            "default": false,
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "title": "Load Bearing",
-            "type": "boolean",
-            "description": "True if the bond carries load -- adds an engineer-review flag (adhesive bonds on plastic are not a structural promise)."
+            "description": "True if the bond carries load -- adds an engineer-review flag (adhesive bonds on plastic are not a structural promise).  Leave it out and Kiln reads it from the goal in ``goal_id`` when that goal says whether its part carries weight; with no goal to read, the bond is taken as carrying none, and the answer says so."
           },
           "reusable": {
             "default": false,
@@ -15836,6 +15927,12 @@
             "title": "Show Math",
             "type": "boolean",
             "description": "Surface source-free engineering detail -- measurements, public standards, confidence, test substrate, and service conditions. Off by default (plain English)."
+          },
+          "goal_id": {
+            "default": "",
+            "title": "Goal Id",
+            "type": "string",
+            "description": "The goal this part belongs to, when it has one (the id ``design_session`` gave).  Optional."
           }
         },
         "required": [
@@ -15878,7 +15975,7 @@
             "description": "The part as the plan names it, e.g. \"M3 nyloc\"."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
             "description": "Filament, e.g. PLA, PETG, ABS, ASA, PC, Nylon."
@@ -16187,7 +16284,7 @@
             "description": "``\"screw\"``, ``\"rod\"``, ``\"cable\"``, ``\"bearing\"``, ``\"dowel_pin\"``, ``\"led\"``, ``\"press_fit_insert\"``, ``\"shaft\"``, ``\"tube\"``, ``\"generic\"``.  Cables get extra slack added."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
             "description": "``\"PLA\"``, ``\"PETG\"``, ``\"ABS\"``, ``\"ASA\"``, ``\"Nylon\"``, ``\"TPU\"``."
@@ -16214,7 +16311,7 @@
             "default": 0.0,
             "title": "Edge Distance Mm",
             "type": "number",
-            "description": "Distance from the hole's centre to the nearest edge of the part, in mm.  Given, the answer warns when the hole sits close enough to the edge to bulge the wall."
+            "description": "Distance from the hole's center to the nearest edge of the part, in mm.  Given, the answer warns when the hole sits close enough to the edge to bulge the wall."
           },
           "blind_or_through": {
             "default": "through",
@@ -16277,10 +16374,17 @@
             "description": "``True`` if the joint will be taken apart more than once \u2014 lid screws, removable panels, modular accessories.  Pushes recommendation toward heat-set inserts."
           },
           "structural_load": {
-            "default": false,
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "title": "Structural Load",
-            "type": "boolean",
-            "description": "``True`` if the joint carries meaningful tensile / shear load (printer frame, wall bracket, anything that holds weight)."
+            "description": "``True`` if the joint carries meaningful tensile / shear load (printer frame, wall bracket, anything that holds weight).  Leave it out and Kiln reads it from the goal in ``goal_id`` when that goal says whether its part carries weight; with no goal to read, the joint is taken as carrying none, and the answer says so."
           },
           "substrate": {
             "default": "plastic_print",
@@ -16295,10 +16399,10 @@
             "description": "Optional screw size (``\"M3\"``, ``\"BT3\"``).  When provided AND the recommended joint threads into printed plastic, attaches a ``hardware`` block with compensated hole geometry."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Printed-part material the screw threads into (``\"PLA\"``, ``\"PETG\"``, ...).  Only consulted when ``fastener_size`` is set.  Defaults to ``\"PLA\"``."
+            "description": "Printed-part material the screw threads into (``\"PLA\"``, ``\"PETG\"``, ...).  Only consulted when ``fastener_size`` is set.  Leave it out and Kiln reads it from the goal in ``goal_id``; with no goal to read, PLA is assumed.  ``plastic`` beside the ``hardware`` block says which was used and how Kiln knew: say its ``sentence`` when it has one."
           },
           "printer_id": {
             "default": "",
@@ -16317,6 +16421,12 @@
             "title": "Fastener Family",
             "type": "string",
             "description": "Optional kind of screw: a machine screw (``\"machine_screw\"``, ``\"metric_machine_screw\"``, ``\"imperial_machine_screw\"``), a thread-forming one (``\"wood_screw\"``, ``\"sheet_metal_screw\"``, ``\"self_tapping_screw\"``), or ``\"heat_set_insert\"`` (the screw threads into the insert, so no ``hardware`` block). Spelling is forgiven (case, spaces, hyphens).  Only consulted when ``fastener_size`` is set.  Omitted (``\"\"``), the size alone decides.  Any other kind is sized as a machine screw (a ``BT`` size as self-tapping), and ``fastener_family_read`` says which: ``\"machine_screw\"``, not the kind sent."
+          },
+          "goal_id": {
+            "default": "",
+            "title": "Goal Id",
+            "type": "string",
+            "description": "The goal this part belongs to, when it has one (the id ``design_session`` gave).  Optional."
           }
         },
         "title": "recommend_joint_strategyArguments",
@@ -16473,7 +16583,7 @@
     },
     {
       "name": "recommend_static_dissipative_material",
-      "description": "Which static-dissipative material for this job -- or whether the one you named fits.\n\nFree door, tiered answer \u2014 Free: Safety basics \u2014 always free \u00b7 Pro: Safety basics \u00b7 Business: Grade selection & sourcing for your printer \u00b7 Enterprise: + Audit-ready ESD program support.",
+      "description": "Which static-dissipative material for this job -- or whether the one you named fits.\n\nFree door, tiered answer \u2014 Free: Safety basics \u2014 always free \u00b7 Pro: Safety basics \u00b7 Business: Grade selection & sourcing for your printer model \u00b7 Enterprise: + Audit-ready ESD program support.",
       "tier": "free",
       "access": "free_banded",
       "category": "engineering_intelligence",
@@ -16514,7 +16624,7 @@
             "default": "",
             "title": "Goal Id",
             "type": "string",
-            "description": "The goal this part belongs to, when it has one (the id ``design_session`` gave).  Optional."
+            "description": "The goal this part belongs to, when it has one (the id ``design_session`` gave).  Optional.  When that goal says the part lives near heat and no ``max_service_temp_c`` was given, a ``hint`` says the answer was not checked against heat: say it to the person as written, and ask how hot it gets."
           }
         },
         "title": "recommend_static_dissipative_materialArguments",
@@ -16530,7 +16640,7 @@
         "domain": "esd",
         "free": "Safety basics \u2014 always free",
         "pro": "Safety basics",
-        "business": "Grade selection & sourcing for your printer",
+        "business": "Grade selection & sourcing for your printer model",
         "enterprise": "+ Audit-ready ESD program support"
       },
       "offline": {
@@ -16614,7 +16724,7 @@
             ],
             "default": null,
             "title": "Bonded Area Mm2",
-            "description": "The glued area in square millimetres, if known."
+            "description": "The glued area in square millimeters, if known."
           },
           "load_n": {
             "anyOf": [
@@ -17422,13 +17532,13 @@
             ],
             "default": null,
             "title": "Gap Mm",
-            "description": "Plastic or air between the magnet and what it pulls against, in millimetres, if you know it."
+            "description": "Plastic or air between the magnet and what it pulls against, in millimeters, if you know it."
           },
           "size": {
             "default": "",
             "title": "Size",
             "type": "string",
-            "description": "The magnet's size as the plan named it, diameter by height in millimetres, e.g. \"6x3\". The pocket answer can only show a report that names the same size."
+            "description": "The magnet's size as the plan named it, diameter by height in millimeters, e.g. \"6x3\". The pocket answer can only show a report that names the same size."
           },
           "print_material": {
             "default": "",
@@ -17504,7 +17614,7 @@
             ],
             "default": null,
             "title": "Off By Mm",
-            "description": "How far off it was, in millimetres, when the person says (a phone that needed 1 mm more room is 1)."
+            "description": "How far off it was, in millimeters, when the person says (a phone that needed 1 mm more room is 1)."
           },
           "off_by_knowledge": {
             "default": "",
@@ -18008,14 +18118,14 @@
       }
     },
     {
-      "name": "fleet_colour_match",
-      "description": "Which of my printers already has each of these colours loaded, and which one to print on (Business).",
+      "name": "fleet_color_match",
+      "description": "Which of my printers already has each of these colors loaded, and which one to print on (Business).",
       "tier": "business",
       "access": "business",
       "category": "fleet_operations",
       "parameters": {
         "properties": {
-          "colours": {
+          "colors": {
             "anyOf": [
               {
                 "items": {
@@ -18027,8 +18137,8 @@
                 "type": "string"
               }
             ],
-            "title": "Colours",
-            "description": "Up to 16 hex colour codes.  Anything that is not a colour code is listed under ``ignored``."
+            "title": "Colors",
+            "description": "Up to 16 hex color codes.  Anything that is not a color code is listed under ``ignored``."
           },
           "printer_names": {
             "anyOf": [
@@ -18050,17 +18160,17 @@
             "default": "",
             "title": "Material",
             "type": "string",
-            "description": "The print's material, e.g. ``\"PETG\"``.  A spool on record of a clearly different plastic is not counted as owned for this print, and it is kept on ``plan`` so a yes to its offer asks ``find_closest_filaments`` within it.  Loaded spools are matched by colour, the way the planner matches a colour, and each names its own material."
+            "description": "The print's material, e.g. ``\"PETG\"``.  A spool on record of a clearly different plastic is not counted as owned for this print, and it is kept on ``plan`` so a yes to its offer asks ``find_closest_filaments`` within it.  Loaded spools are matched by color, the way the planner matches a color, and each names its own material."
           }
         },
         "required": [
-          "colours"
+          "colors"
         ],
-        "title": "fleet_colour_matchArguments",
+        "title": "fleet_color_matchArguments",
         "type": "object"
       },
       "annotations": {
-        "title": "Match colours across the fleet",
+        "title": "Match colors across the fleet",
         "readOnlyHint": true,
         "destructiveHint": false,
         "openWorldHint": false
@@ -18078,6 +18188,7 @@
               "every_job",
               "every_loaded_spools"
             ],
+            "colors_from": "colors",
             "colours_from": "colours",
             "material_from": "material"
           }
@@ -18217,7 +18328,7 @@
             "default": true,
             "title": "Keep Temps",
             "type": "boolean",
-            "description": "True (the default) holds each bed at temperature and settles each nozzle during the pause; False leaves both heaters to the printer's own pause behaviour."
+            "description": "True (the default) holds each bed at temperature and settles each nozzle during the pause; False leaves both heaters to the printer's own pause behavior."
           }
         },
         "title": "fleet_pauseArguments",
@@ -18490,6 +18601,29 @@
       "served": false
     },
     {
+      "name": "list_fleet_sites",
+      "description": "List this install's sites, with the printers at each.\n\nNeeds Kiln Enterprise.",
+      "tier": "enterprise",
+      "access": "enterprise",
+      "category": "fleet_operations",
+      "parameters": {
+        "properties": {},
+        "title": "list_fleet_sitesArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "List fleet sites",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "read"
+      },
+      "served": false
+    },
+    {
       "name": "maintenance_due",
       "description": "Which parts are due on which machines -- one list, worst first, across mixed makes.",
       "tier": "free",
@@ -18625,7 +18759,7 @@
             },
             "title": "Targets",
             "type": "array",
-            "description": "Required, non-empty: one dict per object to change, naming the object and its new material/colour as described above."
+            "description": "Required, non-empty: one dict per object to change, naming the object and its new material/color as described above."
           },
           "trigger_object": {
             "default": "",
@@ -18656,13 +18790,13 @@
             "default": "",
             "title": "Source Filament Color",
             "type": "string",
-            "description": "The colour loaded now, used the same way when judging the transition."
+            "description": "The color loaded now, used the same way when judging the transition."
           },
           "require_ams_match": {
             "default": true,
             "title": "Require Ams Match",
             "type": "boolean",
-            "description": "When ``True`` (the default), a route is ready only when the printer's material status proves the requested slot, type and colour."
+            "description": "When ``True`` (the default), a route is ready only when the printer's material status proves the requested slot, type and color."
           },
           "build_artifacts": {
             "default": false,
@@ -18746,6 +18880,57 @@
           "output_dir": "folder"
         }
       }
+    },
+    {
+      "name": "update_printer_site",
+      "description": "Assign a printer to a physical site, with optional tags.\n\nNeeds Kiln Enterprise.",
+      "tier": "enterprise",
+      "access": "enterprise",
+      "category": "fleet_operations",
+      "parameters": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string",
+            "description": "Registered printer name."
+          },
+          "site": {
+            "title": "Site",
+            "type": "string",
+            "description": "Physical site or location label (e.g. ``\"nyc-lab\"``, ``\"chicago-floor-2\"``)."
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tags",
+            "description": "Comma-separated key=value pairs (e.g. ``\"building=A,floor=3,owner=team-alpha\"``)."
+          }
+        },
+        "required": [
+          "name",
+          "site"
+        ],
+        "title": "update_printer_siteArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Set a printer's site",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "record"
+      },
+      "served": false
     },
     {
       "name": "check_product_safety_rules",
@@ -19068,7 +19253,7 @@
             "default": "notification wiring test",
             "title": "Message",
             "type": "string",
-            "description": "Text carried in the test event's payload so it can be recognised where it arrives.  Defaults to ``\"notification wiring test\"``."
+            "description": "Text carried in the test event's payload so it can be recognized where it arrives.  Defaults to ``\"notification wiring test\"``."
           }
         },
         "title": "emit_test_eventArguments",
@@ -19652,10 +19837,10 @@
             "description": "Extruder purge length in mm at the safe Z-lift position, default 5.0. It re-pressurizes the hotend after the cancel-to-start transition, which would otherwise leave the extruder retracted and printing air. Set lower only when the melt is known intact; set 0 only when you have primed another way."
           },
           "material_type": {
-            "default": "PLA",
+            "default": "",
             "title": "Material Type",
             "type": "string",
-            "description": "Sets the overlap layers in the resume file Kiln builds. Default ``\"PLA\"``."
+            "description": "The plastic the print is made of; it sets the overlap layers in the resume file Kiln builds and, on Bambu, the plastic the resume file declares.  Leave it out and Kiln reads it from the print's own file, else the printer's loaded spool, else its own record of the print; when none of them says, the resume is refused before the printer is touched, asking for it. ``print_material`` says which was used."
           },
           "use_ams": {
             "default": "auto",
@@ -19763,7 +19948,7 @@
             "description": "The plates to estimate, a non-empty list of dicts in the shape above; the list length is capped.  An item that is not a dict, or has no ``file_path``, is reported as an error and skipped."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
             "description": "The default material for every item that does not name its own; defaults to ``PLA``."
@@ -19831,7 +20016,7 @@
             "description": "Which plate in the file to read, counted from 1; defaults to the first."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
             "description": "The material name used to price every object not named in ``material_by_object``; defaults to ``PLA``."
@@ -20094,7 +20279,7 @@
             ],
             "default": null,
             "title": "Placement",
-            "description": "``[x, y]`` bed coords where the feature's XY centroid lands.  ``None`` = resolved bed centre."
+            "description": "``[x, y]`` bed coords where the feature's XY centroid lands.  ``None`` = resolved bed center."
           },
           "first_layer_height_mm": {
             "default": 0.2,
@@ -20304,10 +20489,10 @@
             "description": "Output scale \u2014 the joint derives AFTER scaling."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Filament the parts print in \u2014 sets the rating basis (default PLA)."
+            "description": "Filament the parts print in \u2014 sets the rating basis.  Leave it out for a design Kiln holds (``design_id``): the plastic is read from that design's own record.  With no record to read, PLA is assumed and said. ``plastic`` in the reply says which was used."
           },
           "application_class": {
             "default": "consumer_product",
@@ -20464,7 +20649,7 @@
             "default": "",
             "title": "Carved Gcode Path",
             "type": "string",
-            "description": "Explicit path to a carved gcode, bypassing session lookup entirely.  Useful for analysing a carved artifact that isn't in a standard session directory."
+            "description": "Explicit path to a carved gcode, bypassing session lookup entirely.  Useful for analyzing a carved artifact that isn't in a standard session directory."
           },
           "requested_depth_mm": {
             "default": 0.0,
@@ -20933,7 +21118,7 @@
             ],
             "default": null,
             "title": "Materials",
-            "description": "The parts' filaments \u2014 one name for the whole kit, or a list aligned with ``part_paths``.  Named, every part gets grams at its catalogue density and the centre of mass is weighted by mass (a PETG body on TPU feet is judged as that); unnamed, density is uniform and the report says so."
+            "description": "The parts' filaments \u2014 one name for the whole kit, or a list aligned with ``part_paths``.  Named, every part gets grams at its catalog density and the center of mass is weighted by mass (a PETG body on TPU feet is judged as that); unnamed, density is uniform and the report says so."
           },
           "pose": {
             "default": "auto",
@@ -20991,7 +21176,7 @@
             "default": 0.0,
             "title": "Carried Mass G",
             "type": "number",
-            "description": "What it will HOLD \u2014 the coat on the hook, the water in the vase, the charm on the pendant \u2014 in grams. Needs ``materials`` (the object's own mass must be in grams too).  It moves the centre of mass, so the tip angle, the hang and the fastener loads all answer for the loaded object."
+            "description": "What it will HOLD \u2014 the coat on the hook, the water in the vase, the charm on the pendant \u2014 in grams. Needs ``materials`` (the object's own mass must be in grams too).  It moves the center of mass, so the tip angle, the hang and the fastener loads all answer for the loaded object."
           },
           "carried_at_mm": {
             "anyOf": [
@@ -21034,9 +21219,9 @@
     },
     {
       "name": "check_nozzle_capacity_for_print",
-      "description": "Pre-print check \u2014 will the nozzle survive this print's wear cost?",
+      "description": "Pre-print check \u2014 will the nozzle survive this print's wear cost?\n\nFree door, tiered answer \u2014 Free: Warnings \u2014 always free \u00b7 Pro: How long it lasts on that filament, and when to swap \u00b7 Business: + Every machine\u2019s nozzle checked against its record \u00b7 Enterprise: \u2713.",
       "tier": "free",
-      "access": "free",
+      "access": "free_banded",
       "category": "print_intelligence",
       "parameters": {
         "properties": {
@@ -21075,6 +21260,13 @@
         "readOnlyHint": true,
         "destructiveHint": false,
         "openWorldHint": false
+      },
+      "band": {
+        "domain": "nozzle_intelligence",
+        "free": "Warnings \u2014 always free",
+        "pro": "How long it lasts on that filament, and when to swap",
+        "business": "+ Every machine\u2019s nozzle checked against its record",
+        "enterprise": "\u2713"
       },
       "offline": {
         "schema_version": 1,
@@ -21215,7 +21407,7 @@
             "default": "",
             "title": "Printer Model",
             "type": "string",
-            "description": "The printer's catalogue model, which picks the maker's replacement number.  Empty, Kiln uses the model this install's config declares (never on the hosted server), else the one on the blade record."
+            "description": "The printer's catalog model, which picks the maker's replacement number.  Empty, Kiln uses the model this install's config declares (never on the hosted server), else the one on the blade record."
           },
           "recent_faults": {
             "anyOf": [
@@ -22349,7 +22541,7 @@
           "printer_model": {
             "title": "Printer Model",
             "type": "string",
-            "description": "A catalogue printer such as ``bambu_a1``."
+            "description": "A catalog printer such as ``bambu_a1``."
           },
           "material": {
             "title": "Material",
@@ -22549,10 +22741,10 @@
             "description": "Path to the mesh (STL / OBJ / 3MF / PLY / GLB)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Filament (e.g. ``\"PLA\"``, ``\"PETG\"``) for tuning."
+            "description": "Filament (e.g. ``\"PLA\"``, ``\"PETG\"``) for tuning. Leave it out for a design Kiln holds (``design_id``): the plastic is read from that design's own record.  With no record to read, PLA is assumed and said.  ``plastic`` in the reply says which was used and how Kiln knew."
           },
           "nozzle_mm": {
             "anyOf": [
@@ -22636,11 +22828,11 @@
             "type": "boolean",
             "description": "Set true only after the person says pieces that rest on each other and close a hollow belong together, such as a box meant to come out sealed.  Kiln then joins them into one part with the hollow inside, and ``fixed`` says so.  Pieces that do not touch are not joined. Never set together with ``separate_parts``."
           },
-          "idea": {
+          "turn": {
             "default": "",
-            "title": "Idea",
+            "title": "Turn",
             "type": "string",
-            "description": "What the person asked for, in a short sentence of their own words, when this model belongs to no saved goal yet.  Kiln keeps it as what the object is, as ``design_session`` does.  Leave it empty rather than guess."
+            "description": "Who decides the way up.  Leave empty: a design Kiln holds keeps the way up it is saved in, and a file nobody saved is turned by Kiln.  ``\"keep\"`` keeps the way up the file came in; ``\"kiln\"`` lets Kiln turn it, after the person says so."
           }
         },
         "required": [
@@ -22693,7 +22885,7 @@
             ],
             "default": null,
             "title": "Drift Magnitude Mm",
-            "description": "Absolute size of the observed drift in millimetres.  ``None`` switches to hypothesis mode."
+            "description": "Absolute size of the observed drift in millimeters.  ``None`` switches to hypothesis mode."
           },
           "percent_used": {
             "anyOf": [
@@ -22802,7 +22994,7 @@
     },
     {
       "name": "plan_hardware_insertion",
-      "description": "Plan nuts, magnets, bearings and inserts into a printed part: where, when, how.\n\nFree door, tiered answer \u2014 Free: Safety checks \u2014 always free \u00b7 Pro: The layer, the pause written for your printer, and a phone alert when it\u2019s time \u00b7 Business: + A board of every printer waiting for hands, and a record of who put what into which part \u00b7 Enterprise: + Each insertion cited in the part\u2019s First Article Inspection draft.",
+      "description": "Plan nuts, magnets, bearings and inserts into a printed part: where, when, how.\n\nFree door, tiered answer \u2014 Free: Safety checks \u2014 always free \u00b7 Pro: The layer, the pause written for your printer model, and a phone alert when it\u2019s time \u00b7 Business: + A board of every printer waiting for hands, and a record of who put what into which part \u00b7 Enterprise: + Each insertion cited in the part\u2019s First Article Inspection draft.",
       "tier": "free",
       "access": "free_banded",
       "category": "print_intelligence",
@@ -22875,7 +23067,7 @@
       "band": {
         "domain": "hardware_insertion",
         "free": "Safety checks \u2014 always free",
-        "pro": "The layer, the pause written for your printer, and a phone alert when it\u2019s time",
+        "pro": "The layer, the pause written for your printer model, and a phone alert when it\u2019s time",
         "business": "+ A board of every printer waiting for hands, and a record of who put what into which part",
         "enterprise": "+ Each insertion cited in the part\u2019s First Article Inspection draft"
       },
@@ -22967,10 +23159,10 @@
             "description": "Part-to-part clearance (default 3 \u2014 the skirt/brim allowance; raise it for wide brims)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material for every part without an override."
+            "description": "Material for every part without an override. Leave it out and a tracked kit's own record is read, else PLA is assumed; ``plastic`` says which was used and how Kiln knew."
           },
           "part_materials": {
             "anyOf": [
@@ -23012,16 +23204,29 @@
             "description": "Fleet mode \u2014 ``[{\"name\", \"bed_x_mm\", \"bed_y_mm\", \"bed_z_mm\", \"materials\": [\"PLA\", ...]}, ...]``."
           },
           "layer_height_mm": {
-            "default": 0.2,
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "title": "Layer Height Mm",
-            "type": "number",
-            "description": "Layer height for time forecasts."
+            "description": "Layer height for time forecasts.  Leave it out and Kiln uses the layers the pieces were designed in when their record says (a relief made in whole layers), else 0.2 mm, said to be assumed.  With ``printers``, ``layer_height`` in the reply says which was used."
           },
           "print_speed_mm_s": {
             "default": 60.0,
             "title": "Print Speed Mm S",
             "type": "number",
             "description": "Print speed for time forecasts."
+          },
+          "mesh_sha": {
+            "default": "",
+            "title": "Mesh Sha",
+            "type": "string",
+            "description": "A saved version made of pieces, by its model's ``mesh_sha`` (as its history names it): its own pieces, read from the parts record kept beside it in your account (or the owner's, for a design shared with you), are laid flat and packed.  Use instead of ``part_paths``.  Placed parts then name ``piece`` (1-based, the record's order) and carry no path."
           }
         },
         "title": "plan_kit_platesArguments",
@@ -23179,7 +23384,7 @@
             ],
             "default": null,
             "title": "Image Center Xy",
-            "description": "Optional ``[x, y]`` in bed coordinates for the image's centre. Omitted = centre of the top face."
+            "description": "Optional ``[x, y]`` in bed coordinates for the image's center. Omitted = center of the top face."
           },
           "style": {
             "default": "stencil",
@@ -23347,10 +23552,10 @@
           "input_path": {
             "title": "Input Path",
             "type": "string",
-            "description": "The model (STL, OBJ, 3MF, or a STEP file, which is analysed as Kiln's mesh of it)."
+            "description": "The model (STL, OBJ, 3MF, or a STEP file, which is analyzed as Kiln's mesh of it)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
             "description": "The filament family the part prints in (``PLA``, ``PETG``, ``ABS``, ``ASA``, ``PA``, ``TPU``, ``PC``)."
@@ -23570,7 +23775,7 @@
             "default": "#FFFFFF",
             "title": "Color",
             "type": "string",
-            "description": "Filament colour for the render (hex). Defaults to white."
+            "description": "Filament color for the render (hex). Defaults to white."
           }
         },
         "title": "preview_decorated_meshArguments",
@@ -23731,7 +23936,7 @@
             "default": "",
             "title": "Printer Model",
             "type": "string",
-            "description": "The printer's catalogue model.  Empty, Kiln uses the model this install's config declares (never on the hosted server), else the one on the stored record.  A model with no cutter answers ``NO_CUTTER``."
+            "description": "The printer's catalog model.  Empty, Kiln uses the model this install's config declares (never on the hosted server), else the one on the stored record.  A model with no cutter answers ``NO_CUTTER``."
           },
           "client_event_id": {
             "default": "",
@@ -23802,8 +24007,8 @@
       }
     },
     {
-      "name": "record_filament_colour",
-      "description": "Tell Kiln what colour a filament really printed, so its colour suggestions show your result.\n\nNeeds Kiln Pro.",
+      "name": "record_filament_color",
+      "description": "Tell Kiln what color a filament really printed, so its color suggestions show your result.\n\nNeeds Kiln Pro.",
       "tier": "pro",
       "access": "pro",
       "category": "print_intelligence",
@@ -23824,15 +24029,15 @@
             "type": "string",
             "description": "Its material, e.g. ``\"PLA\"``."
           },
-          "colour": {
-            "title": "Colour",
+          "color": {
+            "title": "Color",
             "type": "string",
-            "description": "Its colour name, e.g. ``\"Jade White\"``."
+            "description": "Its color name, e.g. ``\"Jade White\"``."
           },
           "observed_hex": {
             "title": "Observed Hex",
             "type": "string",
-            "description": "The colour the print came out, e.g. ``\"#C9D3BE\"``."
+            "description": "The color the print came out, e.g. ``\"#C9D3BE\"``."
           },
           "observed_by": {
             "title": "Observed By",
@@ -23856,15 +24061,15 @@
           "brand",
           "line",
           "material",
-          "colour",
+          "color",
           "observed_hex",
           "observed_by"
         ],
-        "title": "record_filament_colourArguments",
+        "title": "record_filament_colorArguments",
         "type": "object"
       },
       "annotations": {
-        "title": "Record a filament's real colour",
+        "title": "Record a filament's real color",
         "readOnlyHint": false,
         "destructiveHint": false,
         "openWorldHint": false
@@ -24302,10 +24507,10 @@
             "description": "The layer the print had reached when power was lost.  Used with ``gcode_path``."
           },
           "material_type": {
-            "default": "PLA",
+            "default": "",
             "title": "Material Type",
             "type": "string",
-            "description": "The material, for the overlap the resume rewinds by (default PLA).  Used with ``gcode_path``."
+            "description": "The plastic the print is made of, for the overlap the resume rewinds by.  Leave it out and Kiln reads it from the print's own file, else the printer's loaded spool, else its own record of the print; when none says, the resume is refused before the printer is reached, asking for it.  ``print_material`` says which was used."
           }
         },
         "title": "recover_power_loss_printArguments",
@@ -24371,7 +24576,7 @@
             "default": "#FFFFFF",
             "title": "Color",
             "type": "string",
-            "description": "Hex colour for the STL render.  Defaults to white."
+            "description": "Hex color for the STL render.  Defaults to white."
           }
         },
         "required": [
@@ -24460,7 +24665,7 @@
             "default": 0.5,
             "title": "Max Loss Fraction",
             "type": "number",
-            "description": "Cumulative cap on what one part may lose across its neighbours (default 0.5)."
+            "description": "Cumulative cap on what one part may lose across its neighbors (default 0.5)."
           },
           "nozzle_mm": {
             "anyOf": [
@@ -24479,7 +24684,7 @@
             "default": false,
             "title": "Include Fusions",
             "type": "boolean",
-            "description": "Also separate a small part fused into a large one (a multi-colour inlay); off, those keep their merge suggestion."
+            "description": "Also separate a small part fused into a large one (a multi-color inlay); off, those keep their merge suggestion."
           },
           "design_id": {
             "default": "",
@@ -24727,10 +24932,10 @@
             "description": "Explicit bed height."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Filament \u2014 sizes the pin joints and the glue advice."
+            "description": "Filament \u2014 sizes the pin joints and the glue advice.  Leave it out for a design Kiln holds (``design_id``): the plastic is read from that design's own record.  With no record to read, PLA is assumed and said. ``plastic`` in the reply says which was used."
           },
           "cut_axis": {
             "default": "",
@@ -25163,10 +25368,10 @@
             "description": "Height in mm (default 35, min 25)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA \u2014 warns if not heat-safe)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used. It warns if the plastic is not heat-safe."
           },
           "body_color": {
             "default": "white",
@@ -25283,10 +25488,10 @@
             "description": "Thickness in mm (default 1.2, range 0.8--2.0)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -25389,10 +25594,10 @@
             "description": "Thickness in mm (default 7, min 7)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -25502,10 +25707,10 @@
             "description": "Magnet pocket depth (default 2mm)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -25615,10 +25820,10 @@
             "description": "Outer lip width in mm (default 8)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -25727,10 +25932,10 @@
             "description": "Corner radius (default 8mm)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -25852,10 +26057,10 @@
             "description": "Thickness in mm (default 3, min 2.5)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -26004,7 +26209,7 @@
             "default": 0.0,
             "title": "Mount Hole Inset Top Mm",
             "type": "number",
-            "description": "Slot centre below the top edge; 0 (default) derives it \u2014 from the plate's stud where there is one, otherwise centred in the frame standing beyond the plate's edge."
+            "description": "Slot center below the top edge; 0 (default) derives it \u2014 from the plate's stud where there is one, otherwise centered in the frame standing beyond the plate's edge."
           },
           "text_size_mm": {
             "default": 0.0,
@@ -26019,10 +26224,10 @@
             "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
           },
           "material": {
-            "default": "ASA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default ASA)."
+            "description": "The plastic it prints in.  Leave it out for ASA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "black",
@@ -26132,10 +26337,10 @@
             "description": "Wedge height in mm (default 60)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "black",
@@ -26215,10 +26420,10 @@
             "description": "Thickness in mm (default 4, min 3)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -26364,10 +26569,10 @@
             "description": "Outer corner radius for rectangle (default 8)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "navy",
@@ -26460,10 +26665,10 @@
             "description": "Bowl size \u2014 ``\"S\"``, ``\"M\"``, or ``\"L\"``."
           },
           "material": {
-            "default": "PETG",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PETG \u2014 food-safe)."
+            "description": "The plastic it prints in.  Leave it out for PETG, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -26580,10 +26785,10 @@
             "description": "Thickness in mm (default 3, min 2.5)."
           },
           "material": {
-            "default": "PETG",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PETG for durability)."
+            "description": "The plastic it prints in.  Leave it out for PETG, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -26719,10 +26924,10 @@
             "description": "Interior fillet radius; 0 = auto."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -26850,10 +27055,10 @@
             "description": "Spout overhang in mm (default 18; 0 = closed basin)."
           },
           "material": {
-            "default": "PETG",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PETG)."
+            "description": "The plastic it prints in.  Leave it out for PETG, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -26949,10 +27154,10 @@
             "description": "Thickness in mm (default 8, min 6)."
           },
           "material": {
-            "default": "PLA",
+            "default": "",
             "title": "Material",
             "type": "string",
-            "description": "Material (default PLA)."
+            "description": "The plastic it prints in.  Leave it out for PLA, the usual one for this part; the reply says which was used."
           },
           "body_color": {
             "default": "white",
@@ -27118,7 +27323,7 @@
         "type": "object"
       },
       "annotations": {
-        "title": "Product colour roles",
+        "title": "Product color roles",
         "readOnlyHint": true,
         "destructiveHint": false,
         "openWorldHint": false
@@ -27269,7 +27474,7 @@
     },
     {
       "name": "enable_auto_proven_recipes",
-      "description": "Toggle automatic proven recipe recording on print completion (Pro).",
+      "description": "Turn automatic proven recipes on or off for your Kiln account.\n\nNeeds Kiln Pro.",
       "tier": "pro",
       "access": "pro",
       "category": "provenance_learning",
@@ -27279,7 +27484,7 @@
             "default": true,
             "title": "Enabled",
             "type": "boolean",
-            "description": "True to enable, False to disable."
+            "description": "True to turn it on, False to turn it off."
           }
         },
         "title": "enable_auto_proven_recipesArguments",
@@ -27294,8 +27499,7 @@
       "offline": {
         "schema_version": 1,
         "kind": "record"
-      },
-      "served": false
+      }
     },
     {
       "name": "get_proven_recipe",
@@ -27620,7 +27824,7 @@
             "default": false,
             "title": "Contact Ok",
             "type": "boolean",
-            "description": "Set True to let the team follow up with you about this report. Only honoured if you're signed in; anonymous reports always stay anonymous."
+            "description": "Set True to let the team follow up with you about this report. Only honored if you're signed in; anonymous reports always stay anonymous."
           }
         },
         "required": [
@@ -27642,7 +27846,7 @@
     },
     {
       "name": "add_org_member",
-      "description": "Add *tenant_id* to *org_id*.  ``role`` is one of ``owner``, ``admin``, ``member``, ``viewer``.  Already- enrolled members get their role updated in place.\n\nNeeds the organisation to be on Kiln Business.",
+      "description": "Add *tenant_id* to *org_id*.  ``role`` is one of ``owner``, ``admin``, ``member``, ``viewer``.  Already- enrolled members get their role updated in place.\n\nNeeds the organization to be on Kiln Business.",
       "tier": "business",
       "access": "business",
       "category": "teams",
@@ -27740,7 +27944,7 @@
     },
     {
       "name": "add_team_member",
-      "description": "Add *tenant_id* to *team_id*.\n\nNeeds the organisation to be on Kiln Business.",
+      "description": "Add *tenant_id* to *team_id*.\n\nNeeds the organization to be on Kiln Business.",
       "tier": "business",
       "access": "business",
       "category": "teams",
@@ -27818,7 +28022,7 @@
     },
     {
       "name": "apply_role_template",
-      "description": "Grant every scope in a role template to a tenant or team in a single call.\n\nNeeds the organisation to be on Kiln Business.",
+      "description": "Grant every scope in a role template to a tenant or team in a single call.\n\nNeeds the organization to be on Kiln Business.",
       "tier": "business",
       "access": "business",
       "category": "teams",
@@ -28081,7 +28285,7 @@
     },
     {
       "name": "create_team",
-      "description": "Create a team (sub-group) inside an org.\n\nNeeds the organisation to be on Kiln Business.",
+      "description": "Create a team (sub-group) inside an org.\n\nNeeds the organization to be on Kiln Business.",
       "tier": "business",
       "access": "business",
       "category": "teams",
@@ -28177,8 +28381,31 @@
       }
     },
     {
+      "name": "database_status",
+      "description": "Check which database this install uses and whether it answers.\n\nNeeds Kiln Enterprise.",
+      "tier": "enterprise",
+      "access": "enterprise",
+      "category": "teams",
+      "parameters": {
+        "properties": {},
+        "title": "database_statusArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Database status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "read"
+      },
+      "served": false
+    },
+    {
       "name": "delete_team",
-      "description": "Delete a team, its memberships, and its scope grants.\n\nNeeds the organisation to be on Kiln Business.",
+      "description": "Delete a team, its memberships, and its scope grants.\n\nNeeds the organization to be on Kiln Business.",
       "tier": "business",
       "access": "business",
       "category": "teams",
@@ -28219,6 +28446,29 @@
         "schema_version": 1,
         "kind": "record"
       }
+    },
+    {
+      "name": "encryption_status",
+      "description": "Check whether G-code stored on this computer is encrypted.\n\nNeeds Kiln Enterprise.",
+      "tier": "enterprise",
+      "access": "enterprise",
+      "category": "teams",
+      "parameters": {
+        "properties": {},
+        "title": "encryption_statusArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Encryption status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "read"
+      },
+      "served": false
     },
     {
       "name": "evaluate_pr_approval",
@@ -28382,8 +28632,68 @@
       }
     },
     {
+      "name": "export_audit_trail",
+      "description": "Export this install's safety audit trail as JSON or CSV.\n\nNeeds Kiln Enterprise.",
+      "tier": "enterprise",
+      "access": "enterprise",
+      "category": "teams",
+      "parameters": {
+        "properties": {
+          "start_time": {
+            "default": 0,
+            "title": "Start Time",
+            "type": "number",
+            "description": "Unix timestamp lower bound (0 = no filter)."
+          },
+          "end_time": {
+            "default": 0,
+            "title": "End Time",
+            "type": "number",
+            "description": "Unix timestamp upper bound (0 = no filter)."
+          },
+          "format": {
+            "default": "json",
+            "title": "Format",
+            "type": "string",
+            "description": "Output format, ``\"json\"`` or ``\"csv\"``."
+          },
+          "tool_name": {
+            "default": "",
+            "title": "Tool Name",
+            "type": "string",
+            "description": "Filter by MCP tool name."
+          },
+          "action": {
+            "default": "",
+            "title": "Action",
+            "type": "string",
+            "description": "Filter by action: ``\"executed\"``, ``\"blocked\"``, ``\"rate_limited\"``, ``\"auth_denied\"``, ``\"preflight_failed\"`` or ``\"dry_run\"``.  Empty for all."
+          },
+          "session_id": {
+            "default": "",
+            "title": "Session Id",
+            "type": "string",
+            "description": "Filter by agent session ID."
+          }
+        },
+        "title": "export_audit_trailArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Export safety audit trail",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "made"
+      },
+      "served": false
+    },
+    {
       "name": "grant_scope",
-      "description": "Grant *capability* on *scope_key* to a tenant OR a team.\n\nNeeds the organisation to be on Kiln Business.",
+      "description": "Grant *capability* on *scope_key* to a tenant OR a team.\n\nNeeds the organization to be on Kiln Business.",
       "tier": "business",
       "access": "business",
       "category": "teams",
@@ -28656,7 +28966,7 @@
     },
     {
       "name": "list_org_members",
-      "description": "List every member of *org_id* with their role.\n\nNeeds the organisation to be on Kiln Business.",
+      "description": "List every member of *org_id* with their role.\n\nNeeds the organization to be on Kiln Business.",
       "tier": "business",
       "access": "business",
       "category": "teams",
@@ -28709,7 +29019,7 @@
     },
     {
       "name": "list_scopes",
-      "description": "List grants for an org, optionally filtered by tenant OR team.\n\nNeeds the organisation to be on Kiln Business.",
+      "description": "List grants for an org, optionally filtered by tenant OR team.\n\nNeeds the organization to be on Kiln Business.",
       "tier": "business",
       "access": "business",
       "category": "teams",
@@ -28803,7 +29113,7 @@
     },
     {
       "name": "list_team_members",
-      "description": "List every member of *team_id*.\n\nNeeds the organisation to be on Kiln Business.",
+      "description": "List every member of *team_id*.\n\nNeeds the organization to be on Kiln Business.",
       "tier": "business",
       "access": "business",
       "category": "teams",
@@ -28834,7 +29144,7 @@
     },
     {
       "name": "list_teams",
-      "description": "List every team in *org_id*.\n\nNeeds the organisation to be on Kiln Business.",
+      "description": "List every team in *org_id*.\n\nNeeds the organization to be on Kiln Business.",
       "tier": "business",
       "access": "business",
       "category": "teams",
@@ -28862,6 +29172,38 @@
         "schema_version": 1,
         "kind": "read"
       }
+    },
+    {
+      "name": "lock_safety_profile",
+      "description": "Lock a safety profile so its limits cannot be changed.\n\nNeeds Kiln Enterprise.",
+      "tier": "enterprise",
+      "access": "enterprise",
+      "category": "teams",
+      "parameters": {
+        "properties": {
+          "printer_model": {
+            "title": "Printer Model",
+            "type": "string",
+            "description": "Profile identifier to lock (e.g. \"ender3\")."
+          }
+        },
+        "required": [
+          "printer_model"
+        ],
+        "title": "lock_safety_profileArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Lock a safety profile",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "action"
+      },
+      "served": false
     },
     {
       "name": "remove_approval_gate",
@@ -28917,7 +29259,7 @@
     },
     {
       "name": "remove_org_member",
-      "description": "Remove a member and every permission scope they held inside *org_id*.\n\nNeeds the organisation to be on Kiln Business.",
+      "description": "Remove a member and every permission scope they held inside *org_id*.\n\nNeeds the organization to be on Kiln Business.",
       "tier": "business",
       "access": "business",
       "category": "teams",
@@ -28976,7 +29318,7 @@
     },
     {
       "name": "remove_team_member",
-      "description": "Remove a tenant from a team.  Their personal org membership is unaffected; only team-targeted scope grants stop applying to them.\n\nNeeds the organisation to be on Kiln Business.",
+      "description": "Remove a tenant from a team.  Their personal org membership is unaffected; only team-targeted scope grants stop applying to them.\n\nNeeds the organization to be on Kiln Business.",
       "tier": "business",
       "access": "business",
       "category": "teams",
@@ -29083,7 +29425,7 @@
     },
     {
       "name": "revoke_scope",
-      "description": "Revoke a scope grant.  Supply either ``tenant_id`` (to remove a personal grant) or ``team_id`` (to remove a team-targeted grant).\n\nNeeds the organisation to be on Kiln Business.",
+      "description": "Revoke a scope grant.  Supply either ``tenant_id`` (to remove a personal grant) or ``team_id`` (to remove a team-targeted grant).\n\nNeeds the organization to be on Kiln Business.",
       "tier": "business",
       "access": "business",
       "category": "teams",
@@ -29183,7 +29525,7 @@
           "org_id": {
             "title": "Org Id",
             "type": "string",
-            "description": "The org whose grants are summarised.  Grants older than 90 days count as stale; grants expiring within 30 days count as expiring."
+            "description": "The org whose grants are summarized.  Grants older than 90 days count as stale; grants expiring within 30 days count as expiring."
           }
         },
         "required": [
@@ -29374,7 +29716,7 @@
     },
     {
       "name": "unassign_artifact",
-      "description": "Take a design back out of the team that holds it.  It becomes its author's own again: the account that made it, never the caller's.\n\nNeeds the organisation to be on Kiln Business.",
+      "description": "Take a design back out of the team that holds it.  It becomes its author's own again: the account that made it, never the caller's.\n\nNeeds the organization to be on Kiln Business.",
       "tier": "business",
       "access": "business",
       "category": "teams",
@@ -29421,6 +29763,38 @@
         "schema_version": 1,
         "kind": "record"
       }
+    },
+    {
+      "name": "unlock_safety_profile",
+      "description": "Unlock a previously locked safety profile.\n\nNeeds Kiln Enterprise.",
+      "tier": "enterprise",
+      "access": "enterprise",
+      "category": "teams",
+      "parameters": {
+        "properties": {
+          "printer_model": {
+            "title": "Printer Model",
+            "type": "string",
+            "description": "Profile identifier to unlock."
+          }
+        },
+        "required": [
+          "printer_model"
+        ],
+        "title": "unlock_safety_profileArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Unlock a safety profile",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "action"
+      },
+      "served": false
     },
     {
       "name": "generate_technical_drawing",
@@ -29667,7 +30041,7 @@
             "default": false,
             "title": "Symmetric",
             "type": "boolean",
-            "description": "Sculpt the pattern BOTH ways around the surface instead of only into it (or only out of it).  Default relief is one-sided \u2014 it starts at the wall and only cuts in (deboss) or only bulges out (emboss).  ``True`` treats the image's mid-grey as the untouched wall, raising the lighter parts on one side and sinking the darker parts on the other \u2014 a fuller, more three-dimensional carved-relief / coin look.  It works both faces, so it needs a bit more wall thickness.  Reach for it when the user wants more depth/dimension, or says a one-sided texture looks flat.  Whole-object coverage only."
+            "description": "Sculpt the pattern BOTH ways around the surface instead of only into it (or only out of it).  Default relief is one-sided \u2014 it starts at the wall and only cuts in (deboss) or only bulges out (emboss).  ``True`` treats the image's mid-gray as the untouched wall, raising the lighter parts on one side and sinking the darker parts on the other \u2014 a fuller, more three-dimensional carved-relief / coin look.  It works both faces, so it needs a bit more wall thickness.  Reach for it when the user wants more depth/dimension, or says a one-sided texture looks flat.  Whole-object coverage only."
           },
           "smoothing": {
             "default": 0.0,
@@ -29742,7 +30116,7 @@
             ],
             "default": null,
             "title": "Region",
-            "description": "Texture ONE named surface region and leave the rest plain \u2014 read exactly as ``paint_mesh_regions`` reads a surface: the region's name (\"Outside\", \"Top rim\", \"Inside floor\"), the user's own word for it (\"the outside\", \"handle\", \"lid\"), a face of the mesh's face map by the name ``describe_face`` and ``get_product_faces`` give it (\"Part 2 \u203a Top\"), a region id from ``segment_mesh_regions`` (a bare number is a region id, never a face id), or ``face:<id>``. Where the face map has an answer for a word it wins, so a word means the same surface here, at the paint step and at a pin.  \"Honeycomb the outside, leave the rim plain\" is ``region=\"outside\"``.  Whole-object coverage is implied (``surface`` narrows it further, default \"all\"); the relief eases out at the region's edge the way it eases off the bed, so the pattern meets its neighbour with a shoulder, not a cliff.  A word that fits several surfaces refuses with the candidates \u2014 ask the user, never guess. The result's ``coverage.region`` names what was textured and ``coverage.left_plain`` what was not, and the output remembers the region so ``paint_mesh_regions`` can still colour it by the same name afterwards.  Can't combine with ``face`` / ``mark_image_path``."
+            "description": "Texture ONE named surface region and leave the rest plain \u2014 read exactly as ``paint_mesh_regions`` reads a surface: the region's name (\"Outside\", \"Top rim\", \"Inside floor\"), the user's own word for it (\"the outside\", \"handle\", \"lid\"), a face of the mesh's face map by the name ``describe_face`` and ``get_product_faces`` give it (\"Part 2 \u203a Top\"), a region id from ``segment_mesh_regions`` (a bare number is a region id, never a face id), or ``face:<id>``. Where the face map has an answer for a word it wins, so a word means the same surface here, at the paint step and at a pin.  \"Honeycomb the outside, leave the rim plain\" is ``region=\"outside\"``.  Whole-object coverage is implied (``surface`` narrows it further, default \"all\"); the relief eases out at the region's edge the way it eases off the bed, so the pattern meets its neighbor with a shoulder, not a cliff.  A word that fits several surfaces refuses with the candidates \u2014 ask the user, never guess. The result's ``coverage.region`` names what was textured and ``coverage.left_plain`` what was not, and the output remembers the region so ``paint_mesh_regions`` can still color it by the same name afterwards.  Can't combine with ``face`` / ``mark_image_path``."
           },
           "region_textures": {
             "anyOf": [
@@ -29815,7 +30189,7 @@
             "default": 0.0,
             "title": "Mark Offset X Mm",
             "type": "number",
-            "description": "Continuous placement offset from the face centre, along the face's own width axis (image right), in mm.  Adds on top of ``mark_placement``."
+            "description": "Continuous placement offset from the face center, along the face's own width axis (image right), in mm.  Adds on top of ``mark_placement``."
           },
           "mark_offset_y_mm": {
             "default": 0.0,
@@ -29854,12 +30228,6 @@
             "default": null,
             "title": "Printer Id",
             "description": "The registered printer that will print this part.  Its nozzle width sets the smallest motif the relief keeps and its layer height the shallowest relief that prints; both are read from the printer's recorded nozzle (else its model's stock nozzle) and its slicer profile. Unset or unknown: 0.4mm / 0.2mm assumed, and the plan says so."
-          },
-          "idea": {
-            "default": "",
-            "description": "What the person asked for, in a short sentence of their own words, when this model belongs to no saved goal yet. Kiln keeps it as what the object is, as design_session does. Leave it empty rather than guess.",
-            "title": "Idea",
-            "type": "string"
           }
         },
         "required": [
@@ -29985,7 +30353,7 @@
             "default": false,
             "title": "Symmetric",
             "type": "boolean",
-            "description": "Sculpt the image BOTH ways around the surface (image mid-grey = the untouched wall) instead of only cutting in or only raising out \u2014 a fuller, coin-like relief.  Needs a bit more wall thickness.  Whole-object coverage only."
+            "description": "Sculpt the image BOTH ways around the surface (image mid-gray = the untouched wall) instead of only cutting in or only raising out \u2014 a fuller, coin-like relief.  Needs a bit more wall thickness.  Whole-object coverage only."
           },
           "smoothing": {
             "default": 0.0,
@@ -30212,7 +30580,7 @@
             ],
             "default": null,
             "title": "Preset",
-            "description": "Optional name of one of the texture's curated colourways, as ``list_procedural_textures`` lists them.  Used when neither ``color_palette`` nor ``color_overrides`` is given; an unknown name is refused with the available presets."
+            "description": "Optional name of one of the texture's curated colorways, as ``list_procedural_textures`` lists them.  Used when neither ``color_palette`` nor ``color_overrides`` is given; an unknown name is refused with the available presets."
           },
           "custom_palette_name": {
             "anyOf": [
@@ -30225,7 +30593,7 @@
             ],
             "default": null,
             "title": "Custom Palette Name",
-            "description": "Optional name of a palette saved with ``save_custom_palette``.  Used when no explicit colours or preset are given; an unknown name is refused with the saved names."
+            "description": "Optional name of a palette saved with ``save_custom_palette``.  Used when no explicit colors or preset are given; an unknown name is refused with the saved names."
           },
           "scale": {
             "default": 1.0,
@@ -30292,7 +30660,7 @@
             "default": 0.0,
             "title": "Mark Offset X Mm",
             "type": "number",
-            "description": "Continuous placement offset from the face centre, along the face's own width axis (image right), in mm.  Adds on top of ``mark_placement``."
+            "description": "Continuous placement offset from the face center, along the face's own width axis (image right), in mm.  Adds on top of ``mark_placement``."
           },
           "mark_offset_y_mm": {
             "default": 0.0,
@@ -30847,6 +31215,10 @@
             "want": [
               "every_loaded_spools"
             ],
+            "colors_from": [
+              "mark_color",
+              "part_color"
+            ],
             "colours_from": [
               "mark_color",
               "part_color"
@@ -30916,6 +31288,15 @@
   "edit_lineage": {
     "schema_version": 1,
     "doors": {
+      "add_feature_during_print": {
+        "says": "Added a part while printing",
+        "inputs": [
+          "print_model_path"
+        ],
+        "outputs": [
+          "new_design_mesh_path"
+        ]
+      },
       "add_mesh_chamfer": {
         "says": "Bevelled the edges",
         "inputs": [
@@ -30966,7 +31347,7 @@
         "outputs": []
       },
       "apply_procedural_texture": {
-        "says": "Added a coloured pattern",
+        "says": "Added a colored pattern",
         "inputs": [
           "input_path"
         ],

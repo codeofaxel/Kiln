@@ -115,13 +115,6 @@ _TEST_DB_PATH = os.path.join(
 def _redirect_if_test_runner(path: str) -> str:
     """Keep a test run out of the user's real ``~/.kiln/kiln.db``.
 
-    ``daily_stats`` learned this the expensive way and got both a write-side
-    guard and a conftest fixture; ``kiln.db`` got neither, and a developer's
-    real database filled with 1,811 phantom prints, 462 phantom jobs and 333
-    phantom outcomes from ``a.gcode`` / ``test.gcode`` — enough that the
-    print history read as a busy shop when exactly one row was a real print.
-    Counters were fixed at the write side; the DB underneath them was not.
-
     Only the DEFAULT path is redirected.  A test that points ``KILN_DB_PATH``
     at its own file is asking to exercise persistence and gets exactly that.
     """
@@ -207,7 +200,7 @@ class StorageBackend(Protocol):
         ...
 
 
-# SQLite serialises writers: under multiple concurrent Kiln sessions
+# SQLite serializes writers: under multiple concurrent Kiln sessions
 # sharing ~/.kiln, a write can outlast ``busy_timeout`` and surface as
 # ``sqlite3.OperationalError: database is locked``.  Dropping the write
 # loses data — e.g. a completed-print outcome or a community contribution.
@@ -337,7 +330,7 @@ class _PgDictCursor:
 
 class _DictRow:
     """Lightweight row that supports both ``row["col"]`` and ``row[0]`` access,
-    plus ``dict(row)`` and iteration — matching ``sqlite3.Row`` behaviour.
+    plus ``dict(row)`` and iteration — matching ``sqlite3.Row`` behavior.
     """
 
     __slots__ = ("_cols", "_values")
@@ -545,12 +538,8 @@ class PostgresBackend:
         return _PgDictCursor(self._conn.cursor())
 
 
-#: How a machine's print results age, in that machine's OWN prints: a result
-#: weighs half once the machine has run this many more decided prints of
-#: anything.  Measured in prints, never days, so a farm printing ten times a
-#: week forgets a bad day within the week and a maker printing ten times a
-#: year keeps the year.  A starting figure: no fleet has been measured
-#: yet; tune it against real routing outcomes, not by feel.
+#: Age-out setting for a machine's past print results, used when the fleet
+#: rollup weighs how a machine has been doing.
 FADE_HALF_LIFE_PRINTS = 20
 
 #: How many of a machine's most recent settled prints, of any version, say
@@ -666,19 +655,13 @@ class KilnDB:
         ``determined_by`` records WHO settled the outcome: ``observed`` (a
         live Kiln process watched the terminal transition), ``inferred``
         (reconstructed from printer state on a later reconnect), or
-        ``user_reported`` (a human told us).  Three sources can disagree;
-        the record has to say which one it is carrying.
+        ``user_reported`` (a human told us).
 
-        ``print_error`` is the raw firmware error code the print tripped —
-        EVIDENCE, kept separate from ``failure_mode``, which is a VERDICT.
-        One machine cannot characterise a fault: establishing that a
-        cancel during bed levelling trips a Z-homing fault, and that it
-        latches roughly a third of the time, took six deliberate runs on a
-        single A1 and still bought only "sometimes".  What model, what
-        firmware, and what predicts a latch are questions only a fleet can
-        answer, and it can only answer them from rows that kept the code.
-        NULL for rows written before this column and for backends that
-        report no such code.
+        ``print_error`` is the raw firmware error code the print tripped.
+        It is evidence, kept separate from ``failure_mode``, which is a
+        verdict, so that later analysis can read the original code.  NULL
+        for rows written before this column and for backends that report no
+        such code.
         """
         if self._is_postgres:
             rows = self._conn.execute(
@@ -1722,7 +1705,7 @@ class KilnDB:
     )
 
     #: ``settings`` keys that end in the printer's name (``prefix<name>``).
-    PRINTER_NAME_SETTING_PREFIXES: tuple[str, ...] = ("leveling_policy:", "cancel_intent:")
+    PRINTER_NAME_SETTING_PREFIXES: tuple[str, ...] = ("leveling_policy:", "leveling_prints:", "cancel_intent:")
 
     def rows_under_printer_name(self, name: str) -> dict[str, int]:
         """How many rows each name-keyed table holds under *name*, in any
@@ -3120,10 +3103,9 @@ class KilnDB:
             )
         if outcome.get("quality_grade") and outcome["quality_grade"] not in {"excellent", "good", "acceptable", "poor"}:
             raise ValueError(f"Invalid quality_grade {outcome['quality_grade']!r}")
-        # Validate against the ONE canonical vocabulary.  A hardcoded copy
-        # here once drifted behind kiln.failure_vocabulary (it was missing
-        # "filament_runout"), so the tool layer accepted a mode this layer
-        # then rejected — silently dropping every auto-recorded runout.
+        # Validate against the one canonical vocabulary
+        # (kiln.failure_vocabulary) so this layer accepts exactly the modes
+        # the tool layer does.
         from kiln.failure_vocabulary import VALID_FAILURE_MODES
         if outcome.get("failure_mode") and outcome["failure_mode"] not in VALID_FAILURE_MODES:
             raise ValueError(f"Invalid failure_mode {outcome['failure_mode']!r}")
@@ -3733,7 +3715,7 @@ class KilnDB:
             ).fetchall()
         ]
         # Judged over every row in the window, taken or not: a row left over
-        # because another entry claimed its neighbour is still a guess.
+        # because another entry claimed its neighbor is still a guess.
         if len(rows) != 1:
             target = _file_stem_token(entry.get("file_name"))
             rows = [r for r in rows if target and _file_stem_token(r.get("file_name")) == target]
@@ -4382,23 +4364,9 @@ class KilnDB:
              "faded": {"completed": x, "failed": x, "partial": x},
              "machine_recent": {"completed": n, "failed": n, "partial": n}}
 
-        ``faded`` is the same evidence aged by what the machine has printed
-        SINCE each print, never by the calendar: a result weighs
-        ``0.5 ** (later / FADE_HALF_LIFE_PRINTS)`` where ``later`` is how
-        many decided prints of anything that machine ran after it.  So a
-        failure on a machine that prints ten times a week fades within days
-        and a fixed machine earns its way back, while a machine that prints
-        ten times a year keeps a year of history whole.  A print nobody
-        settled, or a stop someone chose, ages nothing.  ``machine_recent``
-        is that machine's last :data:`RECENT_PRINTS` settled prints of ANY
-        version, so a machine failing everything can be read as a machine
-        problem rather than blamed on the version.
-
-        A machine's repair record (:meth:`machine_condition`) draws a line
-        at its latest repair: a print that STARTED before it weighs 0 in
-        ``faded`` (it ran on the machine as it was) and is left out of
-        ``machine_recent``, while the counts stay whole so a reader can still
-        say what happened before the repair.
+        ``faded`` is the same evidence weighted toward the machine's current
+        condition; ``machine_recent`` is that machine's recent settled prints
+        of any version.  The counts stay whole.
 
         *machine_fingerprint* keeps one machine.  A row with no fingerprint
         belongs to no machine and is left out.  Empty when the version was

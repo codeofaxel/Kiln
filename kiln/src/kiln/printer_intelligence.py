@@ -66,19 +66,9 @@ class MaterialProfile:
 class FailureMode:
     """Known failure pattern and resolution.
 
-    ``codes`` and ``load_steps`` are the STRUCTURED signals a failure mode can
-    claim, and they exist because prose matching cannot carry them.  A fault
-    code and a load-wizard step number are exact facts the printer itself
-    reports; treated as words in a sentence they either miss entirely (the
-    digits appear in no ``symptom`` string) or match the wrong entry (one
-    shared word like "filament" pulls in every filament mode there is).
-
-    ``load_steps`` is the more valuable of the two, because a step number
-    narrows the cause by ELIMINATION: on a machine whose load sequence pushes
-    filament into the extruder before it purges through the nozzle, a failure
-    at the push step is upstream of the melt zone, so every melt-zone mode is
-    excluded outright.  A mode lists only the steps it can actually explain,
-    so the exclusion falls out of the data rather than a rule.
+    ``codes`` and ``load_steps`` match a mode by the fault code or load-step
+    number the printer reports; a mode lists only the load steps it can
+    explain.
     """
 
     symptom: str
@@ -179,19 +169,19 @@ _public_built_at: int = -1
 #: It is a ROSTER: each row carries ``display_name`` and the
 #: ``motion`` block, and the generic ``default`` row carries everything.  A
 #: printer's spec sheet, limits and material recipes are kiln-pro's, one
-#: record per printer, fetched through :mod:`kiln._pro_catalogue_bridge` the
+#: record per printer, fetched through :mod:`kiln._pro_catalog_bridge` the
 #: first time a door asks and merged into the roster row here.
 _public_raw: dict[str, Any] | None = None
 
-#: Catalogue rows this process has resolved: ``{id: the roster row merged
+#: Catalog rows this process has resolved: ``{id: the roster row merged
 #: with the record's intel block}``.  Grows per printer; never the roster.
-_catalogue_rows: dict[str, dict[str, Any]] = {}
-#: The whole record behind each row above, by catalogue id: the four blocks
+_catalog_rows: dict[str, dict[str, Any]] = {}
+#: The whole record behind each row above, by catalog id: the four blocks
 #: the bridge parsed.  This module reads ``intel``; :mod:`kiln.slicer_profiles`
 #: and :mod:`kiln.design_intelligence` read their blocks through
-#: :func:`catalogue_block`, so the record is fetched ONCE per printer and
+#: :func:`catalog_block`, so the record is fetched ONCE per printer and
 #: resolved ONCE (:func:`_row_for`), never three times by three loaders.
-_catalogue_records: dict[str, dict[str, Any]] = {}
+_catalog_records: dict[str, dict[str, Any]] = {}
 #: Bumped when a row lands, so every decoded view rebuilds on its next read
 #: instead of answering from before the row existed.
 _rows_version: int = 0
@@ -254,31 +244,31 @@ def _full_rows() -> dict[str, dict[str, Any]]:
     if cached is not None and cached[0] == _rows_version:
         return cached[1]
     rows = {k: v for k, v in _read_public_json().items() if not k.startswith("_") and _is_full_row(v)}
-    for key, row in _catalogue_rows.items():
+    for key, row in _catalog_rows.items():
         rows.setdefault(key, row)
     _full_rows_cache = (_rows_version, rows)
     return rows
 
 
-def _normalise(printer_id: str) -> str:
+def _normalize(printer_id: str) -> str:
     return printer_id.lower().replace("-", "_").strip()
 
 
 def _candidates(printer_id: str) -> list[str]:
-    normalised = _normalise(printer_id)
-    candidates = [normalised]
-    if normalised.startswith("creality_"):
-        candidates.append(normalised.removeprefix("creality_"))
+    normalized = _normalize(printer_id)
+    candidates = [normalized]
+    if normalized.startswith("creality_"):
+        candidates.append(normalized.removeprefix("creality_"))
     return candidates
 
 
 def _fetch_row(spelling: str) -> tuple[str, dict[str, Any]] | None:
-    """The catalogue's row for *spelling*, merged into this process, or ``None``."""
+    """The catalog's row for *spelling*, merged into this process, or ``None``."""
     global _rows_version
     if not spelling or spelling == "default":
         return None
     try:
-        from kiln._pro_catalogue_bridge import printer_record
+        from kiln._pro_catalog_bridge import printer_record
 
         record = printer_record(spelling)
     except Exception:  # noqa: BLE001 -- the bridge never raises; a lookup never fails for it
@@ -287,20 +277,20 @@ def _fetch_row(spelling: str) -> tuple[str, dict[str, Any]] | None:
     if record is None:
         return None
     key = str(record["printer_id"])
-    held = _catalogue_rows.get(key)
+    held = _catalog_rows.get(key)
     if held is not None:
         return key, held
     public = _read_public_json().get(key)
     row = dict(public) if isinstance(public, dict) else {}
     row.update(record.get("intel") or {})
     row.setdefault("display_name", record.get("display_name") or key)
-    _catalogue_rows[key] = row
-    _catalogue_records[key] = record
+    _catalog_rows[key] = row
+    _catalog_records[key] = record
     _rows_version += 1
     return key, row
 
 
-def catalogue_block(
+def catalog_block(
     printer_id: str, block: str, *, exact: bool = False,
 ) -> tuple[str, dict[str, Any]] | None:
     """``(id, the record's *block*)`` for *printer_id*, or ``None``.
@@ -308,7 +298,7 @@ def catalogue_block(
     The one door the other loaders read their block of a record through
     (``design`` for :mod:`kiln.design_intelligence`, ``slicer`` for
     :mod:`kiln.slicer_profiles`): resolved by :func:`_row_for` -- exact among
-    the rows held, else the catalogue's answer (fetched, and held with its
+    the rows held, else the catalog's answer (fetched, and held with its
     whole record), else the prefix rule -- so a spelling cannot get one
     printer's spec sheet and another's slicer profile.  ``exact`` demands the
     resolved id BE the spelling, for a fact that belongs to one model.
@@ -317,35 +307,35 @@ def catalogue_block(
     with no record behind it (the generic row, a fixture's full row): the
     caller then reads its own bundled copy.  Never raises.
     """
-    normalised = _normalise(printer_id or "")
-    if not normalised or normalised == "default":
+    normalized = _normalize(printer_id or "")
+    if not normalized or normalized == "default":
         return None
-    resolved = _row_for(normalised)
-    if resolved is None or (exact and resolved[0] != normalised):
+    resolved = _row_for(normalized)
+    if resolved is None or (exact and resolved[0] != normalized):
         return None
-    record = _catalogue_records.get(resolved[0])
+    record = _catalog_records.get(resolved[0])
     found = record.get(block) if isinstance(record, dict) else None
     if not isinstance(found, dict):
         return None
     return resolved[0], dict(found)
 
 
-def held_catalogue_blocks(block: str) -> dict[str, dict[str, Any]]:
+def held_catalog_blocks(block: str) -> dict[str, dict[str, Any]]:
     """Every record this process has fetched so far, as ``{id: block}``.
     Never fetches: a listing on an install whose records are served must
     not ask the servers for every printer on the roster."""
     return {
         key: dict(record[block])
-        for key, record in _catalogue_records.items()
+        for key, record in _catalog_records.items()
         if isinstance(record.get(block), dict)
     }
 
 
-def catalogue_here() -> bool:
-    """True when kiln-pro's catalogue is on this computer: every record is a
+def catalog_here() -> bool:
+    """True when kiln-pro's catalog is on this computer: every record is a
     dict read away, so a listing may resolve the whole roster."""
     try:
-        from kiln._pro_catalogue_bridge import available
+        from kiln._pro_catalog_bridge import available
 
         return available()
     except Exception:  # noqa: BLE001
@@ -354,9 +344,9 @@ def catalogue_here() -> bool:
 
 def _row_for(printer_id: str) -> tuple[str, dict[str, Any]] | None:
     """``(id, row)`` for *printer_id*: exact among the rows held, else the
-    catalogue's answer (fetched and held), else the prefix rule over the
+    catalog's answer (fetched and held), else the prefix rule over the
     rows held -- the order every public door has always resolved in, with
-    the catalogue in the middle so one resolver answers family and prefix
+    the catalog in the middle so one resolver answers family and prefix
     for the spec sheet and the ceilings alike."""
     if not printer_id:
         return None
@@ -372,7 +362,7 @@ def _row_for(printer_id: str) -> tuple[str, dict[str, Any]] | None:
     if fetched is not None:
         return fetched
     try:
-        from kiln._pro_catalogue_bridge import available
+        from kiln._pro_catalog_bridge import available
     except Exception:  # noqa: BLE001
         available = lambda: False  # noqa: E731
     if available():
@@ -393,27 +383,15 @@ def _row_for(printer_id: str) -> tuple[str, dict[str, Any]] | None:
 # Structured diagnostic signals
 # ---------------------------------------------------------------------------
 #
-# A symptom string carries two kinds of information and they are not
-# interchangeable.  The prose ("it will not extrude") is fuzzy and belongs to
-# word matching.  A fault code and a load-wizard step number are EXACT, and
-# word matching destroys them: "1200-8007" tokenises to digits that appear in
-# no symptom string, and "step 5" reduces to the word "step".  What survives
-# is whatever generic word rode along in the same sentence — which is how a
-# user describing a step-5 load failure got back an AMS wear entry.
-#
-# So codes and steps are parsed out FIRST and matched exactly.  Prose matching
-# still runs, and still contributes, but it no longer decides on its own.
+# Fault codes and wizard step numbers in a symptom are matched exactly; the
+# remaining prose is matched by words.
 
 
 def _normalize_code(raw: object) -> str:
     """A fault code reduced to its bare uppercase hex digits, or ``""``.
 
-    Bambu writes the same code as ``1200-8007``, ``1200_8007`` and
-    ``12008007`` depending on whether it is on the screen, in the app, or in
-    MQTT, and a screen code is often followed by a decimal serial
-    (``"1200-8007 031520"``).  Comparing the digits alone makes every one of
-    those spellings the same signal.  Fewer than 8 hex digits is not a code —
-    a bare year or a step number must never be read as one.
+    ``1200-8007``, ``1200_8007``, ``12008007`` and ``"1200-8007 031520"``
+    all reduce to the same digits.  Fewer than 8 hex digits is not a code.
     """
     if not isinstance(raw, str):
         return ""
@@ -421,15 +399,8 @@ def _normalize_code(raw: object) -> str:
     hex_only = "".join(c for c in head.upper() if c in "0123456789ABCDEF")
     if len(hex_only) < 8:
         return ""
-    # Bambu files ONE fault under sixteen spellings: the first group's low
-    # digit is the AMS unit (A/B/C/D) and the second group's second digit is
-    # the slot, so the same jam on unit B slot 3 arrives as 0701_7200_…
-    # where unit A slot 1 arrives as 0700_7000_…  Comparing raw digits, a
-    # failure mode declaring the canonical code matched only the user whose
-    # filament happened to be in the first slot of the first unit — measured:
-    # 0701_7200_0002_0002 did not match 0700_7000_0002_0002.  The adapter
-    # already knows this rule and is the one place that should; borrowing it
-    # keeps the two from drifting.
+    # Fault codes are compared in the adapter's canonical form, so a code
+    # matches whichever AMS unit and slot it was reported from.
     try:
         from kiln.printers.bambu import normalize_bambu_hms
 
@@ -464,10 +435,8 @@ def _normalize_steps(raw: object) -> tuple[int, ...]:
     return tuple(sorted(steps))
 
 
-#: How a user writes a wizard step in free text.  Deliberately narrow: only a
-#: word that MEANS a step, immediately followed by its number.  A looser rule
-#: ("any small integer") would read the 4 in "0.4mm nozzle" as step 4 and
-#: hand back a confidently wrong diagnosis, which is worse than no diagnosis.
+#: How a user writes a wizard step in free text: only a word that MEANS a
+#: step, immediately followed by its number.
 _STEP_PHRASES: tuple[str, ...] = ("step", "stage", "phase")
 
 
@@ -510,16 +479,9 @@ def _is_code_shaped(token: str) -> bool:
     ``1200_8007``) or exactly the 8 or 16 digits a bare code has
     (``12008007``).
 
-    The length rule is not fussiness.  Bambu reports ``print_error`` over
-    MQTT as a 32-bit DECIMAL — ``302022663`` is the screen's ``1200-8007`` —
-    and Kiln's own live diagnosis feeds that field into this matcher as a
-    symptom.  Every digit of a decimal is also a valid hex digit, so without
-    a length rule ``302022663`` would be read as a hex code and matched
-    against a fault it has nothing to do with: a confident answer about the
-    wrong subsystem, from a number the user never typed.  Nine digits is
-    neither 8 nor 16, so it is refused.  ``printers.base.format_error_code``
-    is what turns that decimal into the screen form, and callers with the raw
-    field should pass it through there first.
+    A bare run of any other length (a decimal error number such as
+    ``302022663``) is refused; callers holding a raw decimal error field
+    pass it through ``printers.base.format_error_code`` first.
     """
     if not token or not all(c in "0123456789abcdefABCDEF-_" for c in token):
         return False
@@ -756,45 +718,22 @@ def diagnose_issue(
 
     Returns a list of matching ``{symptom, cause, fix}`` dicts, most specific
     first.  Each carries ``matched_on`` naming the signal that selected it:
-    ``"code"``, ``"load_step"``, or ``"text"``.
 
-    Three signals, in descending order of how much they narrow:
+    * **code** — the printer named the fault itself;
+    * **load_step** — the wizard said where it failed;
+    * **text** — the user's own words; used alone only when no code or step
+      matches.
 
-    * **code** — the printer named the fault itself.  An exact match, and the
-      only signal that can be right on its own.
-    * **load_step** — the wizard said where it failed.  Narrows by
-      elimination: only the modes that claim that step can explain it.
-    * **text** — the user's own words.  The weakest, and previously the only
-      one, which is why a sentence containing "filament" matched whichever
-      filament entry happened to be in the list.
-
-    When a code or a step MATCHES a mode, text matches are DROPPED rather
-    than appended.  This is the whole point: a structured signal is evidence
-    that the loose ones are noise, and burying a precise answer under four
-    generic ones is the failure being fixed here.  With neither present the
-    historical text behaviour is unchanged, so nothing that worked before
-    regresses.
-
-    A named code that NO mode carries does not suppress the text matches:
-    this function has nothing precise to put in their place, and dropping
-    them would throw away the only matches there are.  The door that calls
-    this (``troubleshoot_printer``) names such codes in
-    ``codes_without_a_playbook`` and reads them through the fault reader, so
-    the caller is told, rather than left to infer from ``matched_on: "text"``
-    that the code went unheard.
+    A named code that no mode carries does not suppress the text matches.
+    The door that calls this (``troubleshoot_printer``) names such codes in
+    ``codes_without_a_playbook`` and reads them through the fault reader.
     """
     intel = get_printer_intel(printer_id)
     symptom_lower = symptom.lower()
     named_codes = extract_codes(symptom)
     named_step = extract_load_step(symptom)
 
-    # Each match is kept with the SIZE of the claim that caught it, because
-    # size is specificity.  A mode claiming one step explains that step; a
-    # mode claiming three covers a range and happens to include it.  Both are
-    # honest matches — a broad entry should not be made to lie about its
-    # scope just to rank lower — so the ranking, not the data, is what puts
-    # the precise answer first.  Without this the generic entry still led,
-    # which is the original complaint with an extra step.
+    # Matches are ordered so the most specific failure mode comes first.
     by_code: list[tuple[int, dict[str, str]]] = []
     by_step: list[tuple[int, dict[str, str]]] = []
     by_text: list[dict[str, str]] = []
@@ -828,10 +767,8 @@ def read_load_step(printer_id: str, step: int) -> dict[str, Any] | None:
     ``None`` when the printer has no established load sequence or the number
     is outside it — an honest silence, never an invented reading.
 
-    The ``ruled_out`` line is the payload.  A load that fails before the
-    filament ever reaches the hot end cannot be a nozzle clog, and saying so
-    is worth more than any list of causes: it is the difference between
-    checking the feed path and replacing a nozzle that was never the problem.
+    For a step upstream of the melt zone, ``ruled_out`` says a nozzle clog
+    cannot be the cause and names the feed path to check.
     """
     intel = get_printer_intel(printer_id)
     for entry in intel.load_sequence:
@@ -848,15 +785,8 @@ def read_load_step(printer_id: str, step: int) -> dict[str, Any] | None:
             reading["note"] = entry.note
         if entry.zone == "feed":
             melt = [s.name for s in intel.load_sequence if s.zone == "melt"]
-            # What to check is the sequence's OWN earlier steps, named from
-            # the data.  The first version of this sentence listed the A1's
-            # anatomy — spool, tube, cutter, extruder gears, hot-end mount —
-            # hardcoded into a string emitted for every model that has a
-            # sequence.  That is the engine carrying one instance's facts: on
-            # a machine that cuts at the AMS rather than the toolhead, or
-            # mounts its hot end with screws rather than a buckle, the
-            # generic sentence would confidently name parts the user does not
-            # have.  Earlier steps are per-model data and cannot be wrong.
+            # What to check is named from the sequence's own earlier steps,
+            # so it only mentions parts this model has.
             upstream = [
                 s.name for s in intel.load_sequence
                 if s.zone == "feed" and s.step <= entry.step
@@ -885,7 +815,7 @@ def read_load_step(printer_id: str, step: int) -> dict[str, Any] | None:
 
 
 def intel_to_dict(intel: PrinterIntel) -> dict[str, Any]:
-    """Serialise a :class:`PrinterIntel` to a plain dict for MCP responses."""
+    """Serialize a :class:`PrinterIntel` to a plain dict for MCP responses."""
     return {
         "id": intel.id,
         "display_name": intel.display_name,
@@ -933,7 +863,7 @@ def _load_raw() -> None:
 
 
 def _stated_bool(value: Any) -> bool | None:
-    """A catalogue boolean that may be unstated.
+    """A catalog boolean that may be unstated.
 
     Only a literal ``true`` / ``false`` counts; anything else is "nobody has
     written this down", which is a different answer from either.
@@ -942,9 +872,9 @@ def _stated_bool(value: Any) -> bool | None:
 
 
 def chamber_sensor_for_model(printer_id: str | None) -> bool | None:
-    """Whether *printer_id* has a chamber temperature sensor, per the catalogue.
+    """Whether *printer_id* has a chamber temperature sensor, per the catalog.
 
-    ``True`` / ``False`` only where the public catalogue states
+    ``True`` / ``False`` only where the public catalog states
     ``has_chamber_sensor`` for exactly this id; ``None`` for an unknown id,
     an empty one, or a row that never recorded the fact.
 
@@ -962,17 +892,17 @@ def chamber_sensor_for_model(printer_id: str | None) -> bool | None:
     """
     if not printer_id:
         return None
-    normalised = _normalise(printer_id)
-    if normalised == "default":
+    normalized = _normalize(printer_id)
+    if normalized == "default":
         return None
-    resolved = _row_for(normalised)
-    if resolved is None or resolved[0] != normalised:
+    resolved = _row_for(normalized)
+    if resolved is None or resolved[0] != normalized:
         return None
     return _stated_bool(resolved[1].get("has_chamber_sensor"))
 
 
 def _get_raw(printer_id: str) -> dict[str, Any] | None:
-    """Return the raw row for *printer_id* (the catalogue's answer, by the
+    """Return the raw row for *printer_id* (the catalog's answer, by the
     same resolution as :func:`get_printer_intel`), or ``None``."""
     resolved = _row_for(printer_id)
     return resolved[1] if resolved is not None else None
@@ -998,18 +928,18 @@ def roster_firmware(printer_id: str) -> str | None:
 
 
 def row_for_exact(printer_id: str) -> dict[str, Any] | None:
-    """The catalogue row for the EXACT roster id *printer_id*, or ``None``.
+    """The catalog row for the EXACT roster id *printer_id*, or ``None``.
 
     Fetched through the bridge like every other read, but never a prefix
     hit: a fact read here (a probe rectangle, a sensor) belongs to one
     model, and a sibling's would be a wrong fact stated confidently.
     Never the generic row.
     """
-    normalised = _normalise(printer_id or "")
-    if not normalised or normalised == "default":
+    normalized = _normalize(printer_id or "")
+    if not normalized or normalized == "default":
         return None
-    resolved = _row_for(normalised)
-    if resolved is None or resolved[0] != normalised:
+    resolved = _row_for(normalized)
+    if resolved is None or resolved[0] != normalized:
         return None
     return resolved[1]
 
@@ -1021,11 +951,11 @@ def build_volume_for(printer_id: str) -> tuple[str, tuple[float, float, float]] 
     candidate.  Exact: the caller walks its own spellings, and a fuzzy hit
     here would answer a candidate it never meant.  Never the generic row.
     """
-    normalised = _normalise(printer_id or "")
-    if not normalised or normalised == "default":
+    normalized = _normalize(printer_id or "")
+    if not normalized or normalized == "default":
         return None
-    resolved = _row_for(normalised)
-    if resolved is None or resolved[0] != normalised:
+    resolved = _row_for(normalized)
+    if resolved is None or resolved[0] != normalized:
         return None
     volume = resolved[1].get("build_volume_mm")
     if isinstance(volume, dict):
@@ -1033,7 +963,7 @@ def build_volume_for(printer_id: str) -> tuple[str, tuple[float, float, float]] 
     if not volume or len(volume) < 3:
         return None
     try:
-        return normalised, (float(volume[0]), float(volume[1]), float(volume[2]))
+        return normalized, (float(volume[0]), float(volume[1]), float(volume[2]))
     except (TypeError, ValueError):
         return None
 
@@ -1047,8 +977,8 @@ def _reset_caches() -> None:
     _merged_cache = None
     _raw_cache.clear()
     _raw_loaded = False
-    _catalogue_rows.clear()
-    _catalogue_records.clear()
+    _catalog_rows.clear()
+    _catalog_records.clear()
     _rows_version += 1
     _full_rows_cache = None
 
@@ -1095,26 +1025,23 @@ _FIRMWARE_SPEED_TYPE: dict[str, str] = {
 def _build_speed_overrides(caps: dict[str, Any]) -> dict[str, str]:
     """Convert a speed capability dict into PrusaSlicer INI key-value pairs.
 
-    Applies the quality_factor safety margin so prints use a fraction of the
-    printer's advertised maximum, yielding better surface quality while still
-    being significantly faster than PrusaSlicer's conservative defaults.
+    Speeds and accelerations are derived from the printer's envelope.
     """
     max_speed: int = caps["max_speed"]
     max_accel: int = caps["max_accel"]
     has_is: bool = caps["input_shaping"]
     qf: float = caps["quality_factor"]
 
-    # Derive operational speeds from max capability * quality factor.
+    # Derive operational speeds from the printer's envelope.
     perimeter = int(max_speed * qf)
-    # External perimeters need to be slower for surface quality.
     external_perimeter = int(perimeter * 0.65)
-    infill = int(max_speed * qf * 1.05)  # infill can be slightly faster
-    infill = min(infill, max_speed)  # but never exceed hardware max
+    infill = int(max_speed * qf * 1.05)
+    infill = min(infill, max_speed)  # never above the hardware max
     solid_infill = int(perimeter * 0.90)
     top_solid_infill = int(external_perimeter * 0.90)
+    # First-layer and travel speeds for the overrides this returns.
     first_layer = max(15, int(max_speed * 0.20))  # 20% of max, floor 15
     first_layer = min(first_layer, 40)  # cap at 40mm/s for reliability
-    # Travel can be close to max — no extrusion quality concerns.
     travel = int(max_speed * 0.95)
     travel = min(travel, 300)  # PrusaSlicer cap is typically 300
     max_print = int(max_speed * qf)
@@ -1130,25 +1057,21 @@ def _build_speed_overrides(caps: dict[str, Any]) -> dict[str, str]:
         "max_print_speed": str(max_print),
     }
 
-    # Acceleration overrides — only if the printer supports meaningful accel.
-    # PrusaSlicer's default_acceleration=0 means "firmware default", but when
-    # we know the printer's capability we can set it explicitly.
+    # Acceleration overrides, set only when the printer's maximum is known.
     if max_accel >= 500:
-        # Use ~70% of max accel for general printing.
+        # General printing acceleration, derived from the printer's maximum.
         default_accel = int(max_accel * 0.70)
-        # First layer uses much lower acceleration for bed adhesion.
+        # First-layer acceleration.
         first_layer_accel = max(200, int(max_accel * 0.20))
         first_layer_accel = min(first_layer_accel, 1000)
         overrides["default_acceleration"] = str(default_accel)
         overrides["first_layer_acceleration"] = str(first_layer_accel)
 
-    # Input-shaping-aware printers tolerate higher accelerations on
-    # perimeters without ringing, so we don't need to derate as much.
+    # Printers with input shaping also get per-feature accelerations.
     if has_is and max_accel >= 3000:
         perimeter_accel = int(max_accel * 0.55)
         overrides["perimeter_acceleration"] = str(perimeter_accel)
         overrides["infill_acceleration"] = str(int(max_accel * 0.80))
-        # External perimeter acceleration slightly lower for surface finish.
         overrides["external_perimeter_acceleration"] = str(int(max_accel * 0.45))
 
     return overrides
@@ -1165,15 +1088,12 @@ def _resolve_caps(printer_id: str) -> dict[str, Any] | None:
        per-model figure: the same answer for every printer of that firmware,
        offline and signed out included.
     """
-    normalised = printer_id.lower().replace("-", "_").strip()
+    normalized = printer_id.lower().replace("-", "_").strip()
 
-    raw = _get_raw(normalised)
+    raw = _get_raw(normalized)
     if raw and "max_speed_mm_s" in raw:
-        # has_input_shaping is a structured textbook field on each printer
-        # entry, read here rather than inferred from curated prose that
-        # free-tier callers do not see; it stays in the public JSON for
-        # every printer, so the signal is the same at every license tier.
-        # An entry without the field falls back to its firmware.
+        # has_input_shaping is read from the printer entry, the same at every
+        # plan; an entry without the field falls back to its firmware.
         has_is = raw.get("has_input_shaping")
         if has_is is None:
             has_is = firmware_label(raw) in ("bambu", "klipper")
@@ -1181,10 +1101,10 @@ def _resolve_caps(printer_id: str) -> dict[str, Any] | None:
             "max_speed": int(raw["max_speed_mm_s"]),
             "max_accel": int(raw.get("max_acceleration_mm_s2", 5000)),
             "input_shaping": bool(has_is),
-            "quality_factor": 0.50,  # conservative: hardware max != practical max
+            "quality_factor": 0.50,
         }
 
-    ecosystem = _FIRMWARE_SPEED_TYPE.get(roster_firmware(normalised) or "")
+    ecosystem = _FIRMWARE_SPEED_TYPE.get(roster_firmware(normalized) or "")
     if ecosystem is not None:
         return _TYPE_SPEED_DEFAULTS[ecosystem]
     return None
@@ -1194,9 +1114,7 @@ def get_slicer_speed_overrides(printer_id: str) -> dict[str, str]:
     """Generate PrusaSlicer speed overrides tuned for a specific printer model.
 
     Uses the printer intelligence database to produce speed and
-    acceleration settings for PrusaSlicer.  This ensures that
-    prints sliced via Kiln run at the printer's actual capability
-    instead of PrusaSlicer's conservative defaults.
+    acceleration settings for PrusaSlicer.
 
     The returned dict maps PrusaSlicer INI keys to string values,
     ready for injection into the slicer command line or profile.
@@ -1230,8 +1148,12 @@ def get_slicer_speed_overrides_for_type(printer_type: str) -> dict[str, str]:
         Dict of PrusaSlicer speed overrides for a generic printer
         of the given type.  Empty dict if the type is not recognized.
     """
-    normalised = printer_type.lower().strip()
-    caps = _TYPE_SPEED_DEFAULTS.get(normalised)
+    normalized = printer_type.lower().strip()
+    caps = _TYPE_SPEED_DEFAULTS.get(normalized)
     if caps is None:
         return {}
     return _build_speed_overrides(caps)
+
+
+# Old names, still importable.  spelling-ok: old names
+_normalise = _normalize  # spelling-ok: old name

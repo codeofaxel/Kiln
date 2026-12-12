@@ -26,21 +26,12 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
-#: Provenance value for a row somebody typed.  Every writer this store has
-#: ever had is a person or an agent naming a material, so it is the default —
-#: and the honest reading of a row written before the field existed.
+#: Provenance value for a row a person or agent stated; the default.
 DECLARED = "user_reported"
 
 
 def _provenance_vocabulary() -> frozenset[str]:
-    """The one provenance vocabulary, read rather than restated.
-
-    ``observed`` / ``inferred`` / ``user_reported`` is already defined on
-    :class:`~kiln.persistence.KilnDB` for print outcomes.  A second copy here
-    would drift the day one of them gained a fourth value, so this reads the
-    original.  Imported lazily to keep ``kiln.materials`` importable without
-    the persistence layer.
-    """
+    """The provenance vocabulary defined on :class:`~kiln.persistence.KilnDB`, imported lazily."""
     from kiln.persistence import KilnDB
 
     return frozenset(KilnDB.VALID_DETERMINED_BY)
@@ -50,14 +41,9 @@ def _provenance_vocabulary() -> frozenset[str]:
 class LoadedMaterial:
     """Material currently loaded in a printer's tool slot.
 
-    ``determined_by`` is the field that keeps this record from being read as
-    a measurement.  "Kiln was told PETG is loaded" and "the printer reports
-    PETG is loaded" are different facts, and a reader that cannot tell them
-    apart will eventually state the weaker one as the stronger: preflight
-    once answered "Loaded material matches expected (PETG)" from a row a
-    user typed days earlier, with no sensor in the loop at all.  The record
-    now carries who decided, so every reader can say which fact it holds
-    instead of each one inventing its own honesty.
+    ``determined_by`` records who decided it (a person, a machine report,
+    or an inference), so a reader can say which fact it holds rather than
+    treating every row as a measurement.
     """
 
     printer_name: str
@@ -81,10 +67,8 @@ class LoadedMaterial:
 def _loaded_material_from_row(row: dict[str, Any]) -> LoadedMaterial:
     """Build a :class:`LoadedMaterial` from a stored row.
 
-    Shared by both readers so the provenance normalisation happens once: a
-    row written before ``determined_by`` existed stores NULL, and NULL means
-    "typed by whoever loaded the spool" — that is what the only writer of
-    those rows did.  Never ``None``, so no reader has to guess.
+    A stored NULL ``determined_by`` reads as ``user_reported``; the field
+    is never ``None``.
     """
     values = {
         k: row[k] for k in LoadedMaterial.__dataclass_fields__ if k in row
@@ -107,12 +91,9 @@ class Spool:
     cost_usd: float | None = None
     purchase_date: float | None = None
     notes: str = ""
-    #: Who last set ``remaining_grams``, in the one provenance vocabulary:
-    #: ``user_reported`` (a person or agent said so -- the default, and what
-    #: a row written before the field existed means), ``inferred`` (Kiln's
-    #: own count of what the prints it started used), or ``observed`` (the
-    #: printer's reading of a spool it can measure).  A count is arithmetic
-    #: and a reading is the machine's; a reader can say which it holds.
+    #: Who last set ``remaining_grams``: ``user_reported`` (a person or
+    #: agent said so; the default), ``inferred`` (Kiln's own count), or
+    #: ``observed`` (the printer's reading of the spool).
     remaining_determined_by: str = DECLARED
 
     def to_dict(self) -> dict[str, Any]:
@@ -122,9 +103,7 @@ class Spool:
 def _spool_from_row(row: dict[str, Any]) -> Spool:
     """Build a :class:`Spool` from a stored row.
 
-    A row written before ``remaining_determined_by`` existed stores NULL,
-    and NULL means the figure is the one the person gave when they added
-    the spool: nothing else wrote it then.
+    A stored NULL ``remaining_determined_by`` reads as ``user_reported``.
     """
     values = {k: row[k] for k in Spool.__dataclass_fields__ if k in row}
     if not values.get("remaining_determined_by"):
@@ -132,8 +111,7 @@ def _spool_from_row(row: dict[str, Any]) -> Spool:
     return Spool(**values)
 
 
-#: Provenance of a remaining figure Kiln counted: what a spool held, less
-#: what the prints Kiln started were sliced to use.
+#: Provenance of a remaining figure Kiln counted.
 COUNTED = "inferred"
 
 #: Provenance of a remaining figure the printer reported for the spool.
@@ -189,10 +167,8 @@ class MaterialTracker:
         """Record which material is loaded in a printer tool slot.
 
         :param determined_by: Who decided this — ``user_reported`` (a person
-            or agent named the material; the default, and what every caller
-            does today), ``observed`` (a machine reported it), or
-            ``inferred``.  It is stored with the row so a reader can say
-            which fact it is holding instead of assuming a measurement.
+            or agent named the material; the default), ``observed`` (a
+            machine reported it), or ``inferred``.  Stored with the row.
         """
         vocabulary = _provenance_vocabulary()
         if determined_by not in vocabulary:
@@ -255,22 +231,12 @@ class MaterialTracker:
         expected_material: str,
         tool_index: int = 0,
     ) -> tuple[str, MaterialWarning | None, LoadedMaterial | None]:
-        """Return ``(verdict, warning, loaded)`` — three states, not two.
+        """Return ``(verdict, warning, loaded)``.
 
         ``verdict`` is ``"match"``, ``"mismatch"`` or ``"unknown"``.
-        ``"unknown"`` covers every way this store can be silent: no row for
-        the printer, and no database at all — :meth:`get_material` cannot
-        tell those apart either, and for a caller about to say something to
-        a user they mean the same thing.
-
-        This exists because a two-state answer forced the caller to render
-        silence as one of the two.  Preflight did exactly that and printed
-        "Loaded material matches expected (PETG)" for a printer nothing had
-        ever been recorded against.  A verification and a silence are not
-        the same answer, so they no longer share a return value.
-
-        ``loaded`` is handed back so a caller that needs the row's age or
-        provenance does not read the store a second time.
+        ``"unknown"`` covers no row for the printer and no database at all;
+        callers must not report it as a match.  ``loaded`` is the row, for a
+        caller that needs its age or provenance.
         """
         loaded = self.get_material(printer_name, tool_index)
         if loaded is None:
@@ -290,11 +256,8 @@ class MaterialTracker:
     ) -> MaterialWarning | None:
         """Return a :class:`MaterialWarning` when the loaded material differs.
 
-        ``None`` means "nothing to warn about", which is TWO different facts:
-        the materials match, or nothing is tracked for this printer.  Use
-        this only to decide whether to raise a mismatch warning; anything
-        that states a conclusion to a user wants :meth:`match_verdict`, which
-        keeps those two apart.
+        ``None`` means the materials match or nothing is tracked.  A caller
+        that states a conclusion to a user uses :meth:`match_verdict`.
         """
         _verdict, warning, _loaded = self.match_verdict(
             printer_name, expected_material, tool_index
@@ -389,7 +352,7 @@ class MaterialTracker:
                             printer_name,
                         )
 
-        # Emit events outside the lock to prevent deadlocks
+        # Emit events outside the lock.
         if _spool_warning_args is not None:
             self._emit_spool_warnings(*_spool_warning_args)
 
@@ -404,8 +367,7 @@ class MaterialTracker:
     ) -> float | None:
         """Kiln's count against one spool: subtract *grams*, never below zero.
 
-        For a spool no loaded-material row links -- one matched to a tray by
-        its colour and material.  A negative *grams* gives filament back,
+        For a spool no loaded-material row links.  A negative *grams* gives filament back,
         never past the spool's own weight, and announces nothing.  Returns
         the new remaining grams, or ``None`` when there is no such spool.
         Emits the same SPOOL_LOW / SPOOL_EMPTY events as
@@ -448,9 +410,8 @@ class MaterialTracker:
     ) -> Spool | None:
         """Set what is left on a spool to a stated figure.
 
-        The door for a figure that is not Kiln's arithmetic: the person
-        saying what they have (``user_reported``, the default) or the
-        printer's reading of the spool (``observed``).  Returns the updated
+        For a figure the person states (``user_reported``, the default) or
+        the printer reads (``observed``).  Returns the updated
         spool, or ``None`` when there is no such spool.
 
         :raises ValueError: for a negative figure, or a ``determined_by``
@@ -560,14 +521,10 @@ class MaterialTracker:
 
 # ---------------------------------------------------------------------------
 # Canonical material names
-#
-# Lives here rather than in the CLI because more than one door asks the
-# same question — the CLI's slicing defaults and fleet routing both need
-# to turn whatever a user typed into a name the rest of Kiln recognises.
 # ---------------------------------------------------------------------------
 
 #: Canonical material -> (nozzle_c, first_layer_nozzle_c, bed_c, first_layer_bed_c).
-#: These names are the vocabulary :func:`normalise_material_type` maps onto.
+#: These names are the vocabulary :func:`normalize_material_type` maps onto.
 MATERIAL_TEMPS: dict[str, tuple[int, int, int, int]] = {
     "PLA": (200, 210, 60, 60),
     "PETG": (240, 245, 80, 80),
@@ -579,8 +536,8 @@ MATERIAL_TEMPS: dict[str, tuple[int, int, int, int]] = {
 }
 
 
-def normalise_material_type(raw: str | None) -> str | None:
-    """Return the canonical name for *raw*, or ``None`` if unrecognised.
+def normalize_material_type(raw: str | None) -> str | None:
+    """Return the canonical name for *raw*, or ``None`` if unrecognized.
 
     A name already in :data:`MATERIAL_TEMPS` is returned as it is; a short
     name ("PA", "PA6") is written out through the one shared spelling map
@@ -597,3 +554,7 @@ def normalise_material_type(raw: str | None) -> str | None:
         return value
     spelled = _MATERIAL_ABBREVIATIONS.get(value.lower(), "").upper()
     return spelled if spelled in MATERIAL_TEMPS else None
+
+
+# Old names, still importable.  spelling-ok: old names
+normalise_material_type = normalize_material_type  # spelling-ok: old name

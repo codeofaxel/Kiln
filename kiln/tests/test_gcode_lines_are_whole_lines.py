@@ -15,12 +15,18 @@ silently corrupting what the printer executes.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from unittest import mock
 
 import pytest
 
 from kiln.printers.base import PrinterError
+
+
+def _unmarked(script: str | None) -> str | None:
+    """*script* as written, without the comment that names each send."""
+    return re.sub(r"\n; kiln [0-9a-f]{8}$", "", script) if isinstance(script, str) else script
 
 
 def _adapters() -> list[tuple[str, Any, str]]:
@@ -66,7 +72,7 @@ def test_a_proper_list_still_reaches_the_wire_whole() -> None:
     adapter = MoonrakerAdapter(host="http://k.local")
     with mock.patch.object(adapter, "_post") as post:
         adapter.send_gcode(["M220 S50", "G28"])
-    assert post.call_args.kwargs["params"]["script"] == "M220 S50\nG28"
+    assert _unmarked(post.call_args.kwargs["params"]["script"]) == "M220 S50\nG28"
 
 
 def test_bambu_refuses_a_string_before_publishing() -> None:

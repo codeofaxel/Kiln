@@ -36,7 +36,7 @@ INTEL = DATA / "printer_intelligence.json"
 README = ROOT / "README.md"
 # kiln/README.md renders as the PyPI project page, which is where most people
 # who are not already on GitHub meet the printer roster. It carried the
-# catalogue LINK but never the size of the catalogue, so the one number a
+# catalog LINK but never the size of the catalog, so the one number a
 # stranger wants ("do you cover my machine?") was the one number no surface
 # there stated. Same data, same generator, so it cannot drift on its own.
 PYPI_README = ROOT / "kiln" / "README.md"
@@ -48,7 +48,7 @@ RM_END = "<!-- END SUPPORTED PRINTERS -->"
 # support is full-fledged. (kiln-pro's check_doc_counts.py is the hard parity
 # gate across all five surfaces; this is the marketing-side safety net.)  The
 # material-compatibility file is not one of them: it holds only the generic
-# row, and a printer's own verdicts are its catalogue record's.
+# row, and a printer's own verdicts are its catalog record's.
 REQUIRED_SURFACES = {
     "safety": DATA / "safety_profiles.json",
     "slicer": DATA / "slicer_profiles.json",

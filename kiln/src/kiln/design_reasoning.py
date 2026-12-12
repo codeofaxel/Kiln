@@ -42,23 +42,17 @@ logger = logging.getLogger(__name__)
 # Constants — DEMOTE-NOT-DELETE overlay seam
 # ---------------------------------------------------------------------------
 #
-# Detection always uses these public (stricter) values, so EVERY caller —
-# overlay or not — surfaces the same features for a given mesh; a Pro caller
-# is never silently denied a warning a free caller would get.  The kiln-pro
-# ``structural_thresholds`` overlay (loaded by ``analyze_structural_risks``)
-# supplies calibrated (looser) values that act as an ESCALATION line: a
-# feature past the calibrated threshold stays a full warning, while one that
-# only trips the stricter public floor is DEMOTED to an ``info`` note —
-# quieter for the experienced user, nothing hidden.
+# Detection always uses these public values, so every caller surfaces the
+# same features for a given mesh; with the kiln-pro ``structural_thresholds``
+# overlay some of them are reported as ``info`` notes rather than warnings,
+# and nothing is hidden.
 #
-# Stricter direction per metric (the public floor that surfaces a feature):
+# Stricter direction per metric:
 #   - thin_neck_ratio:           HIGHER value flags MORE thin sections
 #   - tipping_ratio:             LOWER value flags MORE tall, narrow parts
 #   - min_cross_section_mm2:     HIGHER value flags MORE small sections
 #
-# The kiln-pro overlay supplies calibrated values for those three; the
-# public defaults below are the conservative floor.  The sharp-corner
-# threshold is NOT a tier dial: one value, every caller (see
+# The sharp-corner threshold is one value for every caller (see
 # ``_SHARP_ANGLE_THRESHOLD_DEG_PUBLIC``).  The tools leave every threshold
 # unset so the engine resolves it; a caller who passes one pins that dial.
 
@@ -96,8 +90,8 @@ _CORNER_CELL_MM = 2.5
 _CORNER_FLOOR_MM = 0.4
 
 # The most points the grouping lays along a part's inside edges, a point every
-# 1.25 mm: over a kilometre of inside edge.  A file asking for more (one edge
-# kilometres long, say) is grouped by its edges' ends alone, so the work is
+# 1.25 mm: over a kilometer of inside edge.  A file asking for more (one edge
+# kilometers long, say) is grouped by its edges' ends alone, so the work is
 # bounded by the file's size, never by the distances written in it.
 _CORNER_POINT_BUDGET = 1_000_000
 
@@ -308,7 +302,7 @@ def _read_part(file_path: str) -> _Part:
     A file whose size puts its units in question is answered with that
     question and no risk: the risks are judged against sizes a printer
     makes, so at a thousandth of the part's size each one describes a part
-    nobody meant (the same scene exported in metres and in millimetres gave
+    nobody meant (the same scene exported in meters and in millimeters gave
     different risks).
     """
     from kiln.generation.validation import unit_verdict
@@ -511,11 +505,10 @@ def _find_thin_necks(
     min_area_mm2: float = _MIN_CROSS_SECTION_MM2_PUBLIC,
     ratio_threshold: float = _THIN_NECK_RATIO_PUBLIC,
 ) -> list[StructuralRisk]:
-    """Find Z-heights where cross-section suddenly narrows (thin necks).
+    """Find Z-heights where the cross-section suddenly narrows (thin necks).
 
-    ``ratio_threshold`` controls the stress-concentration check: a
-    section is flagged when ``area / neighbor_avg < ratio_threshold``.
-    Higher threshold → more thin sections flagged (public-stricter)."""
+    ``ratio_threshold`` sets how sensitive the stress-concentration check
+    is; higher flags more sections."""
     risks: list[StructuralRisk] = []
     z_min = bbox["min_z"]
     z_max = bbox["max_z"]
@@ -544,7 +537,7 @@ def _find_thin_necks(
         return risks
 
     # Flag each slice that is too thin, or much thinner than the slices beside
-    # it.  Neighbouring slices flagged for the same reason are one neck: it is
+    # it.  Neighboring slices flagged for the same reason are one neck: it is
     # reported once, at its narrowest slice, where that slice is.
     flagged: list[tuple[int, str, float]] = []  # (slice, kind, what it was flagged on)
     for i in range(1, len(areas) - 1):
@@ -566,7 +559,7 @@ def _find_thin_necks(
         i, kind, measure = min(run, key=lambda item: (item[2], abs(item[0] - middle)))
         z, area = areas[i]
         low, high = areas[run[0][0]][0], areas[run[-1][0]][0]
-        cx, cy = _section_centre(_cross_section_at_z(triangles, z), bbox)
+        cx, cy = _section_center(_cross_section_at_z(triangles, z), bbox)
         size = (bbox["max_x"] - bbox["min_x"], bbox["max_y"] - bbox["min_y"], high - low + 2 * step)
         along = f", and stays that thin from Z={low:.1f} to {high:.1f} mm" if len(run) > 1 else ""
         if kind == "thin_neck":
@@ -607,7 +600,7 @@ def _find_thin_necks(
     return risks
 
 
-def _section_centre(
+def _section_center(
     segments: list[tuple[tuple[float, float], tuple[float, float]]],
     bbox: dict[str, float],
 ) -> tuple[float, float]:
@@ -646,9 +639,7 @@ _COLUMN_TEST_BUDGET = 1_000_000
 #: The (face, column) tests made at once, for memory.
 _COLUMN_CHUNK = 50_000
 
-#: Where each column runs inside its cell, as fractions of the cell: off the
-#: middle, so the edges a CAD part draws along round numbers and diagonals
-#: pass beside a column rather than through it.
+#: Where each column runs inside its cell, as fractions of the cell.
 _COLUMN_OFFSET = (0.5731, 0.5377)
 
 #: Material closer than this (mm) along a column is one piece: two bodies
@@ -668,31 +659,10 @@ _BRIDGE_TURN_DEG = 120.0
 def _find_cantilevers(
     triangles: list[tuple[tuple[float, ...], ...]],
 ) -> list[StructuralRisk]:
-    """Find cantilevers: members that reach out sideways from what holds
-    them up, with nothing under them -- a shelf arm, a flange printed in the
-    air, a hook's reach, the rim of a cap on a stem.  One finding each,
-    however finely it was tessellated, the longest first.
-
-    The part is judged as it sits in the file.  Material is held up where it
-    rests on the bed, or where the material beside it comes down from it at
-    least as steeply as 45 degrees and is held up itself: a wall, a post, a
-    brace.  Material with air under it and neither is overhanging, and an
-    overhang reaching at least ``_CANTILEVER_MIN_REACH_MM`` from the nearest
-    support, and at least as far as it is thick where it leaves that support,
-    with no support on its far side, is a cantilever.
-
-    Never a cantilever: a peg, or a bracket's upright, held from below its
-    whole height as it prints (a column; a thin neck or a tall slender post
-    is another check's); an overhang held at both ends (a bridge: the roof of
-    a slot, the top of a window); a rounded underside curving down to the bed
-    (a sphere, a donut), held by nothing beside it, whose overhang the
-    printability check judges; a boss or a bracket thicker than it is long,
-    which a load on its end cannot bend.  Pieces that only touch are read as
-    one part.
-
-    On a part too large to read at :data:`_COLUMN_MM` within the budgets,
-    the columns stand further apart, and a member narrower than they are
-    apart can go unseen.
+    """Find cantilevers: members that reach out sideways with nothing under
+    them, such as a shelf arm or a hook's reach.  Each is reported once,
+    longest first.  Bridges, columns and rounded undersides are left to other
+    checks.  On very large parts, very narrow members can go unseen.
     """
     import numpy as np
 
@@ -727,7 +697,7 @@ def _find_cantilevers(
     index = np.full(pieces, -1, dtype=np.int64)
     index[overhang] = np.arange(int(overhang.sum()))
     pairs = []
-    for column in beside[0], beside[2]:  # each pair of neighbours once
+    for column in beside[0], beside[2]:  # each pair of neighbors once
         other = cols.piece_from(column, cols.bottom + cols.cell)
         safe = np.maximum(other, 0)
         joined = (overhang & (other >= 0) & overhang[safe]
@@ -757,7 +727,7 @@ def _find_cantilevers(
         thick = float(cols.top[base] - cols.bottom[base])
         if reach < max(_CANTILEVER_MIN_REACH_MM, thick):
             continue
-        (x, y), z = cols.centres(np.array([base]))[0], float(cols.bottom[base])
+        (x, y), z = cols.centers(np.array([base]))[0], float(cols.bottom[base])
         risks.append(
             StructuralRisk(
                 risk_type="cantilever",
@@ -796,14 +766,14 @@ def _cantilever_reach(cols: _Columns, holds: Any, hangs: Any) -> tuple[float, in
     when every point of it is held at both ends.
 
     A point's reach is its distance to the nearest support, one column added
-    for the half column at each end the centres leave out.  A point with
+    for the half column at each end the centers leave out.  A point with
     support on its far side as well (:data:`_BRIDGE_TURN_DEG`) is a bridge's,
     and reaches nothing.
     """
     import numpy as np
 
-    at = cols.centres(holds)
-    points = cols.centres(hangs)
+    at = cols.centers(holds)
+    points = cols.centers(hangs)
     nearest = np.empty(len(hangs), dtype=np.int64)
     gap = np.empty(len(hangs))
     bridged = np.empty(len(hangs), dtype=bool)
@@ -898,7 +868,7 @@ class _Columns:
             out.append(np.where(inside, jy * nx + jx, -1))
         return out
 
-    def centres(self, pieces: Any) -> Any:
+    def centers(self, pieces: Any) -> Any:
         """The (x, y) of the columns ``pieces`` stand in."""
         import numpy as np
 
@@ -960,8 +930,8 @@ def _material_columns(tri: Any) -> _Columns:
     offset = np.asarray(_COLUMN_OFFSET)
     (x0, y0), (x1, y1), (x2, y2) = (tri[:, k, :2].T for k in range(3))
     twice_area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)  # seen from above; below zero it faces down
-    centred = tri - tri.reshape(-1, 3).mean(axis=0)
-    outward = 1.0 if np.einsum("ij,ij->", centred[:, 0], np.cross(centred[:, 1], centred[:, 2])) >= 0 else -1.0
+    centered = tri - tri.reshape(-1, 3).mean(axis=0)
+    outward = 1.0 if np.einsum("ij,ij->", centered[:, 0], np.cross(centered[:, 1], centered[:, 2])) >= 0 else -1.0
     tests = count[:, 0] * count[:, 1]
     faces = np.flatnonzero((np.abs(twice_area) > 1e-12) & (tests > 0))
 
@@ -1045,7 +1015,7 @@ def _find_sharp_corners(
         middle = ((a + b) / 2 * lengths[:, None]).sum(axis=0) / lengths.sum()
         ends = np.vstack([a, b])
         corners.append((float(lengths.sum()), middle, ends.max(axis=0) - ends.min(axis=0), float(turns[group].max())))
-    # The longest corner first: the one a fillet does the most for.
+    # Corners in the order they are reported.
     corners.sort(key=lambda c: -c[0])
 
     risks: list[StructuralRisk] = []
@@ -1109,8 +1079,8 @@ def _sharp_inside_edges(
     normals[whole] = cross[whole] / twice_area[whole, None]
     # An inside-out mesh turns every corner around.  Measured from the part's
     # middle, so a surface that is not closed is judged the same wherever it sits.
-    centred = tri - verts.mean(axis=0)
-    outward = 1.0 if np.einsum("ij,ij->", centred[:, 0], np.cross(centred[:, 1], centred[:, 2])) >= 0 else -1.0
+    centered = tri - verts.mean(axis=0)
+    outward = 1.0 if np.einsum("ij,ij->", centered[:, 0], np.cross(centered[:, 1], centered[:, 2])) >= 0 else -1.0
 
     halves = faces[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2)
     face_of = np.repeat(np.arange(len(faces)), 3)
@@ -1140,7 +1110,7 @@ def _sharp_inside_edges(
 
 def _corners(edges: Any, verts: Any) -> list[Any]:
     """Sharp inside edges grouped into corners, each an array of indices into
-    ``edges``: edges that meet, or pass through the same or neighbouring
+    ``edges``: edges that meet, or pass through the same or neighboring
     ``_CORNER_CELL_MM`` cells, are one corner.  Edges closer than half a cell
     are always joined, and edges further apart than about three and a half
     cells never are.
@@ -1185,7 +1155,7 @@ def _corners(edges: Any, verts: Any) -> list[Any]:
     one = owner[first]  # an edge in each cell
     pairs = [np.stack([owner, one[which.reshape(-1)]])]
     for step in itertools.product((-1, 0, 1), repeat=3):
-        if step > (0, 0, 0):  # each pair of neighbouring cells once
+        if step > (0, 0, 0):  # each pair of neighboring cells once
             there = number(grid[first] + np.asarray(step))
             at = np.minimum(np.searchsorted(cells, there), len(cells) - 1)
             hit = cells[at] == there
@@ -1219,11 +1189,10 @@ def _check_base_adequacy(
     *,
     tipping_ratio: float = _TIPPING_RATIO_PUBLIC,
 ) -> list[StructuralRisk]:
-    """Check if the base (bottom layer) is adequate for the part's height.
+    """Check whether the part's base is adequate to keep it standing.
 
-    ``tipping_ratio`` is the height-to-base ratio above which
-    the part is flagged as toppling-prone.  Lower → more parts flagged
-    (public-stricter)."""
+    ``tipping_ratio`` sets how sensitive the check is; lower flags more
+    parts."""
     risks: list[StructuralRisk] = []
     z_min = bbox["min_z"]
     z_range = bbox["max_z"] - z_min
@@ -1678,18 +1647,9 @@ def analyze_structural_risks(
 ) -> list[StructuralRisk]:
     """Analyze an STL for structural risks.
 
-    Threshold tiering — DEMOTE, NOT DELETE:
-
-    - Detection always surfaces at the public (stricter) thresholds,
-      so EVERY caller — overlay or not — sees the same features.  A Pro
-      caller is never silently denied a warning a free caller would get.
-    - With the ``structural_thresholds`` overlay (Pro): the calibrated
-      (looser) values become an ESCALATION line, not a detection line.
-      A feature past the calibrated threshold stays a full warning; one
-      that only trips the stricter public floor is DEMOTED to ``info``
-      (e.g. a 4.5:1 cantilever is a warning for free but an info note
-      for Pro, whose calibrated bar is 5.0:1).  Quieter for the
-      experienced user — nothing hidden.
+    Every caller sees the same features.  With the
+    ``structural_thresholds`` overlay (Pro), some borderline features are
+    reported as ``info`` notes rather than warnings; nothing is hidden.
 
     Explicit kwargs pin a dial (surface == escalate), disabling its
     demotion — power-user escape hatch.  ``None`` means "surface at the
@@ -1724,16 +1684,8 @@ def analyze_structural_risks(
 
     triangles, bbox = part.triangles, part.bbox
 
-    # --- Demote-not-delete tiering.
-    # SURFACE thresholds are always the public (stricter) values, so a Pro
-    # caller sees exactly the same features a free caller would — nothing a
-    # free user is warned about ever silently disappears for someone who paid.
-    # When the overlay is present, its calibrated (looser) values become the
-    # ESCALATION line: a feature that still trips the calibrated threshold
-    # stays a full warning; one that only trips the stricter public floor is
-    # DEMOTED to "info" — quieted for the experienced user, never hidden.
-    # An explicit kwarg pins a dial (surface == escalate), disabling demotion
-    # for that dial (power-user escape hatch).
+    # Every caller surfaces the same features; with the overlay some are
+    # reported as "info".  An explicit kwarg pins a dial.
     overlay = load_pro_overlay_or_empty("structural_thresholds")
     surf_thin = _THIN_NECK_RATIO_PUBLIC
     surf_cant = _TIPPING_RATIO_PUBLIC
@@ -1766,9 +1718,7 @@ def analyze_structural_risks(
         esc_area = surf_area if min_cross_section_mm2 is not None else overlay.get(
             "min_cross_section_mm2", surf_area)
         esc_sharp = surf_sharp  # one value at every tier; never the overlay's to move
-        # Features that still trip the calibrated thresholds are genuine
-        # warnings; those that only trip the stricter public floor are
-        # borderline → demote to "info" rather than drop them.
+        # Borderline features are reported as "info", never dropped.
         survivors = {_key(r) for r in _dial_risks(esc_thin, esc_cant, esc_area, esc_sharp)}
         for r in dial_risks:
             if r.severity != "info" and _key(r) not in survivors:
@@ -2100,11 +2050,9 @@ def generate_improvement_plan(
     critical_count = sum(1 for r in risks if r.severity == "critical")
     warning_count = sum(1 for r in risks if r.severity == "warning")
 
-    # Start at 100 and subtract once per KIND of risk, at its worst severity:
-    # six identical peg roots are one thing to round, and one narrow neck
-    # read at twenty heights is one neck.  Different kinds add up, so a part
-    # that gains a new kind of risk never scores higher.  The counts above
-    # still count every risk.
+    # The score falls as kinds of risk are found; a part that gains a new
+    # kind of risk never scores higher.  The counts above still count every
+    # risk.
     critical_kinds = {r.risk_type for r in risks if r.severity == "critical"}
     warning_kinds = {r.risk_type for r in risks if r.severity == "warning"} - critical_kinds
     score = 100
@@ -2372,9 +2320,7 @@ def apply_reinforcements(
 
     # Thickening, rounding, bevelling and the base plate act on the WHOLE
     # part, not on the spot a recommendation names: each runs once, and every
-    # later recommendation of its kind is answered by that one edit.  (Run once per
-    # recommendation, fourteen sharp corners filleted the part fourteen
-    # times over -- or refused it fourteen times, identically.)
+    # later recommendation of its kind is answered by that one edit.
     whole_part = {
         "thicken_wall": (
             lambda p: _apply_thicken(p, work_dir, wall_thicken_mm), {"amount_mm": wall_thicken_mm},
@@ -2462,8 +2408,7 @@ def apply_reinforcements(
             elif kind == "gusset":
                 # Listed, never placed: a rib braces an overhang only from the
                 # wall it hangs from, and the finding does not say which wall
-                # that is.  (Placed at the finding, it was a flat triangle on
-                # the bed: loose in a donut's hole, loose under a post's arm.)
+                # that is.
                 answered[kind] = {
                     "type": "gusset", "reason": _GUSSET_NOT_PLACED, "addresses": rec.addresses_risk,
                     "locations_mm": [[round(c, 1) for c in rec.location_mm]], "guidance": _GUSSET_GUIDANCE,
@@ -2605,13 +2550,13 @@ def _print_aware_note(
         parts.append(f"{cautions} of the finished edges will print badly as asked; each entry's edges.cautions says how.")
     if fastener:
         parts.append(f"The holes are left as drawn for the {fastener} you named.")
-    does = ["chooses the finish edge by edge for your printer and material"] if cautions else []
+    does = ["chooses the finish edge by edge for your printer model and material"] if cautions else []
     if fastener:
         does.append(f"prepares each hole that takes the {fastener} as it rounds the corners")
     subject = (
-        "Finishing each edge and hole for your printer" if cautions and fastener
+        "Finishing each edge and hole for your printer model" if cautions and fastener
         else f"Preparing each hole for the {fastener}" if fastener
-        else "Choosing each edge's finish for your printer"
+        else "Choosing each edge's finish for your printer model"
     )
     plan = plan_offer("pro", subject).nudge(
         f"Kiln Pro {' and '.join(does)}: {upgrade_link('apply_design_reinforcements')}"
@@ -2672,8 +2617,8 @@ def _apply_edge_finish(
 #: tipping ratio sets its width.
 _BASE_SPREAD = 1.3
 
-#: How far inside the tipping ratio a base plate keeps the part: a tenth
-#: wider than the ratio asks, so the part stands clear of the line, not on it.
+#: How far inside the tipping ratio a base plate keeps the part, so the part
+#: stands clear of the line, not on it.
 _BASE_CLEARANCE = 1.1
 
 #: Why a cantilever's gusset is listed and not placed.
@@ -2719,9 +2664,7 @@ def _apply_base(
     The plate reaches :data:`_BASE_SPREAD` times the part's width on each
     axis, and when the part was found to tip at *tipping_ratio* (height over
     narrowest width), wide enough that the part with its plate stands
-    :data:`_BASE_CLEARANCE` inside that ratio.  (A plate a third wider than
-    a 5 mm post 60 mm tall left it a tipping risk at 9.5 to 1, and added a
-    sharp inside corner where the post meets the plate.)
+    :data:`_BASE_CLEARANCE` inside that ratio.
     """
     try:
         from kiln.generation.openscad import _find_openscad, boolean_mesh_operation
@@ -2820,9 +2763,18 @@ def infer_print_settings(
         sharp_angle_threshold_deg=sharp_angle_threshold_deg,
     )
 
-    # Material-specific defaults
-    mat = material.upper()
-    defaults = _MATERIAL_DEFAULTS.get(mat, _MATERIAL_DEFAULTS["PLA"])
+    # Material-specific defaults: the named plastic's own row, a grade
+    # reading the plastic it is a grade of.  A name with no row takes PLA's,
+    # and the reply says so.
+    from kiln.cost_estimator import resolve_material
+
+    found = resolve_material(material)
+    mat = (found.name if found is not None else str(material)).upper()
+    no_row_note = (
+        [] if mat in _MATERIAL_DEFAULTS
+        else [f"Kiln has no settings of its own for {material}, so these start from PLA's."]
+    )
+    defaults = _MATERIAL_DEFAULTS[mat if mat in _MATERIAL_DEFAULTS else "PLA"]
 
     if plan.units_question:
         # Nothing about the part was judged, so no setting is tuned to it and
@@ -2838,7 +2790,9 @@ def infer_print_settings(
             brim_reason="",
             print_orientation="",
             orientation_reason="",
-            special_notes=["These are the material's default settings; nothing about the part was judged."],
+            special_notes=[
+                "These are the material's default settings; nothing about the part was judged.", *no_row_note,
+            ],
             confidence="low",
             units_question=plan.units_question,
         )
@@ -2850,7 +2804,7 @@ def infer_print_settings(
     support, support_reason = _support_call(file_path, material)
     brim = False
     brim_reason = "Base contact area is adequate."
-    notes: list[str] = []
+    notes: list[str] = list(no_row_note)
 
     # Adjust based on structural risks
     has_thin_neck = any(r.risk_type == "thin_neck" for r in plan.risks)
@@ -3195,7 +3149,7 @@ def optimize_template_params(
             plan = generate_improvement_plan(stl_path)
             score = plan.overall_structural_score
             if score is None:
-                # Nothing judged: Kiln drew it in millimetres, so a variant
+                # Nothing judged: Kiln drew it in millimeters, so a variant
                 # this small is too small to print, and no candidate.
                 continue
             grade = plan.structural_grade
@@ -3631,13 +3585,10 @@ def search_templates(
     """Search templates by natural-language description.
 
     A thin shim over :func:`kiln.design_intelligence.
-    score_generatable_design_templates` — the one scorer behind every
-    template-search surface.  This module used to carry its own
-    substring scorer over the same file, and two rankings of one
-    library meant a template could match here and miss on the MCP
-    discovery tools, or the reverse, with nothing to say which was
-    right.  Only the envelope (scores, category filter, result cap)
-    lives here.
+    score_generatable_design_templates`, the one scorer behind every
+    template-search surface, so a template matches here exactly when it
+    matches on the MCP discovery tools.  Only the envelope (scores,
+    category filter, result cap) lives here.
 
     :param query: Natural-language search string.
     :param max_results: Cap on returned matches (default 10).
@@ -3923,13 +3874,9 @@ def design_to_gcode(
 
     # Write SCAD file.
     #
-    # Templates are ``string.Template`` sources — ``pegs = ${pegs};`` —
-    # so the defaults must be SUBSTITUTED, through the renderer every
-    # template door shares (:func:`kiln.parametric.render_template_scad`).
-    # This step used to prepend ``k = v;`` assignments instead, leaving
-    # every ``${...}`` in place, and the resulting file failed OpenSCAD's
-    # parser on line one of the first placeholder — no template ever
-    # compiled through this pipeline.
+    # Templates are ``string.Template`` sources (``pegs = ${pegs};``), so
+    # the defaults are SUBSTITUTED through the renderer every template door
+    # shares (:func:`kiln.parametric.render_template_scad`).
     scad_path = out_dir / f"{template_id}.scad"
     # The schema is ``parameters: {name: {default, min, max, ...}}``; each
     # parameter's default is read from there (design_templates.json has no
@@ -3948,17 +3895,8 @@ def design_to_gcode(
     result.scad_file = str(scad_path)
     result.steps_completed.append("scad_generation")
 
-    # Try to render STL via OpenSCAD.
-    #
-    # This step called an ``OpenSCADProvider.render`` that has never
-    # existed (the provider's API is ``generate``); the AttributeError
-    # was caught below and every run of this pipeline ended right here
-    # with "STL rendering failed" — so the dead slicer import in Step 5
-    # went unnoticed for the same reason it went unreached.
-    # :func:`kiln.parametric.compile_scad_code` is the engine every
-    # other SCAD door compiles through; it takes the source (which is
-    # already in hand), honours the bundled libraries, and returns the
-    # STL path.
+    # Render the STL through :func:`kiln.parametric.compile_scad_code`, the
+    # engine every SCAD door compiles through.
     stl_path = out_dir / f"{template_id}.stl"
     try:
         from kiln.parametric import compile_scad_code
@@ -3991,15 +3929,7 @@ def design_to_gcode(
     except Exception as exc:
         result.errors.append(f"Weight estimation failed: {_plain_words.said(exc)}")
 
-    # Step 5: Slice to G-code
-    #
-    # This step imported a ``slice_stl`` that has never existed in
-    # ``kiln.slicer`` (the entry point is ``slice_file``), so the
-    # ImportError below fired on every run and the pipeline reported
-    # "Slicer module not available" on machines with a working slicer —
-    # and ``printer_model`` was never consulted at all.  The import is
-    # now module-level-shaped and exercised by a test, so a renamed
-    # slicer entry point fails the suite instead of a runtime fallback.
+    # Step 5: Slice to G-code, for ``printer_model`` when one is named.
     try:
         from kiln.plugins.slicer_tools import _placed_slice
         from kiln.slicer import SlicerNotFoundError

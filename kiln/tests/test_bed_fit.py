@@ -1,7 +1,6 @@
 """Bed-fit safety tests.
 
-A part that does not fit the bed must never reach the printer: a nozzle
-driven into the purge tool is the failure this prevents.  Tests the
+A part that does not fit the bed must never reach the printer.  Tests the
 `kiln.printers.bed_fit` module + the downstream gates in slicer_tools and
 upload_file.
 """
@@ -71,9 +70,9 @@ def _write_cube_stl(
 # ---------------------------------------------------------------------------
 #
 # The rows here are the session fixture's synthetic printers
-# (tests/fixtures/printer_catalogue_test.json): a real printer's bed is
-# served from its catalogue record, and the real beds are pinned beside the
-# records in kiln-pro (tests/test_printer_catalogue_numbers.py).  What is
+# (tests/fixtures/printer_catalog_test.json): a real printer's bed is
+# served from its catalog record, and the real beds are pinned beside the
+# records in kiln-pro (tests/test_printer_catalog_numbers.py).  What is
 # tested here is the resolution -- id, vendor-prefixed id, the printer's own
 # name -- and the guard built on the number.
 
@@ -109,9 +108,9 @@ class TestBuildVolumeLookup:
         bed as "allow").  The roster's rated bed stands in -- the fixture
         row's safety volume, the way kiln-pro writes the real rows -- and
         never the generic 200 mm cube."""
-        from kiln.printers.bed_fit import catalogue_printer_id
+        from kiln.printers.bed_fit import catalog_printer_id
 
-        assert catalogue_printer_id("kilntest_served") == "kilntest_served"
+        assert catalog_printer_id("kilntest_served") == "kilntest_served"
         assert get_build_volume("kilntest_served") == (200.0, 200.0, 210.0)
 
     def test_a_roster_row_with_no_rated_bed_is_unknown(self, signed_out_install, monkeypatch):
@@ -179,8 +178,8 @@ class TestComputeMeshBbox:
         assert compute_mesh_bbox(str(stl)) is None
 
     def test_memory_follows_the_file_not_a_tuple_per_corner(self, tmp_path):
-        """Six numbers from 200k triangles: the tuple parser this went through
-        held 124 MB to find them; one array of the corners holds about 30."""
+        """Bounds of a 200k-triangle mesh are found without holding the
+        whole mesh in memory."""
         import tracemalloc
 
         import numpy as np
@@ -211,12 +210,12 @@ class TestComputeMeshBbox:
 
 
 # ---------------------------------------------------------------------------
-# The fit check — this is the core incident regression
+# The fit check
 # ---------------------------------------------------------------------------
 
 class TestCheckBedFit:
     def test_origin_centered_disc_on_bambu_a1_is_rejected(self):
-        """This is the exact incident #0 geometry."""
+        """A disc centered on the origin does not fit the bed."""
         bbox = {
             "x_min": -12.5, "x_max": 12.5,
             "y_min": -12.475, "y_max": 12.475,
@@ -331,7 +330,7 @@ class TestComputeGcodeBbox:
         assert bbox["y_max"] == 120
 
     def test_scan_catches_negative_moves(self, tmp_path):
-        """The incident #0 scenario — negative X EXTRUSION moves."""
+        """Negative X EXTRUSION moves are caught."""
         gcode = tmp_path / "bad.gcode"
         gcode.write_text(
             "; start\n"
@@ -392,8 +391,8 @@ class TestValidateGcodeForPrinter:
 
 class TestValidateMeshForPrinter:
     def test_incident_reproduction_from_stl(self, tmp_path):
-        """STL with the exact bbox that caused incident #0, on a 256 mm bed
-        like the incident's (the synthetic ``kilntest_enclosed``)."""
+        """An STL centered on the origin, on a 256 mm bed (the synthetic
+        ``kilntest_enclosed``)."""
         stl = tmp_path / "disc.stl"
         _write_cube_stl(stl, (-12.5, 12.5), (-12.5, 12.5), (0, 5))
         result = validate_mesh_for_printer(str(stl), "kilntest_enclosed")
@@ -416,13 +415,11 @@ class TestValidateMeshForPrinter:
 # ---------------------------------------------------------------------------
 
 class TestCheckGcodeHasHoming:
-    """Regression for the REAL root cause of incident #0: a 3MF with
-    no G28 homing sequence caused the Bambu A1 nozzle to drive to
-    an uninitialized position and slam into the purge tool."""
+    """A print file with no G28 homing before its first print move is
+    rejected."""
 
     def test_no_g28_is_rejected(self, tmp_path):
-        """PrusaSlicer-native output without Bambu start-gcode has no
-        G28 — this must be rejected."""
+        """G-code with no G28 is rejected."""
         gcode = tmp_path / "no_home.gcode"
         gcode.write_text(
             "M190 S65\n"
@@ -473,8 +470,7 @@ class TestCheckGcodeHasHoming:
         assert result["ok"] is True  # no print moves, not blocked
 
     def test_incident_0_3mf_would_be_rejected(self, tmp_path):
-        """Reproduces the exact shape of the 3MF that caused incident #0:
-        bed-centered print moves but no G28, no Bambu start-gcode."""
+        """A 3MF with bed-centered print moves but no G28 is rejected."""
         import zipfile
         threemf = tmp_path / "incident_like.gcode.3mf"
         bad_gcode = (
@@ -515,9 +511,8 @@ class TestApplyTranslationToStl:
 
 class TestGcodeBboxReadsSlicerSpelling:
     def test_orca_spelled_extrusions_shape_the_bbox(self, tmp_path):
-        # OrcaSlicer writes ``E.04805``; a reader that wanted a digit first
-        # saw no E word, took every print move for a travel and returned
-        # a bbox drawn from nothing.
+        # An E word with no leading digit (``E.04805``) still counts as
+        # extrusion.
         gcode = tmp_path / "orca.gcode"
         gcode.write_text(
             "M83\n"

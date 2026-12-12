@@ -178,7 +178,7 @@ class TestScenePartColorsSurvive:
         def make():
             # On the plate (positive coords), so compose_multicolor_3mf
             # keeps the parts where the fixture puts them instead of
-            # baking a bed-centring group shift.
+            # baking a bed-centering group shift.
             if dense:
                 m = trimesh.creation.icosphere(subdivisions=3, radius=10.0)
                 m.apply_translation((100.0, 100.0, 10.0))
@@ -357,7 +357,7 @@ class TestPaintedFileColorsSurvive:
         translation is provably recoverable from the bbox delta — the
         soup is shifted to where the slicer will place it and keeps its
         colors.  This is the shape of every Kiln-painted file now that
-        ``compose_painted_3mf`` bakes a bed-centring translation."""
+        ``compose_painted_3mf`` bakes a bed-centering translation."""
         moved = self._painted_cube(
             tmp_path,
             transform='transform="1 0 0 0 1 0 0 0 1 50.000000 0.000000 0.000000"',
@@ -542,7 +542,7 @@ class TestPaintedFileColorsSurvive:
         assert payload["counts"]["vertices"] == payload["counts"]["triangles"] * 3
         state_1 = (*_PAINT_STATE_PALETTE[0], 255)
         state_2 = (*_PAINT_STATE_PALETTE[1], 255)
-        grey = (170, 170, 170, 255)
+        gray = (170, 170, 170, 255)
         rgba = np.frombuffer(
             base64.b64decode(payload["vertex_colors"]), dtype=np.uint8
         ).reshape(-1, 3, 4)
@@ -554,19 +554,16 @@ class TestPaintedFileColorsSurvive:
             elif np.allclose(face_verts[:, 2], 0.0, atol=1e-4):
                 assert got == state_2    # mesh y=0 face, painted filament 2
             else:
-                assert got == grey       # unpainted faces stay neutral
+                assert got == gray       # unpainted faces stay neutral
 
     @pytest.mark.skipif(
         mesh_payload._decimation_backend() is None,
         reason="fast_simplification not installed — the downgrade branch covers this",
     )
     def test_painted_decimation_keeps_the_boundary_clean(self, tmp_path):
-        """A painted soup holds 2-3 coincident copies of every boundary
-        vertex with DIFFERENT colors; nearest-VERTEX transfer picks among
-        exact ties arbitrarily, speckling the paint boundary after
-        decimation.  The centroid transfer must keep exactly two colors
-        with a clean spatial split (nearest-vertex left 5 wrong-side
-        vertices on this exact fixture)."""
+        """A painted soup holds coincident copies of every boundary vertex
+        with different colors; after decimation the centroid transfer must
+        keep exactly two colors with a clean spatial split."""
         from kiln.multicolor_3mf import compose_painted_3mf
 
         # On the plate, so the composer keeps the identity transform and

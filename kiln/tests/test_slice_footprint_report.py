@@ -55,8 +55,8 @@ class TestOneFootprint:
         assert fit["part_footprint"] == {"x_min": 100.0, "y_min": 100.0, "x_max": 140.0, "y_max": 130.0}
 
     def test_a_part_the_slicer_turned_is_said_so(self, tmp_path):
-        """The jar-and-lid case: same centre, width and depth swapped."""
-        info = {"bed_fit": _mesh_fit(105, 95, 135, 135)}   # 30 wide, 40 deep, centred like the part
+        """The jar-and-lid case: same center, width and depth swapped."""
+        info = {"bed_fit": _mesh_fit(105, 95, 135, 135)}   # 30 wide, 40 deep, centered like the part
         _report_the_sliced_footprint(info, _gcode(tmp_path / "job.gcode"))
         assert info["bed_fit"]["slicer_moved_the_part"] is True
 

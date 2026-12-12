@@ -779,7 +779,7 @@ class _PrintWatcher:
                                     # grow linearly.
                                     #
                                     # The correct pattern: subscribe,
-                                    # analyse / hash / compare in memory,
+                                    # analyze / hash / compare in memory,
                                     # and only persist on a DERIVED
                                     # signal (e.g. publish a VISION_ALERT
                                     # and have a downstream recorder
@@ -1353,7 +1353,7 @@ class _MonitoringToolsPlugin:
                 watch_id: The watcher ID returned by ``watch_print``.
                 block_until_event: If True, block until a matching event
                     arrives on the event bus or ``timeout`` is reached.
-                    Default False (return immediately, current behaviour).
+                    Default False (return immediately, current behavior).
                 timeout: Maximum seconds to block when
                     ``block_until_event=True``.  Default 60.  MCP clients
                     should set their tool-call timeout comfortably above
@@ -1579,9 +1579,9 @@ class _MonitoringToolsPlugin:
                 adapter = _srv._resolve_adapter(printer_name)
 
                 # A plate that still holds the last print is never started
-                # onto: the file's own start sequence crosses the plate.  A
-                # file planned beside it the quiet way (its wrap is behind
-                # the name in the slice ledger) passes to the pre-print gate.
+                # onto, because the file's start sequence would cross it; a
+                # file Kiln planned to print beside that part passes to the
+                # pre-print gate.
                 from kiln.plate_state import quiet_start_contract_for, start_refusal
 
                 if block := start_refusal(adapter, file_name=file_name):

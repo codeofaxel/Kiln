@@ -4,7 +4,7 @@ On an install without kiln-pro the printability check measures thin walls
 against the plastic's own wall floor from :func:`kiln.material_limits.limits_for`:
 its own recommended wall, and a static-safe grade's own minimum wall for its
 electrical property, whichever is thicker.  The server is stood in here with a
-figure no catalogue plastic has, so a check that flags against it read the
+figure no catalog plastic has, so a check that flags against it read the
 served answer.
 
 * a wall under the served static-safe minimum is counted thin, through the
@@ -24,7 +24,7 @@ import pytest
 trimesh = pytest.importorskip("trimesh")
 pytest.importorskip("manifold3d")  # trimesh's boolean backend builds the cups
 
-#: A stand-in static-safe minimum no catalogue plastic has.
+#: A stand-in static-safe minimum no catalog plastic has.
 STAND_IN_MM = 1.7
 
 

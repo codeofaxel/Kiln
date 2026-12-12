@@ -6,7 +6,7 @@
       "not_driven": "Kiln designs and slices for it and cannot connect to it; `start_with` says how its owner starts a print.",
       "untested": "Kiln connects to it the way it connects to its siblings, and that has not been tried on a real one."
     },
-    "rule": "Keys are catalogue printer ids. A printer with no row is one Kiln drives; nothing here is carried to a sibling model."
+    "rule": "Keys are catalog printer ids. A printer with no row is one Kiln drives; nothing here is carried to a sibling model."
   },
   "printers": {
     "anycubic_kobra_x": {

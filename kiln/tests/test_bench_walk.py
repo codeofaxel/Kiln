@@ -5,7 +5,7 @@ every step.  Pinned here is what a person and their agent meet:
 
 * ``printer_bench(lesson="walk", move=...)``, the registered tool, runs a
   walk one step per call, and sends a step only on the person's yes;
-* a "no" ends the walk and tells Kiln; a "later" is honoured; a refusal is
+* a "no" ends the walk and tells Kiln; a "later" is honored; a refusal is
   said in its own sentence, and a fault ends the walk, never as a traceback;
 * nothing on offer is said plainly, as an answer and never as an error;
 * a home or park refusal offers a walk only when one is on offer, worded the
@@ -276,7 +276,7 @@ class TestAWalkThroughTheTool:
             "controls for this move from here.")
         assert "try again" not in out["message"].lower()
 
-    def test_later_is_honoured_and_never_offered_again_unasked(self, printer, servers, bench_tool, funnel):
+    def test_later_is_honored_and_never_offered_again_unasked(self, printer, servers, bench_tool, funnel):
         bench_tool(lesson="walk", move="park")
         out = bench_tool(answer="later")
         assert out["step"] == "later" and printer.sent == []

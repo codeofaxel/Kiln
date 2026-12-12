@@ -1,19 +1,10 @@
 """A mesh file says how much mesh it holds, and the door reads that first.
 
-Kiln's own 3MF reader already refuses a model too large to hold whole
-(``threemf_parser``: more than six million vertices and triangles, about
-three times the largest real model measured).  ``trimesh`` has no such
-limit, and ``load_mesh`` is the door every mesh read in Kiln goes through
--- so the same file one reader refused, the other read.
-
-Measured on a machine with 2 GB to its name:
-
-* a 2.4 MB 3MF declaring 14 million triangles -> 26.5 GB, 31 s
-* a 64 MB OBJ of nothing but face lines -> 1.5 GB through this door, and
-  4.0 GB through the one the 3D stage uses
-
-Both are inside every upload cap, so neither door refused them.  This is
-the census that does, before any of that memory is spent.
+Kiln's own 3MF reader refuses a model too large to hold whole
+(``threemf_parser``: more than six million vertices and triangles).
+``load_mesh`` is the door every mesh read in Kiln goes through, and it
+applies the same limit to every format it reads, so a small file that
+declares a huge mesh is refused before any memory is spent on it.
 """
 
 from __future__ import annotations
@@ -93,14 +84,14 @@ def test_the_budget_is_the_one_kilns_own_3mf_reader_uses():
 
 
 def test_a_small_3mf_declaring_millions_of_triangles_is_refused(tmp_path):
-    """The 26.5 GB case.  Refused in a moment, from a file of kilobytes."""
+    """A small 3MF declaring millions of triangles is refused at once."""
     path = _three_mf(tmp_path / "huge.3mf", vertices=3, triangles=14_000_000)
     with pytest.raises(mesh_frame.MeshTooLargeError):
         mesh_frame.load_mesh(path, force="mesh")
 
 
 def test_an_obj_of_nothing_but_faces_is_refused(tmp_path):
-    """The 1.5 GB / 4.0 GB case."""
+    """An OBJ of nothing but face lines past the limit is refused."""
     path = _obj(tmp_path / "flood.obj", faces=mesh_frame.MAX_MESH_ENTRIES + 10)
     with pytest.raises(mesh_frame.MeshTooLargeError):
         mesh_frame.load_mesh(path, force="mesh")
@@ -153,9 +144,8 @@ def test_one_face_line_of_millions_of_corners_is_refused(tmp_path):
 
 @pytest.mark.parametrize("gap", [b" ", b"\t", b"\x0c", b"\x0b", b"  "])
 def test_a_face_is_a_face_however_it_is_separated(tmp_path, gap):
-    """``f`` and then ANY separator is a face to a reader that splits on
-    whitespace.  A census looking for ``f`` and a space disagreed with the
-    reader, which is this whole class of bug."""
+    """``f`` and then ANY whitespace separator is counted as a face, as the
+    reader reads it."""
     path = tmp_path / "gap.obj"
     path.write_bytes(b"v 0 0 0\nv 1 0 0\nv 0 1 0\n" + (b"f" + gap + b"1 2 3\n") * 7)
     assert mesh_frame.declared_mesh_entries(str(path)) == 3 + 7
@@ -171,9 +161,8 @@ def test_a_normal_or_texture_coordinate_is_not_a_vertex(tmp_path, keyword):
 
 
 def test_a_3mf_with_a_long_namespace_prefix_is_still_counted(tmp_path):
-    """Bounding the prefix length in the pattern meant a longer prefix than
-    the bound walked past the census.  Counted on the character before the
-    element's own name instead, so the prefix may be any length."""
+    """A namespace prefix of any length is still counted: the census matches
+    on the character before the element's own name."""
     prefix = b"n" * 70  # longer than any bound a pattern might put on it
     path = tmp_path / "longprefix.3mf"
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
@@ -289,10 +278,9 @@ def test_a_3mf_written_in_utf16_is_refused(tmp_path):
 
 
 def test_a_model_part_that_is_not_recognisable_xml_is_refused(tmp_path):
-    """Asking only whether the opening lacks a NUL byte was fail-OPEN:
-    anything unfamiliar answered "countable", and the census then counted
-    none of it and called that none.  It now says yes only to an opening
-    that positively reads as ASCII-compatible XML."""
+    """The census says "countable" only to an opening that positively reads
+    as ASCII-compatible XML; anything unfamiliar is refused rather than
+    counted as empty."""
     path = tmp_path / "odd.3mf"
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml", _CT)
@@ -377,9 +365,7 @@ def test_the_declared_type_decides_the_census_not_the_name(tmp_path):
 
 
 def test_a_dense_real_model_still_loads(tmp_path):
-    """A model of 2.2 M vertices and triangles must not be refused -- a
-    limit that turns away a real customer's model is the same bug the
-    other way."""
+    """A model of 2.2 M vertices and triangles loads."""
     path = _three_mf(tmp_path / "dense.3mf", vertices=1_100_000, triangles=1_100_000)
     mesh = mesh_frame.load_mesh(path, force="mesh")
     assert len(getattr(mesh, "faces", ())) > 0
@@ -417,13 +403,9 @@ def _census_peak(path: str) -> int:
 
 
 def test_a_file_that_is_one_enormous_line_stays_cheap(tmp_path):
-    """The file with NO newline in it is the one a census can get wrong
-    twice: once by missing its mesh, and once by accumulating bytes until a
-    newline that never comes -- copying its growing buffer per chunk, which
-    is quadratic in the file, on exactly the file it exists to refuse.
-
-    So: never holds the line, and stops as soon as the count is past the
-    limit rather than reading to the end.
+    """A file with NO newline in it is counted without holding the line,
+    and the census stops as soon as the count is past the limit rather than
+    reading to the end.
     """
     import time
 

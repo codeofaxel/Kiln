@@ -1,35 +1,17 @@
 """A 3MF's plate G-code is temperature-scanned before a print.
 
-The gap this closes: a G-code safety scanner (``kiln.gcode.scan_gcode_file``:
-blocked commands and heater targets against the printer's ceilings) that
-runs on bare ``.gcode`` at the upload tool and in the print pipelines, and
-nowhere else.  A Bambu printer takes only a 3MF, and a door that sends one
--- ``upload_file``, ``start_print``, ``reslice_with_overrides`` wrapping its
-slice, the ``run_*`` tools, the CLI, the bridge relay -- running only the
-bed-fit and homing checks on it (``bed_fit.validate_3mf_for_printer``) lets
-a reslice with ``temperature=330`` for a 300 C machine be warned about in
-the reslice reply, then wrapped, uploaded and started with the plate's
-``M104 S330`` unread.
-
-Why a suite misses it: a 3MF door tested for bed fit and homing
-(``test_bed_fit.py``, ``test_print_gate*.py``) beside temperature tests that
-feed the scanner a bare G-code file or a string never puts a hot plate
-inside a 3MF and knocks on a door with it.
-
-The design: one reader, ``kiln.printers.print_file_scan.scan_print_file``, at
-the two methods every file passes on its way to a printer -- the adapter's
+One reader, ``kiln.printers.print_file_scan.scan_print_file``, runs at the
+two methods every file passes on its way to a printer -- the adapter's
 ``upload_file`` (wrapped for every backend in ``PrinterAdapter.__init_subclass__``)
 and ``PrinterAdapter.start_print`` (``print_gate.run_adapter_gate``) -- and at
 the upload tool's own pre-scan, so a 3MF gets the same ``GCODE_BLOCKED``
-envelope a bare G-code file gets there.  Each refusal test here fails with
-the reader removed and passes with it.
+envelope a bare G-code file gets there, and a plate heater target higher than the
+printer allows is refused at every door.  Each refusal test here fails
+with the reader removed and passes with it.
 
-The scanner itself had to learn two lines of Bambu Studio's own machine
-start text (``SYNC R0 T120`` and a ``=====`` banner with no ``;``) so that
-it refuses nothing the vendor writes: the zero-refusal cases below walk
-Kiln's own wrapped sequences for every bundled Bambu model and material, the
-raw start captures, and real plates sliced with Bambu Studio's and
-OrcaSlicer's own system presets (slicer-availability skips only).
+The zero-refusal cases walk Kiln's own wrapped sequences for every bundled
+Bambu model and material, the raw start captures, and real plates sliced
+with the vendor's own system presets (slicer-availability skips only).
 """
 
 from __future__ import annotations
@@ -256,10 +238,9 @@ def test_the_real_bambu_adapter_refuses_a_hot_plate_at_both_of_its_doors(tmp_pat
 
 @needs_prusaslicer
 def test_a_reslice_at_330_is_refused_at_the_upload_door_not_just_warned_about(tmp_path, generic_profile, aimed, monkeypatch) -> None:  # noqa: F811
-    """End to end with a real slicer: ``reslice_with_overrides`` already said
-    the profile was over the ceiling in its reply; the wrapped 3MF it made
-    still went to the printer.  Now the upload refuses it, with the
-    scanner's own line, and the same reslice at a sane temperature uploads."""
+    """End to end with a real slicer: the wrapped 3MF of a reslice over the
+    ceiling is refused at upload with the scanner's own line, and the same
+    reslice at a sane temperature uploads."""
     monkeypatch.setattr(srv, "_resolve_target_printer_model", lambda printer_name=None: "bambu_a1")
     binary = _prusaslicer() or ""
     hot = _reslice(tmp_path, binary, {"temperature": "330", "first_layer_temperature": "330"}, printer_id="bambu_a1", out="hot")
@@ -329,14 +310,9 @@ _BAMBU_STUDIO = "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio"
 _VENDOR = {
     "bambustudio": (_BAMBU_STUDIO, "/Applications/BambuStudio.app/Contents/Resources/profiles/BBL"),
 }
-#: Catalogue id -> the vendor's machine preset, its process tag, and the
-#: filament tags to try.  Only machines Bambu Studio's command line slices:
-#: 02.08 refuses to map filaments for its dual-extruder machines (H2D, H2D
-#: Pro, H2C) from the command line.  OrcaSlicer is deliberately not run
-#: here: 2.3.2 crashes on every Bambu preset but the A1 and A1 mini (the
-#: upstream crash ``kiln.slicer`` records) and, once it has crashed, later
-#: launches hang instead of exiting; its A1 and A1 mini plates for all four
-#: materials were scanned by hand with no refusal.
+#: Catalog id -> the vendor's machine preset, its process tag, and the
+#: filament tags to try.  Only machines the installed slicer can slice from
+#: its command line are listed; OrcaSlicer is not run here.
 _VENDOR_MODELS = {
     "bambustudio": {
         "bambu_a1": ("Bambu Lab A1 0.4 nozzle", "A1", ["A1"]),
@@ -448,9 +424,9 @@ def _plates(tmp_path: Path, name: str, *bodies: str, compress: int = zipfile.ZIP
 
 @pytest.fixture
 def signed_out(monkeypatch):
-    """An install with no catalogue to ask: kiln-pro absent, signed out, so
+    """An install with no catalog to ask: kiln-pro absent, signed out, so
     every printer's limits resolve to the generic floor."""
-    import kiln._pro_catalogue_bridge as bridge
+    import kiln._pro_catalog_bridge as bridge
     import kiln.safety_profiles as sp
 
     sp._load()
@@ -461,13 +437,8 @@ def signed_out(monkeypatch):
 
 
 def test_a_signed_out_install_judges_a_plate_against_the_general_limits(tmp_path, signed_out) -> None:
-    """The review signed out with kiln-pro absent and sent an X1C ABS plate
-    (``M140 S100``, ``M104 S270``): refused, against the least capable
-    machine Kiln describes (240 C hotend, 80 C bed), with words claiming the
-    model was not recognised.  That floor stands in for a printer Kiln was
-    never told about; a file sliced for a known machine is judged against
-    the general limits, and the answer says why.  conftest serves catalogue
-    rows, which is how the suite missed it."""
+    """Signed out with kiln-pro absent, a plate sliced for a known machine is
+    judged against the general limits, and the answer says why."""
     abs_plate = _plates(tmp_path, "abs.gcode.3mf", "G28\nM140 S100\nM104 S270\nG1 X10 Y10 E1\n")
     scan = scan_print_file(str(abs_plate), printer_id="bambu_x1c", dialect=GCodeDialect.BAMBU)
     assert scan is not None and scan.valid is True, scan.errors
@@ -481,15 +452,13 @@ def test_a_signed_out_install_judges_a_plate_against_the_general_limits(tmp_path
     sentence = refusal_sentence(str(hot), refused, verb="started", printer_id="bambu_x1c")
     assert "M104 S400" in sentence and "Re-slice it" in sentence, sentence
     assert "Kiln's general one, because this install is signed out" in sentence, sentence
-    assert "not recognised" not in sentence
+    assert "not recognized" not in sentence
 
 
 def test_the_plate_that_prints_is_the_plate_scanned(tmp_path) -> None:
-    """The review sliced a two-plate file with ``M104 S350`` on plate 2 and
-    started plate 2: the scan read plate 1 and called it clean, and a hot
-    plate 1 refused a cool plate 2.  At start the chosen plate is scanned;
-    at upload, where none is chosen, the file is refused only when no plate
-    could start, and the hot plate is named."""
+    """At start the chosen plate is scanned; at upload, where none is chosen,
+    the file is refused only when no plate could start, and the hot plate is
+    named."""
     mixed = _plates(tmp_path, "mixed.gcode.3mf", "M104 S220\n", "M104 S350\n")
     one = scan_print_file(str(mixed), printer_id="bambu_a1", dialect=GCodeDialect.BAMBU, plate_number=1)
     two = scan_print_file(str(mixed), printer_id="bambu_a1", dialect=GCodeDialect.BAMBU, plate_number=2)
@@ -509,11 +478,9 @@ def test_the_plate_that_prints_is_the_plate_scanned(tmp_path) -> None:
 
 @pytest.mark.parametrize("dialect", [GCodeDialect.BAMBU, GCodeDialect.KLIPPER, GCodeDialect.GENERIC])
 def test_a_firmware_macro_in_a_print_file_passes_and_only_its_heat_is_judged(tmp_path, dialect) -> None:
-    """The review found OrcaSlicer's own template for a Klipper-family
-    printer (``SET_PRINT_STATS_INFO``, ``SET_PRESSURE_ADVANCE``) refused
-    inside a 3MF as an "unrecognised command format".  A print file calls
-    the printer's macros and the printer runs them; Kiln judges the heat
-    one asks for, and still refuses an unknown macro sent as a command."""
+    """A print file's firmware macro lines (``SET_PRINT_STATS_INFO``,
+    ``SET_PRESSURE_ADVANCE``) pass; Kiln judges the heat one asks for, and
+    still refuses an unknown macro sent as a command."""
     cool = (
         "PRINT_START BED=60 EXTRUDER=210 CHAMBER=0\nSET_PRINT_STATS_INFO TOTAL_LAYER=100\n"
         "SET_PRESSURE_ADVANCE ADVANCE=0.04 EXTRUDER=extruder\nEXCLUDE_OBJECT_DEFINE NAME=part_1\n"
@@ -543,19 +510,16 @@ def test_a_firmware_macro_in_a_print_file_passes_and_only_its_heat_is_judged(tmp
 )
 def test_the_forms_a_host_or_firmware_writes_are_read_before_they_are_judged(line, valid) -> None:
     """Line numbers with checksums (``N10 M104 S210*45``) and lower case run
-    together (``m104 s210t0``) were readable before the plain-number rule
-    and refused after it.  RepRapFirmware's ``M303 H0`` tunes the bed and
-    was judged against the hotend's ceiling.  An exponent-shaped tail and
-    an underscore stay unreadable."""
+    together (``m104 s210t0``) are read and judged.  RepRapFirmware's
+    ``M303 H0`` is judged against the bed's ceiling.  An exponent-shaped tail
+    and an underscore stay unreadable."""
     assert validate_gcode(line).valid is valid, validate_gcode(line).errors
 
 
 def test_a_plate_kiln_cannot_read_is_refused_like_a_file_over_the_size_cap(tmp_path, monkeypatch) -> None:
-    """An oversize or bzip2-packed plate answered ``None`` (not scanned) and
-    went to the printer, while a bare file over the cap was refused.  And
-    the plate was read whole into memory, then every line kept: 640 MB peak
-    for a 100 MB plate.  Now it is copied a chunk at a time, no line is
-    kept, and a plate Kiln cannot read is refused in words."""
+    """An oversize or bzip2-packed plate is refused in words, as a bare file
+    over the cap is; the plate is read a chunk at a time and no line is
+    kept."""
     import kiln.printers.print_file_scan as pfs
 
     packed = _plates(tmp_path, "bz.gcode.3mf", "M104 S220\n", compress=zipfile.ZIP_BZIP2)

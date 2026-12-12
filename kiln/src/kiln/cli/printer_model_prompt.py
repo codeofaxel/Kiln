@@ -94,7 +94,7 @@ def suggest_bambu_model(serial: str | None) -> str | None:
 
 def _validate_model_key(value: str) -> bool:
     """Check that *value* matches a key in printer_intelligence.json.
-    Uses ``catalogue_printer_id`` because it's strict (the roster, exact
+    Uses ``catalog_printer_id`` because it's strict (the roster, exact
     spellings only) — ``get_printer_intel`` falls back to the 'default'
     profile and would silently accept typos.
     """
@@ -102,8 +102,8 @@ def _validate_model_key(value: str) -> bool:
     if not raw or raw != raw.lower():
         return False
     try:
-        from kiln.printers.bed_fit import catalogue_printer_id
-        return catalogue_printer_id(raw) is not None
+        from kiln.printers.bed_fit import catalog_printer_id
+        return catalog_printer_id(raw) is not None
     except Exception:
         # If we can't validate (missing data file), accept any non-empty
         # string — better to record the user's intent than to block.
@@ -128,7 +128,7 @@ def prompt_for_printer_model(
             (default), we re-prompt until a valid model is entered.
 
     Returns:
-        The catalogue key, or the ``<make>_<model>`` label of a printer Kiln
+        The catalog key, or the ``<make>_<model>`` label of a printer Kiln
         does not know yet (:mod:`kiln.printer_declaration`), or None if the
         user skipped an optional prompt.
     """
@@ -192,7 +192,7 @@ def prompt_for_printer_model(
             except PrinterDeclarationError as again:
                 click.echo(click.style(f"  {again.message}", fg="yellow"))
                 continue
-        if declared.in_catalogue:
+        if declared.in_catalog:
             click.echo(click.style(
                 f"  \u2713 {declared.model_key} — safety checks will turn on.",
                 fg="green",
@@ -205,7 +205,7 @@ def prompt_for_printer_model(
 
 
 def _find_close_matches(value: str, n: int = 5) -> list[str]:
-    """Up to *n* catalogue keys to offer for a value that is not one.
+    """Up to *n* catalog keys to offer for a value that is not one.
 
     The same resolver the MCP door uses: a spelling the hint table already
     reads (``bambu_A1``, ``Voron Trident 300``) is offered as its one row;

@@ -24,7 +24,7 @@ def _preview_gate_off(monkeypatch):
     Every command that starts a print now requires a preview token (see
     test_every_door_aims.py, which is where the gate itself is tested).
     These tests exercise override merging, material detection and latch
-    behaviour, so they take the same bypass CI does rather than each
+    behavior, so they take the same bypass CI does rather than each
     growing a token they have no opinion about.
     """
     monkeypatch.setenv("KILN_SKIP_PREVIEW_GATE", "1")
@@ -1210,7 +1210,7 @@ class TestSliceAndEstimate:
         assert result["printability"] is None
         assert result["adhesion"] is None
 
-    def test_material_uppercase_normalised(self, estimate_tools_fns):
+    def test_material_uppercase_normalized(self, estimate_tools_fns):
         """Material is uppercased in the estimate response."""
         fn = estimate_tools_fns["slice_and_estimate"]
         slice_result = self._make_slice_result()

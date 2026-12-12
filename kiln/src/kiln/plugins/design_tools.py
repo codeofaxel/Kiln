@@ -383,6 +383,9 @@ class _DesignToolsPlugin:
                         r if r.endswith((".", "!", "?")) else f"{r}." for r in rest
                     )
                 result["message"] = f"{said}  {outcome}".strip()
+                # The part that was checked goes on the 3D stage beside the
+                # answer; the stage reads the file this key names.
+                result["stage_mesh_path"] = file_path
                 return with_design_notes_note(result)
             except ValueError as exc:
                 return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
@@ -1126,7 +1129,7 @@ class _DesignToolsPlugin:
             """Diagnose a 3D printing problem by material and symptom.
 
             Searches the troubleshooting knowledge base for matching issues
-            and returns root causes, prioritised fixes, prevention tips, and
+            and returns root causes, prioritized fixes, prevention tips, and
             storage/drying requirements for that specific symptom.
 
             Use this when a user reports a print failure, quality issue, or
@@ -1416,7 +1419,7 @@ class _DesignToolsPlugin:
         @mcp.tool(annotations=read_only("Estimate print cost"))
         def estimate_print_cost_from_mesh(
             file_path: str,
-            material: str = "pla",
+            material: str = "",
             infill_percent: float = 20.0,
             wall_layers: int = 3,
             layer_height_mm: float = 0.2,
@@ -1439,7 +1442,7 @@ class _DesignToolsPlugin:
             Args:
                 file_path: Path to a mesh (.stl, .obj, .glb, .3mf) or a CAD
                     file (.step, .stp), which is converted automatically.
-                material: Material type (default "pla").
+                material: The plastic the cost is for. Name it: called without one, Kiln asks which and works nothing out.
                 infill_percent: Interior fill percentage 0-100 (default 20).
                 wall_layers: Number of perimeter shells (default 3).
                 layer_height_mm: Layer height in mm (default 0.2).
@@ -1452,6 +1455,10 @@ class _DesignToolsPlugin:
                 electricity_rate: Electricity cost in $/kWh (default 0.12).
                 printer_wattage: Printer power consumption in watts (default 200).
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             from kiln.assumed_nozzle import assumed_nozzle
             from kiln.cost_estimator import CostEstimator
 
@@ -1751,7 +1758,7 @@ class _DesignToolsPlugin:
             Otherwise the compile is refused and ``error`` lists the
             module's real settings.
 
-            Colour: pass ``color`` (a name such as ``"teal"`` or a hex) when
+            Color: pass ``color`` (a name such as ``"teal"`` or a hex) when
             the user asked for one, and the preview and the 3D stage show
             the part in it.  Left out, a single ``color("...")`` in the
             source is used.  It is how the part is SHOWN; it prints in
@@ -1795,13 +1802,13 @@ class _DesignToolsPlugin:
                     only if they actually said one.  Kiln does NOT read your
                     OpenSCAD looking for screw holes; guessing intent out of
                     geometry would be wrong often. No argument, no advisory.
-                color: The colour the user asked for, shown on the preview and
+                color: The color the user asked for, shown on the preview and
                     the stage (a name or ``#rrggbb``).  Not a print setting.
                 motion: When the part has pieces that move against each other (a
                     hinge, a gearbox, a slider): how it moves, in your source's own
                     part names, so the reply's ``motion`` can say whether it plays
                     and what was found.  ``{"parts": {name: [x, y, z]}}`` gives each
-                    piece a point inside its material (millimetres, as modelled);
+                    piece a point inside its material (millimeters, as modelled);
                     ``"joints"`` lists ``{"parts": [stays, moves], "kind": "hinge" |
                     "slider" | "fixed", "axis_point", "axis_direction", and
                     "range": [lo, hi] or "continuous": true}``; ``"driver"`` names
@@ -1917,14 +1924,14 @@ class _DesignToolsPlugin:
                 response = attach_fusion_report(response, stl_path, refuse_floating=True)
                 if response.get("success") is not False:
                     _say_bed(response, stl_path)
-                # A source in several colours prints in one; a source drawing
-                # a logo is told the path that keeps its colours.
-                from kiln.colour_route import steer_compile
+                # A source in several colors prints in one; a source drawing
+                # a logo is told the path that keeps its colors.
+                from kiln.color_route import steer_compile
 
                 if response.get("success") is not False:
                     steer_compile(response, code)
-                # The colour the part is SHOWN in: the caller's word first,
-                # else the one colour the source itself names.  Recorded on
+                # The color the part is SHOWN in: the caller's word first,
+                # else the one color the source itself names.  Recorded on
                 # the result in either case, so a stage with no renderer of
                 # its own can still read it.
                 from kiln.declared_color import attach_declared_color
@@ -1967,7 +1974,7 @@ class _DesignToolsPlugin:
 
             A tweak that leaves a piece floating with nothing under it is
             refused like a compile is (``code: "FLOATING_PIECES"``, the fix
-            in ``error``).  ``color`` shows the part in the colour the user
+            in ``error``).  ``color`` shows the part in the color the user
             asked for, as on ``compile_scad``.
 
             Args:
@@ -1982,7 +1989,7 @@ class _DesignToolsPlugin:
                 parameter_name: Variable name to update (e.g. "wall_thickness").
                 new_value: New numeric value.
                 material: Optional material for limit validation (e.g. "pla").
-                color: The colour the user asked for, shown on the preview and
+                color: The color the user asked for, shown on the preview and
                     the stage (a name or ``#rrggbb``).  Not a print setting.
             """
             import kiln.server as _srv
@@ -2240,7 +2247,7 @@ class _DesignToolsPlugin:
         @mcp.tool(annotations=read_only("Analyze warping risk"))
         def analyze_warping_risk(
             file_path: str,
-            material: str = "pla",
+            material: str = "",
             printer_id: str = "",
         ) -> dict:
             """Analyze warping risk for a 3D model based on geometry and material.
@@ -2264,15 +2271,19 @@ class _DesignToolsPlugin:
             Args:
                 file_path: Path to a mesh (.stl, .obj, .glb, .3mf) or a CAD
                     file (.step, .stp), which is converted automatically.
-                material: Material ID (e.g. "pla", "abs", "petg"). Defaults to PLA.
-                    Used to look up thermal warping tendency.
+                material: Material ID (e.g. "pla", "abs", "petg"), used to look up
+                    thermal warping tendency. Name it: called without one, Kiln asks which and works nothing out.
                 printer_id: Optional registered printer whose real geometry
                     and calibration should inform the analysis.
 
             Examples:
                 analyze_warping_risk("/path/to/model.stl", material="abs")
-                analyze_warping_risk("/path/to/plate.stl")  # defaults to PLA
+                analyze_warping_risk("/path/to/plate.stl", material="petg")
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             # STEP in, mesh out — the one shared door, never a per-tool
             # branch, so the CAD format engineering customers actually send
             # works here instead of failing several layers down.

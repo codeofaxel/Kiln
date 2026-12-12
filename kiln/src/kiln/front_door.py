@@ -1,25 +1,9 @@
 """``design_session`` is the front door for making an object -- said on every make door.
 
-THE GAP THIS CLOSES
-===================
-Kiln has one orchestrator for making a thing -- ``design_session`` -- and
-some forty tools that can also produce a mesh: the keyless OpenSCAD compile,
-the product generators, the template builders, the cloud providers, the
-imports and the marketplace download.  Each of those is an ENGINE the front
-door calls, or an alternate birth method whose result joins the same
-lifecycle (goal, version history, provenance, the check against what was
-asked).  Unless the wire says so, an agent asked for "a 20 mm cube and a
-quote" calls ``compile_scad`` directly and then the quote tool;
-``design_session`` is never called, so the make has no goal, no history, no
-provenance and no intent check.  A tool list that shows the front door and
-the engine side by side, with no instruction saying which to open first,
-produces exactly that.
-
-THE FIX, AT THE ENGINE LEVEL
-============================
-One roster of make doors, one clause, one place.  Every surface that serves a
-tool description reads from here, so the sentence cannot drift and a new
-make door cannot ship silent:
+Every make door's description names ``design_session`` as the front door, so
+a make joins the same lifecycle (goal, version history, provenance, the check
+against what was asked).  This module holds the one roster of make doors and
+the one clause, read by every surface that serves a tool description:
 
 * a local ``kiln serve`` stamps the clause onto the registered tool objects
   (:func:`install`, run from the server's ``main`` beside the stage stamp);
@@ -27,57 +11,30 @@ make door cannot ship silent:
   chokepoint import :data:`MAKE_DOOR_TOOLS` and :func:`make_door_clause`;
 * the server instructions, local and hosted, open the make story with
   :func:`front_door_line`;
-* ``compile_scad`` -- the door a search for a make lands on most -- opens
-  with :data:`ENGINE_LEAD` while the real front door is registered, so the
-  engine says what it is in its first words rather than in a closing clause.
+* ``compile_scad`` opens with :data:`ENGINE_LEAD` while the real front door
+  is registered.
 
-The roster names tools from BOTH repos, like ``kiln.local_stage.VIEWER_TOOLS``
-does, so the public install can stamp the stubs it registers for kiln-pro's
-tools with the same words.
+The roster names tools from both repos, so the public install stamps the
+stubs it registers for kiln-pro's tools with the same words.
+:func:`make_door_candidates` lists, from a live registry, every tool that
+looks like a make door, and the tests in both repos assert each one is in
+:data:`MAKE_DOOR_TOOLS` or in :data:`NOT_A_MAKE_DOOR` with a reason.
 
-THE ANCHOR
-==========
-A hand list rots.  :func:`make_door_candidates` derives, from a live
-registry, every tool that LOOKS like a make door -- a stage tool that takes
-no file in (it births geometry rather than editing a file it was handed), or
-any tool with a make-shaped name (``generate_`` / ``import_`` / ``download_``
-/ ``build_`` / ``compose_`` / ``iterate_``) -- and the tests in both repos
-assert every candidate is either in :data:`MAKE_DOOR_TOOLS` or recorded in
-:data:`NOT_A_MAKE_DOOR` with a reason.  A new make tool with no decision
-fails at conception.
+On a plain install (public Kiln, no kiln-pro) ``design_session`` is a stub
+served from Kiln's servers to a signed-in person.  The clause then says so,
+and says that ``compile_scad`` IS the make -> preview -> iterate loop on
+that install (:func:`front_door_present` judges by the real tool).
 
-WHEN THE FRONT DOOR IS NOT INSTALLED
-====================================
-A plain install (public Kiln, no kiln-pro) registers ``design_session`` only
-as a stub that runs on Kiln's servers for a signed-in person.  The clause
-then says so, and says that ``compile_scad`` is the make -> preview -> iterate
-loop on that install -- the public fallback the product rule promises.
-Presence is judged by the REAL tool (:func:`front_door_present`): a stub is
-not the front door, it is the hosted one behind a sign-in.
-
-A MAKE THAT NAMES NO GOAL
-=========================
-Where the real front door is installed, the one helper every make door
-calls (:func:`join_goal`) opens a design session for a
-make that names no goal -- or names one this install cannot find -- through
-kiln-pro's opener, which records the make there as the session's first
-version and leaves the goal sidecar beside the file; the result's
-``saved_goal`` block says the session's id in one line, so the next make
-iterates inside it.  The make is never refused, held back or changed: when
-the opener is missing (an older kiln-pro) or fails, the failure is logged and
-the result carries the one-line note saying what was skipped; when the
-person's store does not take the session within the opener's short budget,
-the result says the make was not saved to their history, and no version is
-claimed.
-
-On an install without kiln-pro ``compile_scad`` IS the loop, and the goal
-for a make that names none lives in the person's Kiln account
-(:func:`kiln._pro_goal_bridge.open_for`).  A signed-in install tells Kiln's
-servers about the model without sending it -- its fingerprint, and for a
-model Kiln made here the tool and what the call named it -- and the reply
-carries the goal's ``saved_goal`` block and the safety notes the object
-calls for.  A signed-out install says what signing in adds; a make is never
-held back or changed either way.
+A make that names no goal is never refused, held back or changed.  Where the
+real front door is installed, :func:`join_goal` opens a design session for
+it and the result's ``saved_goal`` block names the session; when none can be
+opened the result says what was skipped, and when the person's store does
+not take it in time the result says the make was not saved to their history.
+On a plain install the goal lives in the person's Kiln account
+(:func:`kiln._pro_goal_bridge.open_for`): a signed-in install sends the
+model's fingerprint and, for a model Kiln made here, the tool and what the
+call named it, never the model itself; a signed-out install says what
+signing in adds.
 """
 
 from __future__ import annotations
@@ -99,7 +56,7 @@ FALLBACK_LOOP = "compile_scad"
 #: whose success births geometry that was not there before -- from code, a
 #: template, a prompt, a photo, a provider, an imported file or a
 #: marketplace download.  Tools that EDIT a mesh they were handed (repair,
-#: texture, split, colour) are not here: the mesh already belongs to a
+#: texture, split, color) are not here: the mesh already belongs to a
 #: session by the time they see it.
 MAKE_DOOR_TOOLS: frozenset[str] = frozenset(
     {
@@ -162,7 +119,7 @@ NOT_A_MAKE_DOOR: dict[str, str] = {
     "cherry_pick_modification": "moves a change between versions of a design that exists",
     "compose_assembly_parts": "arranges parts that were already made into an assembly",
     "compose_models": "merges meshes that already exist",
-    "compose_multicolor_3mf": "packs meshes that already exist into one multi-colour print file",
+    "compose_multicolor_3mf": "packs meshes that already exist into one multi-color print file",
     "merge_decoration_preset_branches": "merges versions of a preset that exists",
     "merge_design_branches": "merges versions of a design that exists",
     "merge_feature_branches": "merges versions of a feature that exists",
@@ -196,10 +153,9 @@ NOT_A_MAKE_DOOR: dict[str, str] = {
 #: against the registry, not a sentence.
 GOAL_PARAM = "goal_id"
 
-#: The spelling of :data:`GOAL_PARAM` that make doors declared before they
-#: took the front door's own name.  A call that sends it is read as
-#: :data:`GOAL_PARAM` (:mod:`kiln.goal_argument`), and a reply block keeps it
-#: as a second key (:func:`goal_keys`) for readers of earlier replies.
+#: An earlier spelling of :data:`GOAL_PARAM`, still accepted.  A call that
+#: sends it is read as :data:`GOAL_PARAM` (:mod:`kiln.goal_argument`), and a
+#: reply block keeps it as a second key (:func:`goal_keys`).
 EARLIER_GOAL_PARAM = "brief_id"
 
 
@@ -339,11 +295,8 @@ FALLBACK_CLAUSE = (
 )
 
 #: The sentence ``compile_scad`` -- the fallback loop -- opens with while the
-#: real front door is registered.  A search for a make lands on the compile
-#: more often than on the front door (it is the door an agent that knows
-#: OpenSCAD reaches for), and a closing clause is the part of a long
-#: description a reader skips; so the engine says what it is first.  Not
-#: stamped on a plain install, where the compile IS the loop.
+#: real front door is registered, naming it the engine and pointing to the
+#: front door.  Not stamped on a plain install, where the compile IS the loop.
 ENGINE_LEAD = (
     f"The OpenSCAD engine that `{FRONT_DOOR}` calls: to make something for a "
     f"person, start with `{FRONT_DOOR}`."
@@ -380,12 +333,10 @@ def no_key_handoff(provider: str, prompt: str, *, printed: bool = False) -> dict
     """The answer of a make door asked for a cloud service that has no key here.
 
     A cloud text-to-3D service is an opt-in for a person who brings their own
-    API key; the make itself never needs one.  So a door asked for a service
-    with no key set on this computer hands the make back to the agent, with
-    the keyless path, instead of refusing: the agent can write the design,
-    and a refusal would leave it with nothing to do but ask the person for a
-    key they do not need.  *printed* is for a door that also prints: its
-    answer says nothing was printed either.
+    API key; the make itself never needs one.  A door asked for a service with
+    no key set on this computer hands the make back to the agent with the
+    keyless path; it never refuses.  *printed* is for a door that also prints:
+    its answer says nothing was printed either.
     """
     nothing = "Nothing was made or printed yet" if printed else "Nothing was made yet"
     return {
@@ -536,10 +487,8 @@ def install(mcp: Any) -> dict[str, Any]:
     """Stamp the clause onto every registered make door.
 
     Run from ``kiln serve``'s ``main`` after every tool and plugin has
-    registered -- a stamp over an empty registry stamps nothing.  Mutates
-    descriptions only, like the stage stamp: no signature, return annotation
-    or body is touched.  Never raises: a missing sentence is worse than a
-    missing panel but still not worth a server that will not start.
+    registered.  Mutates descriptions only, like the stage stamp: no
+    signature, return annotation or body is touched.  Never raises.
     """
     out: dict[str, Any] = {"front_door_present": False, "stamped": 0}
     try:
@@ -627,10 +576,8 @@ GOAL_NOTES = {
         "Kiln could not save this make to your history just now; it is still "
         "yours below."
     ),
-    # Said on a make that named no goal when no session could be opened for
-    # it (an older kiln-pro, or the opener failed): the moment the agent
-    # compiled directly is the moment to say what it skipped.  Stateless and
-    # short on purpose -- one line, never a refusal.
+    # Said on a make that named no goal when no session could be opened for it
+    # (an older kiln-pro, or the opener failed): one line, never a refusal.
     "none_named": (
         f"No saved goal named. Start with `{FRONT_DOOR}` to keep the goal (free) "
         "and, on Kiln Pro, have the result checked against it; then make with "
@@ -754,8 +701,7 @@ def join_goal(brief_id: str, result: Any, mesh_path: str | None = None) -> Any:
 
     The join itself is kiln-pro's (the goal store and the intent record are
     the front door's own); this public helper is the one door every make
-    tool calls, so a plain install answers honestly instead of silently
-    dropping the id.  ``mesh_path`` names the file when the envelope keeps
+    tool calls, so a plain install answers for the id too.  ``mesh_path`` names the file when the envelope keeps
     it under a key the join does not read.  A result handed back as
     ``[Image, envelope]`` is spoken to through its envelope and returned as
     it came.  Never raises.

@@ -387,7 +387,7 @@ def _load_module(name: str, path: Path):
 
 
 def data_note_findings(source: str, text: str) -> list[Finding]:
-    """The bundled-data half of the audit: a catalogue string that carries
+    """The bundled-data half of the audit: a catalog string that carries
     research provenance (a link, a hash, a download id, a research step, a
     community account, a repository path, a fetch date, a private path).
 

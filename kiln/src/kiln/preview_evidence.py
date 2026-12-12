@@ -1,14 +1,8 @@
 """Which door showed the person the thing they are signing off on.
 
-The print gate accepts a preview token as proof that a preview happened.
-A token alone does not record what KIND of preview: if a PNG render and
-an inline 3D stage minted the same token, a print signed off from six
-stills would be indistinguishable from one the person had turned over in
-the panel, and a file whose stage never opened and whose link was never
-issued would be accepted.
-
-The rule is a preference order, and this module is what makes the order
-enforceable rather than advisory:
+The print gate accepts a preview token as proof that a preview happened;
+this module records which KIND of preview it was, so the preference order
+below is enforced:
 
 * ``stage`` — the inline MCP Apps panel.  Evidence: this machine served a
   viewer payload for the file's bytes (the panel fetched it, or the
@@ -19,41 +13,24 @@ enforceable rather than advisory:
   the stage was unavailable for a reason the server can name, AND the
   link door refused for a reason it recorded itself.
 
-Every fact here is written by the door that did the thing — the panel's
-fetch verb, the link issuer, the renderer — never by the caller of
+Every fact here is written by the door that did the thing (the panel's
+fetch verb, the link issuer, the renderer), never by the caller of
 ``issue_preview_token``.  A caller says which door it used; this module
 checks that claim against the record and refuses a claim the record does
 not support.
 
-WHY A FILE, KEYED BY BYTES.  A desktop host runs one Kiln server per
-open session and routes a panel's fetch over whichever connection it
-holds, so the server that served the stage is often not the one issuing
-the token (the same fact the stage-token ledger this mirrors is built on).
-The record therefore lives under ``~/.kiln`` where every sibling server
-reads it.  It is keyed by the file's content hash, not its path: a
-re-sliced file keeps its name and becomes a different object, and the old
-sign-off must not follow it.
+The server that served the stage may not be the one issuing the token,
+so the record lives under ``~/.kiln`` where every Kiln server on this
+machine reads it, keyed by the file's content hash, so a re-sliced file
+does not inherit the old sign-off.
 
-NOT ON THE HOSTED DEPLOY.  The shared multi-tenant server has one disk for
-every account, and a served render there would record "this file was
-shown" under a hash another account's identical file resolves to.  Nothing
-on that box can start a print or consume a token, so the record is inert,
-but it is still one tenant's fact on another tenant's answer.  So on the
-hosted deploy nothing is recorded and nothing is read: every door reads as
-"no evidence", the same as a fresh install -- the same skip
-safety_profiles.py uses.
+On the hosted deploy nothing is recorded and nothing is read: every door
+reads as "no evidence", the same as a fresh install.
 
-A print file is usually not the thing the stage showed.  The stage shows
-the DESIGN mesh; the printer receives the SLICE.  The slice ledger
-(:mod:`kiln.monitor_twin`) is the one place that knows which mesh a
-slice came from, so evidence recorded for ``jar.stl`` counts for the
-``jar.gcode.3mf`` sliced from it — and for nothing else.
-
+Evidence recorded for a design mesh counts for a slice made from it, via
+the slice ledger (:mod:`kiln.monitor_twin`), and for nothing else.
 Which file the stage draws for a given file is one answer,
-:func:`stage_file_for`, read by the door that opens the stage on a file
-that already exists and by this module's own judgement of whether the
-stage was available.  Two copies of that rule would let the gate send an
-agent to a stage no door can open.
+:func:`stage_file_for`.
 """
 
 from __future__ import annotations
@@ -62,6 +39,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -84,7 +62,7 @@ EVIDENCE_TTL_S = 3600.0
 #: The renderers whose still is the stage's own look — photographed from
 #: the stage document, or painted to match it.  A raw OpenSCAD render is a
 #: different picture (flat background, no plate, no stage lighting, and
-#: not the part's own colours), so a person could approve a white part
+#: not the part's own colors), so a person could approve a white part
 #: from one that prints black.  Only these sign off; the rest are for
 #: inspection.
 STAGE_RENDERERS: tuple[str, ...] = ("stage", "stage_paint")
@@ -93,6 +71,19 @@ STAGE_RENDERERS: tuple[str, ...] = ("stage", "stage_paint")
 CODE_UNKNOWN_DOOR = "PREVIEW_DOOR_UNKNOWN"
 CODE_NOT_USED = "PREVIEW_DOOR_NOT_USED"
 CODE_SKIPPED = "PREVIEW_DOOR_SKIPPED"
+CODE_NOT_STAGEABLE = "NOT_STAGEABLE"
+
+# The stage payload for a sliced file drawn from its own printed lines.
+TOOLPATH_PAYLOAD_KIND = "kiln.toolpath.v1"
+# What a stage document carries when it tells Kiln it drew a sliced file.
+_STAGE_SAYS_DRAWN = "drawn_layers"
+
+# What a person is told when a print file has no picture Kiln can show.
+# One sentence, said the same at the stage door and at the gate.
+NO_MODEL_REMEDY = (
+    "Kiln can't show a sliced file this computer didn't slice yet. Give Kiln the "
+    "model it came from, or slice it through Kiln here, and it can be shown and printed"
+)
 
 _MAX_ENTRIES = 256
 _mem: dict[str, dict[str, Any]] = {}
@@ -291,6 +282,52 @@ def _extras_clause(staged: str) -> str:
     return "; its skirt, brim and prime tower aren't drawn, because this machine has no record of that slice"
 
 
+def stage_draws_sliced_files() -> bool:
+    """Whether the stage on this computer can draw a sliced file from its
+    own printed lines.
+
+    Read from the stage document this computer holds: a file is only ever
+    called shown by a stage that can draw it.  Never raises.
+    """
+    try:
+        from kiln import local_stage, stage_cache
+
+        if not local_stage.enabled():
+            return False
+        document = stage_cache.document()
+        return bool(document) and TOOLPATH_PAYLOAD_KIND in document and _STAGE_SAYS_DRAWN in document
+    except Exception:  # noqa: BLE001 -- no stage is the ordinary case
+        return False
+
+
+_PRINTING_MOVE = re.compile(
+    r"^\s*G0*[123]\b(?=[^;]*\b[XY]-?[\d.])[^;]*\bE(?!-)(?!0*\.?0*(?:\s|;|$))[\d.]",
+    re.IGNORECASE,
+)
+
+
+def sliced_file_prints_something(file_path: str | os.PathLike[str]) -> bool:
+    """Whether the sliced file at *file_path* lays down any plastic: at least
+    two moves that travel and feed.  A file that only heats or homes, and a
+    file that is not G-code at all, has no print to show.  Never raises."""
+    try:
+        from kiln import binary_gcode
+
+        with binary_gcode.text_file(file_path) as text_path:
+            if not text_path:
+                return False
+            found = 0
+            with open(text_path, encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    if _PRINTING_MOVE.match(line):
+                        found += 1
+                        if found >= 2:
+                            return True
+        return False
+    except Exception:  # noqa: BLE001 -- an unreadable file shows nothing
+        return False
+
+
 def stage_file_for(file_path: str | os.PathLike[str]) -> tuple[str | None, str]:
     """Which file Kiln's stage draws for *file_path*, and what that is, in a
     clause — or ``None`` and why the stage cannot draw it.
@@ -298,33 +335,36 @@ def stage_file_for(file_path: str | os.PathLike[str]) -> tuple[str | None, str]:
     * A mesh — an STL, an OBJ, a 3MF with no print inside — is drawn as
       itself.
     * A sliced print archive (``.gcode.3mf``) is drawn as the model it
-      carries: those are the bytes going to the printer, painted as they
-      will print, so the panel's fetch is evidence for exactly them.  The
-      still door photographs the same model and the link door uploads the
-      same file, so all three doors show one object.
-    * An archive whose model is only Kiln's 1 mm placeholder, and a raw
-      G-code file, carry nothing to draw.  They are drawn as the mesh this
-      machine sliced them from, while the slice ledger still knows it
-      (:func:`design_mesh_for`, the same join that credits that mesh's
-      evidence to the print file) — never as the placeholder, which draws
-      a 1 mm cube and would sign it off.
+      carries; the still door and the link door show the same object.
+    * An archive whose model is only Kiln's placeholder, and a raw G-code
+      file, are drawn as the mesh this machine sliced them from, while the
+      slice ledger still knows it (:func:`design_mesh_for`), never as the
+      placeholder.
+    * A raw G-code file with no mesh on record is drawn as itself, from its
+      printed lines, where this computer's stage can draw those
+      (:func:`stage_draws_sliced_files`).
 
-    Staging the STL that ``extract_model_from_3mf`` wrote leaves the print
-    file with no evidence at all, because the extract is a third file with
-    its own hash and none of the archive's colours.  Staging the archive
-    itself signs it off.
+    Staging the STL that ``extract_model_from_3mf`` wrote is not evidence
+    for the print file; staging the archive itself signs it off.
     """
+    staged, why, _no_model = _resolve_stage_file(file_path)
+    return staged, why
+
+
+def _resolve_stage_file(file_path: str | os.PathLike[str]) -> tuple[str | None, str, bool]:
+    """:func:`stage_file_for`'s answer, plus whether the refusal is the one
+    for a print file with no model and no record of the mesh behind it."""
     path = os.path.abspath(str(file_path))
     name = os.path.basename(path)
     if not os.path.isfile(path):
-        return None, f"{name} is not on this machine"
+        return None, f"{name} is not on this machine", False
     suffix = Path(path).suffix.lower()
     from kiln.printers.bambu_3mf import carries_placeholder_model
 
     if suffix in _MESH_SUFFIXES and not (suffix == ".3mf" and carries_placeholder_model(path)):
         if name.lower().endswith(".gcode.3mf"):
-            return path, f"the model inside {name}, the file going to the printer" + _extras_clause(path)
-        return path, f"{name} itself"
+            return path, f"the model inside {name}, the file going to the printer" + _extras_clause(path), False
+        return path, f"{name} itself", False
     if suffix == ".3mf":
         carried = (
             "no model of its own (Kiln writes a 1 mm placeholder cube there when it "
@@ -336,9 +376,9 @@ def stage_file_for(file_path: str | os.PathLike[str]) -> tuple[str | None, str]:
         return None, (
             f"{name} is OpenSCAD source, which the stage draws once it is compiled: "
             "compile_scad opens the stage on the result"
-        )
+        ), False
     else:
-        return None, f"the stage draws STL, OBJ and 3MF files, and print files Kiln sliced, not {name}"
+        return None, f"the stage draws STL, OBJ and 3MF files, and print files Kiln sliced, not {name}", False
     mesh, source = design_entry_for(path)
     if mesh and Path(mesh).suffix.lower() in _MESH_SUFFIXES:
         drawn = (
@@ -346,22 +386,21 @@ def stage_file_for(file_path: str | os.PathLike[str]) -> tuple[str | None, str]:
             if source
             else f"{os.path.basename(mesh)}, the mesh this machine sliced {name} from"
         )
-        return mesh, f"{drawn} ({name} carries {carried})" + _extras_clause(mesh)
+        return mesh, f"{drawn} ({name} carries {carried})" + _extras_clause(mesh), False
+    if suffix in _GCODE_SUFFIXES and stage_draws_sliced_files():
+        if not sliced_file_prints_something(path):
+            return None, f"{name} lays down no plastic, so there is no print to show", False
+        return path, f"the printed lines of {name}, layer by layer, drawn from the sliced file itself", False
     return None, (
-        f"{name} carries {carried}, and this machine has no record of the mesh it was sliced from"
-    )
+        f"{name} carries {carried}, and this machine has no record of the mesh it was "
+        f"sliced from. {NO_MODEL_REMEDY}"
+    ), True
 
 
 def name_stage_file(response: dict[str, Any], *, print_file: str | None = None) -> dict[str, Any]:
     """Point a slice door's result at what the stage draws for the file it
     wrote, in place, and return it.
 
-    The slice runner names the mesh it was handed, because that is all it
-    knows; the door then wraps the G-code into the file the printer gets.
-    A result that kept naming the input would have the panel after a slice
-    draw the design while the print gate, the upload and ``show_on_stage``
-    all meant the print file — and an agent told to show "the file the
-    printer will get" would open a second, identical panel on it.
     One resolver decides for every door (:func:`stage_file_for`): the
     print file when it carries the model, the design mesh the ledger joins
     it to when it does not, and what the runner named when neither.
@@ -438,17 +477,11 @@ def stage_unavailable_reason(
 
     *panel_proven* is whether a panel has actually fetched geometry from
     this server since it started (:func:`kiln.local_stage.panel_proven`).
-    A host that declared the panel and never fetched is holding a tool
-    list it cached before a restart: it draws no panel, whatever it said.
-    ``False`` says so; ``None`` means the caller did not look, and the
-    declaration stands.  Without this, a stale host plus a signed-out
-    install has no door the gate would accept.
+    ``False`` reads as no panel, whatever the host declared; ``None``
+    means the caller did not look, and the declaration stands.
 
     Whether the stage can draw the file at all is :func:`stage_file_for`'s
-    answer, the one the stage door itself acts on.  A suffix check here
-    would call every ``.3mf`` stageable, so a print archive carrying only
-    Kiln's placeholder would be refused a PNG sign-off for a stage no door
-    could open for it.
+    answer, the one the stage door itself acts on.
     """
     try:
         from kiln import local_stage
@@ -516,6 +549,35 @@ def judge(
             f"{name} is not on this machine, so nothing can be verified about its preview; "
             "issue the token from the local file that was shown.",
             CODE_NOT_USED,
+        ), verdict
+
+    # A print file with no model, sliced somewhere else, has no picture at
+    # any door: the stage refuses it and the still door does not read it.
+    # Said here, so no door's refusal points at one that refuses in turn.
+    _staged, _why, no_model = _resolve_stage_file(path)
+    if no_model and ev[DOOR_STAGE] is None and ev[DOOR_URL] is None and ev[DOOR_PNG] is None:
+        return _refusal(f"{name} can't be approved for printing: {NO_MODEL_REMEDY}.", CODE_NOT_STAGEABLE), verdict
+
+    # A sliced file drawn from its own lines has two doors, the panel and
+    # the browser link, and no still picture.  Where this host draws no
+    # panel and the link was refused, no door is left: said once, with what
+    # works, in place of a sentence that names a door that cannot open.
+    if (
+        _staged == os.path.abspath(path)
+        and Path(path).suffix.lower() in _GCODE_SUFFIXES
+        and ev[DOOR_STAGE] is None
+        and ev["url_refusal"] is not None
+        and not _live_link(ev[DOOR_URL])
+        and stage_unavailable_reason(path, host_renders=host_renders, panel_proven=panel_proven) is not None
+    ):
+        from kiln.stage_link import refusal_sentence
+
+        return _refusal(
+            f"{name} can't be shown here: this app draws no 3D panel, and no browser link "
+            f"could be issued: {refusal_sentence(ev['url_refusal'].get('reason'))}. Open it in an "
+            "app that draws Kiln's 3D stage, give Kiln the model it came from, or slice it "
+            "through Kiln here.",
+            CODE_NOT_STAGEABLE,
         ), verdict
 
     # The door is named: an existing file reaches the stage only through
@@ -615,6 +677,14 @@ def judge(
     }
     verdict["evidence"][DOOR_PNG] = ev[DOOR_PNG]
     return None, verdict
+
+
+def _live_link(link: dict[str, Any] | None) -> bool:
+    """Whether a viewer link on record can still be opened."""
+    if link is None:
+        return False
+    expires_at = link.get("expires_at")
+    return not isinstance(expires_at, (int, float)) or expires_at > time.time()
 
 
 def _stale_note(path: str, door: str) -> str:

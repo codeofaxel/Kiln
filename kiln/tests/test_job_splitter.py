@@ -70,7 +70,7 @@ class TestSplitJobDataclass:
 class TestSplitPlanDataclass:
     """SplitPlan to_dict() nests SplitJob dicts correctly."""
 
-    def test_to_dict_serialises_parts(self):
+    def test_to_dict_serializes_parts(self):
         parts = [
             SplitJob("p1", "/a", "pr1", "m1", 100, "pla", {}, "pending"),
             SplitJob("p2", "/b", "pr2", "m2", 200, "pla", {}, "pending"),

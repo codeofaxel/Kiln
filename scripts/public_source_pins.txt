@@ -15,9 +15,6 @@ kiln/tests/test_duet_adapter.py :: Configuration.h
 kiln/tests/test_duet_adapter.py :: GCodes2.cpp
 kiln/tests/test_duet_adapter.py :: Platform.cpp
 kiln/tests/test_duet_adapter.py :: RepRap.cpp
-kiln/tests/test_fault_in_the_screens_own_words.py :: DeviceErrorDialog.cpp
-kiln/tests/test_fault_in_the_screens_own_words.py :: DeviceManager.cpp
-kiln/tests/test_fault_in_the_screens_own_words.py :: HMS.cpp
 kiln/tests/test_multicolor_3mf.py :: Model.cpp
 kiln/tests/test_multicolor_3mf.py :: TriangleSelector.cpp
 kiln/tests/test_qoi_encoder.py :: qoi.h

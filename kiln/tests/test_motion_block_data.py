@@ -1,14 +1,11 @@
 """The shipped ``motion`` blocks keep the promises the loader makes.
 
-The loader (:mod:`kiln.motion_facts`) is lenient on purpose -- a bad word
-in the vocabulary becomes ``None`` and a warning, never a crash that takes
-the whole catalogue down.  That leniency would hide a data defect, so this
-file pins the shipped data to zero warnings, every field present, every
-field with a provenance entry, and the invariants the data is held to:
-a fact on a community source is null; a layout-inferred Z
-carrier agrees with the layout rule; the eight Bambu rows point at their
-``purge_station``; the three machines that home Z away from the plate are
-the only ones whose home runs unasked.
+The loader (:mod:`kiln.motion_facts`) turns a bad word into ``None`` and a
+warning, never a crash.  This file pins the shipped data to zero warnings,
+every field present, every field with a provenance entry, and the
+invariants the data is held to, each pinned by a test below: the eight
+Bambu rows point at their ``purge_station``; the machines that home Z away
+from the plate are the only ones whose home runs unasked.
 """
 from __future__ import annotations
 
@@ -53,7 +50,7 @@ class TestEveryRowAnswers:
                 assert set(src) == {"class"}, f"{key}.{field_name}: provenance shipped public: {sorted(set(src) - {'class'})}"
 
     def test_no_research_link_ships_public(self):
-        """The split rule every catalogue field honours: facts public, provenance in Kiln Pro."""
+        """The split rule every catalog field honors: facts public, provenance in Kiln Pro."""
         for key, row in _rows().items():
             blob = json.dumps(row["motion"])
             assert "http://" not in blob and "https://" not in blob, f"{key}: a link in the public motion block"
@@ -84,10 +81,8 @@ class TestEveryRowAnswers:
                 if facts.z_carrier != expected:
                     src = facts.source("z_carrier")
                     # The Voron 2.4 (CoreXY, flying gantry) and the Ender-5 Max
-                    # (slicer says i3, vendor says CoreXY bed-drops) are the two
-                    # exceptions on record; each rests on a vendor SENTENCE that
-                    # names the mechanism, never on the layout name alone.  The
-                    # sentence itself is research provenance, held in Kiln Pro.
+                    # (CoreXY, bed drops) are the two exceptions on record;
+                    # their sources are held in Kiln Pro.
                     assert src.source_class == "vendor_sentence", key
 
 
@@ -112,13 +107,13 @@ class TestTheFactsTheGateLeansOn:
 
     def test_the_corexz_top_switch_needs_the_vendor_to_say_top(self):
         facts = _facts()
-        # The V3's own page names a Z switch but not where it sits, and top
-        # versus bottom is what decides the plate check -- so it stays null.
+        # Where the V3's Z switch sits is not on record, and top versus
+        # bottom is what decides the plate check -- so it stays null.
         v3 = facts["ender3_v3"]
         assert v3.z_home_method is None
         assert v3.source("z_home_method").source_class == "community"
         assert v3.z_home_descends_onto_plate is True  # the refusing default
-        # The V3 Plus page says the hotend rises to the Z-axis limit switch.
+        # The V3 Plus homes Z away from the plate.
         plus = facts["ender3_v3_plus"]
         assert plus.z_home_method == "endstop_switch_top"
         assert plus.source("z_home_method").source_class == "vendor_sentence"
@@ -253,20 +248,20 @@ class TestThePublicNoteIsAProductSurface:
 class TestTheListsAMotionFactDecides:
     """Which machines are bed-slingers and which run Klipper are read from the
     motion block, never kept by hand.  A hand-kept list drifts: machines go
-    missing from it as the catalogue grows, and it names ids the catalogue
-    never had.  A row added to the catalogue joins both lists the day it
+    missing from it as the catalog grows, and it names ids the catalog
+    never had.  A row added to the catalog joins both lists the day it
     lands."""
 
     @staticmethod
     def _with_new_row(monkeypatch, motion_from: str) -> str:
         from kiln.printers import bed_fit
 
-        catalogue = dict(bed_fit._load_printer_intelligence())
-        catalogue["acme_newcomer"] = {
+        catalog = dict(bed_fit._load_printer_intelligence())
+        catalog["acme_newcomer"] = {
             "display_name": "Acme Newcomer",
             "motion": json.loads(json.dumps(_rows()[motion_from]["motion"])),
         }
-        monkeypatch.setattr(bed_fit, "_load_printer_intelligence", lambda: catalogue)
+        monkeypatch.setattr(bed_fit, "_load_printer_intelligence", lambda: catalog)
         return "acme_newcomer"
 
     def test_a_new_row_whose_bed_moves_in_y_is_a_bed_slinger(self, monkeypatch):
@@ -294,7 +289,7 @@ class TestTheListsAMotionFactDecides:
         assert not is_bedslinger("voron_2") and not is_bedslinger("aon_m2_plus")
         assert {"qidi_q2", "flashforge_adventurer5m", "sovol_sv07_plus"} <= klipper
 
-    def test_an_id_the_catalogue_never_had_is_no_bed_slinger(self):
+    def test_an_id_the_catalog_never_had_is_no_bed_slinger(self):
         from kiln.printability import is_bedslinger
 
         assert is_bedslinger("anycubic_mega") is False

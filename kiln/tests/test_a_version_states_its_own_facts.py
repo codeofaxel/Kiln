@@ -255,7 +255,7 @@ MIXED = {
     # The keys in design_recipe.VERSION_STORY_KEYS tell how one version was
     # made and are the version's own; the rest follows the part.
     "provenance",
-    # A part's name, role, colour and filament slot are the design's
+    # A part's name, role, color and filament slot are the design's
     # choices and travel; its files are the version's own.
     "parts",
 }

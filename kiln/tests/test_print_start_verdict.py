@@ -1,29 +1,14 @@
 """One verdict for "did the print start?", and an envelope that agrees with it.
 
-The shape, measured twice on a Bambu A1.  A print that ran to completion
-came back from ``slice_and_print`` like this::
-
-    outer:  {"success": true,  "message": "Sliced, uploaded, and started
-             printing mesh_ce55d43d.stl."}
-    inner:  {"print": {"success": false, "message": "Print command sent for
-             mesh_ce55d43d.3mf but printer reported a failure.",
-             "job_id": null}}
-
-Two defects, one envelope.  The outer ``success`` was hardcoded ``True`` — it
-had never read the print result at all, so it was right by luck and would have
-said the same thing about a genuine refusal.  The inner ``success`` was a false
-negative: the adapter's start check read the printer's MQTT status cache
-microseconds after publishing the command, and that cache still held the
-previous, cancelled job's ``gcode_state="failed"``.  The message pins the
-branch — it carries no error detail, so no error code was seen, so the only
-branch that can produce it is the stale ``failed`` state.
-
-The rule that fixes the class: a reading that predates the command is not a
-verdict on the command.
+The outer and inner ``success`` of a ``slice_and_print`` result must agree,
+and the outer one is derived from the print result rather than assumed.  A
+status reading that predates the command is not a verdict on the command:
+an adapter that reports a failure from a cached state older than the command
+is labelled, not published as the verdict.
 
 These tests cover the shared resolver and the ``slice_and_print`` tool wiring
-(real tool, mocked slicer and adapter — the house idiom), and they prove the
-envelope assertion has teeth by feeding it the shape that shipped.
+(real tool, mocked slicer and adapter), and they prove the envelope assertion
+has teeth by feeding it a contradictory envelope.
 """
 
 from __future__ import annotations
@@ -43,7 +28,7 @@ from kiln.print_start_verdict import (
 )
 from kiln.printers.base import PrinterState, PrinterStatus, PrintResult, UploadResult
 
-# The two strings as the printer and the tool actually produced them.
+# An adapter's failure message and the tool's outer message.
 INCIDENT_ADAPTER_MESSAGE = (
     "Print command sent for mesh_ce55d43d.3mf but printer reported a failure."
 )
@@ -95,10 +80,8 @@ class _FakeAdapter:
 
 
 def _incident_adapter(**overrides) -> _FakeAdapter:
-    """The A1 as it behaved: a failure verdict read off a stale cache.
-
-    ``age=60`` is the point — the reading the adapter judged by is a minute
-    older than the command being judged.
+    """A printer whose failure verdict is read off a reading older than the
+    command: ``age=60``, a minute older than the command being judged.
     """
     kwargs = {
         "result": PrintResult(success=False, message=INCIDENT_ADAPTER_MESSAGE),
@@ -116,7 +99,7 @@ def _incident_adapter(**overrides) -> _FakeAdapter:
 
 class TestResolvePrintStart:
     def test_uncorroborated_failure_is_accepted_not_failed(self):
-        """The measured incident: a stale read is not a verdict."""
+        """A stale read is not a verdict."""
         adapter = _incident_adapter()
         verdict = resolve_print_start(
             adapter,
@@ -246,8 +229,7 @@ class TestResolvePrintStart:
 def assert_envelope_agrees(resp: dict, inner_key: str = "print") -> None:
     """The two halves of a print envelope must say the same thing.
 
-    This is the assertion the shipped envelope failed.  It is a named helper
-    so a test below can prove it catches that shape rather than trusting it.
+    A named helper, so a test below can prove it catches a contradiction.
     """
     inner = resp[inner_key]
     assert resp["success"] == inner["success"], (
@@ -261,7 +243,7 @@ def assert_envelope_agrees(resp: dict, inner_key: str = "print") -> None:
 
 
 def test_the_assertion_catches_the_envelope_that_shipped():
-    """Prove the check has teeth by handing it the measured contradiction."""
+    """Prove the check has teeth by handing it a contradictory envelope."""
     shipped = {
         "success": True,
         "print_start": "started",
@@ -346,9 +328,6 @@ def _run_slice_and_print(
                 _st, "_apply_bed_fit_gate",
                 return_value=(str(stl), None, bed_fit or {}),
             ), \
-            patch.object(
-                _st, "_multicolor_flatten_advisory", return_value=(None, None),
-            ), \
             patch("kiln.slicer.slice_file", side_effect=fake_slice_file):
         return slicer_tools["slice_and_print"](
             input_path=str(stl), material="PLA", skip_validation=True,
@@ -358,22 +337,16 @@ def _run_slice_and_print(
 class TestSliceAndPrintEnvelope:
     @pytest.fixture(autouse=True)
     def _skip_preview_gate(self, monkeypatch):
-        """This suite predates the preview-consent gate and is not about it.
-
-        ``slice_and_print`` now requires a preview token (the gate itself
-        is tested in test_the_user_is_actually_asked.py).  These cases
-        are about whether the two halves of the returned envelope agree
-        about a print that did start, so they take the same bypass CI
-        does rather than each carrying a token they have no opinion
-        about.  Without it every case here stops at
-        PREVIEW_NOT_CONFIRMED and never reaches the envelope.
+        """The preview-consent gate is bypassed here; these cases are about
+        the envelope.  The gate itself is tested in
+        test_the_user_is_actually_asked.py.
         """
         monkeypatch.setenv("KILN_SKIP_PREVIEW_GATE", "1")
 
     def test_the_measured_incident_no_longer_contradicts_itself(
         self, slicer_tools, tmp_path,
     ):
-        """The A1 case: a stale failure, a print that really started."""
+        """A stale failure, a print that really started."""
         resp = _run_slice_and_print(slicer_tools, tmp_path, _incident_adapter())
 
         assert_envelope_agrees(resp)
@@ -419,7 +392,7 @@ class TestSliceAndPrintEnvelope:
     def test_what_the_gate_did_to_the_mesh_rides_the_result(
         self, slicer_tools, tmp_path,
     ):
-        """The gate may slice a copy -- centred, turned, Kiln's mesh of a
+        """The gate may slice a copy -- centered, turned, Kiln's mesh of a
         STEP turned -- and this door must say so, as ``slice_model`` does,
         never print it silently."""
         turned = {
@@ -464,9 +437,7 @@ class TestSliceAndPrintEnvelope:
 class TestSchedulerDispatch:
     """A queued job the printer actually took must not be requeued.
 
-    This is the door where the stale-read failure has teeth rather than
-    confusion: requeuing sends the same file back at a machine that is
-    already running it.
+    Requeuing would send the same file back at a machine already running it.
     """
 
     def _dispatch(self, *, age: float | None):

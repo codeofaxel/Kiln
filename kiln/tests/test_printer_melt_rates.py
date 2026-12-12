@@ -1,6 +1,6 @@
 """A slice asks its own printer how fast the material can melt.
 
-The material catalogue's figure is a cautious one that holds on every
+The material catalog's figure is a cautious one that holds on every
 printer; the figure for one printer and nozzle is kiln-pro's, reached through
 :mod:`kiln._pro_melt_bridge`; these tests pin what a slice does with an answer,
 with no answer, and with each way an answer can fail to come.

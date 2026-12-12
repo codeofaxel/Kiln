@@ -31,7 +31,7 @@ _OBJ_BODY = (
     "usemtl painted\nf 1/1 2/2 3/3\n"
 )
 
-#: A material a test can recognise again: this exact diffuse colour, as the
+#: A material a test can recognize again: this exact diffuse color, as the
 #: 0-255 channels a loaded material carries.
 _WITNESS_MTL = "newmtl painted\nKd 0.5 0.25 0.125\n"
 _WITNESS_KD = (128, 64, 32)
@@ -44,7 +44,7 @@ def _write_obj(folder: Path, mtllib: str, name: str = "part.obj") -> str:
 
 
 def _diffuse(mesh) -> tuple[int, int, int] | None:
-    """The mesh's diffuse colour, or ``None`` when it has no material."""
+    """The mesh's diffuse color, or ``None`` when it has no material."""
     material = getattr(getattr(mesh, "visual", None), "material", None)
     diffuse = getattr(material, "diffuse", None)
     if diffuse is None:
@@ -65,8 +65,8 @@ def _read_a_mesh(path: str):
 
 @pytest.fixture
 def outside(tmp_path: Path) -> Path:
-    """A readable MTL somewhere else on this disk, with a colour a test can
-    recognise if it ever arrives."""
+    """A readable MTL somewhere else on this disk, with a color a test can
+    recognize if it ever arrives."""
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     path = elsewhere / "secret.mtl"
@@ -143,7 +143,7 @@ def test_the_mtl_beside_the_obj_is_read(tmp_path):
 def test_a_windows_exporter_absolute_path_still_finds_its_mtl(tmp_path):
     """A real exporter writes the path the file had on ITS machine
     (``mtllib C:\\Users\\sam\\part.mtl``).  The companion file arrives in the
-    same folder, so the name's last part finds it -- the behaviour trimesh
+    same folder, so the name's last part finds it -- the behavior trimesh
     already had, kept, because refusing it would refuse real customer files.
     """
     folder = tmp_path / "upload"

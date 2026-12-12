@@ -1,11 +1,8 @@
 """A subscriber on a plain install is on their plan.
 
-Until this module existed, every gate in this package imported
-``kiln.licensing``, which only kiln-pro supplied.  On a ``pip install
-kiln3d`` the import failed and each gate fell back to Free on its own: a
-paying Business customer who had signed in was refused ``fleet_status``,
-capped at one printer at a time, and told to connect a machine that was
-already connected.
+On a plain ``pip install kiln3d`` the gates in this package read the
+signed-in account's plan, so a signed-in subscriber gets their plan's tools
+and printer limits without kiln-pro installed.
 
 Covers ``kiln.account_plan`` (the plan of the signed-in account, kept
 current from ``GET /api/auth/whoami``) through the names the gates import
@@ -458,7 +455,7 @@ class TestWithKilnPro:
 class TestThePlanCommands:
     """``kiln upgrade`` and ``kiln license-info`` on an
     install without kiln-pro.  They must not end in a traceback there: the
-    licence manager they ask for is kiln-pro's."""
+    license manager they ask for is kiln-pro's."""
 
     @pytest.fixture
     def cli(self, monkeypatch, plain_install):

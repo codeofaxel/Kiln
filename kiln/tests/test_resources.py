@@ -59,7 +59,7 @@ def _clean_singletons():
     """Reset the module-level singletons before each test.
 
     Must access via ``_srv._get_*()`` (not imported bindings) because the
-    singletons are lazily initialised — the module-level names start as
+    singletons are lazily initialized — the module-level names start as
     ``None`` and are only assigned by the getter functions.
     """
     registry = _srv._get_registry()

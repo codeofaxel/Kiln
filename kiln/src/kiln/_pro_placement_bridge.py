@@ -1,22 +1,14 @@
 """Public-Kiln → kiln-pro placement bridge: where a plate-clearance VERDICT comes from.
 
-A slice used to ignore what was already on the plate: a part left behind by
-the last print, and the new one centred by the bed-fit gate -- onto it.
-The plate record (:mod:`kiln.plate_state`) now says when the plate still
-holds a part; this bridge asks whether a second part can go beside it,
-and where.
+The plate record (:mod:`kiln.plate_state`) says when the plate still holds
+a part; this bridge asks whether a second part can go beside it, and where.
 
 Public Kiln owns the doors and the floor: the ``placement`` argument on
-every slice door, the record, the refusal wording, the translation of the
-mesh to the spot that was named, the second look at the sliced file, and
-the fail-closed default -- an occupied plate with no verdict is never
-sliced onto.  What it does not own is the verdict: how far a head, its
-fans and its purge reach around a part of that height, which rows the
-machine reserves, how tall a tower or a skirt makes the new part's
-footprint.  That is a reading of each machine kept by kiln-pro
-(https://kiln3d.com) and handed over one verdict at a time.  Nothing here
-computes clearance; a caller that finds itself doing so is on the wrong
-side of this file.
+every slice door, the record, the refusal wording, moving the mesh to the
+spot that was named, the check of the sliced file, and the fail-closed
+default -- an occupied plate with no verdict is never sliced onto.  The
+verdict itself comes from kiln-pro (https://kiln3d.com), one verdict at a
+time; nothing here computes clearance.
 
 A verdict reaches a door from one of two places, tried in order:
 
@@ -29,10 +21,8 @@ A verdict reaches a door from one of two places, tried in order:
    kiln-pro feature (https://kiln3d.com/pricing), and the verdict's own
    ``tier`` block says so.
 
-There is deliberately **no cache**.  A motion plan describes a machine and
-can be kept; a placement verdict describes the plate as it stands NOW --
-the part that is on it, its height, the spot being asked for -- and a
-kept verdict would be an answer about a different plate.  When neither
+There is **no cache**: a placement verdict describes the plate as it
+stands now, so every verdict is asked fresh.  When neither
 source answers, the bridge says why (:data:`OFFLINE`, :data:`SIGNED_OUT`,
 :data:`NOT_ANSWERED`) so the door can word one honest sentence, and the
 door refuses: fail closed, never "no verdict, so proceed".
@@ -90,7 +80,7 @@ Verdict (``schema: "placement_verdict/1"``)::
 ``plate.jobs`` is every part on the plate (a second one started the quiet
 way beside the first), each with its own file when the ledger has it;
 ``plate.fingerprint`` is the record's own hash of them.  ``start`` rides an
-ok verdict on the sliced file: the quiet start's plan -- the paid half --
+ok verdict on the sliced file: the quiet start's plan (a paid feature)
 or, below its tier, ``available: false`` and the lift floor alone, with
 the tier it needs when the plan would stand, and the plan's own refusal
 and no tier when it would not.  The slicing door hands the plan to the
@@ -160,10 +150,7 @@ _GCODE_FIELDS = ("occupant_gcode", "sliced_gcode")
 def _local_pro() -> Any | None:
     """``kiln_pro.placement.bridge`` when it is installed, else ``None``.
 
-    Imported on every call rather than cached at import time, for the same
-    reason the motion bridge does: the public package is imported before an
-    embedding host has decided whether the overlay is present, and a test
-    that installs or removes the pro package mid-process must see the change.
+    Imported on every call, so an install or removal mid-process is seen.
     """
     try:
         from kiln_pro.placement import bridge  # type: ignore[import-not-found]
@@ -223,8 +210,7 @@ def ask(request: dict[str, Any], *, timeout: float | None = None) -> tuple[dict[
 
 
 def _call_local(build_verdict: Any, request: dict[str, Any]) -> Any:
-    """The local builder takes the request document; a builder written to
-    the motion bridge's keyword shape is met halfway."""
+    """Call the local builder with the request document, or with its fields as keywords."""
     try:
         return build_verdict(request)
     except TypeError:
@@ -272,9 +258,8 @@ def hosted_form(request: dict[str, Any]) -> dict[str, Any]:
 
     ``{"path": p}`` becomes ``{"name": basename, "gz_b64": ...}``; a body
     over :data:`MAX_GZ_BYTES` after gzip, or a path that cannot be read,
-    travels as ``null`` -- the engine then uses the record's box, which is
-    the honest fallback, never a truncated toolpath that reads as a shorter
-    part.  The request itself is not modified.
+    travels as ``null`` and the engine then uses the record's box; a body is
+    never truncated.  The request itself is not modified.
     """
     out = dict(request)
     for field in _GCODE_FIELDS:
@@ -367,17 +352,16 @@ def request_for(
             "file": j.file,
             "footprint_mm": list(j.footprint_mm) if j.footprint_mm else None,
             "max_z_mm": j.max_z_mm,
-            # The model the print was STARTED on, so the engine can refuse
-            # a printer re-declared since -- as the motion planner does.
+            # The model the print was started on; a printer re-declared
+            # since is refused.
             "printer_id": j.printer_id,
         }
 
     # Every part on the plate, first to last, each with its own file when
     # the ledger has it; ``job`` and ``occupant_gcode`` beside them are the
-    # last one, the shape the wire has always carried.  The fingerprint is
-    # the record's own (:func:`kiln.plate_state.fingerprint`); the engine
-    # echoes it into the start plan and the file carries it, so a start is
-    # judged against the plate as it stands then.
+    # last one.  The fingerprint is the record's own
+    # (:func:`kiln.plate_state.fingerprint`); the start plan and the file
+    # carry it, so a start is judged against the plate as it stands then.
     plate: dict[str, Any] = {
         "status": state.status,
         "job": _job_dict(job) if job is not None else None,
@@ -468,7 +452,7 @@ def job_envelope(file_path: str) -> dict[str, Any]:
                     ],
                     "layer_height_mm": _DEFAULT_LAYER_HEIGHT_MM,
                     "tower_mm": None,
-                    "colour_changes_at_mm": [],
+                    "colour_changes_at_mm": [],  # spelling-ok: wire key
                     "skirt_mm": _DEFAULT_SKIRT_MM,
                 }
         if part is None:
@@ -483,7 +467,7 @@ def job_envelope(file_path: str) -> dict[str, Any]:
                     "size_mm": [round(x1 - x0, 3), round(y1 - y0, 3), round(float(max_z), 3)],
                     "layer_height_mm": _DEFAULT_LAYER_HEIGHT_MM,
                     "tower_mm": None,
-                    "colour_changes_at_mm": [],
+                    "colour_changes_at_mm": [],  # spelling-ok: wire key
                     "skirt_mm": 0.0,
                 }
     except Exception:  # noqa: BLE001 -- unreadable geometry is "no envelope", and the survey says so
@@ -529,8 +513,7 @@ def plate_reading(name: str, adapter: Any, job: Mapping[str, Any] | None) -> dic
     Kiln asking itself, never a command on the machine.  Never raises: a
     plate that cannot be read is a reading with no request and the reason
     in ``unreadable``, so the survey's row for it says so instead of being
-    missing (a fleet answer over a partial fleet is a confident answer
-    about the wrong fleet).
+    missing.
     """
     job = dict(job or {})
     part = job.get("part") if isinstance(job.get("part"), dict) else None
@@ -555,8 +538,7 @@ def plate_reading(name: str, adapter: Any, job: Mapping[str, Any] | None) -> dic
         from kiln.printers.print_gate import same_bed_machine_id
 
         with internal_read():
-            # The declared camera only, never a frame: a survey of twenty
-            # machines must not pull twenty JPEGs.
+            # The declared camera only, never a frame.
             reading["camera"] = plate_state.camera_of(adapter)
             reading["camera_clause"] = plate_state.camera_could_settle(adapter)
             printer_id = plate_state.declared_model_of(adapter)
@@ -589,9 +571,8 @@ def fleet_readings(
     *adapters* is the registry's name -> adapter map; a name not in it is
     read as a plate Kiln cannot see.  With *wire* the readings are in the
     form the hosted service takes: each request through :func:`hosted_form`
-    with the job's own sliced file left OUT of every request -- the job is
-    one file and travels once, beside the readings, so twenty machines do
-    not carry twenty copies of it, and each machine's serial as a one-way
+    with the job's own sliced file left OUT of every request (it travels
+    once, beside the readings), and each machine's serial as a one-way
     code.
     """
     out: dict[str, dict[str, Any]] = {}

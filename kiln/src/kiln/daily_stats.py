@@ -37,22 +37,12 @@ _lock = threading.Lock()
 def _recording_suppressed() -> bool:
     """True when a test/CI runner would otherwise write REAL telemetry.
 
-    The heartbeat refuses to SEND from CI (its ``_CI_ENV_VARS`` guard);
-    recording needs the same guard, or a test suite driving real adapters
-    or the installed server writes phantom counts into the developer's
-    actual ``~/.kiln/daily_stats.json`` and the next real heartbeat ships
-    them.  Same env list, applied at the write side.
-
-    A test that repoints ``_STATS_PATH`` at its own temp file is asking
-    to exercise recording — a custom path is never suppressed.
+    The write-side twin of the heartbeat's send guard.  A test that
+    repoints ``_STATS_PATH`` at its own temp file is never suppressed.
     """
     if _STATS_PATH != _DEFAULT_STATS_PATH:
         return False
-    # A local `pytest` run sets no CI variable, so delegating to the
-    # heartbeat's CI check alone would let developer test runs write real
-    # telemetry — the exact failure this guard exists to stop.  Check
-    # the test runner FIRST; the CI list is the remote half of the same
-    # question, not the whole of it.
+    # A pytest run is suppressed first, then CI and the other runners.
     if os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules:
         return True
     try:
@@ -66,35 +56,24 @@ def _recording_suppressed() -> bool:
         return any(os.environ.get(v) for v in ("CI", "PYTEST_CURRENT_TEST"))
 
 # A real MCP tool name: lowercase, starts alpha, 3-65 chars.  The
-# per-tool counter only records names matching this so a weird
-# callable ``__name__`` (or anything not a genuine tool) can't ride
-# into the anonymous heartbeat as a "tool".
+# per-tool counter only records names matching this.
 _TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,64}$")
-# Cap distinct tool names tracked per day.  A real user touches well
-# under this; the cap just stops the local file (and the heartbeat
-# payload) from growing without bound.  Existing names keep counting
+# Cap distinct tool names tracked per day, so the local file (and the
+# heartbeat payload) cannot grow without bound.  Existing names keep counting
 # once the cap is reached; only brand-new names past the cap are dropped.
 _TOOL_CALLS_MAX_DISTINCT = 300
 
 # A print is counted the moment it STARTS (see
-# ``PrinterAdapter.start_print``), which is the only signal every adapter
-# emits.  Its outcome may be recorded later — by the terminal-state hook
-# or by an agent calling ``record_print_outcome`` — and that must not
-# count the same physical print a second time.  So each start leaves a
-# pending token here, and the first outcome for that printer/file
-# consumes one instead of incrementing.
+# ``PrinterAdapter.start_print``).  Each start leaves a pending token here,
+# and the first outcome for that printer/file consumes one instead of
+# incrementing, so a print is counted once.
 #
 # Entries are ``{"printer": str, "file": <token>, "ts": float}``, where
-# the file is a short hash of its basename rather than the name itself —
-# matching only needs both sides to agree, and a telemetry file has no
-# business holding what users called their models.  Bounded so a machine
-# whose outcomes are never recorded can't grow the day file; the oldest
-# tokens are dropped first.
+# the file is a short hash of its basename, never the name itself.
+# Bounded; the oldest tokens are dropped first.
 _PENDING_STARTS_MAX = 32
-# A print can legitimately run for days, so a token only expires when it
-# is old enough that no print could still be attached to it.  Erring long
-# is the safe direction: a stale token suppresses at most one count,
-# while expiring early re-opens the double-count it exists to prevent.
+# A token expires when it is old enough that no print could still be
+# attached to it.
 _PENDING_START_TTL_S = 7 * 24 * 3600
 
 # Outcome job ids already accounted for.  ``record_print_outcome`` is
@@ -111,12 +90,9 @@ _VALID_EVENTS = frozenset({
 })
 
 # Tool name → daily counter, applied at the tool-dispatch chokepoint
-# (``server._record_local_tool_call``).  This is how a counter covers a
-# whole tool FAMILY — kiln-pro's included, since pro tools dispatch
-# through the same server — without each tool remembering to phone in:
-# before this map, ``generations`` counted 2 of the ~25 tools that make
-# models, ``textures`` counted zero, and the entire pro surface was
-# invisible.  Names, not code paths, so nothing here imports kiln-pro.
+# (``server._record_local_tool_call``), so a counter covers a whole tool
+# family, kiln-pro's included.  Names, not code paths, so nothing here
+# imports kiln-pro.
 #
 # NOT in this map, deliberately:
 # - Tools that record in their own body, most of them with a detail
@@ -159,7 +135,7 @@ TOOL_EVENT_MAP: dict[str, str] = {
             "decorate_during_print", "decorate_during_print_fleet",
             "deboss_during_print", "iterate_decoration",
             "auto_multicolor_from_texture",
-            # Colouring a part: each changes the colours it prints in.
+            # Coloring a part: each changes the colors it prints in.
             "auto_color_by_height", "auto_color_by_region",
             "paint_decoration_faces",
         ),
@@ -175,7 +151,7 @@ def _result_payload(result: Any) -> dict | None:
 
     The result arrives in whatever shape the MCP layer produced: the raw
     dict, an ``(unstructured, structured)`` tuple, or a list of content
-    blocks whose first block's text is the JSON-serialised dict.
+    blocks whose first block's text is the JSON-serialized dict.
     """
     try:
         if isinstance(result, dict):
@@ -202,17 +178,9 @@ def _payload_failed(payload: dict) -> bool:
 def _result_looks_failed(result: Any) -> bool:
     """Best-effort: did this tool result carry Kiln's failure shape?
 
-    Tools report failure by RETURNING ``{"success": False, ...}``
-    (``_error_dict``), not by raising — so the dispatch hook, which only
-    knows the call returned, needs a peek inside (:func:`_result_payload`).
-    Unknown shapes count as success — the status quo for a returned call —
-    so a new wire format degrades to slight overcount, never to silent zero.
-
-    BOTH failure spellings count.  ``{"success": False}`` is the public
-    house style and ``{"status": "error"}`` is common across the kiln-pro
-    plugin surface, which dispatches through this same hook — so reading
-    only the first meant a failed pro tool was counted as a successful
-    generation.
+    Reads the reply inside the result (:func:`_result_payload`); both
+    ``{"success": False}`` and ``{"status": "error"}`` count as failed.
+    Unknown shapes count as success.
     """
     payload = _result_payload(result)
     return payload is not None and _payload_failed(payload)
@@ -320,31 +288,14 @@ def _empty_day() -> dict[str, Any]:
         "generation_providers": {},  # {"meshy": 2, "openscad": 9}
         "marketplace_searches": {},  # {"makerworld": 4, "thingiverse": 1}
         # Tier-denial counters: tool_name → number of TIER_REQUIRED
-        # rejections today.  This is the key funnel-leak signal for
-        # "user paid on the web but never synced their local agent" —
-        # every denial here is a user reaching for a locked door they
-        # should already have a key to.  Rolled up in the daily
-        # heartbeat so we can see which tools are driving upgrades
-        # vs. which are just hitting unsynced machines.
+        # rejections today, rolled up in the daily heartbeat.
         "tier_denials": {},        # {"fleet_status": 2, "texture_apply": 1}
         # Not-signed-in refusals: tool_name -> times a caller reached
-        # for a capability and was told to pair an account first.  The
-        # call never leaves the machine, so no server counter can see
-        # it — which made the product's most common refusal invisible.
+        # for a capability and was told to pair an account first.
         "account_wall": {},        # {"apply_image_texture": 3}
-        # Tools that FAILED today — {tool_name: count}.  The companion to
-        # tool_calls, and the pair is the point: a count of failures alone
-        # cannot tell a broken tool from a popular one, while the ratio
-        # can.  Recorded at the same dispatch chokepoint, so it covers
-        # every tool family including kiln-pro's, and it counts a tool
-        # that RAISED as well as one that returned a failure envelope —
-        # a hook placed after the call sees only the second kind, because
-        # a raising tool never reaches it at all.
-        #
-        # Kept as its own map rather than folded into tier_denials or
-        # account_wall because those two are the product working: a
-        # locked door, a caller we don't know yet.  This one is Kiln not
-        # working, which is a different question with a different owner.
+        # Tools that FAILED today — {tool_name: count}, the companion to
+        # tool_calls.  Recorded at the same dispatch chokepoint, for a tool
+        # that raised and for one that returned a failure envelope.
         "tool_failures": {},       # {"start_print": 4}
         # The failures above that were refusals (failure_was_refused): a
         # reply naming what Kiln checked and why it said no.  The rest of
@@ -352,24 +303,14 @@ def _empty_day() -> dict[str, Any]:
         # the same call, so a refusal this install could not count reads
         # as broke and never the other way round.
         "tool_failures_refused": {},  # {"start_print": 3}
-        # Which multi-material unit Kiln SAW on the printer it asked —
+        # Which multi-material unit Kiln saw on the printer it asked —
         # {kind: count_today}, over the closed vocabulary
-        # kiln.multi_material.KINDS defines — never re-listed here, so a
-        # new unit kind cannot leave a stale roster in a comment.  Recorded at
-        # the one reader every filament-change door goes through, so it
-        # answers the question nobody could until now: how many Klipper
-        # installs actually carry an MMU.  "none" is counted on purpose —
-        # it is the denominator; a failed read ("unknown") is not, because
-        # it is evidence of nothing.
+        # kiln.multi_material.KINDS defines.  Recorded at the one reader
+        # every filament-change door goes through.  "none" is counted; a
+        # failed read ("unknown") is not.
         "multi_material_seen": {}, # e.g. {"happy_hare": 3, "none": 12}
-        # Upgrade-nudge funnel: stage -> count today.  Stages are a
-        # CLOSED vocabulary (_UPDATE_NUDGE_STAGES), not tool names: the
-        # question is "did the offer get shown, taken, and did it work",
-        # and each stage failing means something different.  A nudge
-        # shown with no attempt is an agent that never relayed it; an
-        # attempt with no success is an upgrade that cannot run on that
-        # machine (a managed venv, a system Python).  Same fix bucket,
-        # opposite fixes.
+        # Update-nudge funnel: stage -> count today, over the CLOSED
+        # vocabulary _UPDATE_NUDGE_STAGES.
         "update_nudge": {},        # {"shown_tool_result": 1, "upgrade_ok": 1}
         # Sign-in funnel: stage -> count today, over the CLOSED vocabulary
         # _ACCOUNT_NUDGE_STAGES.  Where an account was offered (at connect,
@@ -377,30 +318,17 @@ def _empty_day() -> dict[str, Any]:
         # setup when the install is holding it to generic limits for want
         # of a sign-in), whether a sign-in was started and through which
         # door, how it ended, and whether it followed a limits nudge.
-        # Every stage happens on this machine; the server sees a device
-        # code being made and claimed, never the offer that led to it.
         "account_nudge": {},       # {"offered_connect": 1, "started_chat": 1}
-        # Per-tool call counts: tool_name → times called today.  Counts
-        # EVERY local tool dispatch (not just the six outcome events),
-        # so the anonymous heartbeat can finally show what unsigned
-        # local users actually do — the "tools per month" signal that
-        # was previously invisible for anyone not signed in.  Names +
-        # counts only, never arguments or paths.
+        # Per-tool call counts: tool_name → times called today, for every
+        # local tool dispatch.  Names + counts only, never arguments or
+        # paths.
         "tool_calls": {},          # {"generate_coaster": 4, "slice_model": 2}
-        # Per-surface splits of the day's activity.  The counters above
-        # cannot say whether anyone still uses the CLI: every engine
-        # chokepoint is shared between the CLI and the MCP server, so a
-        # slice recorded at ``slicer.slice_file`` looks identical from
-        # both doors — which is how the CLI's profile-mapping fork
-        # stayed broken for ~6 months with nobody able to tell whether
-        # that surface had users at all.  The surface is resolved ONCE,
-        # at the process entry point (kiln/surface.py), never guessed
-        # per call site.
+        # Per-surface splits of the day's activity.  The surface is
+        # resolved ONCE, at the process entry point (kiln/surface.py),
+        # never guessed per call site.
         #
-        # surface_sessions: {surface: process starts today}.  A CLI run
-        # that records no event (``kiln status``, ``kiln --help``) is
-        # still a person using the CLI, and for the "does the CLI have
-        # users" question the bare invocation IS the signal.
+        # surface_sessions: {surface: process starts today}, including a
+        # CLI run that records no event (``kiln status``, ``kiln --help``).
         # surface_events: {surface: {event_type: count}} — the same
         # increments as the scalar counters above, attributed.  A
         # process that never declared a door records under "unknown";
@@ -419,12 +347,8 @@ def _empty_day() -> dict[str, Any]:
         "agent_hosts": {},        # {"claude-ai": 1, "claude-code claude-desktop": 2}
         "agent_host_facts": {},   # {"claude-ai v:0.1.0": 1, "claude-ai apps": 1}
         # Which parametric design templates got built today —
-        # {template_id: count}.  The `generations` scalar counts ~25
-        # tools that make a model and cannot say whether any of them was
-        # a template, so "does anyone use the template library" and "we
-        # have no way to tell" were the same number.  Template ids only:
-        # never the parameter VALUES, which are the user's own
-        # dimensions and say what they are building.
+        # {template_id: count}.  Template ids only: never the parameter
+        # values, which are the user's own dimensions.
         "template_uses": {},       # {"shelf_bracket": 3, "stackable_bin": 1}
         # Whether live video from a printer's camera worked, as classes:
         # {"<model>|<channel>|<source>|<event>": count}.  Written by the
@@ -439,9 +363,6 @@ def _empty_day() -> dict[str, Any]:
         # MOTION_VERBS / MOTION_OUTCOMES below.  Written by the executor
         # every plan runs through (kiln.printers.motion_plan) and the
         # filament doors that run a plan whole; see record_motion_outcome.
-        # This is the only evidence that a sequence derived from a vendor's
-        # file works on the machine it was derived for: the walk happens
-        # on the owner's own printer and never touches a server.
         "motion_outcomes": {},
         # How far the lessons that teach Kiln a printer get, as counts:
         # {"<stage>|<lesson>[|<detail>]": count} over the closed vocabulary
@@ -494,34 +415,23 @@ _ROLLOVER_MAPS = (
 def _archive_completed_day(data: dict[str, Any]) -> dict[str, Any]:
     """Return a fresh day that remembers the day that just ended.
 
-    The heartbeat fires ONCE, when the Kiln server starts, and reads
-    whatever counters exist at that instant.  Since you must start the
-    server to do anything with Kiln, today's counters are ~always zero
-    at that moment — so the reported activity would systematically
-    undercount, and read as "nobody prints" rather than "we sample before
-    the work happens".  Preserving the finished day lets the heartbeat send
-    a whole day's real numbers, one day behind.
+    The heartbeat reads the counters when the server starts, so the
+    finished day is kept for it to report whole, one day behind.
     """
     fresh = _empty_day()
     previous = {"date": data.get("date")}
     for key in _ROLLOVER_COUNTERS:
         previous[key] = data.get(key, 0)
-    # The name→count maps need carrying for the same reason the scalars
-    # do, and were missed when this function was written.  The heartbeat
-    # samples at server start, so a denial recorded at 15:00 only ever
-    # shipped if the server also restarted before midnight; otherwise the
-    # day rolled over, the map reset to {}, and the evidence was gone.
-    # That is the likeliest reason only 8 of 747 production heartbeats
-    # carried any tier_denials at all.
+    # The name→count maps are carried through the rollover like the
+    # scalars, so a map recorded during the day is reported.
     for key in _ROLLOVER_MAPS:
         carried = data.get(key)
         if isinstance(carried, dict) and carried:
             previous[key] = carried
     if previous["date"]:
         fresh["previous"] = previous
-    # Print bookkeeping is not a counter — it spans the day boundary by
-    # design.  A print started at 23:50 lands its outcome tomorrow, and
-    # dropping its token at midnight would count that print twice.
+    # Print bookkeeping is not a counter: it spans the day boundary, so a
+    # print started before midnight is still counted once.
     for key in ("pending_starts", "counted_outcomes", "counted_hours"):
         carried = data.get(key)
         if isinstance(carried, list):
@@ -757,13 +667,9 @@ def _take_pending_start(
     """Consume one pending start token, oldest match first.
 
     Returns True when this print was already counted at start (so the
-    caller must NOT increment).  Matching is deliberately forgiving:
-    ``printer`` is the adapter's own name at start but may arrive as a
-    registry name from an agent-recorded outcome, and either side can be
-    missing a file — so a match on EITHER identity claims the token, and
-    a lone outstanding token is claimed on the strength of being alone.
-    Being forgiving here trades a possible missed count for a guaranteed
-    absence of double counting; the counter it feeds already errs low.
+    caller must NOT increment).  A match on either the printer or the
+    file claims the token, and a lone outstanding token is claimed by any
+    outcome.
     """
     pending = data.get("pending_starts")
     if not isinstance(pending, list) or not pending:
@@ -951,24 +857,16 @@ def _record_name_count(
 ) -> None:
     """Increment ``data[bucket][tool_name]`` for today.  Never raises.
 
-    The three name→count maps (tool calls, tier denials, account-wall
-    hits) are the same structure with the same hygiene needs, so they
-    share one recorder.  They did not always: ``record_tier_denial`` was
-    written separately and validated nothing, which is how ``%s%s%s``
-    and ``/tmp/pp-fuzz`` reached the production heartbeat table while
-    the identically-shaped ``tool_calls`` map stayed clean.  Two
-    functions doing one job is how one of them ends up wrong.
+    Every name→count map (tool calls, tier denials, account-wall hits and
+    the rest) shares this one recorder, so all get the same key validation
+    and cap.
 
     Keys must look like a real tool name (``_TOOL_NAME_RE``) and each
     map is capped at ``_TOOL_CALLS_MAX_DISTINCT`` distinct names per day
     so neither the local file nor the heartbeat payload can grow without
     bound.  Names and counts only — never arguments or paths.
     """
-    # A non-string name is dropped, not raised on.  ``(tool_name or "")``
-    # alone let an int through to ``.strip()`` and the AttributeError
-    # escaped — the whole point of this module is that a counter can never
-    # turn a working call into a crash, and every caller relying on an
-    # outer suppress() is one refactor away from losing that.
+    # A non-string name is dropped, not raised on.
     if not isinstance(tool_name, str):
         return
     name = tool_name.strip()
@@ -995,10 +893,10 @@ def _record_name_count(
 def record_tier_denial(tool_name: str) -> None:
     """Increment the TIER_REQUIRED denial counter for ``tool_name``.
 
-    Called from every path that refuses a caller for their licence tier:
+    Called from every path that refuses a caller for their license tier:
     :func:`requires_tier` here and in kiln-pro, and kiln-pro's inline
     ``check_pro`` / ``check_business`` / ``check_enterprise`` gates.
-    Shows which locked doors people are actually pushing on.
+    Counts which plan-gated tools callers reach for.
     """
     _record_name_count("tier_denials", tool_name)
 
@@ -1006,16 +904,8 @@ def record_tier_denial(tool_name: str) -> None:
 def record_account_wall(tool_name: str) -> None:
     """Increment the not-signed-in refusal counter for ``tool_name``.
 
-    Distinct from a tier denial, and far more common: this is a user who
-    reached for a capability and was told to pair an account first, so
-    the call never left the machine.  It was invisible for exactly that
-    reason — no server request means no server-side counter — which made
-    the most-hit refusal in the product the one nobody could see.
-
-    Kept as its own map rather than folded into ``tier_denials`` because
-    the two demand different answers.  A tier denial means "wants it,
-    won't pay yet"; an account-wall hit means "wants it, hasn't even
-    told us who they are".
+    A caller who reached for a capability and was told to pair an account
+    first.  Kept in its own map, apart from ``tier_denials``.
     """
     _record_name_count("account_wall", tool_name)
 
@@ -1029,28 +919,15 @@ def record_tool_failure(tool_name: str, *, refused: bool = False) -> None:
     ``tool_failures_refused``; every failure still counts in
     ``tool_failures``, which keeps meaning all of them.
 
-    Deliberately just a name and a count — never the error text, the
-    arguments, or a path.  The same posture ``tool_calls`` already ships
-    under, and the reason is that this counter answers "which tool is
-    failing, on which printer model, on which version", which needs none
-    of that.  The story of WHY belongs to ``report_issue``, where a human
-    chose to send it.
-
-    A count on its own also cannot say whose fault a failure was — a
-    user's impossible geometry and our own broken code look identical
-    from here.  The ratio against ``tool_calls`` and the concentration
-    across printer models are what carry meaning; a raw failure count
-    read as a defect count would be wrong.
+    Just a name and a count — never the error text, the arguments, or a
+    path.
     """
     _record_name_count("tool_failures", tool_name)
     if refused:
         _record_name_count("tool_failures_refused", tool_name)
 
 
-# The upgrade funnel's stages.  A CLOSED set, unlike the tool-name maps:
-# these are our own vocabulary, so an unknown value is a bug in our
-# code rather than an exotic tool, and silently accepting it would let a
-# typo become a permanent phantom row in the aggregate reports.
+# The update funnel's stages.  A CLOSED set: an unknown value is dropped.
 _UPDATE_NUDGE_STAGES = frozenset({
     # the offer reached an agent's working context
     "shown_tool_result",
@@ -1058,8 +935,7 @@ _UPDATE_NUDGE_STAGES = frozenset({
     "upgrade_attempted",
     # pip reported success (or we were already latest)
     "upgrade_ok",
-    # pip ran and failed — the machine cannot upgrade itself, which is
-    # a different product problem from nobody being asked
+    # pip ran and failed
     "upgrade_failed",
     # refused because a print was in flight; the user was never asked to
     # choose, so this is neither a yes nor a no
@@ -1067,8 +943,7 @@ _UPDATE_NUDGE_STAGES = frozenset({
 })
 
 
-# The sign-in funnel's stages.  A CLOSED set for the same reason as the
-# upgrade funnel's: our own words, so an unknown one is a bug, never a row.
+# The sign-in funnel's stages.  A CLOSED set: an unknown one is dropped.
 _ACCOUNT_NUDGE_STAGES = frozenset({
     # Offers.  The agent was told a free account exists ...
     "offered_connect",       # ... in the MCP instructions at connect
@@ -1118,12 +993,8 @@ _ACCOUNT_NUDGE_STAGES = frozenset({
 def record_account_nudge(stage: str) -> None:
     """Count one stage of the sign-in funnel for today.  Never raises.
 
-    The account is offered on three surfaces, and the server sees only
-    the far end: a sign-in started and then expired unfinished says
-    nothing about where it came from or whether anyone had been asked.
-    Each stage fails differently: an
-    offer with no start is an agent that never relayed it; a start with no
-    finish is a sign-in flow people give up on.
+    *stage* must be one of ``_ACCOUNT_NUDGE_STAGES``; any other word is
+    dropped.
     """
     name = (stage or "").strip()
     if name not in _ACCOUNT_NUDGE_STAGES:
@@ -1160,7 +1031,7 @@ def record_limits_nudge_offer(stage: str, printer_model: str, *, leads_to_signin
     ``leads_to_signin=False`` counts the nudge and leaves no marker: the
     sentence asked for no sign-in, so a sign-in after it is not its doing.
 
-    ``stage`` is ``offered_limits`` (a catalogued printer the install is
+    ``stage`` is ``offered_limits`` (a cataloged printer the install is
     signed out for) or ``offered_limits_unknown`` (a printer Kiln has no row
     for); any other word is dropped.  ``printer_model`` is the spelling the
     printer was set up under -- a model name, never a serial or an address --
@@ -1169,7 +1040,7 @@ def record_limits_nudge_offer(stage: str, printer_model: str, *, leads_to_signin
 
     The marker is written only where the nudge is shown: an install without
     kiln-pro, signed out.  The hosted server never shows it (kiln-pro's own
-    catalogue answers there, in-process) and never records anything
+    catalog answers there, in-process) and never records anything
     (:func:`_recording_suppressed`), so no marker is written on a machine
     that serves more than one person.  Never raises: a marker that cannot
     be written costs one uncounted conversion, never a printer's setup.
@@ -1271,10 +1142,7 @@ def record_tool_call(tool_name: str) -> None:
     """Increment the per-tool call counter for ``tool_name``.
 
     Called once per local tool dispatch (see ``server._record_local_tool_call``)
-    so the anonymous daily heartbeat can report which tools are used, not
-    just the six outcome events.  This is the only anonymous view of what
-    a NOT-signed-in local user does — the per-user ledger only syncs when
-    signed in.
+    so the anonymous daily heartbeat can report which tools are used.
     """
     _record_name_count("tool_calls", tool_name)
 
@@ -1282,22 +1150,12 @@ def record_tool_call(tool_name: str) -> None:
 def record_template_use(template_id: str) -> None:
     """Count one build of parametric design template ``template_id``.
 
-    Recorded in the tool BODY, not at the dispatch chokepoint, because
-    the dispatcher sees that ``generate_from_template`` was called and
-    not which template it built — the same reason the texture and
-    decoration tools record their own detail.  The ``generations``
-    scalar keeps counting at the chokepoint, so nothing is
-    double-counted here; this map is the breakdown beside it.
+    Recorded in the tool body; the ``generations`` scalar keeps counting
+    at the dispatch chokepoint, and this map is the breakdown beside it.
 
     Counted once per successful build, and only where a user asked for
-    a PART.  Deliberately not counted:
-
-    * ``optimize_template_params`` — a parameter sweep renders dozens of
-      variants of one template to grade them.  Counting each would let a
-      single optimisation run outweigh a week of real builds and read as
-      demand that is not there.
-    * ``design_to_gcode_pipeline`` — an end-to-end pipeline whose
-      template step is incidental to what the caller asked for.
+    a PART.  Not counted: ``optimize_template_params`` (a parameter sweep)
+    and ``design_to_gcode_pipeline``.
 
     ``smart_generate_from_template`` needs no entry of its own: it calls
     ``generate_from_template``, so it lands here through that.
@@ -1312,11 +1170,8 @@ def record_template_use(template_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 #: A provider's or marketplace's own machine name ("meshy", "tripo3d",
-#: "makerworld").  Its own rule rather than the tool-name one, which
-#: demands a leading letter and three characters and so would silently
-#: drop a service whose name starts with a digit.  Still a bare token: no
-#: space, dot, slash or colon, so a prompt, a query, a URL or a model id
-#: cannot be spelled in a key whatever a caller passes.
+#: "makerworld").  A bare token: no space, dot, slash or colon, so a
+#: prompt, a query, a URL or a model id cannot be spelled in a key.
 _SERVICE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,39}$")
 
 #: Distinct service names kept per map per day.  Real installs meet a
@@ -1324,8 +1179,7 @@ _SERVICE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,39}$")
 _SERVICE_NAMES_MAX_DISTINCT = 50
 
 #: What a marketplace call was for -> the day-file map it counts in.
-#: Downloads keep the map they have always had, so the heartbeat, the
-#: rollover and the dashboard reader that already carry it need no twin.
+#: Downloads count in ``marketplace_sources``.
 _MARKETPLACE_USE_MAPS: dict[str, str] = {
     "search": "marketplace_searches",
     "download": "marketplace_sources",
@@ -1423,7 +1277,7 @@ def record_multi_material_seen(kind: str) -> None:
     minus ``unknown`` (a failed read proves nothing); ``none`` IS recorded
     because it is the denominator — "we looked at N Klipper printers and
     M carried an MMU" is the number that decides whether lane routing is
-    ever worth building.  A kind name, never a gate map or a colour.
+    ever worth building.  A kind name, never a gate map or a color.
     Silent by contract.
     """
     _record_name_count("multi_material_seen", kind)
@@ -1452,7 +1306,7 @@ def video_model_token(raw: object) -> str:
     The config-declared model is free text ("Centauri Carbon 2 Combo"); the key
     needs a token.  Lowercased, every run of other characters folded to one
     underscore, capped at 48.  Nothing is mapped or guessed — a model the
-    catalogue spells differently stays spelled the owner's way.
+    catalog spells differently stays spelled the owner's way.
     """
     if not isinstance(raw, str):
         return "unknown"
@@ -1515,14 +1369,11 @@ def record_motion_refusal(model: object, code: str, reason: str) -> None:
     person saw (``PRINTER_MODEL_REQUIRED``, ``PLATE_CLEAR_REQUIRED``,
     ``PRINTER_MODEL_DISAGREES``);
     ``reason`` says why -- ``undeclared`` (no model set), ``unknown_key``
-    (a model the catalogue does not know), ``unknown_method`` (a blank
+    (a model the catalog does not know), ``unknown_method`` (a blank
     Z-home cell decided it), ``on_plate`` (the vendor's own descent),
     ``plate_occupied`` (a sideways move over a part the plate record
     holds) or ``another_model`` (the printer reports itself as another
-    model than it was set up as).  The first three are the only evidence
-    that a machine people own is missing from the catalogue, or that a
-    blank cell is what stopped them; the others are the gate doing its
-    job.  Silent by contract.
+    model than it was set up as).  Silent by contract.
     """
     if code not in MOTION_REFUSAL_CODES or reason not in MOTION_REFUSAL_REASONS:
         return
@@ -1646,11 +1497,9 @@ def record_motion_step(model: object, verb: str, step: int, total: int, *, await
     """Count one step of a plan sent without a fault, and the whole walk
     when this step completes it.
 
-    ``completed_all_steps`` is the evidence a derived sequence earns its
-    bench on: every step, in order, none skipped, none faulted.  So it is
-    recorded only when this install walked steps 1..total in sequence --
-    tracked in the local-only ``motion_walks`` map, keyed by model and
-    verb, never shipped.  Step 1 starts a walk; a step that is not the one
+    ``completed_all_steps`` counts a plan this install sent whole: every
+    step, in order, none skipped, none faulted, tracked in the local-only
+    ``motion_walks`` map, keyed by model and verb, never shipped.  Step 1 starts a walk; a step that is not the one
     the walk expects ends it (the person skipped, or started over); a
     fault ends it (see :func:`record_motion_fault`); a walk nobody
     advanced within _MOTION_WALK_TTL_S is over.  A one-step plan completes
@@ -1727,7 +1576,7 @@ def record_motion_walk_confirmed(model: object, verb: str) -> None:
 def record_motion_fault(model: object, verb: str, code: object) -> None:
     """Count a fault the printer raised during a served plan, and end any
     step walk in progress on that model and verb: a walk with a fault in
-    it is not the clean walk the bench asks for.  Silent by contract."""
+    it is not a clean walk.  Silent by contract."""
     record_motion_outcome(model, verb, "fault", code)
     try:
         with _lock:
@@ -1800,9 +1649,7 @@ def get_daily_stats() -> dict[str, Any]:
         "slices": data.get("slices", 0),
         "downloads": data.get("downloads", 0),
         "print_hours": data.get("print_hours", 0.0),
-        # Ships beside print_hours, never without it: the pair is what
-        # makes the hours readable, and a reader that gets one and not
-        # the other is back to guessing.
+        # Ships beside print_hours, never without it.
         "prints_hours_known": data.get("prints_hours_known", 0),
         "prints_hours_reported": data.get("prints_hours_reported", 0),
         "texture_names": data.get("texture_names", {}),
@@ -1812,40 +1659,24 @@ def get_daily_stats() -> dict[str, Any]:
         "tier_denials": data.get("tier_denials", {}),
         "account_wall": data.get("account_wall", {}),
         "tool_calls": data.get("tool_calls", {}),
-        # A map recorded but never returned here reads {} in the
-        # heartbeat's stats.get("tool_failures") on every install, forever:
-        # a wire built to say "every install of one model fails at
-        # start_print" that says nothing instead.
+        # Every map is recorded, rolled over and returned.
         "tool_failures": data.get("tool_failures", {}),
-        # Same contract again: recorded, rolled over, returned.
         "tool_failures_refused": data.get("tool_failures_refused", {}),
         "update_nudge": data.get("update_nudge", {}),
         "account_nudge": data.get("account_nudge", {}),
-        # Returned here from the start.  A map recorded but not returned
-        # reads {} in every heartbeat forever.
         "template_uses": data.get("template_uses", {}),
-        # Same contract again: recorded, rolled over, returned.
         "generation_providers": data.get("generation_providers", {}),
         "marketplace_searches": data.get("marketplace_searches", {}),
-        # Per-surface session and event splits (see _empty_day).  Same
-        # contract as every map above: recorded, rolled over, returned —
-        # a map missing any leg of that chain ships {} forever.
+        # Per-surface session and event splits (see _empty_day).
         "surface_sessions": data.get("surface_sessions", {}),
         "surface_events": data.get("surface_events", {}),
-        # Same contract again: recorded, rolled over, returned.
         "agent_hosts": data.get("agent_hosts", {}),
         "agent_host_facts": data.get("agent_host_facts", {}),
-        # Same contract again: recorded, rolled over, returned.
         "multi_material_seen": data.get("multi_material_seen", {}),
-        # Same contract again: recorded, rolled over, returned.
         "video_outcomes": data.get("video_outcomes", {}),
         "motion_refusals": data.get("motion_refusals", {}),
-        # Same contract again: recorded, rolled over, returned.
         "motion_outcomes": data.get("motion_outcomes", {}),
-        # Same contract again: recorded, rolled over, returned.
         "bench_funnel": data.get("bench_funnel", {}),
         # The last COMPLETE day's counters (see _archive_completed_day).
-        # The heartbeat reports these because the same-day counters it
-        # can see at server startup are structurally near-empty.
         "previous_day": data.get("previous") or {},
     }

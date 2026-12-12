@@ -2,9 +2,7 @@
 
 A CAD export can leave thin vertical faces inside the first layer: the foot
 of a wall, the end of a rounded hinge knuckle, the seam where a pin meets a
-plate.  They cover no bed.  Read as contact they add outline edges that bound
-nothing, and the footing reading can then call a flat plate likely to come
-off the bed.
+plate.  They cover no bed.
 
 The rule: the contact every footing reader shares (``_bed_contact``) keeps
 only faces that cover some of the bed, so a flat plate stands on its plate

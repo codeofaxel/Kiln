@@ -102,7 +102,7 @@ class _NoRoom(ValueError):
 
 
 class _Router:
-    """A router that honours only the plate rule, and says what it saw."""
+    """A router that honors only the plate rule, and says what it saw."""
 
     def __init__(self):
         self.seen: list[list[dict]] = []

@@ -127,7 +127,7 @@ def test_the_inside_corner_of_an_l_bracket_is_rounded_and_its_outside_edges_are_
     # A round in a square inside corner adds (1 - pi/4) r^2 per mm of corner,
     # and nothing else changed.
     assert after.volume - before.volume == pytest.approx((1 - math.pi / 4) * RADIUS**2 * L_LENGTH, rel=5e-3)
-    # The corner is an arc of the asked radius, centred r in from both faces.
+    # The corner is an arc of the asked radius, centered r in from both faces.
     cx, cz = L_CORNER_XZ[0] + RADIUS, L_CORNER_XZ[1] + RADIUS
     x, z = after.vertices[:, 0], after.vertices[:, 2]
     in_corner = (x > L_CORNER_XZ[0] + 1e-6) & (x < cx - 1e-6) & (z > L_CORNER_XZ[1] + 1e-6) & (z < cz - 1e-6)
@@ -149,13 +149,13 @@ def test_each_peg_root_is_rounded_and_the_pegs_and_plate_keep_their_edges(tmp_pa
     centroid = PEG_R + RADIUS * (10 - 3 * math.pi) / (3 * (4 - math.pi))
     assert after.volume - before.volume == pytest.approx(len(PEGS) * 2 * math.pi * centroid * area, rel=5e-3)
     # Each root is a quarter-round of the asked radius between the peg and the plate.
-    centre_rho, centre_z = PEG_R + RADIUS, PLATE_TOP + RADIUS
+    center_rho, center_z = PEG_R + RADIUS, PLATE_TOP + RADIUS
     for px, py in PEGS:
         v = after.vertices
         rho, z = np.hypot(v[:, 0] - px, v[:, 1] - py), v[:, 2]
-        root = (rho > PEG_R + 1e-6) & (rho < centre_rho - 1e-6) & (z > PLATE_TOP + 1e-6) & (z < centre_z - 1e-6)
+        root = (rho > PEG_R + 1e-6) & (rho < center_rho - 1e-6) & (z > PLATE_TOP + 1e-6) & (z < center_z - 1e-6)
         assert root.sum() >= 8, (px, py)
-        assert np.hypot(rho[root] - centre_rho, z[root] - centre_z) == pytest.approx(RADIUS, abs=1e-3)
+        assert np.hypot(rho[root] - center_rho, z[root] - center_z) == pytest.approx(RADIUS, abs=1e-3)
     assert _corners(reply["output_path"]) == []
     finished = _rounding(reply)["finished"]
     assert sorted((f["corner"], f["size_mm"]) for f in finished) == [("inside", RADIUS)] * len(PEGS)

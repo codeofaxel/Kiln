@@ -80,7 +80,7 @@ def _job(
 
 
 # ---------------------------------------------------------------------------
-# The incident
+# A frozen print while telemetry stays fresh
 # ---------------------------------------------------------------------------
 
 
@@ -106,13 +106,9 @@ def test_the_incident_is_caught():
 
 
 def test_the_freshness_check_still_says_nothing_about_the_incident():
-    """The two signals are complements, and this is the proof.
-
-    ``describe_stale_state`` asks whether the last MESSAGE is old.  During
-    the incident the messages were two seconds old and wrong, so it was
-    silent — correctly, by its own contract.  If this ever starts returning
-    a warning for a 2-second-old reading, the stall detector has been made
-    redundant by accident and somebody should know.
+    """The two signals are complements: ``describe_stale_state`` asks
+    whether the last MESSAGE is old and stays silent on a 2-second-old
+    reading, while the stall detector catches the frozen print.
     """
     assert describe_stale_state(2.0, "printing") is None
 
@@ -124,11 +120,8 @@ def test_the_freshness_check_still_says_nothing_about_the_incident():
 
 
 def test_a_legitimate_slow_first_layer_stays_silent():
-    """The measured healthy case: 70 mm solid disc, layer 1 / 2 % for ~5 min.
-
-    This is the assertion that keeps the detector trustworthy.  If it fails,
-    every user learns to scroll past the warning.
-    """
+    """The healthy case: a slow, genuine first layer that holds the same
+    layer for minutes is not called stalled."""
     pm.observe_progress(BAMBU, _state(), _job(1, 2.0), now=0.0)
 
     for elapsed in (60.0, 3 * MINUTE, 5 * MINUTE, 6 * MINUTE):
@@ -152,20 +145,17 @@ def test_the_threshold_sits_between_the_two_measurements():
 
 
 def test_real_progress_reads_as_motion():
-    """The measured 45-second window during genuine printing: 6→7, 17→20 %."""
+    """A window of genuine printing in which layer and percent advance
+    reads as progressing."""
     pm.observe_progress(BAMBU, _state(), _job(6, 17.0), now=0.0)
     verdict = pm.observe_progress(BAMBU, _state(), _job(7, 20.0), now=45.0)
     assert verdict.motion is pm.Motion.MOVING
 
 
 def test_message_counters_are_not_progress():
-    """``sequence_id`` and ``msg`` keep incrementing while paused.
-
-    They are why every freshness check passed during the incident.  The
-    detector must be unable to see them at all — so a sample carrying wildly
-    different "activity" still reads as frozen, because the two fields that
-    mean progress did not move.
-    """
+    """Fields that keep changing while a print is paused are not
+    progress: a sample that differs only in those still reads as frozen,
+    because the two fields that mean progress did not move."""
     pm.observe_progress(BAMBU, _state(age=2.0), _job(2, 5.0), now=0.0)
     # Telemetry is arriving constantly (age stays 2s, the cache is alive) and
     # the temperatures wander — none of it is progress.
@@ -193,7 +183,7 @@ def test_a_paused_printer_is_supposed_to_be_frozen():
 
 
 def test_a_busy_printer_is_not_stalled():
-    """Bambu's prepare/slicing/init can take 5-8 minutes with no layer."""
+    """The printer's preparation phase, before any layer, is not a stall."""
     pm.observe_progress(BAMBU, _state(PrinterStatus.BUSY), _job(0, 0.0), now=0.0)
     verdict = pm.observe_progress(
         BAMBU, _state(PrinterStatus.BUSY), _job(0, 0.0), now=30 * MINUTE
@@ -220,11 +210,9 @@ def test_resuming_restarts_the_clock():
     assert back.motion is pm.Motion.UNKNOWN
     assert back.note() is None
 
-    # THE DISCRIMINATING ASSERTION.  Fourteen minutes after the resume, the
-    # print has been frozen for twenty-seven minutes in total — but thirteen
-    # of those were an honest pause and must not be charged to the resumed
-    # print.  Without the reset this reads as a stall and the detector cries
-    # wolf at every user who pauses for a spool change.
+    # Fourteen minutes after the resume, the print has been frozen for
+    # twenty-seven minutes in total, but thirteen of those were an honest
+    # pause and are not charged to the resumed print.
     during = pm.observe_progress(
         BAMBU,
         _state(PrinterStatus.PRINTING),
@@ -234,8 +222,7 @@ def test_resuming_restarts_the_clock():
     assert during.motion is pm.Motion.UNKNOWN
     assert during.frozen_for_seconds == pytest.approx(14 * MINUTE)
 
-    # ...and twenty-one minutes after the resume, it fires.  Which is the
-    # incident: the pause was honest, the resume was not.
+    # ...and twenty-one minutes after the resume, it fires.
     later = pm.observe_progress(
         BAMBU,
         _state(PrinterStatus.PRINTING),
@@ -254,7 +241,7 @@ def test_a_different_job_is_not_a_stalled_one():
 
 
 def test_a_layer_counter_going_backwards_is_change_not_stall():
-    """Something happened.  Reading it as a stall would invent an incident."""
+    """A layer counter going backwards is a change, not a stall."""
     pm.observe_progress(BAMBU, _state(), _job(200, 90.0), now=0.0)
     verdict = pm.observe_progress(BAMBU, _state(), _job(1, 0.0), now=30 * MINUTE)
     assert verdict.motion is pm.Motion.MOVING
@@ -263,10 +250,8 @@ def test_a_layer_counter_going_backwards_is_change_not_stall():
 def test_the_eta_guard_holds_the_detector_quiet():
     """A big first layer on a long print: layer and percent frozen, ETA moving.
 
-    The guard runs in ONE direction — it can only subtract alarms.  It exists
-    because a full 256 mm bed is ~17x the area of the 70 mm disc that was
-    measured, so a genuinely long first layer can outlast any threshold in
-    the 10-15 minute range while the printer counts down normally.
+    The guard runs in ONE direction: it can only subtract alarms, so a long
+    first layer that is still counting down is not called stalled.
     """
     pm.observe_progress(BAMBU, _state(), _job(1, 2.0, remaining_s=1800), now=0.0)
     verdict = pm.observe_progress(
@@ -277,7 +262,7 @@ def test_the_eta_guard_holds_the_detector_quiet():
 
 
 def test_a_frozen_eta_does_not_hold_it_quiet():
-    """During the incident the ETA was frozen too, so the guard stands down."""
+    """When the ETA is frozen too, the guard stands down."""
     pm.observe_progress(BAMBU, _state(), _job(2, 5.0, remaining_s=1800), now=0.0)
     verdict = pm.observe_progress(
         BAMBU, _state(), _job(2, 5.0, remaining_s=1800), now=21 * MINUTE
@@ -317,14 +302,8 @@ def test_the_clock_measures_from_the_last_real_movement():
 
 
 def test_the_recorder_and_the_reader_agree_on_who_the_printer_is():
-    """Caught during development, before it shipped, and worth pinning.
-
-    The status tools know a printer by its REGISTRY name (``"a1"``); an
-    adapter knows only its FAMILY (``adapter.name`` is ``"bambu"`` for every
-    Bambu).  Key the writer one way and the reader the other and the resume
-    gate silently never sees the samples the status tool wrote — which
-    reinstates the whole lockout while every test above still passes, because
-    each half works perfectly on its own key.
+    """The writer and the reader key a printer the same way, so the resume
+    gate sees the samples the status tool wrote.
     """
     adapter = _Printer("bambu")
     key_from_writer = pm.observation_key(adapter)
@@ -340,13 +319,8 @@ def test_the_recorder_and_the_reader_agree_on_who_the_printer_is():
 def test_the_doors_really_do_hand_back_one_adapter_instance():
     """The assumption the whole detector rests on, made a witness.
 
-    Keying on the instance is only stable because ``_get_adapter`` caches in
-    a module global and the registry stores the object.  If either ever
-    started building a fresh adapter per call, every observation would land
-    under a new key, no history would ever accumulate, and the detector would
-    go permanently silent — with no error, no failing assertion anywhere else,
-    and a status surface that looks exactly as healthy as it does today.
-    That is the silent-measurement failure mode, so it gets a test.
+    ``_get_adapter`` and the registry hand back one adapter instance, so
+    every observation of a printer lands under one key.
     """
     from unittest.mock import patch
 
@@ -451,7 +425,7 @@ def test_the_detector_never_raises():
     assert pm.latest_verdict(HOSTILE).motion is pm.Motion.UNKNOWN
 
 
-def test_it_reads_a_serialised_state_the_same_way():
+def test_it_reads_a_serialized_state_the_same_way():
     """A relayed ``to_dict()`` payload must not need its own field rules."""
     pm.observe_progress(
         RELAYED,

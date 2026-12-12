@@ -103,8 +103,9 @@ def test_a_cantilever_is_told_where_to_brace_not_given_a_loose_rib(tmp_path):
 
 
 def test_a_tall_post_stops_tipping_on_its_base_plate(tmp_path):
-    """A 5 mm post 60 mm tall tips (12 to 1, critical); the plate under it is
-    wide enough that it no longer does, and it stays one closed solid."""
+    """A 5 mm post 60 mm tall tips (critical); the plate under it is wide enough
+    that it no longer does, and it stays one closed solid.
+    """
     _needs_openscad()
     post = _part(tmp_path / "post.stl", _box((-2.5, -2.5, 0), (2.5, 2.5, 60)))
     reply, before, after, out = _reinforce(post, tmp_path)
@@ -120,9 +121,10 @@ def test_a_tall_post_stops_tipping_on_its_base_plate(tmp_path):
 
 
 def test_an_edit_that_adds_risk_is_left_out_and_says_so(tmp_path):
-    """An arch on two legs tips a little (6.3 to 1, a warning); a plate under
-    it would add a sharp inside corner at each leg, so it is left out, the
-    reply says why, and the arch comes back as it was."""
+    """An arch on two legs tips a little (a warning); a plate under it would add
+    a sharp inside corner at each leg, so it is left out, the reply says why,
+    and the arch comes back as it was.
+    """
     _needs_openscad()
     arch = _part(
         tmp_path / "arch.stl",

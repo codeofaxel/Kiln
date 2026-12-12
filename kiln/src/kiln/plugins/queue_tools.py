@@ -80,7 +80,7 @@ def _is_free_tier() -> bool:
 #
 # Each function resolves the queue via kiln.server._get_queue() and the bus
 # via kiln.server._get_event_bus() at call time, so monkeypatching works in
-# tests AND both are lazily created if a server context never initialised
+# tests AND both are lazily created if a server context never initialized
 # them (e.g. the REST/local-admin server, which used to leave the raw _queue
 # global None and crash every queue tool with AttributeError; a first
 # submit_job with the raw _event_bus still None crashed the same way).
@@ -148,6 +148,13 @@ def submit_job(
 
     if err := _srv._check_auth("queue"):
         return err
+    # A printer the person marked needs repair is out of the queue: asked
+    # before any approval is asked for, so nobody approves a print that
+    # cannot be queued.
+    from kiln.machine_repairs import queue_refusal
+
+    if refused := queue_refusal(printer_name):
+        return _srv._error_dict(refused["reason"], code=refused["code"])
     if block := _srv._preview_gate_error("submit_job", file_name, preview_token, printer_name=printer_name):
         return block
     from kiln import print_signoff
@@ -157,7 +164,7 @@ def submit_job(
     # A replay of an already-queued job must not be judged by the cap:
     # the original job is already counted against it, and refusing the
     # retry would tell the caller "queue full" about a job that is in
-    # the queue.  Racing submissions are still serialised inside
+    # the queue.  Racing submissions are still serialized inside
     # submit_result — this pre-check only decides whether the cap runs.
     _is_replay_candidate = (
         idempotency_key is not None

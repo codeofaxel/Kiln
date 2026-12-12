@@ -2,7 +2,7 @@
 
 Covers:
 - backup_database() with and without credential redaction
-- restore_database() validation and overwrite behaviour
+- restore_database() validation and overwrite behavior
 - verify_integrity() on valid and corrupt databases
 - snapshot_database() VACUUM INTO snapshots and rotation
 - _rotate_backups() keeps the right number of files

@@ -1,26 +1,14 @@
 """Creality Print as a slicer Kiln drives.
 
-Creality Print is built on OrcaSlicer and takes the same command line
-(``--slice``, ``--outputdir``, ``--load-settings``, ``--load-filaments``, JSON
-presets), so :func:`kiln.slicer.slice_file` drives it on the Orca path.  This
-module holds the five ways it differs, in one place:
-
-* its command line runs only after ``--cli``; without it the program opens
-  its window (:func:`command_for`);
-* it writes G-code only when asked with ``--need-gcode-file``
-  (:func:`command_for`);
-* it has no ``--arrange``, ``--orient`` or ``--export-3mf`` and refuses a
-  command naming them, and it moves and turns every plate that is not a
-  project file.  A project is sliced where its parts are placed, with the
-  settings inside it, so a plate goes to it as a project carrying Kiln's
-  settings (:func:`as_project`).  A plate of several objects is joined into
-  one object first (:func:`kiln.multicolor_3mf.one_object_copy`), and where
-  the plate landed is read back from the G-code (:func:`plate_placed`);
-* a project file another slicer saved carries that slicer's settings
-  (:func:`is_project_3mf`), and any 3MF may carry settings of its own, so
-  a plate goes over rebuilt as Kiln's own, carrying none of them;
-* its G-code's accelerations are brought in line with the settings it
-  states (:func:`settle_accelerations`).
+:func:`kiln.slicer.slice_file` drives Creality Print on the Orca path.
+This module holds what Creality Print needs that the Orca path does not:
+the flags it requires (:func:`command_for`), the plate sent as a project
+carrying Kiln's settings (:func:`as_project`, after
+:func:`kiln.multicolor_3mf.one_object_copy` for a plate of several
+objects), where the plate landed read back from the G-code
+(:func:`plate_placed`), which 3MF files it opens as projects
+(:func:`is_project_3mf`), and its accelerations brought in line with its
+stated settings (:func:`settle_accelerations`).
 """
 
 from __future__ import annotations
@@ -110,7 +98,7 @@ PROJECT_REFUSED_SAID = (
 )
 
 #: How far the printed parts may sit from where the plate placed them before
-#: the plate counts as moved, in mm.  Extrusion centrelines run half a line
+#: the plate counts as moved, in mm.  Extrusion centerlines run half a line
 #: inside a part's outline, so the drawn footprint is about one line width
 #: smaller than the mesh's; this is well above that.
 PLACEMENT_TOLERANCE_MM = 1.5
@@ -478,7 +466,7 @@ def build_object_count(path: str) -> int | None:
     return len(_BUILD_ITEM.findall(build[1])) if len(build) == 2 else None
 
 
-#: An acceleration command, in each form a G-code flavour takes.
+#: An acceleration command, in each form a G-code flavor takes.
 _ACCELERATION_LINE = re.compile(r"^(?:M204\b[^;\n]*\b[SPT](?P<m204>[\d.]+)|SET_VELOCITY_LIMIT\b[^;\n]*\bACCEL=(?P<klipper>[\d.]+))")
 _FIRST_FEATURE = ";TYPE:"
 _SETTING = re.compile(r"^; (?P<key>gcode_flavor|default_acceleration|initial_layer_acceleration) = (?P<value>.*)$", re.M)
@@ -500,7 +488,7 @@ def settle_accelerations(gcode_path: str) -> dict[str, int]:
     every command setting one is taken out.  When the file sets no
     acceleration at all while its settings state a first-layer one, that
     value is written once before the first printed line, in the form the
-    file's G-code flavour takes.  Returns ``{"zero_taken", "first_layer_written"}``.
+    file's G-code flavor takes.  Returns ``{"zero_taken", "first_layer_written"}``.
     """
     with open(gcode_path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
         text = fh.read()

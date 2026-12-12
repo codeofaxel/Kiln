@@ -352,7 +352,7 @@ class ProgressEstimator:
         """Estimate progress for an FDM print job.
 
         :param layer_count: Total number of layers in the print.
-        :param layer_height_mm: Layer height in millimetres.
+        :param layer_height_mm: Layer height in millimeters.
         :param filament_length_mm: Total filament length to extrude in mm.
         :param print_speed_mm_s: Nominal print speed in mm/s.
         :param current_layer: Layer currently being printed (0 = not started).

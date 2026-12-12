@@ -2,12 +2,12 @@
 
 <!-- mcp-name: io.github.codeofaxel/kiln -->
 
-<!-- kiln-highlights: 1.6.0
-* Kiln warns you, without being asked, when a part will sit near heat, a flame, a wall outlet or a battery
-* two-nozzle printers print with both nozzles
-* parts that move play on the stage, including files you import, so you see them work before you print, and Kiln Pro shows the gap between each pair
-* supports go only where a part needs them, so screw threads and parts that stand on their own print clean
-* choose your own speeds for any height of a print, like slowing one delicate stretch or speeding up just the inside, or let Kiln Pro pick them for you
+<!-- kiln-highlights: 1.6.1
+* Kiln asks once when it needs updating, then updates itself and restarts when no printer is printing
+* the bed-size check is more thorough and says plainly when it couldn't check a file
+* pictures you give Kiln are always cleaned of where they were taken
+* a stop is sent again until your printer answers it
+* Bambu X2D, P2S, H2 and H3C printers print with or without a USB stick
 kiln-highlights:end -->
 <!-- The block above is machine-read, not rendered: installed Kilns parse it
      out of the PyPI JSON description so their update nudge can say what the

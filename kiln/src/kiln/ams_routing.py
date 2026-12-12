@@ -1,4 +1,4 @@
-"""Colour-aware AMS routing — the file's filaments meet the printer's spools."""
+"""Color-aware AMS routing — the file's filaments meet the printer's spools."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Any
 from kiln.bambu_trays import TRAYS_PER_UNIT as _TRAYS_PER_UNIT
 from kiln.bambu_trays import tray_id as _bambu_tray_id
 from kiln.bambu_trays import tray_name as _bambu_tray_name
-from kiln.colour_distance import delta_e_76, hex_to_lab, normalize_hex
+from kiln.color_distance import delta_e_76, hex_to_lab, normalize_hex
 from kiln.gcode import slicer_filament_types
 from kiln.gcode_metadata import read_member_text, sliced_gcode_member
 from kiln.untrusted_zip import UntrustedZipFile
@@ -26,7 +26,7 @@ __all__ = [
     "SpoolAdvisory",
     "SpoolMiss",
     "Tray",
-    "advise_colours",
+    "advise_colors",
     "empty_slots",
     "first_spool_said",
     "loaded_trays",
@@ -42,7 +42,7 @@ MATCH_DELTA_E = 28.0
 
 _UNREAD_SENTINEL = "000000"
 
-_RE_COLOUR_LINE = re.compile(r";\s*filament_colou?r\s*=\s*(.+)", re.IGNORECASE)
+_RE_COLOR_LINE = re.compile(r";\s*filament_colou?r\s*=\s*(.+)", re.IGNORECASE)
 
 # : How much of a G-code file to read from each end
 _HEAD_BYTES = 64 * 1024
@@ -50,7 +50,7 @@ _TAIL_BYTES = 256 * 1024
 
 
 # ---------------------------------------------------------------------------
-# Colour maths
+# Color maths
 # ---------------------------------------------------------------------------
 
 
@@ -58,14 +58,14 @@ _lab = hex_to_lab
 
 
 def _delta_e(a: str, b: str) -> float:
-    """CIE76 distance between two normalised codes: the planner's measure."""
+    """CIE76 distance between two normalized codes: the planner's measure."""
     return delta_e_76(hex_to_lab(a), hex_to_lab(b))
 
 
-def _colour_name(hex6: str | None) -> str:
-    """A short name a person recognises, for messages."""
+def _color_name(hex6: str | None) -> str:
+    """A short name a person recognizes, for messages."""
     if hex6 is None:
-        return "unknown colour"
+        return "unknown color"
     r, g, b = int(hex6[0:2], 16), int(hex6[2:4], 16), int(hex6[4:6], 16)
     hi, lo = max(r, g, b), min(r, g, b)
     if hi - lo < 24:
@@ -73,7 +73,7 @@ def _colour_name(hex6: str | None) -> str:
             return "white"
         if hi < 40:
             return "black"
-        return "grey"
+        return "gray"
     if r >= g and r >= b:
         if g > 140 and b < 100:
             return "yellow" if g > 190 else "orange"
@@ -101,7 +101,7 @@ class Filament:
     def label(self) -> str:
         if self.hex6 is None and self.material:
             return self.material
-        return _colour_name(self.hex6) + (f" {self.material}" if self.material else "")
+        return _color_name(self.hex6) + (f" {self.material}" if self.material else "")
 
 
 @dataclass
@@ -130,22 +130,28 @@ def _split_list(raw: str) -> list[str]:
 
 
 def _filaments_from_gcode_text(text: str) -> list[Filament]:
-    colours: list[str] | None = None
+    colors: list[str] | None = None
     for line in text.splitlines():
         s = line.strip()
         if s.startswith(";"):
-            m = _RE_COLOUR_LINE.match(s)
+            m = _RE_COLOR_LINE.match(s)
             if m:
-                colours = _split_list(m.group(1))
+                colors = _split_list(m.group(1))
                 break
     # The types, by the one reader of what a file was sliced for.
     types = slicer_filament_types(text)
-    if not colours:
+    if not colors:
         return []
+    # A filament the file gave no color is drawn in a placeholder: it asks
+    # for no color (kiln.slicer.SLOT_COLORS_LINE).
+    from kiln.slicer import NOTE_HEAD_LINES, slot_color_sources
+
+    sources = slot_color_sources(text.splitlines()[:NOTE_HEAD_LINES]) or []
     out: list[Filament] = []
-    for i, c in enumerate(colours):
+    for i, c in enumerate(colors):
         mat = types[i] if types and i < len(types) and types[i] else None
-        out.append(Filament(hex6=normalize_hex(c), material=mat.upper() if mat else None))
+        unstated = i < len(sources) and sources[i] == "not_stated"
+        out.append(Filament(hex6=None if unstated else normalize_hex(c), material=mat.upper() if mat else None))
     return out
 
 
@@ -258,7 +264,7 @@ class Tray:
     def label(self) -> str:
         # "red UNKNOWN in slot 1" reads like a material called UNKNOWN
         material = "filament" if self.material == UNREAD_MATERIAL else self.material
-        return f"{_colour_name(self.hex6)} {material} in {self.where}"
+        return f"{_color_name(self.hex6)} {material} in {self.where}"
 
 
 def loaded_trays(ams_info: dict[str, Any] | None) -> list[Tray]:
@@ -445,7 +451,7 @@ def plan_ams_mapping(
             return (
                 2 * tolerance + 1.0,
                 None,
-                f"{t.where}'s colour was not read; matched on material only",
+                f"{t.where}'s color was not read; matched on material only",
             )
         de = _delta_e(f.hex6, t.hex6)
         if de > tolerance:
@@ -454,7 +460,7 @@ def plan_ams_mapping(
             return (
                 de + tolerance,
                 de,
-                f"{f.label} matched {t.label}: colour agrees, material differs",
+                f"{f.label} matched {t.label}: color agrees, material differs",
             )
         return (de, de, None)
 
@@ -568,17 +574,17 @@ def plastic_words(material: str | None) -> str:
     return " ".join(w if not w.isalpha() or w in BAMBU_FILAMENT_TYPES or len(w) <= 3 else w.lower() for w in words)
 
 
-def _spool(colour: str | None, material: str | None) -> str:
+def _spool(color: str | None, material: str | None) -> str:
     plastic = plastic_words(material) if material else ""
-    return " ".join(w for w in (colour, plastic) if w) or "filament"
+    return " ".join(w for w in (color, plastic) if w) or "filament"
 
 
 def _loaded_said(trays: Sequence[Tray]) -> str:
-    """``white, black and red PLA, and grey ABS``."""
+    """``white, black and red PLA, and gray ABS``."""
     groups: dict[str, list[str]] = {}
     for t in trays:
         names = groups.setdefault(plastic_words(t.material), [])
-        name = _colour_name(t.hex6) if t.hex6 else ""
+        name = _color_name(t.hex6) if t.hex6 else ""
         if name and name not in names:
             names.append(name)
     parts = [f"{_listed(names)} {plastic}".strip() for plastic, names in groups.items()]
@@ -597,11 +603,11 @@ def _nearest(hex6: str | None, trays: Sequence[Tray]) -> list[Tray]:
 
 
 def _option(action: str, *, tray: Tray | None = None, material: str | None = None,
-            colour: str | None = None, hex6: str | None = None, **more: Any) -> dict[str, Any]:
+            color: str | None = None, hex6: str | None = None, **more: Any) -> dict[str, Any]:
     out: dict[str, Any] = {"action": action, "slot": tray.name or str(tray.slot + 1) if tray else None}
     if tray is not None:
         out["tray_id"] = tray.tray_id
-    out.update({"material": material, "color": colour, "hex": f"#{hex6.upper()}" if hex6 else None, **more})
+    out.update({"material": material, "color": color, "hex": f"#{hex6.upper()}" if hex6 else None, **more})
     return out
 
 
@@ -685,7 +691,7 @@ def spool_miss(
     *,
     plan: AmsPlan | None = None,
     names: Sequence[str | None] = (),
-    colour_counts: bool = True,
+    color_counts: bool = True,
     sliced: bool = True,
     free_slots: Sequence[str] = (),
     noun: str = "part",
@@ -695,7 +701,7 @@ def spool_miss(
 ) -> SpoolMiss | None:
     """The sentence and choices for *wanted* when no loaded spool fits, or ``None`` when one does.
 
-    *names* are the colour words the person used; *sliced* whether the file is already sliced;
+    *names* are the color words the person used; *sliced* whether the file is already sliced;
     *on_record* the person's recorded spool for a filament, by its index; *reslice* whether the
     door can take a re-slice for another plastic.
     """
@@ -707,23 +713,23 @@ def spool_miss(
         return None if plan.ok else _parts_missing(list(wanted), trays, plan, list(names), free_slots, noun,
                                                    on_record or {})
     want = wanted[0]
-    name = (names[0] if names else None) or (_colour_name(want.hex6) if want.hex6 else None)
-    hex6 = want.hex6 if colour_counts else None
+    name = (names[0] if names else None) or (_color_name(want.hex6) if want.hex6 else None)
+    hex6 = want.hex6 if color_counts else None
     plastic = [t for t in trays if want.material is None or same_plastic(want.material, t.material)]
     if plastic and (hex6 is None or any(_close(hex6, t) or not t.hex6 for t in plastic)):
         return None
     shade = [t for t in _nearest(hex6, trays) if _close(hex6, t) and t.material != UNREAD_MATERIAL]
     if plastic:
-        return _colour_not_loaded(want, name, plastic, shade, sliced, judge if reslice else None, reslice)
+        return _color_not_loaded(want, name, plastic, shade, sliced, judge if reslice else None, reslice)
     if shade:
-        return _colour_in_other_plastic(want, name, shade, sliced, judge if reslice else None, reslice)
+        return _color_in_other_plastic(want, name, shade, sliced, judge if reslice else None, reslice)
     return _plastic_not_loaded(want, name if hex6 else None, trays, sliced, judge if reslice else None, reslice)
 
 
-def _colour_not_loaded(want: Filament, name: str | None, plastic: list[Tray], other: list[Tray], sliced: bool,
+def _color_not_loaded(want: Filament, name: str | None, plastic: list[Tray], other: list[Tray], sliced: bool,
                        judge: Judge | None, reslice: bool = True) -> SpoolMiss:
     near = _nearest(want.hex6, plastic)[0]
-    shade = _colour_name(near.hex6)
+    shade = _color_name(near.hex6)
     said = "another shade of " + shade if shade == name else shade
     if want.material:
         kind = plastic_words(want.material)
@@ -731,11 +737,11 @@ def _colour_not_loaded(want: Filament, name: str | None, plastic: list[Tray], ot
                    f"the closest is {said} in {near.where}.")
     else:
         message = f"This print wants {name}. No {name} spool is loaded: the closest is {said} {plastic_words(near.material)} in {near.where}."
-    options = [_option("print_from_slot", tray=near, material=near.material, colour=shade, hex6=near.hex6)]
+    options = [_option("print_from_slot", tray=near, material=near.material, color=shade, hex6=near.hex6)]
     alt = other[0] if other and want.material and reslice else None
     check = _judged(judge, want.material, [alt.material]) if alt is not None else _Check()
     if alt is not None:
-        options.append(_option("reslice_for", tray=alt, material=alt.material, colour=name, hex6=alt.hex6,
+        options.append(_option("reslice_for", tray=alt, material=alt.material, color=name, hex6=alt.hex6,
                                **check.fields(alt.material)))
     verb = "re-slice" if sliced else "slice"
     choices = [f"Print it in {'that shade' if shade == name else shade}"]
@@ -745,11 +751,11 @@ def _colour_not_loaded(want: Filament, name: str | None, plastic: list[Tray], ot
     message += f" {', '.join(choices)}, or load {name} first?"
     if offered:
         message += _after_offer(check, [(plastic_words(alt.material), alt.material)], verb)
-    options.append(_option("load_spool", material=want.material, colour=name, hex6=want.hex6))
+    options.append(_option("load_spool", material=want.material, color=name, hex6=want.hex6))
     return SpoolMiss("COLOR_NOT_LOADED", message, options)
 
 
-def _colour_in_other_plastic(want: Filament, name: str | None, shade: list[Tray], sliced: bool,
+def _color_in_other_plastic(want: Filament, name: str | None, shade: list[Tray], sliced: bool,
                              judge: Judge | None, reslice: bool = True) -> SpoolMiss:
     picks: dict[str, Tray] = {}
     for t in shade:
@@ -777,9 +783,9 @@ def _colour_in_other_plastic(want: Filament, name: str | None, shade: list[Tray]
                         + _after_offer(check, [(p, t.material) for p, t in offered], lead.split()[0]))
     else:
         message += f" Load {name} {kind} and I'll start it as is."
-    reslices = [_option("reslice_for", tray=t, material=t.material, colour=name, hex6=t.hex6, **check.fields(t.material))
+    reslices = [_option("reslice_for", tray=t, material=t.material, color=name, hex6=t.hex6, **check.fields(t.material))
                 for t in picks.values()] if reslice else []
-    load = _option("load_spool", material=want.material, colour=name, hex6=want.hex6)
+    load = _option("load_spool", material=want.material, color=name, hex6=want.hex6)
     options = [*reslices, load] if offered else [load, *reslices]
     return SpoolMiss("AMS_MATERIAL_NOT_LOADED", message, options)
 
@@ -817,9 +823,9 @@ def _plastic_not_loaded(want: Filament, name: str | None, trays: list[Tray], sli
         else:
             message += "."
         message += _after_offer(check, offered, verb)
-    options = [_option("load_spool", material=want.material, colour=name, hex6=want.hex6 if name else None)]
+    options = [_option("load_spool", material=want.material, color=name, hex6=want.hex6 if name else None)]
     for t in stand_ins.values():
-        options.append(_option("reslice_for", tray=t, material=t.material, colour=_colour_name(t.hex6) if t.hex6 else None,
+        options.append(_option("reslice_for", tray=t, material=t.material, color=_color_name(t.hex6) if t.hex6 else None,
                                hex6=t.hex6, **check.fields(t.material)))
     return SpoolMiss("AMS_MATERIAL_NOT_LOADED", message, options)
 
@@ -830,7 +836,7 @@ def first_spool_said(file_material: str | None, tray: Tray) -> str | None:
         return None
     slot = tray.name or str(tray.slot + 1)
     if same_plastic(file_material, tray.material) is True:
-        spool = _spool(_colour_name(tray.hex6) if tray.hex6 else None, tray.material)
+        spool = _spool(_color_name(tray.hex6) if tray.hex6 else None, tray.material)
         return f"Printing from slot {slot}, {spool}: the first spool loaded."
     return (f"This file was made for {plastic_words(file_material)}, but no plastic was named, so it would print "
             f"from the first spool loaded: slot {slot}, which holds {plastic_words(tray.material)}. "
@@ -843,10 +849,10 @@ def _parts_missing(wanted: list[Filament], trays: list[Tray], plan: AmsPlan, nam
     used = {m["slot"] for m in plan.matches if m.get("slot") is not None}
     have, total = len(wanted) - len(missing), len(wanted)
     is_are = "is" if have == 1 else "are"
-    message = f"{_count(have, capital=True)} of the {_count(total)} colours {is_are} loaded."
+    message = f"{_count(have, capital=True)} of the {_count(total)} colors {is_are} loaded."
 
-    def colour_of(i: int) -> str | None:
-        return (names[i] if i < len(names) else None) or (_colour_name(wanted[i].hex6) if wanted[i].hex6 else None)
+    def color_of(i: int) -> str | None:
+        return (names[i] if i < len(names) else None) or (_color_name(wanted[i].hex6) if wanted[i].hex6 else None)
 
     subs: dict[int, list[Tray]] = {}
     for i in missing:
@@ -856,43 +862,43 @@ def _parts_missing(wanted: list[Filament], trays: list[Tray], plan: AmsPlan, nam
     spare = [t for t in trays if t.tray_id not in used]
     where = ("into any empty slot" if len(free_slots) > 1 else f"into empty slot {free_slots[0]}" if free_slots
              else "in place of a spool this print doesn't use" if spare else "into the AMS")
-    parts = [colour_of(i) or plastic_words(wanted[i].material) for i in missing]
-    needs = [_spool(colour_of(i), wanted[i].material) for i in missing]
+    parts = [color_of(i) or plastic_words(wanted[i].material) for i in missing]
+    needs = [_spool(color_of(i), wanted[i].material) for i in missing]
     if len(missing) == 1:
         message += f" The {parts[0]} {noun} needs {needs[0]}, and there's none loaded."
         mine = on_record.get(missing[0])
-        load = f"Load your {mine} {where}" if mine else f"Load {colour_of(missing[0]) or needs[0]} {where}"
-        pick = f"pick a loaded colour for that {noun}"
+        load = f"Load your {mine} {where}" if mine else f"Load {color_of(missing[0]) or needs[0]} {where}"
+        pick = f"pick a loaded color for that {noun}"
     else:
         none = "neither is" if len(missing) == 2 else "none of them is"
         nouns = noun[:-1] + "ies" if noun.endswith("y") else noun + "s"
         message += f" The {_listed(parts)} {nouns} need {_listed(needs)}, and {none} loaded."
         load = "Load them " + ("into empty slots" if free_slots else where.replace(" a spool", " spools"))
-        pick = f"pick loaded colours for those {nouns}"
+        pick = f"pick loaded colors for those {nouns}"
     message += f" {load}, or {pick}." if any(subs.values()) else f" {load} and I'll start it."
 
     mapping = [m.get("slot") for m in plan.matches]
     options: list[dict[str, Any]] = []
     for i in missing:
-        options.append(_option("load_spool", part=i, material=wanted[i].material, colour=colour_of(i),
+        options.append(_option("load_spool", part=i, material=wanted[i].material, color=color_of(i),
                                hex6=wanted[i].hex6, empty_slots=list(free_slots),
                                **({"on_record": on_record[i]} if i in on_record else {})))
         for t in subs[i]:
             whole = [t.tray_id if k == i else s for k, s in enumerate(mapping)] if len(missing) == 1 else None
             options.append(_option("print_from_slot", tray=t, part=i, material=t.material,
-                                   colour=_colour_name(t.hex6), hex6=t.hex6,
+                                   color=_color_name(t.hex6), hex6=t.hex6,
                                    **({"mapping": whole} if whole else {})))
     return SpoolMiss("AMS_COLOR_MISMATCH", message, options)
 
 
 # ---------------------------------------------------------------------------
-# What a colouring tool says at the moment of intent
+# What a coloring tool says at the moment of intent
 # ---------------------------------------------------------------------------
 
 
 @dataclass
 class SpoolAdvisory:
-    """Whether colours a tool just applied are loaded on a printer."""
+    """Whether colors a tool just applied are loaded on a printer."""
 
     verdict: str
     message: str
@@ -910,16 +916,16 @@ class SpoolAdvisory:
         }
 
 
-def advise_colours(
-    colours: Sequence[str | None],
+def advise_colors(
+    colors: Sequence[str | None],
     trays: Sequence[Tray],
     *,
     printer: str | None = None,
     tolerance: float = MATCH_DELTA_E,
 ) -> SpoolAdvisory | None:
-    """Judge *colours* against loaded *trays*; ``None`` when there is nothing to judge."""
+    """Judge *colors* against loaded *trays*; ``None`` when there is nothing to judge."""
     wanted: list[str] = []
-    for raw in colours:
+    for raw in colors:
         hex6 = normalize_hex(raw)
         if hex6 and hex6 not in wanted:
             wanted.append(hex6)
@@ -930,14 +936,14 @@ def advise_colours(
     if not trays:
         return SpoolAdvisory(
             "empty",
-            f"No loaded filament is reported{where}, so these colours could not be checked.",
+            f"No loaded filament is reported{where}, so these colors could not be checked.",
             printer,
         )
     if not any(t.hex6 for t in trays):
         return SpoolAdvisory(
             "unknown",
             f"Filament is loaded{where} but the printer did not report its "
-            "colours, so these colours could not be checked.",
+            "colors, so these colors could not be checked.",
             printer,
         )
 
@@ -950,7 +956,7 @@ def advise_colours(
     for hex6, match in zip(wanted, plan.matches, strict=True):
         entry = {
             "color": f"#{hex6}",
-            "name": _colour_name(hex6),
+            "name": _color_name(hex6),
             "nearest": match["tray"],
             "nearest_color": None,
             "slot": match["slot"],
@@ -973,7 +979,7 @@ def advise_colours(
     if not missing:
         names = ", ".join(m["name"] for m in matched)
         return SpoolAdvisory(
-            "true", f"Every colour is loaded{where}: {names}.", printer, missing, matched,
+            "true", f"Every color is loaded{where}: {names}.", printer, missing, matched,
         )
     parts = []
     for m in missing:
@@ -986,3 +992,13 @@ def advise_colours(
     return SpoolAdvisory(
         "mismatch", message[0].upper() + message[1:] + ".", printer, missing, matched,
     )
+
+
+# Old names, still importable.  spelling-ok: old names
+_colour_name = _color_name  # spelling-ok: old name
+advise_colours = advise_colors  # spelling-ok: old name
+
+
+# Old names, still importable.  spelling-ok: old names
+_colour_name = _color_name  # spelling-ok: old name
+advise_colours = advise_colors  # spelling-ok: old name

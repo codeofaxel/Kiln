@@ -1,35 +1,15 @@
 """Regression sweep for the overhang detector.
 
-Snapshot of the overhang audit harness, distilled into a
-focused 30-case matrix that runs in ~1s as a default test and pins
-the free-tier catch-rate floor.  The full 235-case audit harness
-lives at ``/tmp/overhang_audit/`` in the maintainer's workspace and
-gets re-run when overhang-touching code changes substantially.
+A 30-case matrix, built from inline geometry, that runs as a default
+test and pins the free-tier behavior:
 
-Why this lives in tests/regression/ and not tests/test_printability.py:
-the sweep tests are tier-aware and use parameterized geometries that
-don't share the cube/triangle helpers in test_printability.py.
-
-Geometries are generated inline (no STL files on disk) — keeps the
-test self-contained and the diff reviewable.
-
-What this pins:
-
-- **Catch rate floor** — the model must catch at least 90% of cases
-  the audit labelled ``needs_supports`` (free-tier baseline; the Pro
-  overlay raises this to 100% via the per-material threshold seam in
-  ``_analyze_overhangs(overlay=…)``).
-- **False-positive ceiling** — the model must flag at most 8 cases
-  the audit labelled ``no_support`` (free-tier baseline; the 6 known
-  PLA-family false positives at 45-50° are the only expected hits,
-  and ``_analyze_overhangs`` removes them when given a per-material
-  overlay that raises PLA's threshold above 50°).
-- **Cantilever 90° detection** — the marquee regression guard for
-  the ``_normalize_triangle_winding`` signed-volume fix; any return
-  to the broken mesh-centre heuristic would re-introduce 100% FN on
-  T / L / hammer / table shapes.
-- **Exact 45° handling** — pins the FP-precision fix so a 45.0°
-  slope is classified consistently.
+- **Catch rate floor**: at least 90% of ``needs_supports`` cases caught.
+- **False-positive ceiling**: at most 8 ``no_support`` cases flagged.
+- **Cantilever 90° detection**: T, L, hammer and table shapes are
+  detected, with triangle winding normalized by signed volume
+  (``_normalize_triangle_winding``).
+- **Exact 45° handling**: a 45.0° slope is classified the same way
+  every time.
 """
 
 from __future__ import annotations
@@ -45,9 +25,7 @@ from kiln.printability import analyze_printability
 
 
 # ---------------------------------------------------------------------------
-# Inline STL generators — mirror the audit harness at
-# /tmp/overhang_audit/geom.py.  Kept inline so the test is self-
-# contained and the geometry intent stays adjacent to the assertions.
+# Inline STL generators, kept beside the assertions.
 # ---------------------------------------------------------------------------
 
 
@@ -155,9 +133,7 @@ def _t_cantilever(
 # (free-tier = no kiln-pro overlay; the model uses the universal 45° rule
 #  via _OVERHANGS_PUBLIC_DEFAULTS.)
 #
-# Reality labels are the audit's cited bands from published overhang
-# guidance (printer and filament makers' knowledge bases, community
-# tests).  See /tmp/overhang_audit/cases.py for the full 235.
+# Each case carries a reality label: "needs", "no" or "boundary".
 # ---------------------------------------------------------------------------
 
 
@@ -186,18 +162,14 @@ _CASES: list[tuple[str, callable, str]] = [
     ("cube_60", lambda p: _box(p, 60, 60, 60), "no"),
     ("flat_plate", lambda p: _box(p, 80, 60, 5), "no"),
     ("tall_box", lambda p: _box(p, 20, 20, 100), "no"),
-    # Boundary cases (free tier: known false positives at 45-50° on PLA-
-    # family materials per the audit — the Pro overlay removes these via
-    # the per-material threshold; here we EXPECT them as boundary because
-    # we're free tier and there's no per-material lookup).
+    # Boundary cases: the free tier applies the single 45° rule, so these
+    # may be flagged either way; both verdicts are accepted here.
     ("slope_46_PLA_boundary_FP", lambda p: _slope_wedge(p, 46), "boundary"),
     ("slope_50_PLA_boundary_FP", lambda p: _slope_wedge(p, 50), "boundary"),
-    # Exact-45° regression — pins the FP-precision fix.  Both 44 and 46
-    # are clear; only 45 is the FP-quirk boundary a naive compare skips.
+    # Slopes either side of 45°.
     ("slope_44_below_floor", lambda p: _slope_wedge(p, 44), "no"),
     ("slope_46_above_floor", lambda p: _slope_wedge(p, 46), "boundary"),
-    # Cantilever regression — marquee fix.  Returns to broken
-    # _normalize_triangle_winding would re-introduce 100% FN here.
+    # Cantilevers: every one must be detected.
     ("cantilever_T_small", lambda p: _t_cantilever(p), "needs"),
     ("cantilever_T_wider",
      lambda p: _t_cantilever(p, overhang_each_side=20), "needs"),
@@ -305,12 +277,9 @@ def test_overhang_sweep_false_positive_ceiling(tmp_path):
 def test_overhang_sweep_cantilever_zero_misses(tmp_path):
     """Cantilever regression guard — ZERO misses tolerated.
 
-    The marquee surface for the signed-volume winding-normalizer fix
-    in ``_normalize_triangle_winding``.  Before that fix, every
-    cantilever / T / L / hammer geometry returned
-    ``max_overhang_angle=0, needs_supports=False`` because the mesh-
-    centre heuristic flipped the arm-bottom normals.  Any regression
-    to that heuristic would re-introduce 100% FN here.
+    Pins that ``_normalize_triangle_winding`` orients every face outward
+    by signed volume, so the arm undersides of cantilever, T, L and hammer
+    shapes are reported as overhangs.
     """
     cantilever_cases = [
         c for c in _CASES if "cantilever" in c[0]

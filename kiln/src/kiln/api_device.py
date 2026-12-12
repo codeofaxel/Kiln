@@ -11,7 +11,7 @@ resolver — same env var, same on-disk file, same value format — so that a
 machine running both packages reports ONE device and never burns two of a
 license's activations.  Public Kiln cannot import kiln-pro, hence the copy.
 
-Distinct from two neighbours that look similar:
+Distinct from two neighbors that look similar:
   * ``kiln.device.get_device_fingerprint`` — a one-way *hashed* hardware id
     for anonymous telemetry (different value, different purpose).
   * ``kiln.usage_ledger.device_id`` — a separate id at ``~/.kiln/device_id``
@@ -91,3 +91,12 @@ def client_headers(headers: Mapping[str, str] | None = None) -> dict[str, str]:
     except Exception:  # noqa: BLE001 -- a header is never worth failing a request over
         out[CLIENT_VERSION_HEADER] = "unknown"
     return out
+
+
+#: Whether this install has a printer set up, on each request to Kiln's
+#: servers that runs a served tool: :data:`PRINTERS_HERE_SOME` or
+#: :data:`PRINTERS_HERE_NONE`.  Left off when it could not be read.  Only a
+#: yes or no: no printer's name, kind or address goes with it.
+PRINTERS_HERE_HEADER = "X-Kiln-Printers-Here"
+PRINTERS_HERE_SOME = "some"
+PRINTERS_HERE_NONE = "none"

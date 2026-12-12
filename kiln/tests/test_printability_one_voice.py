@@ -1,24 +1,15 @@
 """One part, one printability verdict.
 
-An 80 x 55 x 28 mm PETG enclosure got four answers that disagreed with
-each other:
+The fixture is an enclosure whose reports must agree across tools:
+``analyze_printability`` and ``optimize_print_orientation`` give one score,
+``slice_and_estimate`` gives one brim verdict, the thin-wall check names
+every thin feature where it is, and each reported weight says which
+estimate it is.
 
-1. ``analyze_printability`` graded it 94/A while ``optimize_print_orientation``,
-   having rotated nothing, reported ``printability_score: 80`` — a second,
-   cruder scoring engine answering under the same name.
-2. One ``slice_and_estimate`` result said "no brim needed" in its adhesion
-   block and "Add a 5-8mm brim" in its warping block.
-3. The material wall rule said a 1.20 mm wall was too thin for PETG while
-   ``thin_walls`` reported nothing thin — and it named only the thinnest
-   wall, so a lid ledge, four standoffs and four bosses took three rounds to
-   find.
-4. ``printability.cost.weight_grams`` (35.98) sat beside the slicer's 29.93 g
-   with nothing saying which was which.
-
-The fixture below rebuilds that part's shape: a 2 mm shell with a lid rebate
-that leaves a 1.2 mm ledge, four PCB standoffs with 1.4 mm walls, four
-insert bosses with 1.5 mm walls, and a port and vent slots whose tops are
-short ceilings a slicer bridges.
+The fixture below has a 2 mm shell with a lid rebate that leaves a 1.2 mm
+ledge, four PCB standoffs with 1.4 mm walls, four insert bosses with
+1.5 mm walls, and a port and vent slots whose tops are short ceilings a
+slicer bridges.
 """
 
 from __future__ import annotations
@@ -35,8 +26,8 @@ import pytest
 pytest.importorskip("manifold3d")  # trimesh's boolean backend builds the fixture
 
 #: The printers the verdicts are read for: synthetic rows the session holds
-#: (tests/fixtures/printer_catalogue_test.json), one open-frame and one
-#: enclosed.  Whether a real printer has an enclosure is its catalogue
+#: (tests/fixtures/printer_catalog_test.json), one open-frame and one
+#: enclosed.  Whether a real printer has an enclosure is its catalog
 #: record, which public CI does not hold.
 _OPEN_FRAME = "kilntest_open"
 _ENCLOSED = "kilntest_enclosed"
@@ -120,7 +111,7 @@ def free_tier(monkeypatch):
 def _install_pro_wall_floor(
     monkeypatch, floor_mm: float | None, calls: list[dict] | None = None, *, enrich=None,
 ) -> None:
-    """A kiln-pro stand-in that answers only the wall-floor question.
+    """A kiln-pro stand-in, and a stand-in answer to the wall-floor question.
 
     Its ``enrich_printability_report`` hands the report back untouched, so
     what the test sees is public Kiln's own measurement at the floor Pro
@@ -129,12 +120,14 @@ def _install_pro_wall_floor(
     _block_kiln_pro(monkeypatch)
     overlay = types.ModuleType("kiln_pro.printability_overlay")
 
-    def resolve_wall_floor(material, **kwargs):
+    def recommended_wall(material, nozzle_diameter):
         if calls is not None:
-            calls.append({"material": material, **kwargs})
+            calls.append({"material": material, "nozzle_diameter": nozzle_diameter})
         return floor_mm
 
-    overlay.resolve_wall_floor = resolve_wall_floor
+    import kiln.printability as _printability
+
+    monkeypatch.setattr(_printability, "_plastic_recommended_wall", recommended_wall)
     overlay.enrich_printability_report = enrich or (lambda report, **_kw: dict(report))
 
     class _ProFeatures:
@@ -323,10 +316,8 @@ def _speaks_of_brim(line: str) -> bool:
 
 
 #: A flat plate whose footprint alone is past the free floor's widest
-#: flat-area rule, so its warping risk comes from its area and its material.
-#: The enclosure above earned its risk from the old count of triangle corners
-#: at its base (967 of them, for a box with four); the plate keeps the
-#: verdicts these tests need on any honest count of the shape.
+#: flat-area rule, so its warping risk comes from its area and its material;
+#: it keeps the verdicts these tests need on any honest count of the shape.
 _WARPING_PLATE_MM = (150.0, 140.0, 4.0)
 
 
@@ -402,8 +393,7 @@ class TestOneBrimDecision:
 
     def test_the_decision_sees_an_enclosed_printer(self, tmp_path, free_tier):
         """Low contact wants a wider brim on an open frame than in an
-        enclosure; the enclosure was never seen, because the doors read the
-        printer profile as a dict and it is an object."""
+        enclosure, and the decision reads the printer's enclosure."""
         from kiln.printability import analyze_printability
         from kiln.printer_intelligence import get_printer_intel
 

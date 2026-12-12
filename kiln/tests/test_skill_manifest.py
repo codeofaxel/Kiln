@@ -107,11 +107,11 @@ class TestSkillManifest:
 # The Pro tier line
 # ===================================================================
 
-#: The served catalogue the line reads: written by kiln-pro, bundled here.
+#: The served catalog the line reads: written by kiln-pro, bundled here.
 _SERVED = Path(__file__).resolve().parents[1] / "src" / "kiln" / "pro_tool_manifest.json"
 
-#: How a sentence names each family of served tools, by catalogue category.
-#: Only the words: which plan gets what is read from the catalogue.
+#: How a sentence names each family of served tools, by catalog category.
+#: Only the words: which plan gets what is read from the catalog.
 _FAMILY_WORDS: dict[str, tuple[str, ...]] = {
     "product_generators": ("product generator", "generators"),
     "design_versioning": ("version control", "versioning", "design history", "branch"),
@@ -130,11 +130,11 @@ _REPLACED_LINE = (
 )
 
 
-def _catalogue() -> dict:
+def _catalog() -> dict:
     return json.loads(_SERVED.read_text(encoding="utf-8"))
 
 
-def _free_claimed_as_pro(line: str, catalogue: dict) -> list[str]:
+def _free_claimed_as_pro(line: str, catalog: dict) -> list[str]:
     """Each sentence of *line* that names a family a free caller reaches as Kiln Pro's.
 
     A family whose every tool is free may not be named at all.  One with a
@@ -144,8 +144,8 @@ def _free_claimed_as_pro(line: str, catalogue: dict) -> list[str]:
     sentences = [s.lower() for s in re.split(r"(?<=[.;])\s+", line) if s.strip()]
     found = []
     for family, words in _FAMILY_WORDS.items():
-        members = [t for t in catalogue["tools"] if t.get("category") == family]
-        assert members, f"the catalogue has no {family} tools, so the check would see nothing"
+        members = [t for t in catalog["tools"] if t.get("category") == family]
+        assert members, f"the catalog has no {family} tools, so the check would see nothing"
         access = {t.get("access") for t in members}
         bands = {
             t["band"]["pro"].lower()
@@ -170,10 +170,10 @@ class TestProTierLine:
 
     def test_names_no_free_capability_as_pro(self):
         line = SkillManifest().tiers["pro"]
-        assert _free_claimed_as_pro(line, _catalogue()) == []
+        assert _free_claimed_as_pro(line, _catalog()) == []
 
     def test_the_check_refuses_the_line_it_replaced(self):
-        found = " ".join(_free_claimed_as_pro(_REPLACED_LINE, _catalogue()))
+        found = " ".join(_free_claimed_as_pro(_REPLACED_LINE, _catalog()))
         for family in _FAMILY_WORDS:
             assert family in found, f"the check let the old line name {family} as Pro"
 
@@ -181,11 +181,11 @@ class TestProTierLine:
         from kiln.licensing import max_printers_for_tier
         from kiln.tiers_and_terms import PRICING_URL
 
-        catalogue = _catalogue()
+        catalog = _catalog()
         line = SkillManifest().tiers["pro"]
-        assert catalogue["tiers"]["pro"]["benefits"] in line
+        assert catalog["tiers"]["pro"]["benefits"] in line
         band = next(
-            t["band"] for t in catalogue["tools"]
+            t["band"] for t in catalog["tools"]
             if (t.get("band") or {}).get("domain") == "design_versions"
         )
         assert band["pro"] in line
@@ -203,17 +203,17 @@ class TestProTierLine:
         )
         monkeypatch.setattr(
             skill_manifest,
-            "_served_catalogue",
+            "_served_catalog",
             lambda: {"tiers": {"pro": {"benefits": "Everything in Free, plus a test."}}, "tools": []},
         )
         line = skill_manifest.pro_tier_line()
         assert line.startswith("Everything in Free, plus a test. Up to 2 printers at once.")
 
-    def test_without_a_catalogue_it_names_no_capability(self, monkeypatch):
+    def test_without_a_catalog_it_names_no_capability(self, monkeypatch):
         from kiln import skill_manifest
         from kiln.tiers_and_terms import PRICING_URL
 
-        monkeypatch.setattr(skill_manifest, "_served_catalogue", lambda: {})
+        monkeypatch.setattr(skill_manifest, "_served_catalog", lambda: {})
         line = skill_manifest.pro_tier_line()
         assert line == f"{skill_manifest._pro_printer_clause()} {PRICING_URL}"
 

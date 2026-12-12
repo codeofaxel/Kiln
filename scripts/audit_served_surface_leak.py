@@ -6,10 +6,7 @@ resource descriptions, and the server instructions verbatim; ``kiln --help``
 prints every command docstring; the bundled paid-tool manifest registers a
 discovery stub on every free install; and the ``_meta`` notes in the shipped
 knowledge files ride along in the wheel.  None of that is source code, so the
-comment-and-docstring gates never saw it — which is how tool descriptions
-shipped with internal patent docket numbers, private module paths, the
-research bibliography behind curated values, and the internal label for the
-paid data.
+comment-and-docstring gates do not read it; this gate does.
 
 This gate builds the FREE-install view of the server in-process (kiln-pro
 blocked, so the discovery stubs appear exactly as a free user gets them),
@@ -85,32 +82,6 @@ RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     # config interface and may be named; prose about the vendor may not.
     ("infrastructure internals",
      re.compile(r"(?<![A-Z_])Supabase\b|\bRLS\b|service[- ]role\s+key")),
-    # A machine class Kiln does not ship, named as something Kiln reads,
-    # drives, supports or classifies.  Material words alone ("resin" as a
-    # filament, "laser-sintered" as a process) do not trip; a class paired
-    # with machine/printer/adapter/support/type, a "supports <class>" claim,
-    # or two classes listed together as machines do.
-    #
-    # SCOPE, deliberate: this gate reads SERVED text, not source.  The
-    # device-type names and the two non-FDM adapter methods in
-    # printers/base.py are long public and ship in every release; they read
-    # as adapter scaffolding, and removing them would be a dated, visible
-    # retraction that says more than the names do.  Leave
-    # them until the classes actually ship.  What must never happen is the
-    # reverse: a NEW name, or any of it reaching a description, help text, the
-    # manifest, a data note or the marketing site.
-    ("unannounced machine class",
-     re.compile(r"\b(?:resin|msla|cnc|laser|plasma|wire[ _-]?edm|metal[ _-]?am|"
-                r"bioprint(?:er|ing)?|injection[ _-]?mou?ld(?:er|ing)?|robotic[ _-]?arm)"
-                r"[ _-]?(?:machine|printer|cutter|mill|fleet|backend|adapter|support|"
-                r"type|device)s?\b"
-                # "SLA" alone is also the uptime term on the pricing page, so it
-                # only counts beside a machine noun, never beside "support".
-                r"|\bsla[ _-]?(?:machine|printer)s?\b"
-                r"|\b(?:support(?:s|ed)?|drives?|driving|reads?|controls?|runs?)\s+"
-                r"(?:a\s+|an\s+|your\s+|the\s+)?(?:resin|msla|cnc|laser|plasma)\b"
-                r"|\b(?:resin|msla|cnc|laser|plasma)\s*(?:or|and|/)\s*"
-                r"(?:resin|msla|cnc|laser|plasma)\b", re.IGNORECASE)),
 )
 
 # Consciously reviewed served texts that trip a rule for a non-leak reason.

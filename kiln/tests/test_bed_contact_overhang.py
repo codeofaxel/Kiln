@@ -1,18 +1,9 @@
 """The face a model stands on is not an overhang.
 
-The overhang convention scores a horizontal downward-facing face as 90°
-— correct for a face in mid-air, wrong for the face resting on the build
-plate.  An overhang door that counts a plain box's own bottom as a 90°
-overhang marks a 20x10x5 box "Severe overhangs (90 degrees)" and returns
-the self-contradicting pair ``needs_supports=True`` with
-``estimated_support_volume_mm3=0.0``.
-
-``kiln.printability._analyze_overhangs`` has the right answer via
-``_is_bed_supported_triangle``.  These tests pin every door to the shared
-helper, and — more
-importantly — pin the safety floor: a real overhang must still be
-caught.  A false negative here is a failed print, so the band that
-counts as "on the plate" is deliberately tight (two layer heights).
+``kiln.printability._analyze_overhangs`` excludes the face resting on the
+plate via ``_is_bed_supported_triangle``.  These tests pin every door to
+the shared helper, and pin the safety floor: a real overhang just above the
+plate must still be caught.
 """
 
 from __future__ import annotations
@@ -131,11 +122,11 @@ def _t_cantilever(path: str, post_h: float, z0: float = 0.0) -> None:
 
 # ---------------------------------------------------------------------------
 # The bug: a plain box is the most printable object there is
-# ---------------------------------------------------------------------------
+# A plain box
 
 
 def test_flat_box_has_no_overhangs(tmp_path):
-    """The reported case: a 20x10x5 box scored 80 for its own bottom."""
+    """A 20x10x5 box has no overhang on its own bottom."""
     p = str(tmp_path / "box.stl")
     _box(p, 20, 10, 5)
     a = analyze_mesh(p)
@@ -165,11 +156,8 @@ def test_flat_box_predicts_no_overhang_failure(tmp_path):
 
 
 def test_estimate_supports_never_contradicts_itself(tmp_path):
-    """``needs_supports=True`` alongside ``0.0`` volume is incoherent.
-
-    That pair was the symptom that ``_analyze_overhangs`` was counting
-    the bed face while ``_analyze_supports`` — which got ``z_min`` —
-    correctly excluded it.
+    """``needs_supports=True`` alongside ``0.0`` volume is incoherent; the
+    overhang and support analyses agree on the bed face.
     """
     p = str(tmp_path / "box.stl")
     _box(p, 20, 10, 5)

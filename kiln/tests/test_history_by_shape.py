@@ -1,15 +1,12 @@
 """A model's print history belongs to the SHAPE, not to one export of it.
 
-``get_model_history`` / ``get_success_rate`` identified a model by file
-hash alone.  A file hash names bytes: re-export an unchanged part from CAD
-and it changes (exporters stamp a header and may re-weld vertices), so the
-part's own history read as empty — a model nobody had ever printed.
-
-These tests pin the fix and its limits:
+``get_model_history`` / ``get_success_rate`` find a model's history by its
+shape as well as its file hash, so a re-export of an unchanged part keeps
+its history.  These tests pin that and its limits:
 
 - a re-export finds the history the original recorded;
 - a genuinely different design does NOT, even when it shares the older v1
-  signature (the over-merge the v2 signature exists to catch);
+  signature;
 - rows recorded before signatures were stored still join through the file
   hash, so nothing already on disk is orphaned;
 - the answer says which identity it used, so a thin answer is visibly thin.
@@ -76,7 +73,7 @@ def _record(fp: ModelFingerprint, outcome: str = "success") -> None:
 
 class TestHistoryFollowsTheShape:
     def test_reexport_finds_the_original_history(self) -> None:
-        """The bug this fixes: same part, exported again, new bytes."""
+        """Same part, exported again, new bytes: the history is found."""
         _record(_fp(file_hash="hash-original"))
         _record(_fp(file_hash="hash-original"), outcome="failed")
 
@@ -107,8 +104,7 @@ class TestHistoryFollowsTheShape:
         assert rate["identified_by"] == "file"
 
     def test_a_different_design_is_not_this_design(self) -> None:
-        """Sharing the older v1 signature must not merge two designs — the
-        over-merge v2 exists to catch."""
+        """Sharing the older v1 signature must not merge two designs."""
         _record(_fp(file_hash="sibling", geometric_signature="v1sig",
                     geometric_signature_v2="v2:bbbb"))
         history = get_model_history(
@@ -117,8 +113,7 @@ class TestHistoryFollowsTheShape:
         assert history == []
 
     def test_pre_signature_rows_still_join_by_file(self) -> None:
-        """A row recorded before signatures were stored is reachable through
-        the file hash — the fix must not orphan existing history."""
+        """A row recorded before signatures were stored is reachable through the file hash."""
         _record(_fp(file_hash="hash-original", geometric_signature="",
                     geometric_signature_v2=""))
         history = get_model_history(
@@ -129,7 +124,7 @@ class TestHistoryFollowsTheShape:
         assert len(history) == 1
 
     def test_legacy_and_reexport_rows_combine(self) -> None:
-        """Both halves of a real history: one row from before v2, one after."""
+        """Both halves of a history: one row without a v2 signature, one with."""
         _record(_fp(file_hash="hash-original", geometric_signature="v1sig",
                     geometric_signature_v2=""))
         _record(_fp(file_hash="hash-v2era"))
@@ -223,12 +218,9 @@ class TestToolSurface:
 class TestCADFileAtTheHistoryDoor:
     """A CAD file gets told what to do, not sent in a circle.
 
-    ``model_path`` turned this tool into a door a customer can hand a file
-    to, and CAD is the format engineering customers send.  A STEP cannot be
-    fingerprinted (the signatures count triangles, which a tessellation
-    produces rather than the part having them), so it must refuse — but the
-    refusal used to read "pass model_path" to a caller who had just passed
-    it, and pointed at ``fingerprint_model``, which dies on the same file.
+    A STEP cannot be fingerprinted (fingerprints are taken from meshes), so it
+    is refused with a remedy that is a real tool, never "pass model_path" to a
+    caller who just passed it.
     """
 
     @staticmethod
@@ -256,7 +248,7 @@ class TestCADFileAtTheHistoryDoor:
         assert result["error"]["code"] == "UNREADABLE_INPUT"
         message = result["error"]["message"]
         assert "import_step_file" in message
-        # The old runaround: telling a caller to supply what they supplied.
+        # A refusal never asks a caller to supply what they supplied.
         assert "pass model_path" not in message
 
     def test_fingerprint_door_names_the_conversion(self, tmp_path: Path) -> None:
@@ -268,7 +260,7 @@ class TestCADFileAtTheHistoryDoor:
         assert "import_step_file" in result["error"]["message"]
 
     def test_the_named_remedy_is_a_real_tool(self) -> None:
-        """The bug was naming a dead end.  Whatever we point at must exist."""
+        """Whatever the refusal points at must exist."""
         captured: dict[str, Any] = {}
 
         class FakeMCP:

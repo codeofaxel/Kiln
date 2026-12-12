@@ -1,12 +1,10 @@
-"""A door's own default plastic is read as assumed, not as the person's choice.
+"""A plastic nobody named is never asked for as the person's choice.
 
-Several doors default their ``material`` argument to PLA in their own
-signature.  Called with no plastic named, the plastic they read is the one
-Kiln assumes, so the ask to Kiln's servers says it was assumed and spends
-nothing of the person's daily allowance of plastics; called with PLA named,
-it is the person's plastic and asked as any named one.  These go through the
-real tool dispatcher, the way an agent calls each door, on an install without
-kiln-pro (Kiln's servers stood in).
+A shape check called with no plastic named asks Kiln's servers for no
+plastic's limits.  Called with PLA named, it asks for PLA as for any named
+plastic.  A slice with no plastic named asks for its plastic as assumed.  These go through the real tool dispatcher, the way an
+agent calls each door, on an install without kiln-pro (Kiln's servers stood
+in).
 """
 
 from __future__ import annotations
@@ -120,26 +118,23 @@ def t_part(tmp_path: Path) -> str:
     return str(path)
 
 
-#: Doors whose own signature defaults ``material`` to PLA.
+#: Shape checks that judge for any plastic when none is named.
 DOORS = (
     "analyze_printability",
     "optimize_print_orientation",
     "check_print_readiness",
     "mesh_quality_scorecard",
     "validate_and_prepare_mesh",
-    "analyze_warping_risk",
 )
 
 
 @pytest.mark.parametrize("door", DOORS)
-def test_a_door_called_with_no_plastic_asks_its_default_as_assumed(asks, cup, door):
+def test_a_door_called_with_no_plastic_asks_for_no_plastics_limits(asks, cup, door):
     _call(door, {"file_path": cup})
-    asked = _plastic_asks(asks)
-    assert asked, f"{door} read no plastic's limits"
-    assert all(name == material_limits.ASSUMED_PLASTIC and assumed for name, assumed in asked), asked
+    assert _plastic_asks(asks) == [], f"{door} asked for a plastic nobody named"
 
 
-@pytest.mark.parametrize("door", DOORS)
+@pytest.mark.parametrize("door", (*DOORS, "analyze_warping_risk"))
 def test_the_same_door_with_pla_named_asks_it_as_the_persons(asks, cup, door):
     _call(door, {"file_path": cup, "material": "PLA"})
     asked = _plastic_asks(asks)

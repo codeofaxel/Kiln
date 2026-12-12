@@ -9,7 +9,7 @@ One rule decides the count, by physical size, for every curve:
 
 * :data:`FACET_WIDTH_MM` -- no facet wider than a 0.4 mm nozzle.  A flat
   narrower than the bead that draws it cannot print as a flat.
-* :data:`FACET_ANGLE_DEG` -- no more than this between neighbouring
+* :data:`FACET_ANGLE_DEG` -- no more than this between neighboring
   facets.  It takes over on large curves (above ~23 mm radius), where
   nozzle-wide facets would multiply triangles for nothing.
 
@@ -45,7 +45,7 @@ import re
 #: Widest facet, in mm: one 0.4 mm nozzle (OpenSCAD's ``$fs``).
 FACET_WIDTH_MM = 0.4
 
-#: Largest turn between neighbouring facets, in degrees (``$fa``).
+#: Largest turn between neighboring facets, in degrees (``$fa``).
 FACET_ANGLE_DEG = 1.0
 
 

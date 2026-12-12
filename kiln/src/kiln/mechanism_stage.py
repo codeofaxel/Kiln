@@ -4,7 +4,7 @@ Composing an assembly whose record declares a mechanism asks Kiln's servers to
 play it (:mod:`kiln._pro_mechanism_bridge`); the block that comes back is kept
 beside the composed file as ``<file>.mechanism.json`` so the stage can play
 the whole assembly: every part's transform at each driver pose over one
-period, each slide's stroke and dead centres, and whether any two parts meet
+period, each slide's stroke and dead centers, and whether any two parts meet
 anywhere in the cycle.  Block coordinates are in the composed file's own
 frame; a stage turns a frame's translation and the clash points exactly as it
 turns the file's vertices.  The note names the file's bytes, so a note left

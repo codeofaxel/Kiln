@@ -71,9 +71,9 @@ def pegboard(tmp_path) -> str:
 @pytest.fixture()
 def neck(tmp_path) -> str:
     """Two 20 mm blocks joined by a 1.2 mm neck 20 mm long: a critical narrow
-    neck, the step into it and inside corners beside it, enough different
-    risks to grade D.  (A kind of risk costs the score once however often
-    it repeats, so the pillar's two kinds do not reach D.)"""
+    neck, the step into it and inside corners beside it, enough risks to grade
+    D (the pillar fixture does not).
+    """
     path = tmp_path / "neck.stl"
     _union(
         _box((-10, -10, 0), (10, 10, 10)), _box((-0.6, -0.6, 10), (0.6, 0.6, 30)),
@@ -90,7 +90,7 @@ def knob(tmp_path) -> str:
 
 @pytest.fixture()
 def donut(tmp_path) -> str:
-    """Blender's donut, in millimetres: 8 pieces, one critical risk."""
+    """Blender's donut, in millimeters: 8 pieces, one critical risk."""
     return str(rx.stage("donut_mm.stl", tmp_path / "donut"))
 
 
@@ -115,7 +115,7 @@ def test_no_structural_door_says_the_score(part, request):
     path = request.getfixturevalue(part)
     replies = {
         "design_improvement_plan": _call("design_improvement_plan", file_path=path),
-        "infer_print_settings": _call("infer_print_settings", file_path=path),
+        "infer_print_settings": _call("infer_print_settings", file_path=path, material="PLA"),
         "audit_original_design": _call("audit_original_design", file_path=path, requirements="holds a pen"),
     }
     for door, reply in replies.items():
@@ -140,9 +140,8 @@ def test_the_plan_names_the_risks_worst_first_and_what_to_do(pillar, knob):
 
 
 def test_the_settings_note_names_what_it_compensates_for(neck):
-    # Read on the neck, not the pillar: the pillar's two kinds of risk do not
-    # grade D, since a kind costs the score once.
-    notes = _call("infer_print_settings", file_path=neck)["special_notes"]
+    # Read on the neck fixture, which grades D; the pillar fixture does not.
+    notes = _call("infer_print_settings", file_path=neck, material="PLA")["special_notes"]
     said = re.compile(r"With \d+ critical structural risks? and \d+ warnings?, using high infill")
     assert any(said.match(n) for n in notes), notes
 
@@ -171,8 +170,7 @@ def test_the_audit_gate_fails_on_a_critical_risk_not_on_a_score(pillar, pegboard
     assert re.match(r"\d+ structural warnings: ", gate.message), gate.message
     # No critical risk; the score stays in the details for comparing versions.
     assert gate.details["critical_count"] == 0 and gate.details["warning_count"] >= 5
-    # Not a score bar: a kind of risk costs the score once, so six peg roots
-    # do not sink the score, and the gate reads the risks rather than it.
+    # Not a score bar: the gate reads the risks, and the score stays in the details.
     assert isinstance(gate.details["overall_structural_score"], int)
 
     blocked = audit_original_design(pillar, "a pillar")

@@ -17,7 +17,7 @@ import pytest
 from kiln.printer_model_resolver import invalidate_cache
 from tests import _real_exports as rx
 
-#: A printer in the bundled catalogue whose bed is smaller than the part.
+#: A printer in the bundled catalog whose bed is smaller than the part.
 SMALL_PRINTER = "bambu_a1_mini"
 
 

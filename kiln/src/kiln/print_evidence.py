@@ -241,7 +241,7 @@ def note_start_spool(job_id: str | None, charges: list[dict[str, Any]] | None) -
     *charges* is what :mod:`kiln.spool_usage` took for the print.  A spool
     is named only when exactly one was charged and the person linked it to
     the feed that prints (the charge carries that link's label); a spool
-    paired to a tray by colour, and a print fed by several, name none.
+    paired to a tray by color, and a print fed by several, name none.
     Never raises.
     """
     if not job_id or _hosted():

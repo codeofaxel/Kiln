@@ -276,7 +276,7 @@ _BASELINE_FAN_PCT = 50.0
 
 #: The nozzle sizes, in mm, a plan or a material's settings are made for.
 _PLAN_NOZZLE_MM = (0.1, 2.0)
-#: The tallest part, in mm, planned when the printer catalogue cannot be read.
+#: The tallest part, in mm, planned when the printer catalog cannot be read.
 _FALLBACK_BUILD_HEIGHT_MM = 2000.0
 #: The most layers one plan holds.
 _MAX_PLAN_LAYERS = 100_000
@@ -334,14 +334,14 @@ def text_refusal(material: Any, mode: Any = None) -> str | None:
 
 @functools.lru_cache(maxsize=1)
 def max_build_height_mm() -> float:
-    """The tallest rated build height in Kiln's printer catalogue, in mm:
+    """The tallest rated build height in Kiln's printer catalog, in mm:
     the tallest part a plan is made for.  The fallback stands in when the
-    catalogue cannot be read."""
+    catalog cannot be read."""
     try:
         from kiln.printer_intelligence import _read_public_json
 
         rows = _read_public_json()
-    except Exception:  # noqa: BLE001 -- an unreadable catalogue is the fallback, never a crash
+    except Exception:  # noqa: BLE001 -- an unreadable catalog is the fallback, never a crash
         return _FALLBACK_BUILD_HEIGHT_MM
     heights: list[float] = []
     for row in rows.values() if isinstance(rows, dict) else ():
@@ -363,7 +363,7 @@ def check_nozzle(nozzle_diameter_mm: Any) -> float:
     """
     if not _is_number(nozzle_diameter_mm):
         raise AdaptiveSlicerError(
-            f"Nozzle diameter must be a finite number of millimetres, got {_shown(nozzle_diameter_mm)}."
+            f"Nozzle diameter must be a finite number of millimeters, got {_shown(nozzle_diameter_mm)}."
         )
     low, high = _PLAN_NOZZLE_MM
     if not low <= nozzle_diameter_mm <= high:
@@ -383,7 +383,7 @@ def check_plan_inputs(model_height_mm: Any, nozzle_diameter_mm: Any) -> None:
     """
     if not _is_number(model_height_mm):
         raise AdaptiveSlicerError(
-            f"Model height must be a finite number of millimetres, got {_shown(model_height_mm)}."
+            f"Model height must be a finite number of millimeters, got {_shown(model_height_mm)}."
         )
     if model_height_mm <= 0:
         raise AdaptiveSlicerError(f"Model height must be positive, got {_shown(model_height_mm)}.")
@@ -797,7 +797,7 @@ class AdaptiveSlicer:
         regions: list[GeometryRegion],
         z_mm: float,
     ) -> float:
-        """QUALITY_FIRST: minimise layer lines everywhere."""
+        """QUALITY_FIRST: minimize layer lines everywhere."""
         # Fine detail and thin wall always get minimum.
         if types & {RegionType.FINE_DETAIL, RegionType.THIN_WALL}:
             # Use feature size if available.

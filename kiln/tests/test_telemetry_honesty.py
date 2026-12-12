@@ -1,14 +1,7 @@
 """The tool surface tells the truth about how old a reading is.
 
-The web Monitor already did.  Kiln 1.4.0 put the principle in writing --
-"when a reading has gone stale, the Monitor says so, instead of presenting
-old numbers as live" -- and the adapter layer underneath it did not honour
-that principle for anything else reading the same printer.  ``printer_status``
-led with a confident state word and buried the age in a trailing string, so
-the two surfaces disagreed about one machine.
-
 These tests pin that the reported state never outruns the age of the
-printer's last push.
+printer's last push, on the tool surface as on the web Monitor.
 """
 
 from __future__ import annotations
@@ -48,14 +41,14 @@ HOST = "192.0.2.10"
 ACCESS_CODE = "12345678"
 SERIAL = "TEST1234567890"
 
-# The two readings the live session actually took, five minutes apart.
+# Two readings of a silent printer, five minutes apart.
 MEASURED_STALE_AGE = 1396.0
 MEASURED_STALE_AGE_LATER = 1701.0
-# The reading that could not tell whether a commanded heater was on.
+# A reading too old to show whether a commanded heater was on.
 MEASURED_HEATER_BLIND_AGE = 435.0
-# What a healthy A1 looked like immediately after the power cycle.
+# A reading from a printer that is reporting normally.
 MEASURED_HEALTHY_AGE = 69.0
-# The HMS code from the same session.
+# An HMS code as the printer reports it, and as its screen shows it.
 MEASURED_HMS_DECIMAL = 302022663
 MEASURED_HMS_RENDERED = "1200-8007"
 
@@ -109,7 +102,7 @@ class TestStalenessLeads:
     def test_the_measured_28_minute_silence_reads_as_stale_not_idle(
         self, adapter: BambuAdapter
     ) -> None:
-        """The incident itself: ``idle`` for a printer silent for 28 minutes."""
+        """A printer silent for 28 minutes is reported stale, not ``idle``."""
         _push(adapter, gcode_state="IDLE", nozzle_temper=24)
         _age(adapter, MEASURED_STALE_AGE)
 
@@ -121,7 +114,7 @@ class TestStalenessLeads:
         assert state.effective_state is PrinterStatus.IDLE
         assert state.state_age_seconds is not None
         assert state.state_age_seconds > 1390.0
-        # And it says so in the serialised form every surface reads.
+        # And it says so in the serialized form every surface reads.
         data = state.to_dict()
         assert data["state"] == "stale"
         assert data["last_known_state"] == "idle"
@@ -198,11 +191,8 @@ class TestMeasuredCadence:
         assert cadence.stale_after_seconds() == pytest.approx(120.0)
 
     def test_the_budget_is_capped_however_slow_the_printer_is(self) -> None:
-        """The reading that could not see a commanded heater is still stale.
-
-        Measured: 435 s old, target 0, fans cooling, nozzle visibly heating.
-        No cadence excuses that, so the budget stops at five minutes.
-        """
+        """A reading older than five minutes is stale whatever the printer's
+        reporting cadence; the budget is capped there."""
         cadence = TelemetryCadence()
         for tick in range(10):
             cadence.record(tick * 200.0)
@@ -246,12 +236,8 @@ class TestMeasuredCadence:
     def test_a_healthy_printer_just_after_a_power_cycle_is_not_stale(
         self, adapter: BambuAdapter
     ) -> None:
-        """69 s old with a two-minute reporting interval is a healthy printer.
-
-        The fixed one-minute rule called this stale.  Measured from the
-        session: the age immediately after the power cycle that fixed the
-        held job, on a printer that was working perfectly.
-        """
+        """69 s old with a two-minute reporting interval is within budget and
+        is reported as current."""
         _push(adapter, gcode_state="IDLE")
         with adapter._state_lock:
             for tick in range(8):
@@ -303,7 +289,7 @@ class TestJobBlockHonesty:
     def test_an_idle_printer_holding_a_filename_says_the_job_is_over(
         self, adapter: BambuAdapter
     ) -> None:
-        """A Bambu keeps the last file name in its cache long after the print."""
+        """A remembered file name alone does not show that a print is running."""
         _push(adapter, gcode_state="IDLE", gcode_file="yesterday.3mf")
 
         _state, job = adapter.get_status()
@@ -341,7 +327,7 @@ class TestJobBlockHonesty:
     def test_reconcile_stamps_the_ending_a_stale_state_still_carries(
         self,
     ) -> None:
-        """The exact shape the session measured, at the shared helper."""
+        """A stale state that still carries an ending, at the shared helper."""
         state = PrinterState(
             connected=True,
             state=PrinterStatus.STALE,
@@ -441,12 +427,12 @@ class TestErrorCodeFormatting:
 
 
 # ---------------------------------------------------------------------------
-# 6. Four causes, four fixes -- no longer one word
+# 6. Four causes, four fixes
 # ---------------------------------------------------------------------------
 
 
 class TestUnreachableCauses:
-    """"Offline" was one word for four problems, so three fixes were wrong."""
+    """Each of four causes of an unreachable printer gets its own state and fix."""
 
     def test_a_powered_off_printer(self) -> None:
         d = diagnose_read_failure(
@@ -476,7 +462,7 @@ class TestUnreachableCauses:
         assert "Power-cycling the printer will not help" in d.remedy
 
     def test_reachable_but_silent_is_its_own_answer(self) -> None:
-        """Answers on the wire, says nothing -- the measured A1 condition."""
+        """Answers on the wire but sends no reports."""
         d = diagnose_read_failure("mqtt disconnected", reachable=True)
         assert d.state is PrinterStatus.STALE
         assert d.cause == CAUSE_SILENT
@@ -544,17 +530,13 @@ class TestStateVocabulary:
 
 
 # ---------------------------------------------------------------------------
-# 8. The tool surface itself — the door the session went through
+# 8. The tool surface itself
 # ---------------------------------------------------------------------------
 
 
 class TestPrinterStatusTool:
-    """``printer_status`` now says what the web Monitor already said.
-
-    Kiln 1.4.0: "when a reading has gone stale, the Monitor says so, instead
-    of presenting old numbers as live."  These pin the tool surface to the
-    same promise, off the same shared rule.
-    """
+    """``printer_status`` says a stale reading is stale, as the web Monitor
+    does, off the same shared rule."""
 
     @staticmethod
     def _tool(state: PrinterState, job: JobProgress) -> dict[str, Any]:
@@ -638,8 +620,8 @@ class TestPrinterStatusTool:
 
         assert out["success"] is True
         assert out["printer"]["connected"] is False
-        # Still "offline" — but now because it was diagnosed as offline,
-        # with the fix that actually matches, not as a catch-all.
+        # "offline" because it was diagnosed as offline, with the matching
+        # fix.
         assert out["printer"]["state"] == "offline"
         assert out["printer"]["cause"] == CAUSE_POWERED_OFF
         assert "powered on" in out["remedy"]
@@ -678,9 +660,7 @@ def test_the_promotion_belongs_to_printer_state_not_to_one_adapter() -> None:
     """Any adapter that supplies an age AND a measured budget gets this.
 
     The rule lives on :class:`PrinterState`, so the two push-cache adapters
-    -- Bambu over MQTT, Elegoo over websocket -- cannot grow two versions of
-    it.  Two versions of one rule is how the tool surface and the web
-    Monitor came to disagree about a single printer.
+    -- Bambu over MQTT, Elegoo over websocket -- share one version of it.
     """
     fresh = PrinterState(
         connected=True,
@@ -795,8 +775,7 @@ def test_the_cooldown_ceiling_follows_the_measured_budget(
     """Two clocks, one budget.
 
     "Is this cache still worth serving" and "is this reading still
-    evidence" are the same question; answering them with two different
-    numbers is the drift the single budget exists to prevent.
+    evidence" are answered by the same budget.
     """
     _push(adapter, gcode_state="IDLE")
     with adapter._state_lock:
@@ -804,7 +783,7 @@ def test_the_cooldown_ceiling_follows_the_measured_budget(
             adapter._cadence.record(tick * 120.0)
     adapter._backoff.record_failure()
     assert adapter._backoff.in_cooldown()
-    # 200 s: past the old fixed 60 s ceiling, inside the measured 300 s one.
+    # 200 s: older than 60 s, still inside the stale-telemetry window.
     _age(adapter, 200.0)
 
     state = adapter.get_state()
@@ -934,7 +913,7 @@ class TestBusyStateSetsAgree:
         assert is_active_print_state("stale") is True
         assert is_active_print_state("idle") is False
 
-    def test_every_state_the_cli_can_print_has_a_colour(self) -> None:
+    def test_every_state_the_cli_can_print_has_a_color(self) -> None:
         from kiln.cli.output import _STATE_COLORS
 
         missing = [

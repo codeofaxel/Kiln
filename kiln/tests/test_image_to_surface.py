@@ -85,9 +85,8 @@ class TestStrokeToFillConversion:
 
         result = prepare_svg_for_emboss(str(svg_file), str(tmp_path / "out"))
 
-        # The stroke must become carvable filled geometry.  The mark
-        # parser now expands it directly to native OpenSCAD polygons
-        # (previously: a rewritten SVG file with <polygon> elements).
+        # The stroke must become carvable filled geometry: the mark parser
+        # expands it directly to native OpenSCAD polygons.
         assert "polygon(" in result["openscad_polygons"]
         assert result["content_width"] > 0
 
@@ -103,9 +102,8 @@ class TestGenerateTextImage:
         result = generate_text_image("Hello", str(tmp_path))
         assert result["type"] == "openscad_text"
         assert result["text"] == "Hello"
-        # No baked font_size by default: the emboss generator MEASURES the
-        # rendered text and sizes it to the face (the old baked 48 rendered
-        # "KILN" 146mm wide — off both edges of a 90mm coaster).
+        # No baked font_size by default: the emboss generator measures the
+        # rendered text and sizes it to fit the face.
         assert "font_size" not in result
 
     def test_explicit_font_size_is_kept(self, tmp_path):
@@ -441,7 +439,7 @@ class TestAlphaFlattening:
         rows, w, h = _load_image_as_grayscale(str(p))
         assert rows[0][0] == 255
         # One flat tone on a transparent surround is artwork: the coverage
-        # is the ink, at full depth, whatever colour it was drawn in.
+        # is the ink, at full depth, whatever color it was drawn in.
         assert rows[10][10] == 0
 
     def test_white_ink_on_transparency_survives_as_alpha_ink(self, tmp_path):
@@ -467,13 +465,9 @@ class TestAlphaFlattening:
             "the white mark vanished — the alpha-as-ink fallback is gone"
         )
 
-    def test_flat_grey_mark_on_transparency_carves_at_full_depth(self, tmp_path):
-        """A mark's colour is identity, not depth.
-
-        A mid-grey logo used to carve at half the depth that was asked
-        for, because luminance was read as relief.  Flat artwork on a
-        transparent surround now carves from its alpha coverage.
-        """
+    def test_flat_gray_mark_on_transparency_carves_at_full_depth(self, tmp_path):
+        """A mark's color is identity, not depth: flat artwork on a
+        transparent surround carves at the full requested depth."""
         from PIL import Image, ImageDraw
 
         from kiln.image_to_surface import _load_image_as_grayscale
@@ -487,7 +481,7 @@ class TestAlphaFlattening:
 
         rows, w, h = _load_image_as_grayscale(str(p))
         assert rows[0][0] == 255
-        assert rows[30][30] == 0, "a grey mark must carve like a black one"
+        assert rows[30][30] == 0, "a gray mark must carve like a black one"
 
     @staticmethod
     def _two_tone_logo():
@@ -503,13 +497,8 @@ class TestAlphaFlattening:
         return img
 
     def test_white_strokes_beside_an_orange_accent_are_still_the_mark(self, tmp_path):
-        """The white part of a two-tone logo must not vanish.
-
-        The old rescue only fired when essentially NO opaque content
-        survived a white flatten.  A logo whose accent is visible but
-        whose strokes are white lost its strokes and kept the accent —
-        the Kiln mark came out as a faint ring and nothing else.
-        """
+        """The white part of a two-tone logo must not vanish: both the
+        white strokes and the colored accent carve."""
         from kiln.image_to_surface import _load_image_as_grayscale
 
         p = tmp_path / "two_tone.png"
@@ -568,9 +557,8 @@ class TestRealLogoThroughAProductProfile:
     """The Kiln logo through the exact call a product profile makes.
 
     The profiles ask for photo relief (``style="coin"`` at 300 px, deboss).
-    The logo is white and orange line art on a transparent field, and it
-    came out as a faint ring: the white strokes vanished into the white
-    flatten and the rest was posterised into the background.
+    The logo is white and orange line art on a transparent field; its white
+    strokes and orange accent must both carve.
     """
 
     def test_coin_profile_carves_only_the_mark(self, tmp_path):
@@ -614,10 +602,10 @@ def _dat_values(info):
 
 
 class TestAlphaEdgeCases:
-    """The corners of the alpha rule, each one measured before it was pinned."""
+    """The corners of the alpha rule."""
 
     def test_fully_transparent_image_is_refused_not_carved(self, tmp_path):
-        """A blank used to come out as a 70%-of-the-face pool with nothing in it."""
+        """A blank image is refused rather than carved as an empty pool."""
         from PIL import Image
 
         from kiln.image_to_surface import prepare_image_for_emboss
@@ -658,8 +646,7 @@ class TestAlphaEdgeCases:
         )
 
     def test_tiny_alpha_mark_is_still_a_mark(self, tmp_path):
-        """The alpha channel already said it is a mark; a histogram probe
-        that needs 8x8 pixels to be sure must not overrule it."""
+        """A small logo with a transparent surround carves as a mark."""
         from PIL import Image
 
         from kiln.image_to_surface import prepare_image_for_emboss
@@ -679,12 +666,8 @@ class TestAlphaEdgeCases:
         assert min(values) == 0.0, "the one opaque pixel is the whole mark"
 
     def test_low_contrast_photo_cutout_with_real_range_keeps_relief(self, tmp_path):
-        """A gradient spanning a modest range is still tonal content.
-
-        With the flat-art tone band twice as wide as it is now, four
-        clusters covered 68 levels and a 60-level gradient was called
-        flat artwork — carved as a silhouette, its relief thrown away.
-        """
+        """A gradient spanning a modest range is still tonal content and
+        carves as relief, not as a silhouette."""
         from PIL import Image
 
         from kiln.image_to_surface import _load_image_as_grayscale
@@ -796,9 +779,9 @@ class TestToneDecisionReadsTheInterior:
         d.rectangle([20, 60, 40, 140], fill=255)
         d.line([60, 140, 140, 60], fill=255, width=14)
         alpha = alpha.filter(ImageFilter.GaussianBlur(2.5))
-        # colour = white * alpha  (bleeds to black where alpha thins)
-        colour = alpha.point(lambda a: a)
-        img = Image.merge("RGBA", (colour, colour, colour, alpha))
+        # color = white * alpha  (bleeds to black where alpha thins)
+        color = alpha.point(lambda a: a)
+        img = Image.merge("RGBA", (color, color, color, alpha))
         img.save(path)
 
     def test_bleeding_edges_do_not_turn_a_logo_into_a_photo(self, tmp_path):
@@ -812,9 +795,8 @@ class TestToneDecisionReadsTheInterior:
         assert rows[0][0] == 255
 
     def test_five_close_tones_are_relief_not_a_silhouette(self, tmp_path):
-        """Five flat tones eight levels apart is a soft posterised shading —
-        tonal content — not a logo in five brand colours.  A wider tone band
-        swallowed two tones per window and called it flat artwork."""
+        """A posterized photograph carves as relief, not as a
+        multi-color logo."""
         from PIL import Image
 
         from kiln.image_to_surface import _alpha_verdict, _load_image_as_grayscale

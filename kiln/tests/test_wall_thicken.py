@@ -1,14 +1,6 @@
 """Thickening a part's walls makes them thicker -- measured, not assumed.
 
-On a clean CAD enclosure (80 x 55 x 28 mm, walls 1.2-2.0 mm, eight screw
-holes) a thickening that leaves the thinnest wall under a tenth of a
-millimetre, loses the holes, creases the floor and grows the part can still
-report success when its tests check only that a file was written, that the
-triangle count was unchanged and that a negative amount raised.  None of
-those measures a wall.  (``add_mesh_fillet`` and ``add_mesh_chamfer`` are
-held to the same bar in test_edge_finish.py.)
-
-So these tests build real parts -- a block with a through-hole as CAD and as a
+These tests build real parts -- a block with a through-hole as CAD and as a
 mesh, a thin open box with a hole in its floor -- run the real engines, and
 read the thinnest wall, the holes, the outside size and whether the surface is
 closed, with the same analyzer the rest of Kiln reports through.
@@ -170,9 +162,8 @@ def test_a_mesh_thickening_carries_no_cad_change(tmp_path):
 
 
 def test_a_lone_mesh_gets_a_true_offset_with_its_hole_kept(tmp_path):
-    """No CAD file: the part is grown by a ball and the hole cut back to size.
-    The old vertex push on this box lost the hole and pushed the 1 mm walls
-    through each other."""
+    """No CAD file: the part is grown by a ball and the hole cut back to size;
+    the hole survives and the walls stay apart."""
     from kiln.wall_thicken import thicken_part
 
     mesh = _thin_box_with_hole(tmp_path / "box.stl")

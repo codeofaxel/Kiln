@@ -40,8 +40,7 @@ def _box(path, x: float, y: float, z: float, *, lid: bool = True) -> str:
 
 class TestTheEstimateIsInTheRightPlace:
     def test_a_20mm_cube_lands_where_its_slices_did(self, tmp_path):
-        """Sliced on seven printer profiles, this cube took 674 to 1400 s.
-        The old formula answered 224 s."""
+        """The estimate for a 20 mm cube lands between 674 and 1400 s."""
         got = estimate_print_time_from_mesh(_box(tmp_path / "cube.stl", 20, 20, 20))
         assert 674 <= got["estimated_time_seconds"] <= 1400, got["estimated_time_seconds"]
 
@@ -55,8 +54,8 @@ class TestTheEstimateIsInTheRightPlace:
         assert got["estimated_time_seconds"] == pytest.approx(100 * (plastic / 100 / flow + 3.0), rel=1e-3)
 
     def test_twice_the_plastic_at_one_height_takes_about_twice_as_long(self, tmp_path):
-        """The check the square-root formula failed: it grew with the square
-        root of the surface, so a part four times the size took twice as long."""
+        """Time scales with the plastic: a part four times the volume takes
+        about four times as long."""
         small = estimate_print_time_from_mesh(_box(tmp_path / "a.stl", 40, 40, 20))
         big = estimate_print_time_from_mesh(_box(tmp_path / "b.stl", 80, 80, 20))
         extrusion = lambda r: r["estimated_time_seconds"] - r["layers"] * 3.0  # noqa: E731
@@ -72,8 +71,8 @@ class TestTheEstimateIsInTheRightPlace:
         assert fast["estimated_time_seconds"] < slow["estimated_time_seconds"]
 
     def test_a_thin_tall_part_is_held_to_the_layer_time_floor(self, tmp_path):
-        """A small layer is not printed faster than it can cool: the sliced
-        80 mm rod ran 5.6 s a layer on the fastest profile."""
+        """A small layer is not printed faster than its minimum layer
+        time."""
         got = estimate_print_time_from_mesh(_box(tmp_path / "pin.stl", 4, 4, 80))
         assert got["estimated_time_seconds"] == pytest.approx(got["layers"] * 5.5)
 
@@ -101,8 +100,8 @@ class TestItSaysHowRoughItIs:
 
 class TestDepositedPlastic:
     def test_a_thin_part_never_deposits_more_than_it_contains(self):
-        """A 1 mm plate is all wall.  Its two faces counted separately at
-        1.2 mm each came to 2.4 times the plate's own volume."""
+        """A 1 mm plate is all wall; the shell is never counted as more
+        plastic than the part holds."""
         shell, infill = deposited_volume_mm3(10_000, 20_400)
         assert shell + infill == pytest.approx(10_000)
 
@@ -128,8 +127,8 @@ class TestThePipelineReadsWhatTheEstimatorReturns:
         from kiln.plugins import _validation_pipeline_internals as internals
 
         report = internals._PipelineReport()
-        internals._step_estimate(report, _box(tmp_path / "cube.stl", 20, 20, 20))
+        internals._step_estimate(report, _box(tmp_path / "cube.stl", 20, 20, 20), "pla")
         info = report.model_info
-        assert info["estimated_print_time_min"] >= 11      # the fastest slice was 674 s
+        assert info["estimated_print_time_min"] >= 11      # lower bound for this cube's estimate
         assert info["estimated_filament_g"] > 3
         assert info.get("estimate_source") != "bounding_box"

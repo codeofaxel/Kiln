@@ -222,7 +222,7 @@ def test_auth_still_accepts_the_old_type_spelling(
     """A script running `--type serial` must not start failing at parse time.
 
     click.Choice rejects a value before any of our code runs, so the alias
-    has to be honoured by the param type itself.
+    has to be honored by the param type itself.
     """
     import yaml
     from click.testing import CliRunner

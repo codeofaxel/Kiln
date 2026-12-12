@@ -170,7 +170,7 @@ class _GenerationToolsPlugin:
                     # Which way up it arrived, stood on its base when Kiln is
                     # sure (kiln.arrival_pose), then where it came from and
                     # what its size means (the provider's own scale, or
-                    # millimetres).
+                    # millimeters).
                     from kiln.arrival import announce, extent
                     from kiln.arrival_pose import stand_up
 
@@ -337,7 +337,7 @@ class _GenerationToolsPlugin:
         @mcp.tool(annotations=creates("Validate and prepare a mesh"))
         def validate_and_prepare_mesh(
             file_path: str,
-            material: str = "PLA",
+            material: str = "",
             nozzle_diameter: float | None = None,
             layer_height: float | None = None,
             build_volume_x: float | None = None,
@@ -372,7 +372,9 @@ class _GenerationToolsPlugin:
                     with a ``remedy`` — read it rather than guessing whether
                     the user can fix this (``kiln install-step-backend``) or
                     is on a hosted server with nothing to install.
-                material: Filament material for printability analysis (default PLA).
+                material: Filament material for printability analysis.  Left
+                    empty, no plastic is assumed: the part is checked with general figures,
+                    no one plastic's, and ``no_plastic_named`` says so.
                 nozzle_diameter: Printer nozzle diameter in mm.  Leave unset to
                     check for the nozzle Kiln has for ``printer_id``.
                 layer_height: Print layer height in mm (default: the layer Kiln
@@ -405,12 +407,9 @@ class _GenerationToolsPlugin:
             if err := _srv._check_auth("generate"):
                 return err
 
-            # A STEP file is B-rep, not a mesh.  Without this the pipeline
-            # tried to REPAIR the CAD file as a mesh and reported a valid
-            # part as "non-manifold, could not be repaired, 0/100" — a
-            # misdiagnosis, with the honest "unsupported type" buried in the
-            # error list.  Convert first, through the same door every other
-            # pipeline uses, and the verdict below is about the real mesh.
+            # A STEP file is B-rep, not a mesh: convert it first, through the same
+            # door every other pipeline uses, so the verdict below is about the real
+            # mesh.
             from kiln.step_import import NoBackendError, ensure_mesh_path
 
             step_note: str | None = None
@@ -437,22 +436,26 @@ class _GenerationToolsPlugin:
                 bed = _door_bed(printer_id, build_volume_x, build_volume_y, build_volume_z)
                 build_volume = volume3(bed)
 
-                result = run_validation_pipeline(
-                    file_path,
-                    material=material,
-                    nozzle_diameter=nozzle_diameter,
-                    layer_height=layer_height,
-                    build_volume=build_volume,
-                    auto_repair=auto_repair,
-                    auto_scale=auto_scale,
-                    # Forwarded even though the bed is usually resolved
-                    # above: the pipeline's placement check falls back to
-                    # its own catalogue lookup for ids this door could
-                    # not resolve, so the tuned axis stays reachable here.
-                    printer_id=printer_id or None,
-                )
+                from kiln.named_plastic import JUDGED_FOR_ANY, NOT_NAMED_KEY, judged_for_any_plastic, named
+
+                with judged_for_any_plastic(material) as plastic:
+                    result = run_validation_pipeline(
+                        file_path,
+                        material=plastic,
+                        nozzle_diameter=nozzle_diameter,
+                        layer_height=layer_height,
+                        build_volume=build_volume,
+                        auto_repair=auto_repair,
+                        auto_scale=auto_scale,
+                        # Forwarded even though the bed is usually resolved
+                        # above: the pipeline's placement check falls back to
+                        # its own catalog lookup for ids this door could
+                        # not resolve, so the tuned axis stays reachable here.
+                        printer_id=printer_id or None,
+                    )
                 return {
                     "success": True,
+                    **({} if named(material) else {NOT_NAMED_KEY: JUDGED_FOR_ANY}),
                     "passed": result.passed,
                     "verdict": result.verdict,
                     # The two keys every door that judges a part carries

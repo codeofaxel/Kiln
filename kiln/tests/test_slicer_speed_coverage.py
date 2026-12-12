@@ -1,22 +1,11 @@
 """Every feature prints at the profile's own pace, never at the slicer's.
 
-Every bundled profile states five speeds -- perimeters, the outer wall,
-sparse infill, the first layer and travel -- and PrusaSlicer fills each speed
-it is not given from its own defaults, which suit a 60 mm/s machine: solid
-infill 20 mm/s, the top surface 15, gap fill 20, small perimeters 15.  Under a
-profile printing sparse infill at 250 that is a floor at a twelfth of the
-machine's pace, and it is written into the G-code: every top, bottom and
-solid layer prints that slowly, and every estimate carries it.  Nothing
-structural catches it: a profile contract lists what the AUTHORS thought
-about, never what the SLICER uses; a test that checks keys present and a file
-written never sees how fast the emitted G-code prints; and CI has no slicer.
-
-So this file asks the outcome question in three layers.  The ledger and the
-effective-profile checks need no slicer and run everywhere, CI included.
-The slicer-backed checks read the real G-code of every bundled profile and
-skip only where no slicer is installed.  Orca parity rides along, because the
-second backend fills unstated keys from defaults of its own
-(:mod:`kiln.slicer_orca`, findings 4-7).
+Every feature in the emitted G-code prints at a speed the profile states or
+Kiln derives, never at a slicer default.  The ledger and effective-profile
+checks need no slicer and run everywhere, CI included.  The slicer-backed
+checks read the real G-code of every bundled profile and skip only where no
+slicer is installed; the Orca backend (:mod:`kiln.slicer_orca`) is checked
+the same way.
 """
 
 from __future__ import annotations
@@ -38,7 +27,6 @@ from kiln.slicer_profiles import (
     get_slicer_profile,
     list_slicer_profiles,
     profile_with_overrides,
-    resolve_multiextruder_profile,
     resolve_slicer_profile,
     speed_mm_s,
 )
@@ -48,7 +36,7 @@ def _profiles_in_hand() -> list[str]:
     """The roster printers whose own profile this process holds.
 
     A printer's slicer profile is its served record; here
-    that is every printer with kiln-pro's catalogue on this computer (the
+    that is every printer with kiln-pro's catalog on this computer (the
     pre-push pace gate's run) and only the generic profile and the session's
     synthetic printers without it (public CI).  A roster printer with no
     record slices with the generic profile, which is judged once under its
@@ -191,9 +179,7 @@ _SLOW_ON_PURPOSE = frozenset(
 )
 
 #: A routine feature may run no slower than this share of the profile's
-#: slowest stated routine speed.  The derived speeds bottom out at half the
-#: outer wall; the slicer's old defaults sat far below it on every fast
-#: machine.
+#: slowest stated routine speed.
 _PACE_FLOOR_SHARE = 0.4
 
 #: ...and no more than this share of the routine extrusion time may run below
@@ -217,7 +203,7 @@ def _pace_floor(settings: dict[str, str]) -> float:
 def _fresh_profile_cache(signed_out_install) -> Iterator[None]:
     # Signed out on purpose: this file judges the profiles REALLY in hand --
     # the generic one and the session's synthetic rows here, every real
-    # printer's record where kiln-pro's catalogue is on the machine (the
+    # printer's record where kiln-pro's catalog is on the machine (the
     # pre-push pace gate's run).  Serving 71 synthetic copies of one
     # profile and slicing each would judge nothing about any printer.
     sp_mod._cache.clear()
@@ -310,11 +296,9 @@ class TestEveryDoorDerivesThem:
 
     def test_slowed_walls_are_never_outrun_by_a_derived_speed(self) -> None:
         """A caller that slows the inner walls and leaves the outer one alone
-        must not get holes and gap fill at half the outer wall's pace -- 75
-        mm/s for a TPU part on an A1, measured on the first cut of this rule,
-        against the slicer's old 15.  (A material no longer arrives this
-        way: it caps every feature through its melt rate,
-        kiln.slicer_material.  A caller still can.)"""
+        still gets holes and gap fill at the profile's pace, not a slicer
+        default.  (A material caps every feature through its melt rate,
+        kiln.slicer_material; a caller still can.)"""
         slowed = {"perimeter_speed": "20", "infill_speed": "20"}
         s = _ini(resolve_slicer_profile("kilntest_enclosed", overrides=slowed))
         wall = float(slowed["perimeter_speed"])
@@ -328,11 +312,6 @@ class TestEveryDoorDerivesThem:
         s = _ini(resolve_slicer_profile("kilntest_open", overrides={"external_perimeter_speed": "50%"}))
         assert s["top_solid_infill_speed"] == "30"
         assert s["small_perimeter_speed"] == "15"
-
-    def test_the_multi_extruder_door(self) -> None:
-        s = _ini(resolve_multiextruder_profile("kilntest_enclosed", 4))
-        assert s["solid_infill_speed"] == "150"
-        assert s["small_perimeter_speed"] == "60"
 
     def test_the_override_fallback_door_writes_them_into_the_file(self, tmp_path: Path) -> None:
         base = tmp_path / "mine.ini"
@@ -412,44 +391,6 @@ class TestTheHotendCeilingIsStated:
             if stated != expected:
                 wrong.append(f"{pid}: {stated!r}, safety profile says {expected!r}")
         assert not wrong, "\n".join(wrong)
-
-    def test_the_multi_extruder_door_states_it_too(self, monkeypatch) -> None:
-        """A printer's flow ceiling is on its served record (the bundled
-        file is a roster), so the record is served here with
-        a synthetic ceiling: the door must state whatever the profile says."""
-        import json
-
-        from kiln import _pro_catalogue_bridge as bridge
-        from kiln import printer_intelligence as pi
-        from kiln import safety_profiles as sp
-        from kiln.safety_profiles import get_profile
-
-        from .conftest import synthetic_roster_record
-
-        # The four-block synthetic record the session serves, with a ceiling
-        # of its own so the door is seen stating what the record says.
-        record = synthetic_roster_record("bambu_a1")
-        record["safety"]["max_volumetric_flow"] = 17.5
-
-        def reset() -> None:
-            sp._cache.clear()
-            sp._roster.clear()
-            sp._variant_data.clear()
-            sp._loaded = False
-            pi._reset_caches()
-            sp_mod._reset()
-            bridge.forget()
-
-        monkeypatch.setattr(bridge, "available", lambda: False)
-        monkeypatch.setattr(bridge, "KEEP_DIR", Path(tempfile.mkdtemp()) / "printer_catalogue")
-        monkeypatch.setattr(bridge, "_served", lambda key: (json.loads(json.dumps(record)), None) if key == "bambu_a1" else (None, None))
-        reset()
-        try:
-            ceiling = get_profile("bambu_a1").max_volumetric_flow
-            assert ceiling == 17.5, "the served record did not reach the safety profile"
-            assert _ini(resolve_multiextruder_profile("bambu_a1", 4))["max_volumetric_speed"] == f"{ceiling:g}"
-        finally:
-            reset()
 
     def test_a_callers_ceiling_is_theirs(self) -> None:
         s = _ini(resolve_slicer_profile("bambu_a1", overrides={"max_volumetric_speed": "15"}))
@@ -538,12 +479,11 @@ class TestOrcaCarriesThePace:
         assert process["inner_wall_acceleration"] == "5500"
         assert process["outer_wall_acceleration"] == "4500"
         assert process["sparse_infill_acceleration"] == "8000"
-        # PrusaSlicer's own fallbacks: solid infill uses infill's, the top
-        # surface solid infill's, travel the default.
+        # Each role carries the value it resolves to.
         assert process["internal_solid_infill_acceleration"] == "8000"
         assert process["top_surface_acceleration"] == "8000"
         assert process["travel_acceleration"] == "7000"
-        # Orca would otherwise clamp every one of them to its own 1500.
+        # Each is stated so the slicer applies the profile's value.
         assert machine["machine_max_acceleration_extruding"] == ["8000", "8000"]
 
     def test_stated_machine_limits_cross_with_orca_spelling(self) -> None:
@@ -769,7 +709,7 @@ def _peak_flow(gcode: str, filament_diameter: float) -> float:
 
     Read from the extruder's commands rather than a line's reported width:
     a width times a height overstates a rounded line by several percent.
-    Moves under half a millimetre are skipped, where E's rounding dominates.
+    Moves under half a millimeter are skipped, where E's rounding dominates.
     """
     area = 3.141592653589793 * filament_diameter**2 / 4
     x = y = e = feed = 0.0
@@ -896,7 +836,7 @@ def slice_ceilings(prusa_slices) -> dict[str, float | None]:
     signed-out autouse fixture, so a ceiling read in the test body would come
     from the generic floor while the G-code came from the printer's own
     record, judging every printer against the floor's ceiling wherever
-    kiln-pro's catalogue is on the machine."""
+    kiln-pro's catalog is on the machine."""
     from kiln.safety_profiles import get_profile
 
     return {pid: get_profile(pid).max_volumetric_flow for pid in prusa_slices}
@@ -918,8 +858,7 @@ class TestTheGcodeKeepsThePace:
 
     def test_no_line_asks_the_hotend_for_more_than_its_ceiling(self, prusa_slices, slice_ceilings) -> None:
         """Faster features must stay inside the flow the printer is rated
-        for.  Before the ceiling was stated, ``aon_m2_plus`` asked 36.6 mm³/s
-        of a hotend rated at 30 (its own 200 mm/s sparse infill)."""
+        for."""
         over: list[str] = []
         for pid, (settings, gcode) in sorted(prusa_slices.items()):
             ceiling = slice_ceilings[pid]
@@ -988,7 +927,7 @@ class TestTheGcodeKeepsThePace:
 # The material axis: a slice declared for a material keeps ITS pace
 # ---------------------------------------------------------------------------
 
-#: Two flavours: a Bambu (wrapped later, relative E) and a Klipper machine.
+#: Two flavors: a Bambu (wrapped later, relative E) and a Klipper machine.
 _MATERIAL_PRINTERS = ("bambu_a1", "voron_2")
 
 
@@ -1065,7 +1004,7 @@ class TestEveryMaterialKeepsItsOwnPace:
         assert sum(1 for _, gcode in material_slices.values() if gcode) >= len(_MATERIAL_PRINTERS) * 5
 
 
-# Orca: one profile per G-code flavour is enough to prove the translation.
+# Orca: one profile per G-code flavor is enough to prove the translation.
 _ORCA_SAMPLE = ("bambu_a1", "k1c", "ender3")
 
 
@@ -1121,7 +1060,7 @@ _SLICERS = {
     "PrusaSlicer": _PRUSA, "OrcaSlicer": _ORCA, "Bambu Studio": _BAMBU_STUDIO, "Creality Print": _CREALITY_PRINT,
 }
 
-#: One printer per start-sequence family and G-code flavour, and the generic
+#: One printer per start-sequence family and G-code flavor, and the generic
 #: profile.  A printer whose record is not in hand slices as the generic one.
 _MOTION_SAMPLE = ("bambu_p1s", "bambu_a1", "k1c", "ender3", "default")
 

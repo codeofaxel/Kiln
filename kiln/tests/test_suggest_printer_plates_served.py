@@ -186,15 +186,9 @@ def _wall_counter(monkeypatch) -> list[str]:
 
 
 class TestNothingLeavesBelowTheFleetPlan:
-    """The lap found ``suggest_printer_for_job`` on a plain install asking
-    the served plates-only door on every call: signed out, the served door
-    recorded an account wall for ``plan_fleet_route`` (a counter that means
-    a person reached for it), and on a Free or Pro account it uploaded every
-    plate's reading (the parts on the plates, gzipped G-code included) just
-    to be told no.  The suite stood the served call in and asserted what
-    it answered, never whether it should have been made.  Now the sign-in
-    and the plan are read here first, and nothing is sent unless both say
-    yes."""
+    """Signed out, or on a Free or Pro account, ``suggest_printer_for_job``
+    sends nothing to the served plates-only door: the sign-in and the plan
+    are read here first, and nothing is sent unless both say yes."""
 
     def test_signed_out_sends_nothing_and_says_to_sign_in(self, suggest, monkeypatch):
         walls = _wall_counter(monkeypatch)

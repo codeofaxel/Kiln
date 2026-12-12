@@ -1,6 +1,6 @@
 """Every door that cuts filament reports it, and none of them is slowed or broken by the report.
 
-A machine with a filament cutter cuts on a load, on a colour change and on
+A machine with a filament cutter cuts on a load, on a color change and on
 some machines on the firmware's own cancel.  No maker counts cuts; Kiln
 does, at the events it can honestly see.  These tests pin the doors:
 
@@ -62,8 +62,8 @@ def _push(adapter: BambuAdapter, **fields) -> None:
 class TestTheStartDoor:
     def test_every_start_reports_the_file_it_started(self, bambu, monkeypatch, reports):
         _lean_start(bambu, monkeypatch)
-        assert bambu.start_print("two-colour.gcode.3mf").success
-        assert reports["start"] == [("bambu", "two-colour.gcode.3mf", {"printer_model": "bambu_a1"})]
+        assert bambu.start_print("two-color.gcode.3mf").success
+        assert reports["start"] == [("bambu", "two-color.gcode.3mf", {"printer_model": "bambu_a1"})]
 
     def test_a_resume_is_not_a_new_print(self, bambu, monkeypatch, reports):
         _lean_start(bambu, monkeypatch)

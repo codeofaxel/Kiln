@@ -87,7 +87,7 @@ class TestWhatIsLoaded:
     )
     def test_two_colors_means_two_colors_loaded(self, one_printer, kind, slots, two):
         one_printer(kind, slots)
-        assert bridge.this_printers_two_colour() == two
+        assert bridge.this_printers_two_color() == two
 
     def test_each_loaded_slot_is_read_with_its_color_and_nothing_that_finds_the_printer(self, one_printer):
         one_printer("ams", (GREEN, ORANGE))
@@ -106,7 +106,7 @@ class TestWhatIsLoaded:
         status = _Printer("ams", (GREEN, ORANGE)).get_multi_material_status().to_dict()
         facts = {"printers": [{"name": "A1", "model": "bambu_a1", "is_default": True, "loaded_spools": status}]}
         with callers_printers.serving(facts):
-            assert bridge.this_printers_two_colour() == "yes"
+            assert bridge.this_printers_two_color() == "yes"
             assert bridge.printers_colors()[0]["model"] == "bambu_a1"
 
     def test_a_spool_read_is_asked_about_every_color_the_call_names(self, one_printer):

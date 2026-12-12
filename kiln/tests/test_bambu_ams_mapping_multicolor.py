@@ -1,16 +1,8 @@
 """AMS routing for a plate that declares several filaments.
 
-The last link in the multicolor chain, and the one the code already
-CLAIMED to have: ``slice_and_print`` notes that the 3MF's declared
-filaments supersede single-tray routing, but the adapter only built that
-mapping when no ``ams_mapping`` had been supplied — and the routing step
-upstream always supplies one, picked from a single loaded tray before it
-has looked at the file.  A three-filament plate therefore printed with a
-one-entry mapping: filaments 2 and 3 addressed nothing, and every color
-after the first came out of whichever tray was chosen.
-
-A mapping too short to cover the plate is not a choice worth respecting;
-one long enough is left exactly as given.
+When the supplied ``ams_mapping`` does not cover every filament the 3MF
+declares, the adapter builds the mapping from the file; a mapping that
+covers the plate is sent exactly as given.
 """
 
 from __future__ import annotations
@@ -134,9 +126,7 @@ class TestShortMappingIsSuperseded:
         self, adapter, tmp_path,
     ):
         """A plate whose record will not read is never sent with a one-tray
-        mapping.  Kiln cannot tell such a plate from a multi-colour one, and a
-        multi-colour plate fed from one tray prints every colour after the
-        first from it, so the start is refused with what to do instead.
+        mapping; the start is refused with what to do instead.
         A mapping that names a tray for several filaments is still sent as
         given (see test_print_gate_judges_the_machine_it_starts)."""
         junk = tmp_path / "junk.3mf"

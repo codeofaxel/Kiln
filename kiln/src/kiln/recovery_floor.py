@@ -53,9 +53,24 @@ THERMAL_RUNAWAY_STEPS = (
     "Do not print on it again until they have been checked",
 )
 
+#: The look at the plate a camera gives, where the printer has one Kiln can
+#: read, and what the plate record says while the half-printed part is on it.
+LOOK_FIRST = (
+    "if the printer has a camera Kiln can read, `look_at_plate` shows you the plate first; "
+    "with the half-printed part on it, the plate is `occupied`"
+)
+
+#: What a person checks before a printer carries a print on over its
+#: half-printed part: a bed that cooled with the power can let the part come
+#: loose, and only a look at the plate can tell.
+CHECK_THE_PART_FIRST = (
+    "before you accept, check that the half-printed part is still stuck firmly to the plate "
+    f"({LOOK_FIRST}), and if it has moved at all, clear the plate and reprint instead"
+)
+
 PRINTERS_OWN_RESUME = (
     "If the printer was printing from its own memory card and its power-loss recovery is "
-    "on, its screen offers to continue the print once the power is back"
+    "on, its screen offers to continue the print once the power is back: " + CHECK_THE_PART_FIRST
 )
 
 

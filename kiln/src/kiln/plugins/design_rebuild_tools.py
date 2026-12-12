@@ -85,7 +85,7 @@ class _DesignRebuildPlugin:
                 goal-attached design keeps it automatically.
             :param speed_by_height: The person's own speeds for height ranges of the part, only when they
                 ask for them: a list like ``[{"from_mm": 0, "to_mm": 6, "percent": 50}, {"from_mm": 6,
-                "speed_mm_s": 120}]`` (millimetres up from the plate; ``to_mm`` left out means to the top;
+                "speed_mm_s": 120}]`` (millimeters up from the plate; ``to_mm`` left out means to the top;
                 one speed per range), or ``"kiln"`` to have Kiln choose them from the part's shape (Kiln
                 Pro).  ``slice_model`` says what is read back and what is refused.
             :param mixed_nozzle_experiment: The person has said yes, for this print, to a slice

@@ -162,7 +162,7 @@ def apply_decoration_spec(
     not the preset: a preset records the LOOK (art, depth, mode), but
     where that look lands depends on the host mesh being decorated this
     time.  All four are optional — omitted, the engine's own defaults
-    apply (auto face, centred, decorate_surface's default coverage), so
+    apply (auto face, centered, decorate_surface's default coverage), so
     an unadorned call behaves exactly as before.
 
     :param host_mesh_path: STL/OBJ to decorate.
@@ -281,7 +281,7 @@ def apply_decoration_spec(
 
     # The wall is a real surface with real limits, so a SELECTED wall that
     # cannot be carved lands on the flat face rather than failing the
-    # apply outright — the behaviour every vertical_walls preset had
+    # apply outright — the behavior every vertical_walls preset had
     # before, minus the silence.  decorate_surface refunds the decoration
     # quota on each failure exit, so the retry costs the caller one carve,
     # not two.

@@ -9,9 +9,8 @@ process vision detector or a training-corpus recorder) can consume the
 stream without re-fetching from the printer adapter.
 
 The watcher itself makes NO decisions from these values.  Threshold
-choices ("5 static frames means a frozen feed", "telemetry stuck for
-3× poll_interval means spaghetti") live elsewhere — the watcher only
-measures and publishes.
+choices live in the downstream detectors — the watcher only measures and
+publishes.
 """
 
 from __future__ import annotations

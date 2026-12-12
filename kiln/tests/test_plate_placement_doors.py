@@ -1,11 +1,5 @@
 """Every slice door refuses to slice onto a part left on the plate, and places beside it when told where.
 
-THE DEFECT
-----------
-A slice on a plate that still held the last print moved the new part to
-the centre of the bed -- onto the old one -- and said nothing.  The plate
-record already knew the part was there.
-
 WHAT THIS PINS
 --------------
 One shared gate in front of all four slice doors (``slice_model``,
@@ -504,9 +498,9 @@ class TestNamedRegions:
 
     def _probe(self):
         return _verdict(ok=True, spots=[
-            {"at_mm": [10.0, 160.0], "clearance_mm": 5.0},    # back-left (centre 20, 170)
-            {"at_mm": [30.0, 170.0], "clearance_mm": 9.0},    # back-left (centre 40, 180) -- best
-            {"at_mm": [100.0, 160.0], "clearance_mm": 20.0},  # back-centre
+            {"at_mm": [10.0, 160.0], "clearance_mm": 5.0},    # back-left (center 20, 170)
+            {"at_mm": [30.0, 170.0], "clearance_mm": 9.0},    # back-left (center 40, 180) -- best
+            {"at_mm": [100.0, 160.0], "clearance_mm": 20.0},  # back-center
             {"at_mm": [200.0, 10.0], "clearance_mm": 40.0},   # front-right
         ])
 
@@ -528,7 +522,7 @@ class TestNamedRegions:
         _placed, err, _info = _gate(_cube(tmp_path / "part.stl"), "front-left")
         assert err["error"]["code"] == "PLACEMENT_NO_ROOM_IN_REGION"
         assert err["error"]["message"] == (
-            "There is no safe spot front-left with jar v2 on the plate; there is room front-right, back-left and back-centre."
+            "There is no safe spot front-left with jar v2 on the plate; there is room front-right, back-left and back-center."
         )
         assert len(err["spots"]) == 4
 
@@ -536,7 +530,7 @@ class TestNamedRegions:
         _occupy(machine)
         monkeypatch.setattr(bridge, "ask", _Bridge((_verdict(ok=True, spots=[{"at_mm": [100.0, 100.0], "clearance_mm": 3.0}]), None)))
         _placed, err, _info = _gate(_cube(tmp_path / "part.stl"), "back-right")
-        assert err["error"]["message"] == "There is no safe spot back-right with jar v2 on the plate; there is room centre."
+        assert err["error"]["message"] == "There is no safe spot back-right with jar v2 on the plate; there is room center."
 
     def test_no_spots_anywhere_says_so(self, tmp_path, machine, monkeypatch):
         _occupy(machine)
@@ -550,21 +544,21 @@ class TestNamedRegions:
 
         _occupy(machine)
         monkeypatch.setattr(bridge, "ask", _Bridge((None, sa.Miss("signed_out"))))
-        _placed, err, _info = _gate(_cube(tmp_path / "part.stl"), "centre")
+        _placed, err, _info = _gate(_cube(tmp_path / "part.stl"), "centre")  # spelling-ok: typed word
         assert err["error"]["code"] == "PLACEMENT_NO_VERDICT"
         assert err["error"]["message"] == _no_verdict_sentence(plate_state.read(machine), sa.Miss("signed_out"))
 
     @pytest.mark.parametrize("spelling, cell", [
         ("front-left", (0, 0)), ("Front Left", (0, 0)), ("front_left", (0, 0)), ("front-center", (0, 1)),
-        ("front-centre", (0, 1)), ("middle-left", (1, 0)), ("centre", (1, 1)), ("center", (1, 1)),
-        ("middle-centre", (1, 1)), ("back-right", (2, 2)), ("BACK-CENTER", (2, 1)),
+        ("front-centre", (0, 1)), ("middle-left", (1, 0)), ("centre", (1, 1)), ("center", (1, 1)),  # spelling-ok: typed words
+        ("middle-centre", (1, 1)), ("back-right", (2, 2)), ("BACK-CENTER", (2, 1)),  # spelling-ok: typed words
     ])
     def test_every_spelling_of_the_nine_regions_resolves(self, spelling, cell):
         from kiln.plugins.slicer_tools import PLACEMENT_REGIONS, _parse_placement, _region_cell
 
         assert _region_cell(spelling) == cell
         assert _parse_placement(spelling) == ("region", cell, None)
-        assert len(PLACEMENT_REGIONS) == 9 and PLACEMENT_REGIONS[4] == "centre"
+        assert len(PLACEMENT_REGIONS) == 9 and PLACEMENT_REGIONS[4] == "center"
 
     def test_a_spot_or_keep_or_nothing_parses_and_garbage_is_named(self):
         from kiln.plugins.slicer_tools import _parse_placement
@@ -830,7 +824,7 @@ class TestTheStage:
 # ---------------------------------------------------------------------------
 
 #: Source files (relative to the kiln package) that call ``slice_file`` and
-#: are walked behaviourally below.  The structural test DERIVES the caller
+#: are walked behaviorally below.  The structural test DERIVES the caller
 #: set from the source, so a new caller fails until it is wired through the
 #: gate AND named here -- a door nobody walks is the one the bug survives in.
 _WALKED = {
@@ -947,7 +941,7 @@ class TestEveryCallerOfTheSlicer:
     """The one-door fallacy, closed: every function that reaches the slicer
     -- ``slice_file``, ``estimate_print`` or ``slice_multicolor_copies`` --
     does so through the one shared step, and every module that does is
-    walked behaviourally here."""
+    walked behaviorally here."""
 
     def test_every_slicer_entry_is_reached_through_the_gate_and_walked(self):
         raw, modules = _slicer_reachers()
@@ -967,7 +961,7 @@ class TestEveryCallerOfTheSlicer:
         )
         assert modules == _WALKED, (
             f"the modules that reach the slicer changed: {sorted(modules ^ _WALKED)}.  A new one must be "
-            f"gated AND walked behaviourally here; a removed one comes off _WALKED."
+            f"gated AND walked behaviorally here; a removed one comes off _WALKED."
         )
 
     def test_only_the_estimate_helper_may_switch_the_plate_gate_off(self):
@@ -1138,7 +1132,7 @@ class TestEveryCallerOfTheSlicer:
         assert not spy.called
 
     def test_kiln_slice_multicolor_copies_take_the_same_gate(self, tmp_path, machine, monkeypatch):
-        """The multi-colour path slices through its own wrapper; it is a
+        """The multi-color path slices through its own wrapper; it is a
         slicer entry like any other and meets the gate before it runs."""
         import json
 
@@ -1301,7 +1295,7 @@ def _start_callers() -> dict[tuple[str, str], bool]:
 class TestEveryDoorThatStartsAPrint:
     """A plate that still holds the last print is never started onto: the
     file carries the maker's own start sequence, which drives the head
-    across the plate at a few millimetres.  Every door that reaches
+    across the plate at a few millimeters.  Every door that reaches
     ``adapter.start_print`` takes the one gate first, and says so in one
     sentence with the code ``PLATE_OCCUPIED_START_NOT_YET``."""
 
@@ -1357,9 +1351,8 @@ class TestEveryDoorThatStartsAPrint:
             plate_state, "start_refusal",
             lambda adapter, resume=False, file_name=None, local_path=None: seen.append((resume, file_name)) or None,
         )
-        # A resume the printer does not back is a new print: the flag alone
-        # once told this gate "resume", and an idle printer took a file onto
-        # an occupied plate with no yes and no preview.
+        # A resume the printer does not back is treated as a new print and
+        # goes through the start gate, with its confirmation and preview.
         srv.start_print(file_name="part.gcode", resume_from_paused=True)
         assert seen == [(False, "part.gcode")], "a flag alone is not a resume"
         seen.clear()

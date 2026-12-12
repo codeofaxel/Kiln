@@ -34,23 +34,24 @@ UNGATED_METHODS: dict[str, str] = {
     "read_machine_limits": "setup: the limits a printer states for itself, for a person to confirm",
     # Setup: asked once by every door that saves a printer
     "camera_handshake": "setup: whether the camera answers, no frame read",
-    # Facts about the model, from the catalogue.  No machine is asked.
+    # Facts about the model, from the catalog.  No machine is asked.
     "declared_printer_model": "the model the person told Kiln, not a reading",
-    "motion_facts": "catalogue facts about the model",
-    "camera_catalogue_model": "catalogue facts about the model",
+    "motion_facts": "catalog facts about the model",
+    "camera_catalog_model": "catalog facts about the model",
     "stream_capability": "what the camera can carry, from the model",
     "camera_needs_addon": "whether the camera needs Kiln's camera add-on, from the model",
     "homed_axes_field": "a field name, not a reading",
-    "purge_station": "where the model purges, from the catalogue",
+    "purge_station": "where the model purges, from the catalog",
     # Kiln's own plumbing: connections, credentials, local settings and files.
     "connect": "Kiln's own connection",
     "disconnect": "Kiln's own connection",
     "update_credentials": "a local setting",
     "set_safety_profile": "a local setting",
+    "declare_printer_model": "a local setting: the model the person told Kiln, and the safety limits read from it",
     "set_external_camera": "a local setting",
     "enable_push_monitoring": "Kiln's own connection",
     "disable_push_monitoring": "Kiln's own connection",
-    "wrap_gcode_as_3mf": "a file on this computer; the colour it asks the machine for is gated",
+    "wrap_gcode_as_3mf": "a file on this computer; the color it asks the machine for is gated",
     # Only through gated methods.
     "async_start_print": "calls start_print",
     "get_status": "calls get_state and get_job",
@@ -118,8 +119,6 @@ GATED_ACTIONS = frozenset(
         "firmware_resume_print",
         "update_firmware",
         "rollback_firmware",
-        "set_laser_power",
-        "set_spindle_speed",
     }
 )
 
@@ -491,7 +490,7 @@ def _returns_used(store: dict[str, Any], machine: str) -> int:
 
 
 def _label_for(adapter: Any) -> str:
-    """The name a user would recognise for *adapter*, best effort."""
+    """The name a user would recognize for *adapter*, best effort."""
     try:
         from kiln.registry import get_registry, machine_fingerprint
 
@@ -671,12 +670,29 @@ def _consume_return(adapter: Any, machine: str) -> bool:
     return True
 
 
+def _is_inner_link(adapter: Any) -> bool:
+    """Whether *adapter* is a link another adapter holds and answers for.
+
+    Such a link is part of its owner's machine, never a printer of its own:
+    the owner's call was already judged, and the slot is the owner's to hold.
+    """
+    return getattr(adapter, "_kiln_outcome_delegated", False) is True
+
+
+def _held_inside(owner: Any, adapter: Any) -> bool:
+    """Whether *owner* holds *adapter* as one of its own parts."""
+    try:
+        return any(part is adapter for part in vars(owner).values())
+    except TypeError:
+        return False
+
+
 def observe(adapter: Any, action: str, result: Any) -> None:
     """Learn from a command that already ran, without asking anything twice."""
     try:
         if action not in ("get_state", "get_job") or _in_internal_read():
             return
-        if _multi_machine_tier():
+        if _is_inner_link(adapter) or _multi_machine_tier():
             return
         machine = machine_id(adapter)
         if not machine:
@@ -717,7 +733,7 @@ def _held_elsewhere(adapter: Any, action: str) -> tuple[Engagement, str] | None:
     """``(engagement, machine)`` when Kiln is driving a DIFFERENT machine than the one *action* reaches, or ``None`` when nothing stands in its way."""
     if not is_gated(action) or _in_internal_read():
         return None
-    if _multi_machine_tier():
+    if _is_inner_link(adapter) or _multi_machine_tier():
         return None
 
     machine = machine_id(adapter)
@@ -727,6 +743,11 @@ def _held_elsewhere(adapter: Any, action: str) -> tuple[Engagement, str] | None:
         return None
 
     if not machine or machine == engagement.machine:
+        return None
+
+    # A link the engaged printer holds inside it is that printer.
+    owner = _peer_for(engagement.machine)
+    if owner is not None and _held_inside(owner, adapter):
         return None
 
     if not _still_engaged(engagement):
@@ -745,7 +766,7 @@ def _with_nothing_engaged(adapter: Any, action: str, *, spend: bool) -> dict[str
     """
     if not is_gated(action) or _in_internal_read() or _multi_machine_tier():
         return None
-    if current() is not None:
+    if _is_inner_link(adapter) or current() is not None:
         return None
     machine = machine_id(adapter)
     if not machine:

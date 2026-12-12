@@ -297,7 +297,7 @@ def get_tier(name: str) -> list[str]:
         List of tool name strings belonging to that tier.
 
     Raises:
-        KeyError: If *name* is not a recognised tier.
+        KeyError: If *name* is not a recognized tier.
     """
     if name == "all":
         # Dynamically return every tool registered on the MCP instance.

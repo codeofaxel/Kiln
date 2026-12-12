@@ -1,15 +1,8 @@
-"""Tests for the free-tier load-bearing detector.
+"""Tests for the free-tier load-bearing detector: which briefs trip it,
+which decoys do not, and the upgrade note it attaches.
 
-Validates the trip rules from RESEARCH_normie_vocabulary.md §3:
-- Single high-confidence noun fires on its own
-- Single explicit "load-bearing" / "structural" adjective fires
-- Mass >= 22 N (≈ 5 lb) fires
-- Engineering material name shifts the prior
-- Decoy patterns (phone stand, drink coaster, decorative) don't trip
-
-The detector is open-source (lives in public Kiln) — these tests are
-public.  The engineering math the upgrade nudge points to ships in
-kiln-pro and is tested separately there.
+The detector is open-source, so these tests are public; the engineering
+math the note points to ships in kiln-pro and is tested there.
 """
 
 from __future__ import annotations
@@ -134,12 +127,11 @@ class TestDetectLoadBearingDoesNotTrip:
         assert v.is_load_bearing is False
 
     def test_decorative_bracket_does_not_trip(self):
-        # "bracket" alone trips, but "decorative bracket" gets a -20 decoy
-        # downgrade.  Net: 50 - 20 = 30 — below 50 threshold.
+        # "bracket" alone trips, but "decorative bracket" stays below the
+        # trip threshold.
         v = detect_load_bearing("decorative bracket for the wall")
-        # NOTE: "wall" alone doesn't trip (needs "wall mount"); "bracket"
-        # +50 minus "decorative" -10 decoy minus "decorative bracket"
-        # -20 decoy = +20 — should NOT trip.
+        # NOTE: "wall" alone doesn't trip (needs "wall mount"); a
+        # decorative bracket should NOT trip.
         assert v.is_load_bearing is False, f"score was {v.trip_score}, reasons: {v.trip_reasons}"
 
     def test_lithophane_does_not_trip(self):
@@ -152,8 +144,8 @@ class TestDetectLoadBearingDoesNotTrip:
 
     def test_light_ornament_does_not_trip(self):
         v = detect_load_bearing("small christmas ornament 50 grams")
-        # Even with a numeric mention, 0.5 N is way below threshold;
-        # ornament adds -15 decoy
+        # Even with a numeric mention, a tiny stated load on an ornament
+        # should not trip.
         assert v.is_load_bearing is False
 
     def test_empty_brief_does_not_trip(self):
@@ -200,7 +192,7 @@ class TestUpgradeRecommendation:
 
 
 class TestConfidenceLevels:
-    """Confidence buckets — high (>=100), medium (>=70), low (>=50)."""
+    """Confidence buckets — high, medium, low."""
 
     def test_single_keyword_low_confidence(self):
         v = detect_load_bearing("a hook")

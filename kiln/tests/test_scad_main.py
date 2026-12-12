@@ -7,7 +7,7 @@ every door handing OpenSCAD a source gets the design instead: the compile
 tool, a rebuild of kept source (compiled as written), the preview's bounding
 box, and syntax validation, all through :func:`kiln.openscad_runner.run_openscad`.
 
-Each behavioural test here fails at ad7eabba, before the runner learned the
+Each behavioral test here fails at ad7eabba, before the runner learned the
 shape: the compile raised "top level object is empty", the bounding-box
 compile returned None.
 """

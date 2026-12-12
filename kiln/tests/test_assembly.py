@@ -341,8 +341,8 @@ class TestSerialization:
 
     def test_magnetic_polarity_field_round_trips(self, two_box_stls):
         """magnet_polarity_aligned survives to_dict -> from_dict for
-        magnetic joints — needed by the kiln-pro manuals certainty
-        gate (estimated unless polarity is explicitly declared)."""
+        magnetic joints, so downstream readers of the assembly see the
+        declared polarity."""
         a_path, b_path = two_box_stls
         asm = create_assembly("magnetic_roundtrip")
         asm.add_part(AssemblyPart(part_id="a", file_path=a_path, material="PETG"))
@@ -528,7 +528,7 @@ class TestProLicenseCheckSemantics:
         from kiln import assembly as assembly_mod
 
         def _unreadable(_tier):
-            raise RuntimeError("licence store unreadable")
+            raise RuntimeError("license store unreadable")
 
         monkeypatch.setattr(self._licensing(), "check_tier", _unreadable)
         assert assembly_mod._has_pro_license() is False

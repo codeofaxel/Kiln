@@ -65,17 +65,17 @@ _DEFAULT_COLOR: tuple[int, int, int] = (170, 170, 170)
 # at most.
 #
 # So a part is read with ElementTree's parser-target API.  The STRUCTURE —
-# objects, components, build items, palettes, everything a walk or a colour
+# objects, components, build items, palettes, everything a walk or a color
 # lookup reads — is built as ordinary Elements; every <vertex> and <triangle>
 # is read from its attributes as it streams past and never becomes an Element;
 # and no text is kept (no 3MF reader reads element text).  Each reader then
 # chooses how much of the mesh to hold:
 #
 #   * KEEP — compact arrays per object (8 bytes a coordinate, 8 an index, 4 a
-#     colour signature): the readers that hand the whole mesh on (the stage
-#     preview, the validation geometry, the full colour parse);
+#     color signature): the readers that hand the whole mesh on (the stage
+#     preview, the validation geometry, the full color parse);
 #   * FOLD — the mesh handed to the reader a chunk at a time and dropped: the
-#     readers whose answer is small (a bounding box, a colour set), which read a
+#     readers whose answer is small (a bounding box, a color set), which read a
 #     part twice — first its STRUCTURE (counts only), then a fold — so their
 #     memory does not grow with the mesh at all.
 #
@@ -102,13 +102,13 @@ _RESOURCES_TAG = f"{{{_CORE_NS}}}resources"
 _MAX_RETAINED_ELEMENTS = 100_000
 
 #: Mesh entries one KEEP walk may hold — vertices, triangles and distinct
-#: triangle colour signatures together.  KEEP readers hand the whole mesh on,
+#: triangle color signatures together.  KEEP readers hand the whole mesh on,
 #: and their callers turn it into Python objects far larger than the compact
 #: arrays, so an archive within the ZIP guard's caps could otherwise make them
 #: hold gigabytes.  KEEP readers refuse a model past 6 M vertices and
-#: triangles.  FOLD readers (a bounding box, a colour count) hold nothing per
+#: triangles.  FOLD readers (a bounding box, a color count) hold nothing per
 #: element and have no such limit, so a model past it still gets its bed-fit
-#: check and colour count.
+#: check and color count.
 _MAX_KEPT_MESH_ENTRIES = 6_000_000
 
 #: Bytes read from an archive member per parser feed.
@@ -124,8 +124,8 @@ _KEEP = "keep"
 _FOLD = "fold"
 _STRUCTURE = "structure"
 
-#: A triangle's colour signature: its ``pid``, its ``p1``, and its painting
-#: attribute — everything any colour reader looks at on a triangle.
+#: A triangle's color signature: its ``pid``, its ``p1``, and its painting
+#: attribute — everything any color reader looks at on a triangle.
 _TriangleSig = tuple[str | None, str | None, str | None]
 
 
@@ -579,7 +579,7 @@ _PAINT_STATE_PALETTE: tuple[tuple[int, int, int], ...] = (
     (255, 112, 67),   # 12 deep orange
     (0, 137, 123),    # 13 teal
     (192, 202, 51),   # 14 lime
-    (84, 110, 122),   # 15 blue-grey
+    (84, 110, 122),   # 15 blue-gray
     (255, 179, 0),    # 16 amber
 )
 
@@ -930,7 +930,7 @@ def _signature_color(
     color_lookup: dict[int, list[tuple[int, int, int]]],
     obj_color: tuple[int, int, int] | None,
 ) -> tuple[tuple[int, int, int] | None, int | None, tuple[int, ...], bool]:
-    """What a triangle with colour signature *sig* resolves to on an object
+    """What a triangle with color signature *sig* resolves to on an object
     whose own color is *obj_color*: ``(color, paint_state, painted_states,
     is_split)``.
 
@@ -1001,7 +1001,7 @@ def _find_model_xml(zf: zipfile.ZipFile) -> str:
 # Archive walk — every model part, every build placement
 # ---------------------------------------------------------------------------
 #
-# The one reader of a 3MF's object graph.  Both the colour parser below and
+# The one reader of a 3MF's object graph.  Both the color parser below and
 # the geometry reader in ``kiln.generation.validation`` walk the archive
 # through it, so a layout one of them understands the other cannot miss.
 
@@ -1016,7 +1016,7 @@ _IDENTITY_3MF: _Transform3mf = (
     0.0, 0.0, 0.0,
 )
 
-#: Millimetres per model unit — the ``unit`` attribute of ``<model>``.
+#: Millimeters per model unit — the ``unit`` attribute of ``<model>``.
 _3MF_UNIT_TO_MM: dict[str, float] = {
     "micron": 0.001,
     "millimeter": 1.0,
@@ -1397,7 +1397,7 @@ class _ModelArchive:
         return self.part(self.root_part)
 
     def root_transform_mm(self) -> _Transform3mf | None:
-        """The scale that takes the root model's ``unit`` to millimetres,
+        """The scale that takes the root model's ``unit`` to millimeters,
         as a transform to start :meth:`placements` from.
 
         ``None`` — reported through *errors* — for a unit the spec does
@@ -1543,17 +1543,14 @@ def _model_part_members(zf: zipfile.ZipFile) -> list[str]:
 def _scan_color_constructs(zf: zipfile.ZipFile) -> tuple[bool, bool]:
     """Byte scan: ``(has_palette_or_sidecar_color, has_paint)``.
 
-    Every 3MF headed for the stage passes through the colour readers, and
-    an XML parse is real money on a large mesh — this turns away the files
-    that carry no colour construct at all before one is spent.  It looks in
-    every model part, not just the root: a painted MakerWorld model keeps
-    its ``paint_color`` attributes in ``3D/Objects/object_N.model``.
+    Turns away files that carry no color construct at all before any XML
+    parse.  It looks in every model part, not just the root.
     """
     has_palette = False
     has_paint = False
     for member in _model_part_members(zf):
-        # A chunk at a time (:func:`_member_tokens`): a whole read of a large
-        # part held ~2-3x its XML just to look for a word.
+        # A chunk at a time (:func:`_member_tokens`), so memory stays bounded
+        # however large the part.
         try:
             found = _member_tokens(zf, member, _SCAN_TOKENS)
         except KeyError:
@@ -1629,11 +1626,11 @@ def _slicer_config_colors(zf: zipfile.ZipFile) -> dict[int, tuple[int, int, int]
 def _sidecar_color_for(
     placed: _PlacedObject, sidecar_colors: dict[int, tuple[int, int, int]]
 ) -> tuple[int, int, int] | None:
-    """The sidecar colour that applies to *placed*: its own id first, then
+    """The sidecar color that applies to *placed*: its own id first, then
     the nearest assembly that placed it.
 
     The BambuStudio sidecar keys by the ROOT object — the assembly whose
-    component points into the part — so a mesh object inherits the colour
+    component points into the part — so a mesh object inherits the color
     written against the object that placed it.
     """
     own = sidecar_colors.get(placed.object_id)
@@ -1803,9 +1800,9 @@ def unique_object_names(names: Sequence[str | None]) -> list[str]:
 
     The write-side counterpart to :func:`object_display_colors`' duplicate
     refusal, and the reason that refusal never has to fire on a file Kiln
-    wrote.  Colour in a 3MF is carried per OBJECT, but every consumer that
+    wrote.  Color in a 3MF is carried per OBJECT, but every consumer that
     reads geometry through trimesh addresses objects by NAME — so two
-    objects sharing one name make the whole file's colour unattributable,
+    objects sharing one name make the whole file's color unattributable,
     and the reader honestly declines all of it.  Duplicates are not an edge
     case: a CAD assembly legitimately holds four bolts all called "M3x8", and
     a file can arrive with two bodies nobody named at all.
@@ -1951,7 +1948,7 @@ def _placed_color_plan(
 
     The walk, the deduplication (an object placed twice is ONE object, colored
     by its first placement), the palette per part and the base color are the
-    full colour parse's; *lookups*, when given, receives the palette of every
+    full color parse's; *lookups*, when given, receives the palette of every
     part a placed object (meshed or not) lives in, as that parse builds them.
     """
     if lookups is None:
@@ -1984,7 +1981,7 @@ def _placed_color_plan(
             if base is None:
                 base = sidecar
         else:
-            # The colour parse: own color, else the sidecar, else the default.
+            # The color parse: own color, else the sidecar, else the default.
             base = _resolve_color(
                 lookup, obj_el.get("pid"), obj_el.get("pindex"),
                 default=sidecar if sidecar is not None else base_default,

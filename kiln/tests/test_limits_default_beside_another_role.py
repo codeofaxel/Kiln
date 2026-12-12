@@ -2,7 +2,7 @@
 
 A tool call whose own arguments name a plastic for another role (a support
 material in a second slot), or carry a word in an argument that is not a
-plastic at all (a filament colour), has not been told the plastic its door
+plastic at all (a filament color), has not been told the plastic its door
 defaults to.  The assumed plastic read in such a call is asked uncounted;
 only an argument that names it (alone, in a list or in a table) makes it the
 person's choice.  Inside a tool call as the dispatcher marks one, on an

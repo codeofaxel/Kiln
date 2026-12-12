@@ -1,14 +1,9 @@
 """Pieces that share a surface or sink into one another print as one solid.
 
-A file from Blender or any other modeller is often several pieces: a donut,
-its icing laid on it, sprinkles sunk in the icing.  A slicer cuts every
-triangle of the file into one outline per layer, so those pieces print as
-one part, while two meeting only along an edge print as two.  Until then every door read "more than one piece" as a
-defect: the validation passes failed the file as not closed, the diagnosis
-called the icing and sprinkles floating fragments and advised keeping only
-the largest piece, the fusion check split the donut into 1,465 bodies and
-called 1,052 of them scrap, and ``remove_floating_regions`` deleted every
-sprinkle when asked to tidy the file.
+A file from Blender or any other modeler is often several pieces: a donut,
+its icing laid on it, sprinkles sunk in the icing.  Pieces that share a
+surface or sink into one another print as one part; two meeting only along
+an edge print as two.
 
 These tests hold every door to the one reading (:mod:`kiln.mesh_bodies`):
 which pieces print as one solid, and which piece really floats.
@@ -115,8 +110,7 @@ def _cubes(cells):
 
 def test_a_lattice_of_thousands_of_face_sharing_cells_is_one_solid():
     """A crowded scene stays inside the testing budget: a pair already in one
-    solid is never tested (a first version ran out of budget and read 2,000
-    face-sharing cubes as 1,524 solids)."""
+    solid is never tested."""
     from kiln.mesh_bodies import read_triangles
 
     lattice = _cubes((x, y, z) for x in range(20) for y in range(20) for z in range(5))
@@ -132,9 +126,9 @@ def test_cells_meeting_only_at_their_edges_stay_apart():
     assert reading.solid_count == reading.piece_count == 450
 
 
-def test_spheres_sunk_a_tenth_of_a_millimetre_into_a_plate_are_one_solid():
-    """The probes are spread over every triangle of a piece: a first version
-    took the first ones in file order and missed a sphere's underside."""
+def test_spheres_sunk_a_tenth_of_a_millimeter_into_a_plate_are_one_solid():
+    """The probes are spread over every triangle of a piece, so every side
+    of it is sampled."""
     from kiln.mesh_bodies import read_triangles
 
     spheres = []
@@ -149,9 +143,7 @@ def test_spheres_sunk_a_tenth_of_a_millimetre_into_a_plate_are_one_solid():
 
 
 def test_rods_that_all_span_one_axis_are_swept_along_another(monkeypatch):
-    """Pieces that all overlap along one axis would meet each other in a
-    sweep along it (two thousand rods: about two million looks); the sweep
-    takes the axis they are spread out on (about eighty thousand)."""
+    """The contact sweep runs along the axis the pieces are spread out on."""
     import kiln.mesh_bodies as mb
     from kiln.mesh_bodies import read_triangles
 
@@ -281,9 +273,8 @@ def _prusaslicer() -> str | None:
 
 @pytest.mark.skipif(_prusaslicer() is None, reason="PrusaSlicer is not installed")
 def test_the_premise_a_slicer_prints_a_shared_face_as_one_solid_and_a_shared_edge_as_two(tmp_path):
-    """What the reading is grouped by, measured in the slicer: pieces sharing
-    a face use the filament of one solid; pieces meeting along an edge use
-    the filament of each piece sliced on its own."""
+    """What the reading is grouped by: pieces sharing a face are one solid;
+    pieces meeting only along an edge are each their own."""
     slicer = _prusaslicer()
 
     def stl(name, parts):
@@ -310,7 +301,7 @@ def test_the_premise_a_slicer_prints_a_shared_face_as_one_solid_and_a_shared_edg
 
 def _coated(tmp_path: Path, *, with_a_loose_piece: bool = False) -> Path:
     """A block on the bed, a coat laid on its top face, three sprinkles sunk
-    half a millimetre into the coat: five pieces, one solid.  Optionally a
+    half a millimeter into the coat: five pieces, one solid.  Optionally a
     sixth piece 15 mm up in the air, joined to nothing."""
     parts = [_box((0, 0, 0), (30, 30, 10)), _box((0, 0, 10), (30, 30, 12))]
     parts += [_cylinder(1.0, 8.0, (x, 15, 12.5), lying=True) for x in (8, 15, 22)]

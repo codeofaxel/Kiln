@@ -378,7 +378,7 @@ class TestPerCallerEntitlement:
         tiered_overlay.tier = "free"
         served = _get_kb().materials
 
-        assert set(served) == set(public), "the catalogue lost a material"
+        assert set(served) == set(public), "the catalog lost a material"
         for material_id, record in public.items():
             assert floor_survives(record, served[material_id]), material_id
         # Thermal ceilings, food-contact status and process limits specifically.
@@ -878,7 +878,7 @@ class TestPrinterProfiles:
     # The session fixture's synthetic printers (``kilntest_*``) are the full
     # rows here.  A real printer's capability profile is its served record,
     # pinned in kiln-pro's
-    # ``tests/test_printer_catalogue_numbers.py``; in public CI every real
+    # ``tests/test_printer_catalog_numbers.py``; in public CI every real
     # roster printer answers the generic floor, marked ``generic``.
 
     def test_get_known_printer_profile(self):
@@ -969,9 +969,9 @@ class TestIntelDerivedDesignProfiles:
     def test_profile_derived_from_intelligence(self):
         """Derived from a spec sheet this process holds.  ``_raw_cache`` holds
         the full rows -- the generic row, the session's synthetic printers,
-        and any catalogue record a door has fetched -- never a roster row,
+        and any catalog record a door has fetched -- never a roster row,
         which carries no spec sheet; a real printer's is kiln-pro's
-        catalogue, which public CI does not hold."""
+        catalog, which public CI does not hold."""
         from kiln import printer_intelligence as pi
         from kiln.design_intelligence import _design_profile_from_intel
         pi._load_raw()
@@ -1213,7 +1213,7 @@ class TestPrinterMaterialCompatibility:
         assert "bambu_x1c" in printers
         assert len(printers) >= 10
 
-    # A real printer's own verdicts are its catalogue record's, pinned in
+    # A real printer's own verdicts are its catalog record's, pinned in
     # kiln-pro beside the record; here the synthetic fixture printers carry
     # rows that differ from the generic floor, so the resolver is tested on
     # data this repo owns.
@@ -1405,7 +1405,7 @@ class TestLoadProOverlayOrEmpty:
     Three concerns pinned:
 
       1. Unknown / unsupported overlay kind never raises — programming
-         errors silently degrade to free-tier behaviour.
+         errors silently degrade to free-tier behavior.
       2. Missing or unreachable kiln-pro never crashes a public module
          — ImportError, network failure, license rejection all return
          ``{}`` the same way.
@@ -1504,10 +1504,9 @@ class TestBondingMetadata:
         assert "recommend_adhesive" in caveat
 
     def test_caveat_hard_flexible_fires_without_primer(self):
-        # TPU: hard, but the fix is a flexible adhesive, NOT a primer. The
-        # warning must still fire (keyed on difficulty) and must NOT claim a
-        # primer is needed — the contract that primer_required=False does not
-        # suppress the caveat.
+        # A hard-to-bond material whose record does not require a primer: the
+        # warning must still fire and must NOT claim a primer is needed;
+        # primer_required=False does not suppress the caveat.
         p = _profile_with_bonding(
             {
                 "bonding_difficulty": "hard",
@@ -1762,7 +1761,7 @@ class TestFreePathCautions:
 
         There is no such map: the loader is the only authority on which kinds
         exist, so there is no second list to fall behind. What still needs
-        pinning is the BEHAVIOUR the map was there to provide, so this asks
+        pinning is the BEHAVIOR the map was there to provide, so this asks
         the real probe about every table, deriving the set from the knowledge
         base's own _table() calls rather than from another list — a list that
         must be kept in sync is the same failure with an extra step.

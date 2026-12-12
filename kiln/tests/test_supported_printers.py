@@ -81,7 +81,7 @@ def test_readme_printer_block_is_not_stale():
 def test_pypi_readme_printer_block_is_not_stale():
     """kiln/README.md is the PyPI project page and gets the same guarantee.
 
-    It stated the catalogue link for a long time without the catalogue's
+    It stated the catalog link for a long time without the catalog's
     SIZE, which is the one number a stranger is actually asking for. Now the
     generator owns it, so this test is what stops it going stale the way the
     root README's block did.

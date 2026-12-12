@@ -1,8 +1,7 @@
 """The corners at a part's base are the corners of its footprint.
 
 ``sharp_corners_at_base`` is read on the outline of the part's bed contact,
-not on how the file was cut into triangles: a corner is a place where that
-outline turns toward the material by 88 degrees or more within 1 mm of it.
+not on how the file was cut into triangles.
 It is the same for every way of cutting the same shape into triangles, a
 circle has none, a square has four, an inside corner and the corners of a
 hole never count, and each island of contact is counted on its own.

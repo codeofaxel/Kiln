@@ -1,38 +1,23 @@
 """Help Kiln get to know your printer: what a guided session observes, and where it goes.
 
-Kiln judges where a second part may go on an occupied plate from a record
-of how each printer model moves its head on its own -- where it parks when
-it pauses, what it does when a print is cancelled or ends.  A record with
-a BLANK (a block nobody has described, a head nobody has measured) is
-judged at the worst case, which is honest and often a dead end.  The
-guided session (``printer_bench``, :mod:`kiln.plugins.printer_bench_tools`)
-fills the blanks for THIS unit: it prints a coin-sized square, pauses,
-resumes, cancels and ends it, and watches where the head goes.
+The guided session (``printer_bench``, :mod:`kiln.plugins.printer_bench_tools`)
+fills the blanks in Kiln's record of how THIS unit moves, with the owner's
+help.  This module is everything under that tool that is not the
+conversation:
 
-This module is everything under that tool that is not the conversation:
-
-* the OBSERVATION document -- one per block, numbers only, never a photo
-  (a frame is read by eyes on this machine; only the reading travels);
+* the OBSERVATION document -- one per block, numbers only, never a photo;
 * where it lives -- ``~/.kiln/bench/<unit>.json`` -- and how it rides
-  every placement request for this unit (``printer_observations``), so the
-  served verdict uses it at once, the way it uses a Klipper printer's own
-  settings;
-* the zone drawing an owner of a closed-firmware printer answers with:
-  nine numbered cells on the plate and a ring of sixteen around it,
-  because an A1 parks LEFT of its plate over the chute and many printers
-  park off the plate -- drawn here, and resolved to the same rectangle on
-  the served side (pinned to each other by test);
+  every placement request for this unit (``printer_observations``);
+* the zone drawing an owner of a closed-firmware printer answers with,
+  resolved to the same rectangle on the served side (pinned by test);
 * the head-measuring sketch for the two head measurements;
 * the position log a Klipper or Marlin printer gives instead of any ask;
-* what the record still lacks for a printer (``blanks_for``), read from
-  the verdict itself so the session asks only about blanks;
-* the one offer every door makes (:func:`offer`): only where a lesson can
-  teach what stopped the person, worded as what they gain, never as what
-  Kiln lacks, and kept in a ledger so nobody is nagged;
+* what the record still lacks for a printer (``blanks_for``);
+* the one offer every door makes (:func:`offer`), kept in a ledger;
 * the lesson funnel's counts (:func:`count`), under the one telemetry
   switch, with no printer model in them; and
 * the send: one validated RPC into ``printer_motion_observations``, under
-  the one telemetry switch, after the heartbeat and at the session's end.
+  the one telemetry switch.
 """
 
 from __future__ import annotations
@@ -61,16 +46,13 @@ OBSERVATION_FORMAT = "printer_motion_observation/1"
 BLOCKS = ("pause", "cancel", "end", "filament_change", "head")
 #: The blocks a record can have a blank for.
 RECORD_BLOCKS = ("pause", "cancel", "end", "filament_change")
-#: The blanks a short session can fill.  A colour change is never
-#: triggered (no printer offers a way to without unloading by hand), and the
-#: Z travel and the quiet start are not things a test print can show.
+#: The blanks a short session can fill.
 TEACHABLE = ("pause", "cancel", "end", "head")
 #: What a printer does in each teachable block, as the end of "when it ...".
 _BLOCK_VERBS = {"pause": "pauses", "cancel": "cancels a print", "end": "finishes a print"}
 #: The four ways an observation is made.
 HOWS = ("position_log", "camera", "owner_zone", "owner_measure")
-#: What each lift word means as a LOWER bound in millimetres: the verdict
-#: reads the head no higher than this, whatever the real lift was.
+#: What each lift word means as a lower bound in millimeters.
 LIFT_WORDS_MM = {"barely": 0.5, "finger": 10.0, "hand": 100.0}
 #: Zones on the plate (a 3 x 3 grid, 1-9) and the ring around it (10-25).
 PLATE_ZONES = 9
@@ -132,7 +114,7 @@ __all__ = [
 
 
 def zone_rect(zone: int, bed_mm: tuple[float, float]) -> tuple[float, float, float, float]:
-    """The rectangle zone *zone* covers, in bed millimetres.
+    """The rectangle zone *zone* covers, in bed millimeters.
 
     Zones 1-9 tile the plate three by three, numbered like a keypad seen
     from the printer's front: 1 is back-left, 3 back-right, 7 front-left,
@@ -183,7 +165,7 @@ def parse_zone(answer: Any) -> int | None:
 
 def parse_lift(answer: Any) -> float | None:
     """How high the head lifted, from a word or a number in the answer, as
-    a LOWER bound in millimetres; ``None`` when the answer says nothing."""
+    a LOWER bound in millimeters; ``None`` when the answer says nothing."""
     import re
 
     text = str(answer or "").strip().lower()
@@ -211,7 +193,7 @@ def parse_lift(answer: Any) -> float | None:
 
 
 def bench_dir() -> Path:
-    """``~/.kiln/bench`` (``KILN_HOME`` honoured).  Named, not created."""
+    """``~/.kiln/bench`` (``KILN_HOME`` honored).  Named, not created."""
     from kiln.startup_failure import kiln_home
 
     return kiln_home() / "bench"
@@ -250,7 +232,7 @@ def firmware_of(adapter: Any) -> str | None:
 
 
 def bed_of(printer_id: str | None) -> tuple[float, float] | None:
-    """The catalogue's plate size for *printer_id*, or ``None``."""
+    """The catalog's plate size for *printer_id*, or ``None``."""
     if not printer_id:
         return None
     try:
@@ -433,7 +415,7 @@ def session_request(adapter: Any, printer_id: str | None) -> dict[str, Any]:
     on a clear plate, with this unit's own settings and observations riding it."""
     from kiln import _pro_placement_bridge as bridge
 
-    part = {"size_mm": [20.0, 20.0, 2.0], "layer_height_mm": 0.2, "tower_mm": None, "colour_changes_at_mm": [],
+    part = {"size_mm": [20.0, 20.0, 2.0], "layer_height_mm": 0.2, "tower_mm": None, "colour_changes_at_mm": [],  # spelling-ok: wire key
             "skirt_mm": 2.0}
     request = bridge.request_for(adapter, printer_id, placement="auto", part=part)
     request["plate"] = {"status": "clear", "job": None, "jobs": [], "fingerprint": "", "since": None}
@@ -499,22 +481,14 @@ MOTION = "motion"
 LIMITS = "limits"
 WALK = "walk"
 #: The gaps each lesson can teach, in the words a door names a gap with.  A
-#: gap no lesson can teach is absent, so a door that meets it offers nothing:
-#: a wipe or a purge is a sequence for the printer to run, which no test print
-#: shows.  A home or a park is offered as a walk only when Kiln's servers have
-#: one on offer for that printer and move (:func:`offer_for`).
+#: gap no lesson can teach is absent, so a door that meets it offers nothing.
 LESSON_TEACHES: dict[str, tuple[str, ...]] = {MOTION: TEACHABLE, LIMITS: ("limits",), WALK: WALK_VERBS}
 #: Every door that may offer a lesson unasked, read from the funnel the
-#: offers are counted under.  ``first_print`` is the moment after a printer's
-#: first print has taught what it can; ``lesson`` is the session's own offer
-#: of the second lesson once the first is done.  ``printer_added`` and
-#: ``before_print`` are asked of Kiln's servers (:mod:`kiln.printer_added`),
-#: never offered here.
+#: offers are counted under.
 OFFER_DOORS = BENCH_FUNNEL["offered"]
 #: The doors that offer once, ever.
 _ONCE_DOORS = ("first_print",)
-#: A door that meets a gap while the person is trying something offers at
-#: most once in this long; an answer of any kind ends its offers.
+#: How long a door waits before offering again (:func:`may_offer`).
 OFFER_QUIET_S = 7 * 24 * 3600
 #: How each block the first lesson teaches is named in its offer.
 _OFFER_VERBS = {"pause": "pauses", "cancel": "cancels", "end": "finishes"}
@@ -629,7 +603,7 @@ def offer(unit: str | None, gaps: Any, door: str, *, model_name: str,
 
 
 def offer_for(adapter: Any, gaps: Any, door: str, *, printer_name: str | None = None) -> dict[str, Any] | None:
-    """:func:`offer` for the printer behind *adapter*, named the catalogue's way.
+    """:func:`offer` for the printer behind *adapter*, named the catalog's way.
     A walk is offered only for a move Kiln's servers have one on offer for,
     for this printer (:func:`kiln.printers.motion_walk.walk_offer`)."""
     try:
@@ -742,15 +716,8 @@ def _age_s(stamp: Any) -> float | None:
 
 def may_offer(unit: str | None, door: str) -> bool:
     """Whether a lesson may be offered to *unit* (an offers-ledger line)
-    through *door*.
-
-    Any answer ends every unasked offer: ``later`` and ``declined`` are the
-    person's, ``done`` is a lesson run or one with nothing to teach.
-    ``first_print`` offers once, ever.  ``lesson`` is
-    the session's own offer of its second lesson to someone already in a
-    session.  Every
-    other door meets the gap while the person is trying something, and
-    offers there at most once in :data:`OFFER_QUIET_S`."""
+    through *door*, by the ledger's rules, so nobody is asked twice too
+    soon."""
     if not unit:
         return False
     entry = _load_offers().get(unit) or {}
@@ -820,13 +787,9 @@ def take_news() -> dict[str, list[Any]]:
 
 
 def offer_after_first_print(adapter: Any, printer_name: str) -> None:
-    """After a printer's first print has taught what it can, keep ONE offer
-    for the person's next reply (:func:`take_news`): the first lesson, naming
-    only what is still missing, or, when the moves have nothing left a test
-    print could teach, the second lesson.  Offline, or a session the service
-    will not start yet, spends nothing: the next print asks again.  Once per
-    printer (``first_print``); the first lesson's own end offers the second.
-    Never raises."""
+    """After a printer's first print, keep ONE offer for the person's next
+    reply (:func:`take_news`).  Offline, or a session the service will not
+    start yet, spends nothing: the next print asks again.  Never raises."""
     try:
         from kiln.plate_state import declared_model_of
 
@@ -841,7 +804,7 @@ def offer_after_first_print(adapter: Any, printer_name: str) -> None:
             return
         missing = [b for b in blanks if b in TEACHABLE]
         if not missing:
-            note_offer(unit, answer="done")       # nothing a test print could teach about the moves
+            note_offer(unit, answer="done")
             if not may_offer(_offer_key(unit, LIMITS), "first_print"):
                 return
             missing = [LIMITS]
@@ -1033,7 +996,7 @@ def draw_zones(bed_mm: tuple[float, float], *, size_px: int = 720) -> bytes | No
     draw.text((ax, ay - 24), "back", fill=(110, 110, 110), font=small)
     draw.text((8, (ay + by2) / 2), "L", fill=(110, 110, 110), font=small)
     draw.text((width - 22, (ay + by2) / 2), "R", fill=(110, 110, 110), font=small)
-    draw.text((ox, height - 26), f"blue = the plate ({bx:.0f} x {by:.0f} mm); grey = off the plate", fill=(90, 90, 90), font=small)
+    draw.text((ox, height - 26), f"blue = the plate ({bx:.0f} x {by:.0f} mm); gray = off the plate", fill=(90, 90, 90), font=small)
     import io
 
     out = io.BytesIO()
@@ -1056,16 +1019,16 @@ def draw_head_sketch(*, size_px: int = 640) -> bytes | None:
         font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 18)
     except Exception:  # noqa: BLE001
         font = ImageFont.load_default()
-    grey, blue, red = (120, 120, 120), (40, 80, 140), (190, 60, 50)
+    gray, blue, red = (120, 120, 120), (40, 80, 140), (190, 60, 50)
     # the bar (gantry rod), the head body hanging from it, the nozzle
     bar_y = int(h * 0.22)
-    d.rectangle([int(w * 0.08), bar_y - 10, int(w * 0.92), bar_y + 10], fill=(200, 200, 200), outline=grey)
+    d.rectangle([int(w * 0.08), bar_y - 10, int(w * 0.92), bar_y + 10], fill=(200, 200, 200), outline=gray)
     body = [int(w * 0.34), bar_y + 10, int(w * 0.66), int(h * 0.62)]
     d.rectangle(body, fill=(225, 236, 246), outline=blue, width=3)
     d.polygon([(int(w * 0.47), body[3]), (int(w * 0.53), body[3]), (int(w * 0.5), int(h * 0.70))], fill=blue)
     tip = (int(w * 0.5), int(h * 0.70))
-    d.line([(int(w * 0.08), int(h * 0.80)), (int(w * 0.92), int(h * 0.80))], fill=grey, width=3)
-    d.text((int(w * 0.08), int(h * 0.82)), "plate", fill=grey, font=font)
+    d.line([(int(w * 0.08), int(h * 0.80)), (int(w * 0.92), int(h * 0.80))], fill=gray, width=3)
+    d.text((int(w * 0.08), int(h * 0.82)), "plate", fill=gray, font=font)
     # width arrow
     ay = body[1] + 24
     d.line([(body[0], ay), (body[2], ay)], fill=red, width=3)
@@ -1095,9 +1058,7 @@ def position_reading(adapter: Any) -> tuple[float, float, float, float | None] |
     RepRapFirmware's object model).  The fourth value is the extruder's
     position, ``None`` when the printer gives none.  ``None`` for a printer
     that does not say (a Bambu, an OctoPrint server).  The served side
-    judges a log by the lowest height it saw away from the part, never by
-    its line, so a waypoint that falls between two samples cannot make a
-    verdict looser."""
+    judges the log."""
     try:
         reader = getattr(adapter, "get_tool_position", None)
         if callable(reader):
@@ -1165,8 +1126,7 @@ class PositionLog(threading.Thread):
     window -- or *stop_when*, asked after every new point, said the log has
     seen what it was for.  A log cut short -- a stop, the time limit, a
     printer that stopped answering mid-move, no movement at all within
-    *quiet_s* -- may have missed where the head went last, and nothing is
-    written from it."""
+    *quiet_s* -- is not complete, and nothing is written from it."""
 
     def __init__(self, adapter: Any, *, settle_s: float = LOG_SETTLE_S, max_s: float = LOG_MAX_S,
                  hz: float = LOG_HZ, until_idle: Any = None, stop_when: Any = None,
@@ -1242,14 +1202,13 @@ class PositionLog(threading.Thread):
 # ---------------------------------------------------------------------------
 
 #: How far above where a log began the head must go to count as having
-#: risen: the block's own lift, not a hop between two lines of the print.
+#: risen.
 RISE_MM = 1.0
 #: The least forward push of filament between two points that counts as
 #: printing.
 PUSH_MM = 0.01
 #: How far outside the running print's footprint a point may sit and
-#: still be over the print: the plate record's box is the file's, and the
-#: head is sampled, not followed.
+#: still be over the print.
 FOOTPRINT_MARGIN_MM = 2.0
 
 
@@ -1283,20 +1242,7 @@ def block_start(points: list[tuple[float, float, float]], extruder: list[float |
                 footprint: list[float]) -> tuple[int, float] | str:
     """Where a pause, cancel or end begins in a log started while the
     printer was still printing, and the layer it began at -- or why the
-    log cannot say.
-
-    A printer finishes the lines it has queued before it acts, so a log
-    begun as the command goes out opens on the print, not the block.  The
-    block begins at the last point where filament was still going forward
-    before the head first rose more than :data:`RISE_MM` -- or at the next
-    point, when that one is still over the print, so the climb is seen from
-    where the head stopped.  Every point left out is over the print
-    (inside *footprint*) and no higher than where the log began.  A log
-    with no filament going forward before the climb began after the block
-    had, and one that shows the head off the print first cannot tell the
-    print from the block: neither says anything.  The layer is the highest
-    point up to the start, so a lift already under way is never counted
-    as part of the climb."""
+    log cannot say.  Returns ``(index, layer_z)`` or a reason string."""
     if len(points) < 2 or len(extruder) != len(points):
         return "the log has no extruder readings to tell the print from the block"
     z0 = points[0][2]

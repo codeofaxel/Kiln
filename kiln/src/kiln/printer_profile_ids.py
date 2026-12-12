@@ -1,16 +1,8 @@
 """Free-form printer model hint → bundled slicer profile id.
 
-One table, every door.  The MCP server and the ``kiln`` CLI each grew
-their own copy of this mapping, and the copies drifted: the CLI's knew
-no Bambu at all, so ``kiln --printer <a Bambu> slice`` resolved no
-bundled profile and sliced with PrusaSlicer's generic defaults — no
-relative extrusion, no empty start block — while the identical MCP call
-resolved ``bambu_a1``.  The server's copy meanwhile answered
-``ender3_v3`` for an Ender 3 V3 Plus, a printer whose own bundled
-profile has shipped all along.
-
-A mapping table with two homes is a table that is wrong in one of them.
-Both callers now import this function; neither keeps a table.
+One table, every door: the MCP server and the ``kiln`` CLI both import
+this function and neither keeps its own table, so a hint resolves to the
+same bundled profile whichever way Kiln is asked.
 
 The hints are free-form on purpose — they arrive from config files
 users typed, from ``KILN_PRINTER_MODEL``, and from printer firmware
@@ -21,14 +13,10 @@ Ender 3 V3 SE answers "ender3".
 from __future__ import annotations
 
 #: The model codes a Creality machine's own firmware and slicer use for it,
-#: as the vendor's own slicer profiles publish them, keyed to the
-#: catalogue row.  A Creality printer names its code in its own
-#: ``printer.cfg`` header (``# F008 / 350*350*350``), its config directory
-#: (``F016_CR4CU220812S11``) and its firmware image file name -- so a
-#: discovery or pairing flow can name the row from what the machine already
-#: says about itself, instead of guessing from a display string.  Codes the
-#: catalogue has no row for are deliberately absent: an unknown code is an
-#: unknown printer, never a neighbour.
+#: keyed to the catalog row, so a discovery or pairing flow can name the
+#: row from what the machine says about itself.  Codes the catalog has no
+#: row for are absent: an unknown code is an unknown printer, never a
+#: neighbor.
 CREALITY_MODEL_CODES: dict[str, str] = {
     "F001": "ender3_v3",
     "F002": "ender3_v3_plus",
@@ -46,12 +34,12 @@ CREALITY_MODEL_CODES: dict[str, str] = {
 
 
 def profile_id_from_vendor_code(code: str | None) -> str | None:
-    """A catalogue row from a vendor model code (``"F016"`` → ``"k2_se"``).
+    """A catalog row from a vendor model code (``"F016"`` → ``"k2_se"``).
 
     Reads the code out of the strings a machine actually exposes -- a bare
     code, a config directory name like ``F016_CR4CU220812S11``, a firmware
     file name like ``F004_ota_img_V1.2.0.20.img`` -- and answers only for
-    codes the catalogue keys.
+    codes the catalog keys.
     """
     if not code:
         return None
@@ -63,13 +51,13 @@ def profile_id_from_vendor_code(code: str | None) -> str | None:
 
 
 def map_printer_hint_to_profile_id(raw: str | None) -> str | None:
-    """The catalogue row a free-form printer name spells, or ``None``.
+    """The catalog row a free-form printer name spells, or ``None``.
 
     A name resolves only to a row it NAMES: the row's id, a name the row's
     ``display_name`` lists, a vendor form of one ("Bambu Lab X1C", "Original
     Prusa MK4"), a vendor model code the machine reports (Creality ``F016``),
     or an alias written on the row as data (``printer_intelligence.json``,
-    ``aliases``).  ``None`` means the catalogue has no row for it -- the
+    ``aliases``).  ``None`` means the catalog has no row for it -- the
     caller then slices with the generic profile and holds the machine to
     the generic floor, never to some other machine's.
 
@@ -79,7 +67,7 @@ def map_printer_hint_to_profile_id(raw: str | None) -> str | None:
     V-Core 3's and a Neptune 4 Max to a 225 mm bed.  A shorthand that really
     names one row lives on that row.
 
-    A printer outside the catalogue that its owner set up on this machine
+    A printer outside the catalog that its owner set up on this machine
     (:mod:`kiln.printer_setup`) answers to its own key first.
     """
     if not raw:
@@ -109,19 +97,19 @@ def map_printer_hint_to_profile_id(raw: str | None) -> str | None:
         return "klipper_generic"
 
     from kiln.catalog_keys import resolve_printer_key
-    from kiln.motion_facts import catalogue_keys
+    from kiln.motion_facts import catalog_keys
 
-    return resolve_printer_key(hint, catalogue_keys())
+    return resolve_printer_key(hint, catalog_keys())
 
 
 def resolve_declared_model(raw: str | None) -> tuple[str | None, list[str]]:
-    """``(catalogue key, close matches)`` for a printer_model a person wrote.
+    """``(catalog key, close matches)`` for a printer_model a person wrote.
 
     The key is the row itself when the string is one (a vendor prefix
     tolerated), else the hint table's answer, else ``None`` -- the same
     resolution the motion gate performs, so a door that writes the model
     can say at write time what the gate will say at home time.  The close
-    matches are catalogue keys within a loose edit distance, for the door
+    matches are catalog keys within a loose edit distance, for the door
     to offer; empty when the key resolved, or when nothing is close.
     """
     from kiln.motion_facts import motion_facts_for
@@ -138,6 +126,6 @@ def resolve_declared_model(raw: str | None) -> tuple[str | None, list[str]]:
         return mapped, []
     from difflib import get_close_matches
 
-    from kiln.motion_facts import catalogue_keys
+    from kiln.motion_facts import catalog_keys
 
-    return None, get_close_matches(value.lower(), catalogue_keys(), n=5, cutoff=0.5)
+    return None, get_close_matches(value.lower(), catalog_keys(), n=5, cutoff=0.5)

@@ -534,7 +534,7 @@ def test_metadata_reads_header_fields_past_comments(tmp_dir: Path):
         "/* author */ (''),\n/* organization */ (''),\n"
         "/* preprocessor_version */ 'Some Toolkit v20',\n"
         "/* originating_system */ 'Example CAD v13.14',\n\n"
-        "/* authorisation */ '');\n"
+        "/* authorization */ '');\n"
         "FILE_SCHEMA (('AUTOMOTIVE_DESIGN { 1 0 10303 214 3 1 1 }'));\n"
         "ENDSEC;\nDATA;\n#1=PRODUCT('base','base','',(#2));\nENDSEC;\n"
         "END-ISO-10303-21;\n"
@@ -662,7 +662,7 @@ def test_no_backend_error_message(monkeypatch):
     err = NoBackendError()
     assert str(err) == install_help()
     assert "kiln install-step-backend" in str(err)
-    # The other two backends are still honoured if already present, so the
+    # The other two backends are still honored if already present, so the
     # message must not imply cadquery is the only way.
     assert "FreeCAD" in str(err)
     assert "gmsh" in str(err).lower()
@@ -755,8 +755,8 @@ def test_ocp_deflection_sits_between_waste_and_visible():
     from kiln.step_import import _OCP_ANGULAR_DEFLECTION, _OCP_LINEAR_DEFLECTION
 
     assert 0.001 <= _OCP_LINEAR_DEFLECTION <= 0.0125
-    # Angular (radians) guards small features where the linear bound relaxes
-    # first; 0.2 rad (~11°) is where cylinder facets start to read as flats.
+    # Angular deflection (radians) bounds facet angle on curved faces; this
+    # pins it within a sensible range.
     assert 0.05 <= _OCP_ANGULAR_DEFLECTION <= 0.2
 
 
@@ -1130,14 +1130,8 @@ def test_check_step_support_reports_ocp_backend():
 
 
 def test_pip_backend_is_the_vtk_free_kernel():
-    """PIP_BACKEND must stay the VTK-free kernel.
-
-    Measured on disk: `cadquery` is 1163 MB and `cadquery-ocp` is 848 MB
-    (it hard-requires vtk==9.6.2 and won't import without it), against
-    228 MB for `cadquery-ocp-novtk` — same OCCT build, identical output.
-    Both "simplifications" of this string cost users hundreds of megabytes to
-    open one file, and neither is obvious from the package name, which is why
-    this is pinned rather than left to reviewer memory.
+    """PIP_BACKEND must stay the VTK-free kernel package; this pins the
+    exact string so it is not changed by accident.
     """
     from kiln.step_import import PIP_BACKEND
 
@@ -1472,7 +1466,7 @@ def test_ocp_conversion_times_out_rather_than_hanging(monkeypatch, sample_step_f
 def test_ocp_runs_out_of_process(monkeypatch, sample_step_file, tmp_dir):
     """Pin the child-process design itself.
 
-    An "optimisation" back to an in-process call would silently remove the
+    An "optimization" back to an in-process call would silently remove the
     only reason a timeout can work, and every test above would still pass.
     """
     import sys as _sys
@@ -1579,12 +1573,12 @@ def test_validate_and_prepare_mesh_converts_a_real_step(real_kernel, tmp_dir):
 
 
 # ---------------------------------------------------------------------------
-# 32. Colour + part identity survive import (STEP → 3MF).
+# 32. Color + part identity survive import (STEP → 3MF).
 #
-#     STL by format cannot carry colour or part names.  convert_step's auto
+#     STL by format cannot carry color or part names.  convert_step's auto
 #     mode emits a core-spec 3MF when the STEP carries either, read back
 #     here with Kiln's OWN 3MF parser — the same one the preview renderer
-#     uses — so "the colours survived" is proven against the consumer, not
+#     uses — so "the colors survived" is proven against the consumer, not
 #     against the writer's opinion of itself.
 # ---------------------------------------------------------------------------
 
@@ -1606,7 +1600,7 @@ def _tiny_binary_stl(path: Path, offset_x: float = 0.0) -> None:
     path.write_bytes(data)
 
 
-def test_write_3mf_colours_read_back_by_kilns_own_parser(tmp_dir):
+def test_write_3mf_colors_read_back_by_kilns_own_parser(tmp_dir):
     from kiln.step_import import _write_3mf
     from kiln.threemf_parser import parse_colored_3mf
 
@@ -1627,8 +1621,8 @@ def test_write_3mf_colours_read_back_by_kilns_own_parser(tmp_dir):
     assert mesh.colors_found
     assert len(mesh.triangles) == 2
     colors = {tuple(t.color) for t in mesh.triangles}
-    # The coloured part reads back exactly; the uncoloured one gets the
-    # parser's default, NOT the other part's colour.
+    # The colored part reads back exactly; the uncoloured one gets the
+    # parser's default, NOT the other part's color.
     assert (0xD8, 0x26, 0x26) in colors
     assert len(colors) == 2
 
@@ -1640,12 +1634,12 @@ def test_write_3mf_colours_read_back_by_kilns_own_parser(tmp_dir):
     assert 'name="base_plate"' in model
 
 
-def test_write_3mf_keeps_every_colour_when_parts_share_a_name(tmp_dir):
+def test_write_3mf_keeps_every_color_when_parts_share_a_name(tmp_dir):
     """The writer and the reader in this repo have to agree about names.
 
-    Colour is addressed per object BY NAME downstream, so two objects called
-    the same thing cost the file every colour it carries — Kiln's own parser
-    rightly declines to guess which part is which, and the stage goes grey.
+    Color is addressed per object BY NAME downstream, so two objects called
+    the same thing cost the file every color it carries — Kiln's own parser
+    rightly declines to guess which part is which, and the stage goes gray.
     Duplicates are the normal case, not an edge one: an assembly holds two
     of the same bracket, and an unnamed STEP body degrades to its shape type.
     """
@@ -1666,7 +1660,7 @@ def test_write_3mf_keeps_every_colour_when_parts_share_a_name(tmp_dir):
     )
 
     assert written == ["bracket", "bracket (2)"]
-    # Both colours survive, each on its own part — not {} for the whole file.
+    # Both colors survive, each on its own part — not {} for the whole file.
     assert object_display_colors(out) == {
         "bracket": (0xC7, 0x54, 0x2E),
         "bracket (2)": (0x3D, 0x6B, 0x99),
@@ -1723,7 +1717,7 @@ def test_write_3mf_escapes_hostile_part_names(tmp_dir):
 def _write_colored_two_body_step(
     path: Path, names: tuple[str, str] | None = ("base_plate", "lid")
 ) -> None:
-    """A 2-body coloured STEP authored through XCAF (kernel required).
+    """A 2-body colored STEP authored through XCAF (kernel required).
 
     ``names=None`` leaves both XCAF labels unnamed, which is how an ordinary
     CAD export arrives: OCCT then names each label after its shape type, so
@@ -1764,7 +1758,7 @@ def _write_colored_two_body_step(
     assert writer.Write(str(path)) == IFSelect_ReturnStatus.IFSelect_RetDone
 
 
-def test_convert_step_auto_keeps_colour_and_names(real_kernel, tmp_dir):
+def test_convert_step_auto_keeps_color_and_names(real_kernel, tmp_dir):
     from kiln.step_import import convert_step
     from kiln.threemf_parser import parse_colored_3mf
 
@@ -1798,11 +1792,11 @@ def test_convert_step_auto_keeps_colour_and_names(real_kernel, tmp_dir):
     ],
     ids=["same_name_twice", "unnamed_bodies"],
 )
-def test_convert_step_keeps_colour_when_bodies_share_a_name(
+def test_convert_step_keeps_color_when_bodies_share_a_name(
     real_kernel, tmp_dir, names, expected
 ):
-    """The whole trip: a real coloured STEP whose bodies share a name comes
-    out as a 3MF whose colours are still readable, part by part."""
+    """The whole trip: a real colored STEP whose bodies share a name comes
+    out as a 3MF whose colors are still readable, part by part."""
     from kiln.step_import import convert_step
     from kiln.threemf_parser import object_display_colors
 
@@ -1825,7 +1819,7 @@ def test_convert_step_keeps_colour_when_bodies_share_a_name(
     assert set(colors) == set(result.part_names), (
         "every part reported must be addressable by that name in the file"
     )
-    assert len(set(colors.values())) == 2, "each body keeps its OWN colour"
+    assert len(set(colors.values())) == 2, "each body keeps its OWN color"
 
 
 # Characters an XML 1.0 document may not hold, NUL and lone surrogates
@@ -1939,9 +1933,9 @@ def test_write_3mf_keeps_ordinary_part_names_unchanged(tmp_dir):
     assert _model_object_names(out) == names
 
 
-def test_duplicate_named_3mf_colours_reach_the_viewer_payload(tmp_dir):
+def test_duplicate_named_3mf_colors_reach_the_viewer_payload(tmp_dir):
     """The consumer end of the trip: the part has to arrive at the stage with
-    per-vertex colours, not grey.
+    per-vertex colors, not gray.
 
     Deliberately writes the 3MF rather than converting a STEP, so the OCCT
     kernel is not required.  The 3MF is the interface between the two halves
@@ -1972,12 +1966,12 @@ def test_duplicate_named_3mf_colours_reach_the_viewer_payload(tmp_dir):
 
     payload = mesh_to_viewer_payload(out)
     encoded = payload.get("vertex_colors")
-    assert encoded, "a coloured import must not reach the stage colourless"
+    assert encoded, "a colored import must not reach the stage colorless"
 
     raw = base64.b64decode(encoded)  # RGBA per vertex
     distinct = {tuple(raw[i : i + 3]) for i in range(0, len(raw), 4)}
     assert distinct == {(0xC7, 0x54, 0x2E), (0x3D, 0x6B, 0x99)}, (
-        f"both body colours must survive, got {distinct}"
+        f"both body colors must survive, got {distinct}"
     )
 
 
@@ -2020,7 +2014,7 @@ def test_convert_step_keeps_a_name_a_person_chose(real_kernel, tmp_dir):
 def test_convert_step_names_agree_whichever_format_it_writes(real_kernel, tmp_dir):
     """``part_names`` means one thing: what a user will read in the output.
 
-    A plain single solid leaves as STL and a coloured assembly as 3MF; the
+    A plain single solid leaves as STL and a colored assembly as 3MF; the
     caller should not have to know which branch produced their names.
     """
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
@@ -2067,18 +2061,18 @@ def test_convert_step_auto_plain_solid_stays_classic_stl(real_kernel, tmp_dir):
     assert result.output_format == "stl"
     assert result.output_path.endswith("box.stl")
     assert result.body_count == 1
-    # And explicit 3MF is honoured even for a plain part.
+    # And explicit 3MF is honored even for a plain part.
     result3 = convert_step(
         str(step), output_dir=str(out_dir), output_format="3mf"
     )
     assert result3.output_format == "3mf"
 
 
-def test_convert_step_auto_without_kernel_keeps_parts_without_colour(
+def test_convert_step_auto_without_kernel_keeps_parts_without_color(
     monkeypatch, sample_step_file, tmp_dir
 ):
-    """FreeCAD/Gmsh installs can't see colour, but they do see parts — auto
-    builds the same per-part 3MF from them, honestly colourless."""
+    """FreeCAD/Gmsh installs can't see color, but they do see parts — auto
+    builds the same per-part 3MF from them, honestly colorless."""
     import struct
 
     from kiln import step_import
@@ -2209,11 +2203,9 @@ def test_backend_probe_does_not_import_the_kernel():
     """Asking whether STEP is supported must stay cheap.
 
     ``check_step_support`` is a registered tool, so any caller can reach
-    it.  A probe that answers by importing pulls in 323 modules and
-    ~247 MB resident (measured) and never lets go — on a memory-bounded
-    host, a question that converts nothing uses a quarter of the machine.  Nothing needs the import: conversions run
-    the kernel in a child interpreter and every caller of the probe uses
-    only its boolean.
+    it, and it must not load the whole kernel to answer a question that
+    converts nothing.  Conversions run the kernel in a child interpreter
+    and every caller of the probe uses only its boolean.
 
     Runs in a SUBPROCESS deliberately.  Other tests in this file import
     OCP into the test process, so the parent's ``sys.modules`` proves
@@ -2396,10 +2388,8 @@ def test_gmsh_curvature_bound_is_derived_from_the_kernels_angular_bound():
     assert segments_per_circle == _GMSH_CURVATURE_ELEMENTS
     assert _GMSH_CURVATURE_ELEMENTS == 126  # at the shipping 0.1 rad
 
-    # What that buys, stated so a change has to face the number: chordal sag
-    # stays under R/3217, i.e. 0.024 mm on a 150 mm sphere.  The kernel
-    # measures 0.0068 mm on that sphere and the FreeCAD path 0.162 mm, so
-    # gmsh must land between the two backends that were already bounded.
+    # The bound this pins: chordal sag stays under R/3217, i.e. 0.024 mm on
+    # a 150 mm sphere, between the two other bounded backends.
     sag_at_r75 = 75.0 * (1 - math.cos(math.pi / _GMSH_CURVATURE_ELEMENTS))
     assert 0.0068 < sag_at_r75 < 0.162
 
@@ -2557,13 +2547,10 @@ def test_gmsh_bound_participates_in_the_conversion_cache_key(
 # ---------------------------------------------------------------------------
 # 35. The conversion record: WHICH backend drew this mesh, at what density.
 #
-#     A mesh made from CAD is an approximation, and the two bounded backends
-#     sit far apart -- 0.0068 mm of sag from the kernel against 0.162 mm from
-#     the FreeCAD path on the same 150 mm sphere, both measured.  Nothing in
-#     the triangles says which one ran, and nothing outside this module can
-#     work it out: the backend is chosen by fall-through, so the answer is not
-#     the priority order but what that order did on THIS machine.  These pin
-#     the record to what actually happened rather than to what was intended.
+#     A mesh made from CAD is an approximation, and the backends differ in
+#     density.  Nothing in the triangles says which one ran, and the backend
+#     is chosen by fall-through, so these pin the record to the backend that
+#     actually ran on this machine and the density it was given.
 # ---------------------------------------------------------------------------
 
 
@@ -2606,15 +2593,9 @@ def test_gmsh_records_its_bound_in_the_only_unit_it_accepts(
 ):
     """Gmsh's density is a curvature target, and is recorded as one.
 
-    It cannot be handed a chordal deflection at all, so the record keeps the
-    unit gmsh actually accepts.  Restating it as a chord figure would publish
-    a prediction as a promise: the segment count implies sag of R/3217 and
-    measurement puts it near R/700, because MeshSizeFromCurvature is a target
-    for a surface mesh rather than an exact per-circle count.
-
-    This backend arrived unbounded and gained a bound (fix/gmsh-density-bound).
-    It changed `kind` and filled in its number; no reader needed a new shape
-    to follow it, which is what the four-shape bound is for.
+    It cannot be handed a chordal deflection, so the record keeps the
+    curvature target gmsh accepts; restating it as a chord figure would turn
+    a target into a promise.  The record keeps one of the four bound shapes.
     """
     out_stl = sample_step_file.parent / "merged.stl"
     out_stl.write_bytes(b"\x00" * 300)
@@ -2718,11 +2699,11 @@ def test_kernel_records_both_bounds_on_a_real_conversion(real_kernel, tmp_dir):
     assert result.conversion.bound.angular == _OCP_ANGULAR_DEFLECTION
 
 
-def test_colour_aware_path_records_its_own_reader(real_kernel, tmp_dir):
+def test_color_aware_path_records_its_own_reader(real_kernel, tmp_dir):
     """The 3MF path runs a DIFFERENT reader, and says so.
 
     Same kernel, same bounds, but the XCAF reader is the one that can carry
-    colour and part names -- so a record naming plain ``occt`` would describe
+    color and part names -- so a record naming plain ``occt`` would describe
     a conversion that did not happen.
     """
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
@@ -2884,22 +2865,9 @@ def own_step_cache(tmp_path, monkeypatch):
 def test_a_cache_entry_from_before_the_record_reconverts_rather_than_shrugging(
     real_kernel, tmp_dir, own_step_cache
 ):
-    """Entries written by an older Kiln have no sidecar — and the key carries
-    no format version, so they are indistinguishable from current ones and
-    would answer "not from CAD" for those files forever.
-
-    Measured the morning after the record shipped, on one developer machine:
-    135 cached meshes, 5 sidecars.  The hosted box hides it (its temp dir goes
-    at every redeploy); a laptop and a CI runner keep the cache for months, so
-    the people most likely to hit it are the ones converting the same parts
-    over and over.
-
-    A record-wanting caller therefore falls through and converts once more,
-    which writes the sidecar and makes it a hit again.  Note what this does
-    NOT do: reconstruct a record from the cache key.  That key knows which
-    backends are INSTALLED, and would be wrong on exactly the machine where
-    the first-choice backend is present but broken.  The record is re-earned
-    by running the conversion, never inferred.
+    """A cache entry with no sidecar is reconverted for a caller that
+    wants the record, which writes the sidecar.  The record is re-earned by
+    running the conversion, never inferred from the cache key.
     """
     from kiln.step_import import ensure_mesh_path
 
@@ -3048,7 +3016,7 @@ _MINIMAL_STEP = (
 )
 
 
-def test_a_step_file_is_recognised_from_its_bytes_not_its_name(tmp_path):
+def test_a_step_file_is_recognized_from_its_bytes_not_its_name(tmp_path):
     """The extension has already been believed once by the time a parser is
     holding the file; content is what it can still check."""
     from kiln.step_import import is_step_file, looks_like_step
@@ -3205,9 +3173,9 @@ _CAD_DOORS = [
 
 @pytest.mark.parametrize("tool_name,param", _CAD_DOORS)
 def test_the_cad_doors_route_through_the_shared_helper(tool_name, param):
-    """Structural, not behavioural: proves each door reaches the ONE helper.
+    """Structural, not behavioral: proves each door reaches the ONE helper.
 
-    A behavioural test needs a converter installed, which not every machine
+    A behavioral test needs a converter installed, which not every machine
     has.  This asks the question that actually regresses — did someone add a
     mesh tool and hand-roll its CAD branch again, or skip it entirely.
     """
@@ -3285,13 +3253,9 @@ def test_solid_reports_one_solid_and_says_nothing(real_kernel, tmp_dir):
 def test_surface_soup_is_detected_and_still_converts_correctly(
     real_kernel, tmp_dir
 ):
-    """Zero solids is reported — and the file is NOT refused, because it works.
-
-    The measurement that decided this feature is a note and not a refusal:
-    the six loose faces of a box tessellate to a watertight mesh of exactly
-    the solid's volume.  STL carries no topology, so welding coincident
-    vertices on load reconstructs the closure the file never declared.
-    Refusing this input would reject a file that produces a correct part.
+    """Zero solids is reported, and the file is NOT refused: the six loose
+    faces of a box convert to a watertight part of the solid's volume, so
+    the census adds a note rather than a refusal.
     """
     import trimesh
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
@@ -3436,15 +3400,9 @@ def test_cached_sidecar_round_trips_topology(tmp_dir):
 def test_solid_with_internal_void_is_not_called_a_surface_model(
     real_kernel, tmp_dir
 ):
-    """The false positive that ruled out reading STEP entity names as text.
-
-    A box with a sealed cavity is an ordinary printable part, and it is
-    written as BREP_WITH_VOIDS — so it contains ZERO ``MANIFOLD_SOLID_BREP``
-    entities.  A text-level "does this file name a solid?" check reports no
-    solid here and tells an engineer their good file is broken.  The kernel
-    interprets the schema instead of grepping it, and counts one solid.
-
-    Measured, not assumed: this fixture really does carry 0 MANIFOLD_SOLID_BREP.
+    """A box with a sealed cavity is an ordinary printable part and counts
+    as one solid.  This fixture carries no ``MANIFOLD_SOLID_BREP`` entity,
+    and the census still reports one solid and no surfaces note.
     """
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeSphere
@@ -3468,10 +3426,10 @@ def test_solid_with_internal_void_is_not_called_a_surface_model(
     assert not any("no solid body" in w for w in result.warnings)
 
 
-def test_colour_aware_path_reports_topology_too(real_kernel, tmp_dir):
+def test_color_aware_path_reports_topology_too(real_kernel, tmp_dir):
     """The door users actually knock on is convert_step, not convert_step_to_stl.
 
-    import_step_file takes the colour-aware XCAF path, which walks document
+    import_step_file takes the color-aware XCAF path, which walks document
     labels instead of one root shape.  Wiring only the plain reader left the
     census null at the one door that matters — the whole feature invisible
     where it is read.  Both paths must answer the same way.
@@ -3519,12 +3477,9 @@ def _fake_bundle(tmp_path: Path) -> Path:
 
 
 def test_freecad_found_in_an_app_bundle_when_path_has_nothing(tmp_path, monkeypatch):
-    """The whole defect, in one assertion.
-
-    FreeCAD 1.x installs as /Applications/FreeCAD.app and ships NO
-    ``FreeCADCmd`` binary at all, so a PATH-only search finds a normally
-    installed FreeCAD by neither location nor name and Kiln reports no STEP
-    backend while a working converter sits on disk.
+    """Backend detection finds a FreeCAD installed as a macOS application
+    bundle, not only a ``FreeCADCmd`` on PATH, and reports the STEP backend
+    that is present.
     """
     from kiln import step_import
 
@@ -3784,7 +3739,7 @@ def test_reconverting_an_edited_step_replaces_its_own_mesh(real_kernel, tmp_dir)
 
 
 def test_a_same_named_3mf_kiln_did_not_make_is_left_alone(real_kernel, tmp_dir):
-    """The coloured-assembly exit was named after the STEP already, and
+    """The colored-assembly exit was named after the STEP already, and
     wrote over whatever 3MF of the same name sat beside it."""
     from kiln.step_import import convert_step
 

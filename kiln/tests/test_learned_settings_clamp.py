@@ -1,15 +1,8 @@
-"""A learned or community-median setting is held under the machine's ceiling.
+"""A learned or community setting is held under the machine's ceiling.
 
-The community profile fix stops a stranger RAISING your hotend ceiling.  This
-is the other end of the same pipe: the numbers produced downstream of a
-ceiling.  ``predict_settings`` medians the free-form ``settings`` dicts of
-other people's successful prints; ``get_optimal_settings`` medians the local
-outcome store.  Nothing upstream of either checks what temperature a recorded
-print claimed, so one row logged against the wrong machine carries a hotter
-number into every later recommendation for the right one.
-
-Both are advisory, and both name a specific printer — which is exactly when a
-curated ceiling exists to measure against.
+``predict_settings`` and ``get_optimal_settings`` recommend settings from
+recorded prints, and nothing upstream checks a recorded print's temperature,
+so both results are held under the named printer's curated ceiling.
 """
 
 from __future__ import annotations
@@ -22,8 +15,8 @@ import kiln.safety_profiles as sp
 from kiln.print_dna import _aggregate_prediction
 
 #: A curated printer the session's bundled copy holds: the synthetic
-#: PTFE-lined machine from tests/fixtures/printer_catalogue_test.json.  A
-#: real printer's limits are kiln-pro's catalogue and are not in public CI.
+#: PTFE-lined machine from tests/fixtures/printer_catalog_test.json.  A
+#: real printer's limits are kiln-pro's catalog and are not in public CI.
 _CURATED = "kilntest_ptfe"
 
 
@@ -93,7 +86,7 @@ class TestTheLocalLearningAggregateIsHeldToo:
         assert len(held.clamped) == 2, "each clamp is stated for the rationale"
 
     def test_the_tool_source_wires_the_clamp(self):
-        """A behavioural test cannot easily reach the tool body — it needs the
+        """A behavioral test cannot easily reach the tool body — it needs the
         DB and the MCP registration — so pin the WIRE instead, by AST rather
         than by substring: a mention in a comment or a docstring must not
         count, and a reformatting must not break the test."""

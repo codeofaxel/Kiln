@@ -679,7 +679,7 @@ class _FulfillmentToolsPlugin:
             is made of, timing, what more copies would cost, and the print
             service's order terms with a link to them, already worded for
             the person. Pass every line on to them word for word, in order,
-            before they decide; do not summarise, shorten or drop any.
+            before they decide; do not summarize, shorten or drop any.
             ``quote.price_sheet`` holds the same numbers as data, and
             ``priced_size_mm`` the size of the model that was priced.
 

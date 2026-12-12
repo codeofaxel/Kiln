@@ -103,7 +103,7 @@ def _end(proc):
     proc.wait()
 
 
-class TestAnotherSessionsHoldIsHonoured:
+class TestAnotherSessionsHoldIsHonored:
     def test_a_command_is_refused_through_the_door_a_person_uses(self, shop, other_session):
         other_session()
         answer = _tool(srv.pause_print)(printer_name="voron")

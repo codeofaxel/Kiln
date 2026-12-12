@@ -1,11 +1,7 @@
 """The printability searches read the triangles that can answer, not the whole part.
 
-Three searches asked every triangle of the part every question: whether part
-lies under an overhang (once per sample of every downward region, so on a
-detailed part the work grew with the square of the triangle count), the wall
-and gap ray casts, and which loose pieces float (one pass over every face per
-piece).  On a 1M-triangle figure the first alone took most of the hosted
-server's 15-minute job limit.  These tests count the work, not the time: how
+Covers the search for part under an overhang, the wall and gap ray casts,
+and which loose pieces float.  These tests count the work, not the time: how
 many triangles each search reads, against how many the whole part holds.
 """
 

@@ -1,33 +1,18 @@
 """An image decoration must never carve its own rectangle into the part.
 
-A heightmap drives a subtractive ``surface()``: value v carves v x depth.
-So a heightmap whose OUTER BORDER is non-zero cuts a trench right around
-the artwork, and the printed part wears a sunken photo frame — the source
-image's rectangle, embossed into the object. Nobody ever wants that, and
-it is equally wrong for emboss and deboss.
+The invariant is style-agnostic and dependency-agnostic: whatever the
+style, and whatever optional dependency is missing, the heightmap's border
+must be at the no-carve level, for emboss and deboss alike.
 
-The invariant here is deliberately style-agnostic and dependency-agnostic:
-whatever the style, and whatever optional dependency is missing, the
-heightmap's border must be at the no-carve level.
+Transparency is the second axis these fixtures cover: a transparent
+surround is composited before any grayscale convert, so an opaque and a
+transparent source behave identically here.
 
-Transparency is the second axis these fixtures cover: ``convert("L")``
-drops the alpha channel, decoding a transparent surround as BLACK — which
-this pipeline reads as content, so a logo would carve its whole bounding
-box.  The surround is composited before any grayscale convert,
-so an opaque and a transparent source behave identically here.
-
-**Polarity is deliberately NOT parametrized, and that is a finding, not
-an omission.**  The values in this DAT are RAW LUMINANCE — dark ink near
-0, light field near 1 — because ``generate_emboss_scad`` inverts the file
-again on the way out (``_invert_dat_heightmap``) to make the ink tall.
-The two inversions are a PAIR.  A ``invert=True`` variant of the
-assertions below therefore looks obviously wrong (the field reads 1.0,
-not 0.0) while being exactly right, and "fixing" that reading breaks the
-compiled STL: the carve stops following the ink and fills the whole scale
-box.  Measured by compiling both ways.  The end-to-end proof
-that the ink is what actually gets cut lives in kiln-pro's
-``tests/test_decal_offset_fidelity.py``, which parses the compiled STL —
-the only level where this question can be answered honestly.
+Polarity is not parametrized: the values in this DAT are raw luminance
+(dark ink near 0, light field near 1), and ``generate_emboss_scad`` inverts
+them on output via ``_invert_dat_heightmap``; the two inversions are a
+pair.  kiln-pro's ``tests/test_decal_offset_fidelity.py`` pins that the ink
+is what is cut.
 """
 
 from __future__ import annotations
@@ -143,11 +128,7 @@ def test_photo_content_still_carves_inside_the_shape(tmp_path):
 
 
 def test_missing_background_removal_still_masks(tmp_path, monkeypatch):
-    """rembg is an enhancement; without it the mask must still apply.
-
-    Replays the actual failure: the coin pipeline aborted when rembg was
-    absent and the fallback carved the full rectangle.
-    """
+    """rembg is an enhancement; without it the mask must still apply and the border must not carve."""
     import builtins
 
     real_import = builtins.__import__
@@ -175,18 +156,11 @@ def test_missing_background_removal_still_masks(tmp_path, monkeypatch):
 def test_a_mark_carves_only_its_own_ink(tmp_path, source):
     """A logo must not sit in a pool: only the artwork displaces the surface.
 
-    The carve fraction must track the artwork's ink coverage, not the area
-    of any mask shape. A pool (circle or otherwise) around a mark carves
-    the field, and the field of a logo is empty space that belongs to the
-    part's own surface.
-
-    The transparent case pins the alpha half: a dropped alpha channel
-    decodes the surround as ink, so the mark's whole bounding box counts
-    as artwork.  The white-ink case pins the vanishing-mark fallback: a
-    white logo on a transparent surround (the light variant every brand
-    kit ships) is invisible against a white flatten, so the alpha
-    coverage must be taken as the ink — ink colour never changes carve
-    geometry.
+    The carve fraction must track the artwork's ink coverage, not the area of
+    any mask shape.  The transparent case pins the alpha half (the surround is
+    never counted as ink).  The white-ink case pins the vanishing-mark
+    fallback: a white logo on a transparent surround takes its alpha coverage
+    as the ink, so ink color never changes carve geometry.
     """
     from PIL import Image, ImageDraw
 
@@ -232,11 +206,8 @@ def test_a_mark_carves_only_its_own_ink(tmp_path, source):
 def test_transparent_and_flattened_sources_produce_identical_heightmaps(tmp_path):
     """Alpha must mean "empty field", byte-for-byte.
 
-    A transparent-surround image and the same image pre-flattened onto
-    white must produce the SAME .dat through a style path.  This is the
-    contract that makes every style block safe without reasoning about
-    each one's filter chain: if ``convert("L")`` ever drops alpha again,
-    the surround decodes as black and the outputs diverge immediately.
+    A transparent-surround image and the same image pre-flattened onto white
+    must produce the SAME .dat through a style path.
     """
     import random
 
@@ -247,7 +218,7 @@ def test_transparent_and_flattened_sources_produce_identical_heightmaps(tmp_path
     src_rgba = Image.new("RGBA", size, (0, 0, 0, 0))
     px = src_rgba.load()
     # Noisy interior so the mark detector reads "photo" and the style
-    # preprocessing path (the historical alpha-dropping door) actually runs.
+    # preprocessing path runs.
     for y in range(20, 180):
         for x in range(20, 180):
             g = random.randrange(256)

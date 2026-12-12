@@ -6,7 +6,7 @@ cantilevered arm returning a printability block saying ``needs_supports=True``
 support lines, and an estimate of that unsupported file — a support decision
 that lives in one CLI flag reaches no other door.  :mod:`kiln.slicer_supports`
 decides inside ``slice_file`` for every door; these tests pin the rule, the
-statements it honours, the Orca
+statements it honors, the Orca
 crossing and what every result says.  The G-code half -- support lines in
 the emitted file, an estimate that includes them -- is
 ``tests/test_print_artifact_fidelity.py::TestSupportsWhenNeeded``.
@@ -69,10 +69,8 @@ class TestTheRule:
         assert support_verdict(_report(needs=True, overhang_pct=2.7)) == "overhangs=2.7%"
 
     def test_there_is_no_size_floor(self):
-        """A 10 mm cantilever on a large, finely meshed part is a tenth of
-        a percent of its faces and a real overhang; the old 1 % floor read
-        it as none.  What a slicer bridges is already excluded by the
-        report itself, not by a floor here."""
+        """A small but real overhang on a large, finely meshed part still
+        asks for supports."""
         assert support_verdict(_report(needs=True, overhang_pct=0.1)) == "overhangs=0.1%"
         assert support_verdict(_report(needs=False, overhang_pct=12.5)) is None
 
@@ -312,14 +310,13 @@ class TestTheFileIsTheWitness:
         assert got is asked and "placed none" not in got.note
 
     @pytest.mark.parametrize("line", [
-        ";TYPE:Support interface",            # OrcaSlicer 2.3.2
-        "; FEATURE: Support interface",       # Bambu Studio 02.08.02.61
-        ";TYPE:Support material interface",   # PrusaSlicer 2.9.4
+        ";TYPE:Support interface",            # OrcaSlicer
+        "; FEATURE: Support interface",       # Bambu Studio
+        ";TYPE:Support material interface",   # PrusaSlicer
     ])
     def test_a_support_written_as_interface_alone_is_seen(self, tmp_path: Path, line: str):
-        """A support a few layers tall has no body: under a 40 mm cap 0.8 mm
-        off the plate all three slicers wrote three interface layers and
-        nothing else, and two of them were answered "placed none"."""
+        """A support only a few layers tall may be interface layers alone;
+        it is still reported as placed."""
         from kiln.slicer_supports import witnessed
 
         asked = SliceSupports(True, DECIDED_ANALYSIS, "overhangs=8.3%, bridges=40.0mm", support_settings(45.0))

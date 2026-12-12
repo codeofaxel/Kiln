@@ -234,11 +234,8 @@ def save_recipe(recipe: DesignRecipe, directory: str) -> str:
 def load_recipe(path: str) -> DesignRecipe:
     """Deserialize a recipe from *path* — a recipe file OR a design directory.
 
-    ``save_recipe`` takes the design *directory* while this took only the
-    file inside it, and that asymmetry made every caller a coin-flip: three
-    sibling tools handed the directory here and raised ``IsADirectoryError``
-    on every call.  Accepting both shapes at the engine ends the class — a
-    directory resolves to its ``.kiln_recipe.json``.
+    Accepts either the design directory or the recipe file, matching
+    ``save_recipe``; a directory resolves to its ``.kiln_recipe.json``.
 
     :raises FileNotFoundError: If *path* does not exist, or is a directory
         with no ``.kiln_recipe.json`` inside it.

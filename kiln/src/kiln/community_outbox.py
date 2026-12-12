@@ -6,8 +6,7 @@ failed send can't rely on someone noticing.  So every contribution is persisted
 locally first, then sent; a failed send stays queued and is retried on the next
 contribution and on startup.  A per-contribution dedupe key makes the local
 enqueue idempotent (no double-queue); the drain commits each row's result as it
-lands, so an ill-timed crash replays at most one row to the (currently
-dedupe-less) federation endpoint.
+lands, so an ill-timed crash replays at most one row.
 
 Kind-aware: each contribution carries a ``kind`` (``community_print``,
 ``recovery``, ``nozzle_outcome``, ...).  Senders register per kind via
@@ -100,7 +99,7 @@ _conn: sqlite3.Connection | None = None
 # operations — NEVER across a network send (see drain()).
 _db_lock = threading.Lock()
 # Ensures only one drain runs at a time so two drains can't both claim and send
-# the same rows (the federation endpoint has no server-side dedupe).
+# the same rows.
 _drain_lock = threading.Lock()
 
 # Per-kind sender registry.  ``fn(payload, send_id) -> bool``; optional
@@ -167,17 +166,9 @@ def _db_path() -> str:
 def _suppressed_under_test() -> bool:
     """True when a test/CI runner would otherwise touch the REAL outbox.
 
-    The outbox is the one local store that reaches OTHER PEOPLE: queued
-    rows are sent to the shared community corpus, which every user reads
-    for "what worked for people like you".  A suite that enqueues into
-    the real file therefore doesn't just pollute one machine — it ships
-    fabricated prints and recoveries to everybody.
-
-    Same shape as ``daily_stats._recording_suppressed``, applied at BOTH
-    ends: nothing is enqueued and nothing is sent.  A test that points
-    ``KILN_DB_PATH`` at its own directory is asking to exercise the
-    outbox and is never suppressed — only the real per-user file is
-    protected.
+    Applied at both ends: nothing is enqueued and nothing is sent.  A test
+    that points ``KILN_DB_PATH`` at its own directory is never suppressed;
+    only the real per-user file is protected.
     """
     if _db_path() != _default_db_path():
         return False
@@ -192,15 +183,11 @@ def _suppressed_under_test() -> bool:
 
 
 def _hosted_aggregate_process() -> bool:
-    """True on the shared multi-tenant server, where contributions lie.
+    """True on the shared multi-tenant server, where nothing is enqueued or sent.
 
-    One process serving every tenant is not a user's machine: its
-    ``~/.kiln`` conflates all callers, so a row it contributes carries
-    nobody's real print.  The heartbeat has refused to send from this
-    process since it shipped (``heartbeat.py``, same env flag); the
-    community wire never got the check, leaving ``POST /api/tools/*``
-    callers able to enqueue into the Fly box's outbox and publish to the
-    shared corpus.  Same flag, same refusal, both ends of the queue.
+    One process serving every tenant is not a user's machine, so a row it
+    contributes carries nobody's real print.  Same env flag as the
+    heartbeat, applied at both ends of the queue.
     """
     from kiln.runtime_env import is_hosted_multitenant
 
@@ -232,7 +219,7 @@ def _db() -> sqlite3.Connection:
             """
         )
         # ``send_id`` (random per-contribution idempotency token) and ``kind``
-        # were added after the original schema; add them to pre-existing DBs.
+        # are added to databases created without them.
         # ``dedupe_key`` is the *local* uniqueness guard (no double-queue);
         # ``send_id`` is the *server* idempotency target (a crash-replayed row
         # re-POSTs the same random id, folded to a no-op by the federation
@@ -313,20 +300,10 @@ def _count_pending() -> int:
 def ensure_senders() -> None:
     """Give every contribution kind a chance to register its sender.
 
-    A sender is registered as an import side effect of the module that owns
-    the kind, and kiln-pro's federation modules are imported lazily — inside
-    tool bodies — so a drain that ran at startup found no sender for their
-    kinds and failed every row it claimed.  Asking for registration before
-    draining is the fix; leaving it to import order is what broke.
-
-    No-op when kiln-pro isn't installed: free installs have exactly the one
-    built-in sender and nothing to add.
-
-    Suppressed under a test/CI runner, on the ``daily_stats`` precedent: a
-    registered sender POSTs to the real federation endpoint, so auto-wiring
-    one during a suite run would let any test that drains a queue publish to
-    production.  A test that wants a sender registers its own stub — which
-    is what a test should be asserting against anyway.
+    Called before draining, so every kind has its sender.  No-op when
+    kiln-pro isn't installed: free installs have exactly the one built-in
+    sender.  Suppressed under a test/CI runner; a test that wants a sender
+    registers its own stub.
     """
     if _registration_suppressed():
         logger.debug("community outbox: sender registration suppressed (test/CI)")
@@ -356,13 +333,8 @@ def _registration_suppressed() -> bool:
 def purge_delivered(retain_seconds: float = _DELIVERED_RETENTION_S) -> int:
     """Drop rows that are done with — delivered, or dead past the retry cap.
 
-    The outbox is a QUEUE, not an archive: nothing reads these rows again
-    once they shipped, and a queue that never deletes them grows forever in
-    a folder that is supposed to hold the user's work.
-
-    Dead rows are kept far longer than delivered ones — they are the evidence
-    that sends were failing, and deleting them promptly would erase the only
-    on-disk trace of an outage.
+    Delivered rows are removed after *retain_seconds*; dead rows are kept
+    longer, as the record that sends were failing.
     """
     cutoff = time.time() - retain_seconds
     dead_cutoff = time.time() - _DEAD_RETENTION_S
@@ -425,13 +397,8 @@ def drain(batch: int = _DRAIN_BATCH, *, max_rows: int = _DRAIN_MAX_ROWS) -> dict
     except Exception:  # noqa: BLE001 — guard unavailable, fall through to send
         wire_guarded = False
     if wire_guarded:
-        # The check above protects the real per-user DB and stands down for
-        # a custom KILN_DB_PATH — so a suite with a relocated HOME could
-        # exercise the outbox "safely" and have the drain publish its
-        # fixtures to production.  DB isolation
-        # and network safety are different questions; this one is asked at
-        # the chokepoint every sender KIND passes through, so a sender
-        # registered next year is covered without knowing this exists.
+        # Under a test runner nothing is sent, whatever KILN_DB_PATH says;
+        # checked here, where every sender kind passes.
         # (``KILN_COMMUNITY_TEST_SEND=1`` is the explicit escape for tests
         # that exercise the drain with a mocked sender.)
         return {"sent": 0, "failed": 0, "remaining": _count_pending(), "purged": 0}
@@ -582,16 +549,9 @@ def contribute(
 #
 # Two paths ship a finished print to the community pool: the monitors
 # (``community_autofire``, watching a print end) and ``record_print_outcome``
-# (an agent recording it).  They each carried their own dedupe key and their
-# own outcome map — the monitor said ``completed``, the tool said ``success``
-# — so a print that was WATCHED and then RECORDED shipped twice, under two
-# different words, to a federation endpoint with no server-side dedupe.  The
-# aggregate counted one print as two.
-#
-# The fix is not a check in either caller: it is that neither caller mints a
-# key or translates a word any more.  Both call
-# :func:`contribute_print_outcome`, which owns both, and the outbox's
-# existing dedupe-by-key collapses the pair.
+# (an agent recording it).  Both call :func:`contribute_print_outcome`, which
+# owns the dedupe key and the outcome word, so a print watched and then
+# recorded is queued once.
 
 #: Every outcome vocabulary that reaches the community pool, mapped to the DB
 #: vocabulary in exactly one place.  Absent from this map ⇒ contributes
@@ -610,10 +570,8 @@ def translate_outcome(outcome: str | None) -> str | None:
     Returns ``None`` — meaning *contribute nothing* — for every word that
     carries no verdict on the print: ``cancelled`` and ``timeout`` (clock and
     user events, not model-quality signals), ``pending`` and ``unknown`` (the
-    print is still owed an answer), a mid-print state word, or a vocabulary
-    this function has never heard of.  Unknown words fail CLOSED rather than
-    defaulting to success: an aggregate that invents a grade is worse than one
-    that never saw the print.
+    print is still owed an answer), a mid-print state word, or a word this
+    function does not know.
     """
     if not outcome:
         return None
@@ -623,43 +581,14 @@ def translate_outcome(outcome: str | None) -> str | None:
 def canonical_printer_model(model: str | None) -> str:
     """One noun per machine model, everywhere the corpus is touched.
 
-    The corpus aggregates BY this string: rows written as ``"Bambu A1"``
-    and rows written as ``"bambu_a1"`` are the same machine that will
-    never be counted together.  Every writer normalizes here at
-    the contribution door, and the read side (the insight endpoint)
-    applies the same function to its query — one definition, imported,
-    never re-derived.
+    Every writer normalizes here, and the read side applies the same
+    function to its query.  ``"Bambu A1"`` → ``"bambu_a1"``; a slug already
+    in canonical form passes through unchanged; empty/None → ``"unknown"``.
 
-    ``"Bambu A1"`` → ``"bambu_a1"``; a slug already in canonical form
-    passes through unchanged; empty/None → ``"unknown"`` (matching the
-    door's existing fallback).
-
-    MODIFIED MACHINES: THIS STRING IS NOT A COMPLETE BUCKET KEY.
-    -----------------------------------------------------------
-    A printer model names hardware AS SHIPPED.  Operators replace hotends,
-    and ``kiln.safety_profiles`` now records that structurally: a curated
-    profile carries ``variants``, and an operator declares which one they own
-    (``select_printer_variant``).  An Ender 3 with an E3D Revo CR fitted is
-    rated 300 C; a stock one is 260 C, because its PTFE liner off-gasses
-    above that.  Same model string, two different machines.
-
-    So if printer intelligence is ever federated or aggregated here:
-
-    1. **Key on (model, variant), never model alone.**  ``canonical_printer_model``
-       supplies the first half only.
-    2. **A machine whose variant is UNDECLARED contributes to NOTHING** — not
-       to the base bucket, not to a catch-all.  Undeclared is not a synonym
-       for stock; it means unknown, and a modified machine that quietly lands
-       in the base pool teaches every stock owner of that model a number their
-       hardware cannot survive.
-    3. **The (model, variant) bucket must exist before any data does.**  Do not
-       mint it on first write, or the first contributor defines the cohort.
-
-    Nothing federates variants today, and the declaration is deliberately
-    local-only: ``~/.kiln/local_printer_overrides.json`` is one person's disk
-    and is not even read on the hosted multi-tenant deploy.  This note exists
-    because that is a decision, not an accident, and the next person to wire a
-    printer-intelligence rail will arrive at this function first.
+    The string names the model as shipped; it is not a complete key for a
+    modified machine.  Hotend variants declared with
+    ``select_printer_variant`` are stored locally in
+    ``~/.kiln/local_printer_overrides.json`` and are not federated.
     """
     import re as _re
 
@@ -754,10 +683,8 @@ def contribute_print_outcome(
     fields this function owns, so no caller can put a different outcome word
     into the payload.
 
-    ``print_error`` is the raw firmware code the print tripped, and is owned
-    here for the same reason the outcome word is: it is the field a fleet
-    aggregates by, alongside model and firmware, and a corpus holding two
-    spellings of one code counts one fault as two.
+    ``print_error`` is the raw firmware code the print tripped, and is set
+    here, like the outcome word.
 
     A failed or partial print is contributed only when it is a bad print
     (:func:`kiln.failure_vocabulary.ending_verdict`, with the failure word in
@@ -772,7 +699,7 @@ def contribute_print_outcome(
         carries no verdict, nothing names the print, the user is opted out,
         or the enqueue failed; else ``{"contributed": True, ...}`` merged
         with the outbox result (``queued`` False there means an identical
-        print was already queued — the double-ship, collapsed).
+        print was already queued).
     """
     from kiln import print_keeping
 

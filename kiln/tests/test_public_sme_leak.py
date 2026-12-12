@@ -6,14 +6,11 @@ capability matrices, failure_modes.  That belongs in the private
 tier (or a pro overlay), never in public source.  A green run here
 is the proof we didn't ship one.  See ``scripts/audit_public_sme_leak.py``.
 
-The shape this gate exists for: a cross-vendor capability table in public
-source, consumed by no live code, sitting between the data gates ("where
-files live") and the comment gate ("the method in prose").  The regression
-tests below prove this gate catches that exact shape, and exonerates the
-sanctioned overlay-split loaders.
+The tests below prove this gate catches a cross-vendor capability table in
+public source, and exonerates the sanctioned overlay-split loaders.
 
 The bundled data files are also read as tables, because a per-printer
-catalogue names its fields after what they hold and the text scan read them
+catalog names its fields after what they hold and the text scan read them
 clean.  ``TestDataTables`` proves each check of that half can fail: a new
 per-printer file, a roster row that grows a limit field, a pending move past
 its date, a ledger row that outlived its subject, a malformed row.
@@ -24,10 +21,9 @@ underscore key inside a field the roster allowed.  A printer-keyed row
 names the public reader of every field it keeps, and an underscore key
 inside a printer row fails unless the ledger names it.
 
-``TestMatrixDisguises`` replays the review that followed: the same matrix
-nested deeper, under an underscore key, transposed, as a list of row
-objects, and packed into strings.  Each is planted and must fail; the real
-shapes (the default-row-only compat file, the material floors) must not.
+``TestMatrixDisguises`` plants the same matrix nested deeper, under an
+underscore key, transposed, as a list of row objects, and packed into
+strings.  Each must fail; the real shapes (the default-row-only compat file, the material floors) must not.
 """
 
 from __future__ import annotations
@@ -383,7 +379,7 @@ class TestVerifiedRecords:
         assert gate.judge_data(tmp_path, ledger={}, today=_TODAY)["failures"] == []
 
     def test_a_parameter_schema_is_a_knob_not_a_reading(self, tmp_path: Path) -> None:
-        """A template or library catalogue describes knobs a person turns."""
+        """A template or library catalog describes knobs a person turns."""
         gate = _load_gate()
         rows = {f"t_{i}": {"parameters": {"w": {"default": 1, "min": 0, "max": 2, "unit": "mm"},
                                           "h": {"default": 1, "min": 0, "max": 2, "unit": "mm"},
@@ -554,7 +550,7 @@ class TestPrinterRowRules:
 
     def test_the_matrix_shape_fails_the_day_it_lands(self, tmp_path: Path) -> None:
         """Three printers, a verdict cell for each of two materials: the
-        matrix that shipped at 72 x 38, at its smallest."""
+        verdict matrix at its smallest."""
         gate = _load_gate()
         cell = {"status": "compatible", "upgrades_needed": []}
         matrix = {
@@ -590,7 +586,7 @@ _DATA_ROOT = _REPO_ROOT / "kiln" / "src" / "kiln" / "data"
 
 def _verdicts() -> dict:
     """Three printers, a verdict for each of two materials.  The ids name
-    their makers, as the shipped matrix's did; every value is a placeholder."""
+    their makers; every value is a placeholder."""
     cell = {"status": "compatible", "upgrades_needed": []}
     return {p: {"pla": dict(cell), "petg": dict(cell)} for p in ("bambu_t1", "prusa_t2", "creality_t3")}
 
@@ -716,7 +712,7 @@ def _py_tree(tmp_path: Path, module: str) -> Path:
 
 
 class TestPythonTables:
-    """A mapping in public Python keyed by several catalogued printers from
+    """A mapping in public Python keyed by several cataloged printers from
     more than one maker, with numbers in its rows, is a per-printer table,
     whatever it and its fields are called and whether or not the module
     also loads an overlay."""
@@ -754,7 +750,7 @@ class TestPythonTables:
             'T = {"kt_one": "a", "kt_two": "b", "kt_three": "c"}\n',
             # Two printers only.
             'T = {"kt_one": 1, "kt_two": 2}\n',
-            # Keyed by ecosystem, not by catalogued printer.
+            # Keyed by ecosystem, not by cataloged printer.
             'T = {"bambu": 1, "prusa": 2, "creality": 3, "klipper": 4}\n',
         ],
     )

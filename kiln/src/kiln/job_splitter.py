@@ -226,7 +226,7 @@ def plan_assembly_split(
     """Split a multi-file assembly across printers.
 
     Assigns each STL/G-code file in the assembly to a different printer,
-    optimising for parallel execution.
+    optimizing for parallel execution.
 
     :param file_paths: List of file paths in the assembly.
     :param material: Material type (default ``"pla"``).
@@ -318,7 +318,7 @@ def submit_split_plan(
         ``{idempotency_key}:part:{part_id}``, so a retry of the same
         plan submission after a lost response re-adopts the parts it
         already queued instead of queuing every part twice.  Without a
-        key, behaviour is unchanged (a fresh plan every call).
+        key, behavior is unchanged (a fresh plan every call).
     :returns: A plan_id string for tracking.
     """
     from kiln.persistence import get_db
@@ -359,7 +359,15 @@ def submit_split_plan(
 
     queue = _srv._get_queue()
 
+    from kiln.machine_repairs import queue_refusal
+
     for part in plan.parts:
+        # A part planned for a printer since marked needs repair is not
+        # queued for it.
+        if queue_refusal(part.printer_name) is not None:
+            logger.warning("Part %s not queued: its printer is marked needs repair", part.part_id)
+            part.status = "failed"
+            continue
         try:
             job_id = queue.submit(
                 file_name=part.file_path,
