@@ -2075,6 +2075,9 @@ def _placed_slice(
         # printer's slot of the same number, when the printer reports it;
         # the printer is asked only when a slot needs it.
         slice_kwargs.setdefault("loaded_colors", _loaded_colors_reader(adapter, printer_name))
+        # A printer read as feeding one filament is not sliced a file that
+        # changes filament; asked only for a file of several filaments.
+        slice_kwargs.setdefault("one_feed", _one_feed_reader(adapter, printer_name))
 
     def _reslice(profile: str | None) -> Any:
         return run_again(effective_input, profile=profile, **slice_kwargs)
@@ -2811,6 +2814,34 @@ def _maybe_auto_assembly_manual(metadata: dict) -> dict | None:
         "upsell_text": result.upsell_text,
         "first_time_notice": result.first_time_notice,
     }
+
+
+def _one_feed_reader(adapter: Any, printer_name: str | None) -> Callable[[], bool | None]:
+    """A reading, made at most once and only when called, of whether
+    *adapter* (else the printer *printer_name* names) feeds one filament:
+    true when the printer answered that it has no filament changer, false
+    when one was seen, ``None`` when no printer was read or the printer
+    cannot say.  Never raises."""
+    read: list[bool | None] = []
+
+    def one_feed() -> bool | None:
+        if not read:
+            answer: bool | None = None
+            try:
+                import kiln.server as _srv
+                from kiln.multi_material import KIND_NONE, multi_material_status
+
+                status = multi_material_status(adapter if adapter is not None else _srv._resolve_adapter(printer_name))
+                if status.detected:
+                    answer = False
+                elif status.kind == KIND_NONE and not status.source.endswith("no_multi_material_path"):
+                    answer = True
+            except Exception:  # noqa: BLE001 -- a slice never fails on a status query
+                _logger.debug("Feed of %r not read", printer_name, exc_info=True)
+            read.append(answer)
+        return read[0]
+
+    return one_feed
 
 
 def _loaded_colors_reader(adapter: Any, printer_name: str | None) -> Callable[[], list[str | None] | None]:

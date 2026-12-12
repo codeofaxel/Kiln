@@ -2897,6 +2897,7 @@ def _slice_file(
     speed_by_height: Any = None,
     bed_type: str | None = None,
     loaded_colors: Sequence[str | None] | Callable[[], Sequence[str | None] | None] | None = None,
+    one_feed: bool | Callable[[], bool | None] | None = None,
 ) -> SliceResult:
     """Slice a 3D model file to G-code.
 
@@ -2960,6 +2961,12 @@ def _slice_file(
             (:func:`kiln.slicer_filament.loaded_slot_colors`), or a reading
             of them made only when a slot needs one.  A slot the file states
             no color for takes its loaded color.
+        one_feed: True when the door read the target printer as feeding
+            one filament with nothing that changes it, false when it saw a
+            filament changer, ``None`` when no printer was read; or a reading
+            made only for a file of several filaments.  A slice for a
+            one-feed printer is never switched to a slicer that would write
+            filament changes into it.
         loaded_determined_by: Who decided *loaded_material* -- ``observed``
             when the door read the machine's own unit (the default),
             ``user_reported`` when it read Kiln's record of what a person
@@ -3125,9 +3132,16 @@ def _slice_file(
             profile = _several_nozzle_ini(profile, nozzles, several, slots=slots_needed, asked_map=asked_map)
             if printed_only is None:
                 printed_only = _printed_parts_for_prusa(input_abs)
+    feeds_one: bool | None = None
+    if slots_needed >= 2:
+        try:
+            feeds_one = one_feed() if callable(one_feed) else one_feed
+        except Exception:  # noqa: BLE001 -- a slice never fails on a status query
+            logger.debug("printer feed not read", exc_info=True)
     if (
         slicer_path is None
         and slots_needed >= 2
+        and feeds_one is not True
         and slicer_cli_family(slicer) == _CLI_PRUSA
         and profile_filament_slots(profile) < slots_needed
     ):
@@ -3369,6 +3383,7 @@ def _slice_file(
             slicer, input_abs, sliced_input, out_path, ext=ext, input_path=input_path,
             profile=profile, slicer_profile=with_profile, extra_args=extra_args, timeout=timeout,
             multicolor=multicolor, multicolor_switched=multicolor_switched, drawn=drawn,
+            changer_needed=slots_needed if slots_needed >= 2 and feeds_one is not False else 0,
             project_switched=project_switched,
             filament=filament, nozzle=nozzle, supports=supports, layer=layer,
             nozzles=nozzles, filament_map=asked_map, several=several, maker=maker, prepare=prepare,
@@ -3874,6 +3889,7 @@ def _slice_decided(
     timeout: int,
     multicolor: dict[str, Any] | None,
     multicolor_switched: bool,
+    changer_needed: int = 0,
     drawn: str | None,
     filament: Any,
     nozzle: dict[str, Any] | None,
@@ -3936,6 +3952,11 @@ def _slice_decided(
             result.message += (
                 f" (multicolor 3MF: auto-selected "
                 f"{os.path.basename(slicer.path)} to keep the colors)"
+            )
+        if changer_needed and result.multicolor_flattened is None:
+            result.message += (
+                f" This file prints in {changer_needed} filaments: it needs a printer that changes filament "
+                "itself. A printer that holds one spool cannot print it as sliced."
             )
         if project_switched:
             result.message += (

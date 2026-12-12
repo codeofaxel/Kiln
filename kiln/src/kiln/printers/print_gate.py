@@ -1771,6 +1771,93 @@ def answer_one_color(use_ams: Any) -> None:
     feed calls this before the start, so its own feed is the answer: a
     later call's true or "auto" takes back an earlier false."""
     _ONE_COLOR.set(use_ams is False or str(use_ams).lower().strip() in ("false", "no", "off", "0"))
+    _HAS_CHANGER.set(use_ams is True or str(use_ams).lower().strip() in ("true", "yes", "on", "1"))
+
+
+#: Set for a call whose person said the printer changes filament itself
+#: (an explicit true for the feed), read by :func:`_no_changer_verdict`.
+_HAS_CHANGER: ContextVar[bool] = ContextVar("kiln_print_gate_has_changer", default=False)
+
+#: A file that prints with several filaments, started on a printer Kiln has
+#: not seen a filament changer on.
+FILAMENT_CHANGER_CODE = "FILAMENT_CHANGER_NOT_SEEN"
+
+_TOOL_LINE = re.compile(r"^T(\d+)\b")
+_PRINTING_MOVE = re.compile(r"^G0?[123]\b(?=[^;]*[XY])[^;]*\bE(\d*\.?\d+)")
+
+
+def _filaments_printed_with(job_path: str, plate_number: int | None) -> set[int]:
+    """The filaments *job_path* lays plastic with: a tool the file selects
+    and never prints with is not counted.  Empty when it cannot be read."""
+    from kiln.gcode import FIRST_PSEUDO_TOOL
+
+    used: set[int] = set()
+    tool = 0
+
+    def read(lines: Any) -> None:
+        nonlocal tool
+        for raw in lines:
+            line = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
+            picked = _TOOL_LINE.match(line)
+            if picked:
+                if int(picked.group(1)) < FIRST_PSEUDO_TOOL:
+                    tool = int(picked.group(1))
+                continue
+            laid = _PRINTING_MOVE.match(line)
+            if laid and float(laid.group(1)) > 0:
+                used.add(tool)
+
+    try:
+        if str(job_path).lower().endswith(".3mf"):
+            with UntrustedZipFile(job_path) as zf, zf.open(f"Metadata/plate_{plate_number or 1}.gcode") as body:
+                read(body)
+        else:
+            with open(job_path, encoding="utf-8", errors="replace") as body:
+                read(body)
+    except Exception:  # noqa: BLE001 -- a file that cannot be read holds nothing
+        _logger.debug("filaments a file prints with not read", exc_info=True)
+        return set()
+    return used
+
+
+def _no_changer_verdict(
+    adapter: Any, job_path: str, file_name: str, plate_number: int | None = None,
+) -> dict[str, Any] | None:
+    """Hold a file that prints with several filaments on a printer Kiln has
+    not seen a filament changer on, unless the person said it has one;
+    ``None`` otherwise.  Never raises."""
+    try:
+        needed = len(_filaments_printed_with(job_path, plate_number))
+        if needed < 2:
+            return None
+        from kiln.multi_material import multi_material_status
+
+        if multi_material_status(adapter).detected:
+            return None
+        if _HAS_CHANGER.get():
+            # One answer, one start: it is used up by the start it answered.
+            _HAS_CHANGER.set(False)
+            return None
+        name = os.path.basename(str(file_name)) or os.path.basename(str(job_path))
+        return {
+            "ok": False,
+            "blocked": True,
+            "code": FILAMENT_CHANGER_CODE,
+            "reason": (
+                f"{name} changes between {needed} filaments as it prints, and Kiln sees one spool on this "
+                "printer and nothing that changes filament. Kiln did not start it. Slice it again for this "
+                "printer and Kiln slices it in one color; or, if this printer does have a filament changer, "
+                "start it again with `use_ams` set to true."
+            ),
+            "filaments": needed,
+            "suggestions": [
+                "Slice it again for this printer: Kiln slices it in one color and says so.",
+                "If this printer has a filament changer Kiln cannot see, start it again with `use_ams` set to true.",
+            ],
+        }
+    except Exception:  # noqa: BLE001 -- a check that cannot be made holds nothing
+        _logger.debug("filament-changer check not made", exc_info=True)
+        return None
 
 
 def _colors_flattened_verdict(job_path: str, file_name: str, plate_number: int | None) -> dict[str, Any] | None:
@@ -1978,6 +2065,10 @@ def run_adapter_gate(
             if paired is not None:
                 verdict = paired
         if inspected and not verdict.get("blocked"):
+            unfed = _no_changer_verdict(adapter, inspected, file_name, plate_number)
+            if unfed is not None:
+                verdict = unfed
+        if inspected and not verdict.get("blocked"):
             folded = _colors_flattened_verdict(inspected, file_name, plate_number)
             if folded is not None:
                 verdict = folded
@@ -1999,7 +2090,7 @@ def run_adapter_gate(
                 os.unlink(fetched)
     if fetched:
         verdict["inspected"] = "printer_copy"
-        if verdict.get("blocked") and verdict.get("code") not in _PAIRING_CODES:
+        if verdict.get("blocked") and verdict.get("code") not in (*_PAIRING_CODES, FILAMENT_CHANGER_CODE):
             verdict["reason"] = (
                 f"{verdict.get('reason', '')} This is the printer's own copy of "
                 f"{os.path.basename(str(file_name))}, read back from its storage: the file "
