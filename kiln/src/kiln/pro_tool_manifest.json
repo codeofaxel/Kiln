@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generated": "2026-12-12T07:23:04.857592+00:00",
-  "tool_count": 417,
+  "generated": "2026-12-12T23:51:50.030391+00:00",
+  "tool_count": 418,
   "categories": {
     "product_generators": {
       "label": "Product Generators",
@@ -20431,6 +20431,12 @@
             "title": "Print Model Path",
             "type": "string",
             "description": "Path to the model this print was sliced from.  Given, the rest of the print is kept and ``feature`` is read in this model's coordinates."
+          },
+          "on_the_bed": {
+            "default": false,
+            "title": "On The Bed",
+            "type": "boolean",
+            "description": "Print ``feature`` as a new part on the bed beside the paused print, then carry the print on."
           }
         },
         "required": [
@@ -23014,6 +23020,37 @@
       "offline": {
         "schema_version": 1,
         "kind": "read"
+      }
+    },
+    {
+      "name": "plan_color_swaps",
+      "description": "Ask what to do with a multicolor print file on a printer that holds one spool. Free at every plan.",
+      "tier": "free",
+      "access": "free",
+      "category": "print_intelligence",
+      "parameters": {
+        "properties": {
+          "request": {
+            "additionalProperties": true,
+            "title": "Request",
+            "type": "object"
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "title": "plan_color_swapsArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Plan spool swaps for a multicolor file on a one-spool printer",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "verdict"
       }
     },
     {
