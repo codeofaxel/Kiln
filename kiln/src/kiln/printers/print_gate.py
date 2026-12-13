@@ -1762,14 +1762,12 @@ COLORS_FLATTENED_CODE = "COLORS_FLATTENED"
 
 
 def answer_one_color(use_ams: Any) -> None:
-    """The feed a door was given, read as the person's answer to the
-    colors-flattened hold: an explicit false (``use_ams`` false, ``--no-ams``)
-    is their word to print in one color, so such a file prints as it was
-    sliced and the print's record says they agreed
-    (:func:`_colors_flattened_verdict`); a true or "auto" is a choice of
-    feed, not of one color, and answers nothing.  Every door that takes a
-    feed calls this before the start, so its own feed is the answer: a
-    later call's true or "auto" takes back an earlier false."""
+    """The feed a door was given, read as the person's answer: an explicit
+    false (``use_ams`` false, ``--no-ams``) is their word to print in one
+    color (:func:`_colors_flattened_verdict`), an explicit true their word
+    that the printer changes filament itself (:func:`_no_changer_verdict`);
+    "auto" answers neither.  Every door that takes a feed calls this before
+    the start, so a later call's feed replaces an earlier one's answer."""
     _ONE_COLOR.set(use_ams is False or str(use_ams).lower().strip() in ("false", "no", "off", "0"))
     _HAS_CHANGER.set(use_ams is True or str(use_ams).lower().strip() in ("true", "yes", "on", "1"))
 
