@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-12T23:51:50.030391+00:00",
+  "generated": "2026-12-13T08:18:45.040478+00:00",
   "tool_count": 418,
   "categories": {
     "product_generators": {
@@ -5719,7 +5719,20 @@
             "default": "",
             "title": "Font",
             "type": "string",
-            "description": "Font for a text decoration: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"`` (rounded), ``\"zilla-slab\"`` (slab), ``\"oswald\"`` (tall and narrow) or ``\"saira-stencil\"`` (stencil).  The preset records it, so the word is carved in the same font every time it is applied.  A font not on the list is refused naming the list.  Refused for a family that is not text."
+            "description": "Font for a text decoration: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"`` (rounded), ``\"zilla-slab\"`` (slab), ``\"oswald\"`` (tall and narrow) or ``\"saira-stencil\"`` (stencil).  The preset records it, so the word is carved in the same font every time it is applied.  A font not on the list is refused naming the list.  Refused for a family that is not text.  A font your account added (Kiln Pro) is named by the ``own:...`` id the reply gave when it was added; one your account does not hold is refused."
+          },
+          "font_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Font Path",
+            "description": "Your own font file for a text decoration (Kiln Pro): a TrueType (``.ttf``) or OpenType (``.otf``) file of at most 4 MB.  Kiln checks it, keeps it in your Kiln account and the word records it, so the word carves in that font every time.  The reply's ``own_font`` names it (``font``, an ``own:...`` id to pass as ``font`` next time, and ``name``).  A font collection, a web font, a variable font, a font with no letter for one of the words, or a file Kiln cannot read is refused, saying which, and nothing is kept.  Leave ``font`` out when you pass it."
           }
         },
         "required": [
@@ -5757,7 +5770,8 @@
       },
       "inputs": {
         "files": {
-          "image_asset_path": "one"
+          "image_asset_path": "one",
+          "font_path": "one"
         }
       }
     },
