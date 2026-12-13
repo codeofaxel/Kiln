@@ -1,8 +1,9 @@
 """Public-Kiln -> kiln-pro bridge for one question: what is there to say
 about ironing this sliced file?
 
-Kiln's notes on ironing come from Kiln's servers (https://kiln3d.com), free
-with a Kiln account.  For a slice that irons, this sends the filament's
+Kiln's notes on ironing come from Kiln's servers (https://kiln3d.com) for a
+signed-in Kiln account; some of them are part of Kiln Pro, and the reply
+names it once.  For a slice that irons, this sends the filament's
 material, the surfaces ironed and the file's own ironing passes
 (:mod:`kiln.ironing_passes`), and puts the sentences it gets back on the
 slice's reply.  The slicer's ironing settings are never changed.
