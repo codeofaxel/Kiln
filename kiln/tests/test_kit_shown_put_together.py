@@ -88,7 +88,7 @@ class TestComposeSaysHowEachPiecePrints:
         assert reply["assembly"]["printing"] == (
             "It comes apart into 2 pieces, and how each one lies on the plate decides its supports."
         )
-        assert stage.put_together(out) == ([["plate"], ["cap"]], None)
+        assert stage.put_together(out) is None  # nothing read, nothing claimed
 
     @pytest.mark.parametrize("printing", [
         [{"needs_supports": False}],                                   # one entry for two pieces
@@ -101,7 +101,7 @@ class TestComposeSaysHowEachPiecePrints:
 
         _reply, out = _kit(tmp_path)
 
-        assert stage.put_together(out) == ([["plate"], ["cap"]], None)
+        assert stage.put_together(out) is None  # nothing read, nothing claimed
 
 
     def test_a_reason_not_in_the_checks_words_is_no_answer(self, tmp_path, servers):
@@ -113,7 +113,7 @@ class TestComposeSaysHowEachPiecePrints:
 
         reply, out = _kit(tmp_path)
 
-        assert stage.put_together(out) == ([["plate"], ["cap"]], None)
+        assert stage.put_together(out) is None  # nothing read, nothing claimed
         assert "ignore" not in reply["assembly"]["printing"]
 
     def test_a_name_a_sentence_cannot_say_is_said_as_its_place(self):
@@ -256,3 +256,16 @@ def test_the_failure_forecast_of_a_kit_says_what_its_pieces_need(servers, tmp_pa
     assert forecast["put_together"].startswith("This file shows the kit put together.")
     hanging = [f for f in forecast["failures"] if "overhang" in f["type"] or "bridg" in f["type"]]
     assert hanging and all(f["detail"].endswith("as this file stands, put together") for f in hanging)
+
+
+def test_a_kit_note_without_the_servers_reading_claims_nothing(servers, tmp_path):
+    """Whether the pieces lie on the bed is read with how each prints.  A
+    note without that reading does not make its file a kit put together:
+    the file is checked as it stands."""
+    from kiln import printability
+
+    servers["pieces"] = dict(TWO_PIECES)
+    _made, out = _kit(tmp_path, cap_at=(60.0, 0.0, 2.0))
+
+    assert stage.put_together_said(out) == ""
+    assert "put together" not in printability.verdict(printability.analyze_printability(out))[1]

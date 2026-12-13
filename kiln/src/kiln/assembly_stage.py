@@ -437,12 +437,13 @@ def stage_block(file_path: str) -> dict[str, Any] | None:
     return None if body is None else _block_of(body)
 
 
-def put_together(file_path: str) -> tuple[list[list[str]], list[dict[str, Any]] | None] | None:
+def put_together(file_path: str) -> tuple[list[list[str]], list[dict[str, Any]]] | None:
     """The pieces *file_path* comes apart into, each its parts' names, and how
-    each prints on its own (``None`` when that was not read), for a file
-    whose own note says it comes apart into two or more pieces; ``None``
-    for every other file, and for one whose note says every piece lies on
-    the bed as drawn (a plate as it prints).  Never raises."""
+    each prints on its own, for a file whose own note says it comes apart
+    into two or more pieces that the servers read; ``None`` for every other
+    file: one whose note holds no such reading, and one whose note says
+    every piece lies on the bed as drawn (a plate as it prints).  Never
+    raises."""
     try:
         body = _body(file_path)
         block = _block_of(body) if body else None
@@ -450,7 +451,11 @@ def put_together(file_path: str) -> tuple[list[list[str]], list[dict[str, Any]] 
             return None
         pieces = [list(piece["parts"]) for piece in block["pieces"]]
         printing = body.get("printing")
-        return pieces, (printing if _printing_ok(printing, len(pieces)) else None)
+        if not _printing_ok(printing, len(pieces)):
+            # Whether the pieces lie on the bed as drawn was not read with
+            # them: nothing is claimed, and the file is checked as it stands.
+            return None
+        return pieces, printing
     except Exception:  # noqa: BLE001 -- no note reads as one piece
         return None
 
