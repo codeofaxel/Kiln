@@ -83,6 +83,7 @@ _SENDABLE_FILE_TYPES = (
     _SENDABLE_MODEL_TYPES
     | _SENDABLE_IMAGE_TYPES
     | frozenset({".gcode", ".gco", ".g", ".step", ".stp", ".pdf", ".dxf", ".mtl", ".json", ".ini"})
+    | frozenset({".ttf", ".otf"})
 )
 _GCODE_TYPES = frozenset({".gcode", ".gco", ".g"})
 #: The largest G-code sent, before compressing, and the most of anything

@@ -245,6 +245,19 @@ class TestSend:
         )
         assert refusal["code"] == "FILE_KIND_NOT_SENT" and ".blend" in refusal["error"]
 
+    @pytest.mark.parametrize("name", ["brand.ttf", "Brand.OTF"])
+    def test_a_font_file_goes_up(self, wire, tmp_path, name):
+        uploads, _ = wire
+        font = _file(tmp_path, name, b"\x00\x01\x00\x00" + b"\0" * 64)
+        kwargs, refusal = served_makes.send_inputs(
+            "create_decoration_preset", {"text": "Batch 12", "font_path": font},
+            {"files": {"font_path": "one"}},
+        )
+        assert refusal is None
+        assert "font_path" not in kwargs
+        assert kwargs["file_tokens"]["font_path"]["name"] == name
+        assert [u["name"] for u in uploads] == [name]
+
     def test_a_prusaslicer_profile_goes_up(self, wire, tmp_path):
         """PrusaSlicer keeps a filament profile as a flat ``.ini``; the
         calibration grader on Kiln's servers reads it, not only OrcaSlicer
