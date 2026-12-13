@@ -1,24 +1,14 @@
 """Capturing the firmware code locally is only half of what it was for.
 
-A single machine cannot characterise a fault: six deliberate A1 runs bought
-"a Z-homing fault, latching about a third of the time" and could not say
-which models, which firmware, or what predicts a latch.  Those questions are
-answered by many printers or not at all, so the code has to reach the shared
-corpus — and until now it stopped at the local row, because
+A single machine cannot characterize a fault (which models, which firmware,
+or what predicts it), so the code has to reach the shared corpus.
 ``sync_community_print`` builds its wire body from a fixed list of named
-fields and silently drops everything else.  A code added to the contribution
-payload alone would have sat in the outbox forever, looking wired.
+fields, so the code must be one of them.  Contributions go through the Kiln
+API, and the server writes the columns it has.
 
-The corpus has the column (migration 137).  Since contributions go through
-the Kiln API, the SERVER writes the columns it has, so a client no longer
-carries a rescue for a corpus that lags behind it.
-
-What is deliberately NOT here: cancelled prints still contribute nothing.
-``translate_outcome`` refuses them because they carry no verdict on the
-settings, and loosening that to carry a code would put cancels back into
-the quality corpus — the exact bug the cancel-intent work removed.  A
-cancel's code stays local until the corpus grows a record type that is
-about faults rather than about print quality.
+Cancelled prints contribute nothing: ``translate_outcome`` refuses them
+because they carry no verdict on the settings, and a cancel's code stays on
+the local row.
 """
 
 from __future__ import annotations
@@ -31,7 +21,7 @@ from unittest import mock
 
 import pytest
 
-_Z_HOMING_FAILED = 50348044  # 0x0300400C, as measured on the A1
+_Z_HOMING_FAILED = 50348044  # 0x0300400C
 
 
 @pytest.fixture(autouse=True)
@@ -92,10 +82,9 @@ def _record(**over: Any) -> dict[str, Any]:
 
 
 def test_the_code_reaches_the_wire():
-    """The bug this exists to prevent: a field that never leaves the outbox.
+    """The code leaves the outbox in the body ``sync_community_print`` sends.
 
-    ``sync_community_print`` names every field it sends, so anything the
-    contribution path adds without a line here is dropped in silence.
+    ``sync_community_print`` names every field it sends.
     """
     from kiln import community_sync
 
@@ -179,13 +168,8 @@ def test_the_door_normalizes_the_code_once():
 
 
 def test_a_cancelled_print_still_contributes_nothing():
-    """Deliberately unchanged, and the reason is worth stating.
-
-    A cancel says nothing about whether the settings were good, so it has no
-    place in a quality corpus — that is the bug the cancel-intent work
-    removed.  Carrying a code is not a reason to put it back; the code stays
-    on the local row until there is a record type that is about faults
-    rather than about print quality.
+    """A cancel says nothing about whether the settings were good, so it is
+    not contributed, even with a code; the code stays on the local row.
     """
     from kiln import community_outbox
 

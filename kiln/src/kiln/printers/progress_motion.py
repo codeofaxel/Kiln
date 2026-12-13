@@ -86,7 +86,7 @@ class ProgressSample:
     remaining_minutes: int | None = None
     # : The job this sample belongs to
     job_label: str | None = None
-    #: Normalised :class:`~kiln.printers.base.PrinterStatus` value.
+    #: Normalized :class:`~kiln.printers.base.PrinterStatus` value.
     status: str = "unknown"
     job_result: str | None = None
     at: float = 0.0

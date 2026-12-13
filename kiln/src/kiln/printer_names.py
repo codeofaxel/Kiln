@@ -65,7 +65,7 @@ _OWN_VALUES: dict[str, str] = {
     "api_key": "the printer's API key",
 }
 
-#: An own value shorter than this is too common to recognise inside a name.
+#: An own value shorter than this is too common to recognize inside a name.
 _MIN_OWN_LEN = 5
 
 #: Words that only labelled an identifier, left at the edge of a name once
@@ -110,7 +110,7 @@ def identifiers_of(entry: Mapping[str, Any] | None = None, **values: Any) -> tup
 
     Read from a saved config entry, keyword arguments, or both (keywords win).
     The address is reduced to its host, so ``http://10.0.0.5:7125`` is
-    recognised in a name spelled ``10.0.0.5``.
+    recognized in a name spelled ``10.0.0.5``.
     """
     merged: dict[str, Any] = dict(entry or {})
     merged.update({k: v for k, v in values.items() if v})
@@ -131,7 +131,7 @@ def model_name(printer_model: str | None) -> str:
     the model as the person spelled it -- ``"A1"`` -> ``"bambu-a1"``,
     ``"Prusa MK4"`` -> ``"prusa-mk4"``, ``"Voron 2.4"`` -> ``"voron-2-4"``.
 
-    A model the catalogue does not list is written as given.  ``""`` when
+    A model the catalog does not list is written as given.  ``""`` when
     there is no model.
     """
     words = [w for w in slug(printer_model or "").split("-") if w]
@@ -147,7 +147,7 @@ def model_name(printer_model: str | None) -> str:
 
 
 def _maker_short(maker: list[str]) -> str:
-    """The maker as its catalogue keys spell it (``Bambu Lab`` -> ``bambu``)."""
+    """The maker as its catalog keys spell it (``Bambu Lab`` -> ``bambu``)."""
     try:
         from kiln.printer_declaration import _make_prefix
 
@@ -156,17 +156,17 @@ def _maker_short(maker: list[str]) -> str:
         return maker[0]
 
 
-def _catalogue_key(model: str) -> str | None:
+def _catalog_key(model: str) -> str | None:
     try:
-        from kiln.printer_declaration import _catalogued
+        from kiln.printer_declaration import _cataloged
 
-        return _catalogued(None, model)[0]
+        return _cataloged(None, model)[0]
     except Exception:  # noqa: BLE001 -- a name is never worth failing a setup over
         return None
 
 
 def _maker_words(model: str) -> list[str]:
-    key = _catalogue_key(model)
+    key = _catalog_key(model)
     if not key:
         return []
     try:
@@ -380,12 +380,12 @@ def _clean_name(
 
 def _names_model(word: str, model: str, printer_model: str | None) -> bool:
     """Whether one of the person's own words only repeats the model: a word
-    of the model's name ("a1", "voron"), or one the catalogue reads as the
+    of the model's name ("a1", "voron"), or one the catalog reads as the
     same printer ("x1c" for an X1 Carbon)."""
     if word in model.split("-"):
         return True
-    key = _catalogue_key(str(printer_model or ""))
-    return bool(key) and _catalogue_key(word) == key
+    key = _catalog_key(str(printer_model or ""))
+    return bool(key) and _catalog_key(word) == key
 
 
 def _keep_host_labels(name: str) -> str:

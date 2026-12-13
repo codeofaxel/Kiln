@@ -6,14 +6,11 @@ capability matrices, failure_modes.  That belongs in the private
 tier (or a pro overlay), never in public source.  A green run here
 is the proof we didn't ship one.  See ``scripts/audit_public_sme_leak.py``.
 
-The shape this gate exists for: a cross-vendor capability table in public
-source, consumed by no live code, sitting between the data gates ("where
-files live") and the comment gate ("the method in prose").  The regression
-tests below prove this gate catches that exact shape, and exonerates the
-sanctioned overlay-split loaders.
+The tests below prove this gate catches a cross-vendor capability table in
+public source, and exonerates the sanctioned overlay-split loaders.
 
 The bundled data files are also read as tables, because a per-printer
-catalogue names its fields after what they hold and the text scan read them
+catalog names its fields after what they hold and the text scan read them
 clean.  ``TestDataTables`` proves each check of that half can fail: a new
 per-printer file, a roster row that grows a limit field, a pending move past
 its date, a ledger row that outlived its subject, a malformed row.
@@ -24,10 +21,9 @@ underscore key inside a field the roster allowed.  A printer-keyed row
 names the public reader of every field it keeps, and an underscore key
 inside a printer row fails unless the ledger names it.
 
-``TestMatrixDisguises`` replays the review that followed: the same matrix
-nested deeper, under an underscore key, transposed, as a list of row
-objects, and packed into strings.  Each is planted and must fail; the real
-shapes (the default-row-only compat file, the material floors) must not.
+``TestMatrixDisguises`` plants the same matrix nested deeper, under an
+underscore key, transposed, as a list of row objects, and packed into
+strings.  Each must fail; the real shapes (the default-row-only compat file, the material floors) must not.
 """
 
 from __future__ import annotations
@@ -342,7 +338,7 @@ class TestDataTables:
         from kiln import data_manifest
 
         row = _load_gate().load_ledger()["printer_intelligence.json"]
-        assert set(row["fields"]) <= data_manifest.PUBLIC_PROFILE_FIELDS
+        assert set(row["fields"]) <= data_manifest.PUBLIC_PROFILE_FIELDS | data_manifest.PUBLIC_OPTIONAL_PROFILE_FIELDS
 
 
 def _records(n: int = 12, *, maker: bool = False) -> dict:
@@ -383,7 +379,7 @@ class TestVerifiedRecords:
         assert gate.judge_data(tmp_path, ledger={}, today=_TODAY)["failures"] == []
 
     def test_a_parameter_schema_is_a_knob_not_a_reading(self, tmp_path: Path) -> None:
-        """A template or library catalogue describes knobs a person turns."""
+        """A template or library catalog describes knobs a person turns."""
         gate = _load_gate()
         rows = {f"t_{i}": {"parameters": {"w": {"default": 1, "min": 0, "max": 2, "unit": "mm"},
                                           "h": {"default": 1, "min": 0, "max": 2, "unit": "mm"},
@@ -554,7 +550,7 @@ class TestPrinterRowRules:
 
     def test_the_matrix_shape_fails_the_day_it_lands(self, tmp_path: Path) -> None:
         """Three printers, a verdict cell for each of two materials: the
-        matrix that shipped at 72 x 38, at its smallest."""
+        verdict matrix at its smallest."""
         gate = _load_gate()
         cell = {"status": "compatible", "upgrades_needed": []}
         matrix = {
@@ -575,6 +571,7 @@ class TestPrinterRowRules:
         assert row["offline_doors"] == {
             "motion": "kiln.motion_facts:load_motion_facts",
             "rated_build_volume_mm": "kiln.printers.bed_fit:_rated_build_volume",
+            "kit_beds_mm": "kiln.printers.bed_fit:kit_beds",
         }
         assert row["provenance"] == {"motion._sources": ["class"]}
         assert "design_knowledge/printer_material_compatibility.json" not in ledger
@@ -589,7 +586,7 @@ _DATA_ROOT = _REPO_ROOT / "kiln" / "src" / "kiln" / "data"
 
 def _verdicts() -> dict:
     """Three printers, a verdict for each of two materials.  The ids name
-    their makers, as the shipped matrix's did; every value is a placeholder."""
+    their makers; every value is a placeholder."""
     cell = {"status": "compatible", "upgrades_needed": []}
     return {p: {"pla": dict(cell), "petg": dict(cell)} for p in ("bambu_t1", "prusa_t2", "creality_t3")}
 
@@ -680,10 +677,7 @@ class TestMatrixDisguises:
         "rel",
         [
             "design_knowledge/materials.json",
-            "design_knowledge/environment_compatibility.json",
-            "design_knowledge/multi_material_pairing.json",
             "design_knowledge/skin_contact.json",
-            "design_knowledge/post_processing.json",
             "design_knowledge/design_templates.json",
             "printer_intelligence.json",
             "safety_profiles.json",
@@ -704,3 +698,79 @@ class TestMatrixDisguises:
 
     def test_the_shipped_tree_still_passes(self) -> None:
         assert _load_gate().judge_data(today=_TODAY)["failures"] == []
+
+
+# --- the Python half: a per-printer table read by shape -------------------
+
+
+def _py_tree(tmp_path: Path, module: str) -> Path:
+    """A package tree holding the test roster and one module; returns src."""
+    src = tmp_path / "kiln" / "src" / "kiln"
+    _plant(src / "data", "printer_intelligence.json", _roster())
+    (src / "speeds.py").write_text(module, encoding="utf-8")
+    return src
+
+
+class TestPythonTables:
+    """A mapping in public Python keyed by several cataloged printers from
+    more than one maker, with numbers in its rows, is a per-printer table,
+    whatever it and its fields are called and whether or not the module
+    also loads an overlay."""
+
+    def test_a_per_printer_table_of_numbers_is_flagged(self, tmp_path: Path) -> None:
+        gate = _load_gate()
+        src = _py_tree(
+            tmp_path,
+            "_merge_pro_overlay_if_available = None\n"
+            "TABLE = {\n"
+            '    "kt_one": {"a": 1, "b": 2.5},\n'
+            '    "kt_two": {"a": 3, "b": 4.5},\n'
+            '    "kt_three": {"a": 5, "b": 6.5},\n'
+            "}\n",
+        )
+        found = gate.scan_python_tables(src)
+        assert [(f["name"], f["printers"], f["allowlisted"]) for f in found] == [("TABLE", 3, False)]
+        assert found[0]["file"] == "kiln/src/kiln/speeds.py"
+
+    def test_a_table_inside_a_function_is_read_too(self, tmp_path: Path) -> None:
+        gate = _load_gate()
+        src = _py_tree(
+            tmp_path,
+            "def speeds():\n"
+            '    return {"kt_one": 1, "kt_two": 2, "kt_three": 3}[0]\n',
+        )
+        assert len(gate.scan_python_tables(src)) == 1
+
+    @pytest.mark.parametrize(
+        "module",
+        [
+            # One maker: a vendor protocol table, not a cross-maker dataset.
+            'T = {"kt_one": 1, "kt_one_b": 2, "kt_one_c": 3}\n',
+            # No numbers: a set of names, or a dispatch on printer.
+            'T = {"kt_one": "a", "kt_two": "b", "kt_three": "c"}\n',
+            # Two printers only.
+            'T = {"kt_one": 1, "kt_two": 2}\n',
+            # Keyed by ecosystem, not by cataloged printer.
+            'T = {"bambu": 1, "prusa": 2, "creality": 3, "klipper": 4}\n',
+        ],
+    )
+    def test_shapes_that_are_not_a_per_printer_table_pass(self, tmp_path: Path, module: str) -> None:
+        gate = _load_gate()
+        roster = _roster()
+        roster["kt_one_b"] = {"display_name": "Bambu Lab Test One B"}
+        roster["kt_one_c"] = {"display_name": "Bambu Lab Test One C"}
+        src = tmp_path / "kiln" / "src" / "kiln"
+        _plant(src / "data", "printer_intelligence.json", roster)
+        (src / "speeds.py").write_text(module, encoding="utf-8")
+        assert gate.scan_python_tables(src) == []
+
+    def test_an_allowlisted_table_is_reported_not_failed(self, tmp_path: Path, monkeypatch) -> None:
+        gate = _load_gate()
+        src = _py_tree(tmp_path, 'T = {"kt_one": 1, "kt_two": 2, "kt_three": 3}\n')
+        monkeypatch.setitem(gate._PY_TABLE_ALLOWLIST, "kiln/src/kiln/speeds.py::T", "a test floor")
+        assert [f["allowlisted"] for f in gate.scan_python_tables(src)] == [True]
+
+    def test_the_shipped_source_holds_no_per_printer_table(self) -> None:
+        gate = _load_gate()
+        leaks = [f for f in gate.scan_python_tables() if not f["allowlisted"]]
+        assert leaks == [], leaks

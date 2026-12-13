@@ -38,7 +38,7 @@ _MAX_BRIGHTNESS: float = 0.98
 """Above this, the image is likely washed-out or overexposed."""
 
 _MIN_VARIANCE: float = 0.01
-"""Below this, the image is essentially uniform (all one colour)."""
+"""Below this, the image is essentially uniform (all one color)."""
 
 _MIN_USABLE_DIMENSION: int = 320
 """Minimum width or height (in pixels) for a usable monitoring frame."""
@@ -47,7 +47,7 @@ _SAMPLE_SIZE: int = 1024
 """Number of evenly-spaced bytes to sample for brightness/variance."""
 
 _MAX_VARIANCE_NORMALIZATION: float = 16256.0
-"""Max raw variance for a uniform 0..255 distribution, used to normalise."""
+"""Max raw variance for a uniform 0..255 distribution, used to normalize."""
 
 
 # ---------------------------------------------------------------------------
@@ -59,7 +59,7 @@ _MAX_VARIANCE_NORMALIZATION: float = 16256.0
 class SnapshotAnalysis:
     """Result of heuristic snapshot analysis.
 
-    :param valid: Image is a recognised JPEG/PNG with enough data.
+    :param valid: Image is a recognized JPEG/PNG with enough data.
     :param brightness: 0.0–1.0 estimate; low means camera off/blocked.
     :param variance: 0.0–1.0 estimate; low means uniform image.
     :param size_bytes: Raw byte count of the image data.
@@ -77,7 +77,7 @@ class SnapshotAnalysis:
     warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialise to a plain dict suitable for JSON responses."""
+        """Serialize to a plain dict suitable for JSON responses."""
         return {
             "valid": self.valid,
             "brightness": self.brightness,

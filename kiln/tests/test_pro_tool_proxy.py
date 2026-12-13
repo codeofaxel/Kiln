@@ -102,8 +102,7 @@ def test_pro_api_call_allows_an_api_override_and_never_sends_a_license_key(tmp_p
 #
 # The stub forwarder runs on the USER's machine; the hosted server the
 # report lands on can never read this disk.  Without this wire, a
-# kiln3d-only install files reports with no log attached — the gap that
-# left 203 installs with essentially zero failure telemetry.
+# kiln3d-only install files reports with no log attached.
 # ---------------------------------------------------------------------------
 
 
@@ -208,7 +207,7 @@ def test_other_tools_do_not_read_the_log(tmp_path, monkeypatch):
     assert json.loads(captured["data"]) == {"shape": "hex"}
 
 
-def test_report_issue_forward_honours_the_opt_out(tmp_path, monkeypatch):
+def test_report_issue_forward_honors_the_opt_out(tmp_path, monkeypatch):
     """The opt-out set in the one shared helper reaches this door too."""
     _paired_env(tmp_path, monkeypatch)
     log_dir = tmp_path / "logs"
@@ -285,7 +284,7 @@ def test_the_anonymous_report_carries_no_identity(tmp_path, monkeypatch):
 
     assert "authorization" not in captured["headers"]
     assert not [k for k in captured["headers"] if "device" in k]
-    # contact_ok cannot be honoured without a verified identity, so it is
+    # contact_ok cannot be honored without a verified identity, so it is
     # dropped rather than sent as a preference nothing can act on.
     assert "contact_ok" not in captured["data"]
 

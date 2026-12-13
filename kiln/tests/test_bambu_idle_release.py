@@ -65,12 +65,12 @@ class TestIdleWindow:
         monkeypatch.delenv("KILN_BAMBU_IDLE_DISCONNECT_S", raising=False)
         assert _adapter()._idle_window() == 120.0
 
-    def test_env_override_is_honoured(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_env_override_is_honored(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("KILN_BAMBU_IDLE_DISCONNECT_S", "30")
         assert _adapter()._idle_window() == 30.0
 
     def test_zero_disables_the_release(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """0 restores the hold-forever behaviour, and starts no thread."""
+        """0 restores the hold-forever behavior, and starts no thread."""
         monkeypatch.setenv("KILN_BAMBU_IDLE_DISCONNECT_S", "0")
         adapter = _connected()
         assert adapter._idle_window() == 0.0

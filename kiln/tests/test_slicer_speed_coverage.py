@@ -1,22 +1,11 @@
 """Every feature prints at the profile's own pace, never at the slicer's.
 
-Every bundled profile states five speeds -- perimeters, the outer wall,
-sparse infill, the first layer and travel -- and PrusaSlicer fills each speed
-it is not given from its own defaults, which suit a 60 mm/s machine: solid
-infill 20 mm/s, the top surface 15, gap fill 20, small perimeters 15.  Under a
-profile printing sparse infill at 250 that is a floor at a twelfth of the
-machine's pace, and it is written into the G-code: every top, bottom and
-solid layer prints that slowly, and every estimate carries it.  Nothing
-structural catches it: a profile contract lists what the AUTHORS thought
-about, never what the SLICER uses; a test that checks keys present and a file
-written never sees how fast the emitted G-code prints; and CI has no slicer.
-
-So this file asks the outcome question in three layers.  The ledger and the
-effective-profile checks need no slicer and run everywhere, CI included.
-The slicer-backed checks read the real G-code of every bundled profile and
-skip only where no slicer is installed.  Orca parity rides along, because the
-second backend fills unstated keys from defaults of its own
-(:mod:`kiln.slicer_orca`, findings 4-7).
+Every feature in the emitted G-code prints at a speed the profile states or
+Kiln derives, never at a slicer default.  The ledger and effective-profile
+checks need no slicer and run everywhere, CI included.  The slicer-backed
+checks read the real G-code of every bundled profile and skip only where no
+slicer is installed; the Orca backend (:mod:`kiln.slicer_orca`) is checked
+the same way.
 """
 
 from __future__ import annotations
@@ -38,7 +27,6 @@ from kiln.slicer_profiles import (
     get_slicer_profile,
     list_slicer_profiles,
     profile_with_overrides,
-    resolve_multiextruder_profile,
     resolve_slicer_profile,
     speed_mm_s,
 )
@@ -48,7 +36,7 @@ def _profiles_in_hand() -> list[str]:
     """The roster printers whose own profile this process holds.
 
     A printer's slicer profile is its served record; here
-    that is every printer with kiln-pro's catalogue on this computer (the
+    that is every printer with kiln-pro's catalog on this computer (the
     pre-push pace gate's run) and only the generic profile and the session's
     synthetic printers without it (public CI).  A roster printer with no
     record slices with the generic profile, which is judged once under its
@@ -92,9 +80,10 @@ DERIVED: frozenset[str] = frozenset(
 )
 
 _NO_ACCELERATION = (
-    "0 means no acceleration command: the printer keeps what its firmware or "
-    "start sequence set.  A door that states one reaches both slicers "
-    "(kiln.slicer_orca finding 7)."
+    "The default is stated for a printer whose own start sequence sets one "
+    "(slicer_profiles._ensure_acceleration_coverage), and a role by the "
+    "printer's record; otherwise none, and the printer keeps its own.  "
+    "Either way the same values reach every slicer."
 )
 _ESTIMATE_ONLY = (
     "Used for the time estimate only (machine_limits_usage defaults to "
@@ -119,7 +108,10 @@ SLICER_DEFAULT: dict[str, str] = {
         "open decision, not an oversight."
     ),
     "support_material_interface_speed": "100% of the support speed.",
-    "first_layer_infill_speed": "0 means the first-layer speed, which is stated.",
+    "first_layer_infill_speed": (
+        "0 means the first-layer speed, which is stated; the Orca family, "
+        "which has its own default for it, is handed that speed."
+    ),
     "first_layer_speed_over_raft": "Only over a raft, where adhesion sets the pace.",
     "travel_speed_z": "0 means the travel speed, which is stated.",
     "deretract_speed": "0 means the retract speed, which is stated.",
@@ -187,9 +179,7 @@ _SLOW_ON_PURPOSE = frozenset(
 )
 
 #: A routine feature may run no slower than this share of the profile's
-#: slowest stated routine speed.  The derived speeds bottom out at half the
-#: outer wall; the slicer's old defaults sat far below it on every fast
-#: machine.
+#: slowest stated routine speed.
 _PACE_FLOOR_SHARE = 0.4
 
 #: ...and no more than this share of the routine extrusion time may run below
@@ -213,7 +203,7 @@ def _pace_floor(settings: dict[str, str]) -> float:
 def _fresh_profile_cache(signed_out_install) -> Iterator[None]:
     # Signed out on purpose: this file judges the profiles REALLY in hand --
     # the generic one and the session's synthetic rows here, every real
-    # printer's record where kiln-pro's catalogue is on the machine (the
+    # printer's record where kiln-pro's catalog is on the machine (the
     # pre-push pace gate's run).  Serving 71 synthetic copies of one
     # profile and slicing each would judge nothing about any printer.
     sp_mod._cache.clear()
@@ -306,11 +296,9 @@ class TestEveryDoorDerivesThem:
 
     def test_slowed_walls_are_never_outrun_by_a_derived_speed(self) -> None:
         """A caller that slows the inner walls and leaves the outer one alone
-        must not get holes and gap fill at half the outer wall's pace -- 75
-        mm/s for a TPU part on an A1, measured on the first cut of this rule,
-        against the slicer's old 15.  (A material no longer arrives this
-        way: it caps every feature through its melt rate,
-        kiln.slicer_material.  A caller still can.)"""
+        still gets holes and gap fill at the profile's pace, not a slicer
+        default.  (A material caps every feature through its melt rate,
+        kiln.slicer_material; a caller still can.)"""
         slowed = {"perimeter_speed": "20", "infill_speed": "20"}
         s = _ini(resolve_slicer_profile("kilntest_enclosed", overrides=slowed))
         wall = float(slowed["perimeter_speed"])
@@ -324,11 +312,6 @@ class TestEveryDoorDerivesThem:
         s = _ini(resolve_slicer_profile("kilntest_open", overrides={"external_perimeter_speed": "50%"}))
         assert s["top_solid_infill_speed"] == "30"
         assert s["small_perimeter_speed"] == "15"
-
-    def test_the_multi_extruder_door(self) -> None:
-        s = _ini(resolve_multiextruder_profile("kilntest_enclosed", 4))
-        assert s["solid_infill_speed"] == "150"
-        assert s["small_perimeter_speed"] == "60"
 
     def test_the_override_fallback_door_writes_them_into_the_file(self, tmp_path: Path) -> None:
         base = tmp_path / "mine.ini"
@@ -349,6 +332,51 @@ class TestEveryDoorDerivesThem:
         assert not DERIVED & set(s)
 
 
+class TestTheAccelerationsAreStated:
+    """A printer whose start sequence sets its acceleration states it; one
+    with none states none."""
+
+    _SPEEDS = {
+        "perimeter_speed": "200",
+        "external_perimeter_speed": "150",
+        "infill_speed": "250",
+        "first_layer_speed": "50",
+        "nozzle_diameter": "0.4",
+    }
+
+    def _effective(self, printer_id: str, **stated: str) -> dict[str, str]:
+        settings = {**self._SPEEDS, **stated}
+        sp_mod._apply_printer_invariants(settings, printer_id)
+        return settings
+
+    def test_the_working_acceleration_is_the_start_sequences(self) -> None:
+        from kiln.printers.bambu_3mf import start_sequence_motion
+
+        for printer_id in ("bambu_p1s", "bambu_a1"):
+            working = start_sequence_motion(printer_id)["accel"]
+            settings = self._effective(printer_id)
+            assert float(settings["default_acceleration"]) == working, printer_id
+
+    def test_no_role_is_added_to_the_default(self) -> None:
+        settings = self._effective("bambu_p1s")
+        assert [key for key in sp_mod._ROLE_ACCELERATIONS if key in settings] == ["default_acceleration"]
+
+    def test_a_stated_acceleration_is_never_replaced(self) -> None:
+        own = self._effective("bambu_p1s", default_acceleration="4000")
+        assert own["default_acceleration"] == "4000"
+        role = self._effective("bambu_p1s", first_layer_acceleration="700")
+        assert role["first_layer_acceleration"] == "700"
+        assert float(role["default_acceleration"]) > 700
+
+    def test_a_printer_with_no_start_sequence_states_none(self) -> None:
+        settings = self._effective("ender3")
+        assert not [key for key in sp_mod._ROLE_ACCELERATIONS if key in settings]
+
+    def test_the_estimate_is_made_at_the_same_acceleration(self) -> None:
+        settings = self._effective("bambu_p1s")
+        assert settings["machine_max_acceleration_extruding"].split(",")[0] == settings["default_acceleration"]
+
+
 class TestTheHotendCeilingIsStated:
     """The flow bound the derived speeds rest on (``_ensure_flow_ceiling``)."""
 
@@ -363,44 +391,6 @@ class TestTheHotendCeilingIsStated:
             if stated != expected:
                 wrong.append(f"{pid}: {stated!r}, safety profile says {expected!r}")
         assert not wrong, "\n".join(wrong)
-
-    def test_the_multi_extruder_door_states_it_too(self, monkeypatch) -> None:
-        """A printer's flow ceiling is on its served record (the bundled
-        file is a roster), so the record is served here with
-        a synthetic ceiling: the door must state whatever the profile says."""
-        import json
-
-        from kiln import _pro_catalogue_bridge as bridge
-        from kiln import printer_intelligence as pi
-        from kiln import safety_profiles as sp
-        from kiln.safety_profiles import get_profile
-
-        from .conftest import synthetic_roster_record
-
-        # The four-block synthetic record the session serves, with a ceiling
-        # of its own so the door is seen stating what the record says.
-        record = synthetic_roster_record("bambu_a1")
-        record["safety"]["max_volumetric_flow"] = 17.5
-
-        def reset() -> None:
-            sp._cache.clear()
-            sp._roster.clear()
-            sp._variant_data.clear()
-            sp._loaded = False
-            pi._reset_caches()
-            sp_mod._reset()
-            bridge.forget()
-
-        monkeypatch.setattr(bridge, "available", lambda: False)
-        monkeypatch.setattr(bridge, "KEEP_DIR", Path(tempfile.mkdtemp()) / "printer_catalogue")
-        monkeypatch.setattr(bridge, "_served", lambda key: (json.loads(json.dumps(record)), None) if key == "bambu_a1" else (None, None))
-        reset()
-        try:
-            ceiling = get_profile("bambu_a1").max_volumetric_flow
-            assert ceiling == 17.5, "the served record did not reach the safety profile"
-            assert _ini(resolve_multiextruder_profile("bambu_a1", 4))["max_volumetric_speed"] == f"{ceiling:g}"
-        finally:
-            reset()
 
     def test_a_callers_ceiling_is_theirs(self) -> None:
         s = _ini(resolve_slicer_profile("bambu_a1", overrides={"max_volumetric_speed": "15"}))
@@ -423,6 +413,21 @@ class TestOrcaCarriesThePace:
             for src, dst in orca_key.items():
                 assert process.get(dst) == settings[src], f"{pid}: {dst}"
 
+    def test_the_first_layers_infill_is_handed_the_first_layer_speed(self) -> None:
+        """Every slicer is handed the first-layer speed for the first layer's infill."""
+        for pid in _profiles_in_hand():
+            settings = _ini(resolve_slicer_profile(pid))
+            first = speed_mm_s(settings, "first_layer_speed")
+            assert first, pid
+            process = settings_to_orca_presets(settings).process
+            assert process.get("initial_layer_infill_speed") == f"{round(first, 2):g}", pid
+
+    def test_a_stated_first_layer_infill_speed_is_the_one_handed_over(self) -> None:
+        process = settings_to_orca_presets({"first_layer_speed": "20", "first_layer_infill_speed": "35"}).process
+        assert process["initial_layer_infill_speed"] == "35"
+        unset = settings_to_orca_presets({"first_layer_speed": "20", "first_layer_infill_speed": "0"}).process
+        assert unset["initial_layer_infill_speed"] == "20"
+
     def test_a_percentage_is_translated_as_prusaslicer_reads_it(self) -> None:
         """Orca reads a small perimeter's "40%" against the outer wall;
         PrusaSlicer against the perimeter speed.  The number crosses, not the
@@ -443,9 +448,23 @@ class TestOrcaCarriesThePace:
         assert process["top_surface_speed"] == "100"
 
     def test_no_stated_acceleration_means_none_is_written(self) -> None:
-        presets = settings_to_orca_presets(_ini(resolve_slicer_profile("bambu_a1")))
+        """Every role is handed over as "0", never left out: a role a slicer
+        is not handed is one it fills from its own defaults."""
+        presets = settings_to_orca_presets(_ini(resolve_slicer_profile("default")))
         assert presets.machine["emit_machine_limits_to_gcode"] == "0"
-        assert presets.process["default_acceleration"] == "0"
+        accelerations = {k: v for k, v in presets.process.items() if k.endswith("_acceleration")}
+        assert set(_EVERY_FAMILY_ACCELERATION) <= set(accelerations)
+        assert set(accelerations.values()) == {"0"}
+
+    def test_every_role_is_handed_over_once_one_is_stated(self) -> None:
+        process = settings_to_orca_presets(
+            {**_ini(resolve_slicer_profile("default")), "default_acceleration": "3000", "travel_acceleration": "4000"}
+        ).process
+        assert set(_EVERY_FAMILY_ACCELERATION) <= set(process)
+        assert process["travel_short_distance_acceleration"] == "4000"
+        assert process["initial_layer_travel_acceleration"] == "4000"
+        assert process["prime_tower_acceleration"] == "3000"
+        assert process["outer_wall_acceleration"] == "3000"
 
     def test_stated_accelerations_reach_orca_unclamped(self) -> None:
         settings = {
@@ -460,12 +479,11 @@ class TestOrcaCarriesThePace:
         assert process["inner_wall_acceleration"] == "5500"
         assert process["outer_wall_acceleration"] == "4500"
         assert process["sparse_infill_acceleration"] == "8000"
-        # PrusaSlicer's own fallbacks: solid infill uses infill's, the top
-        # surface solid infill's, travel the default.
+        # Each role carries the value it resolves to.
         assert process["internal_solid_infill_acceleration"] == "8000"
         assert process["top_surface_acceleration"] == "8000"
         assert process["travel_acceleration"] == "7000"
-        # Orca would otherwise clamp every one of them to its own 1500.
+        # Each is stated so the slicer applies the profile's value.
         assert machine["machine_max_acceleration_extruding"] == ["8000", "8000"]
 
     def test_stated_machine_limits_cross_with_orca_spelling(self) -> None:
@@ -479,6 +497,54 @@ class TestOrcaCarriesThePace:
 # ---------------------------------------------------------------------------
 # The real slicers -- the outcome, read out of the G-code
 # ---------------------------------------------------------------------------
+
+
+class TestALimitTheSlicerAddedOnItsOwnIsTakenOut:
+    """Machine limits the settings did not ask for are taken out of the
+    opening run of the executable block, and nothing else is."""
+
+    _FILE = (
+        "; HEADER_BLOCK_END\n"
+        "M204 S999 ; a comment line before the block, not the slicer's\n"
+        "; EXECUTABLE_BLOCK_START\n"
+        "M73 P0 R10\n"
+        "M201 X1000 Y1000 Z500 E5000\n"
+        "M203 X500 Y500 Z12 E120\n"
+        "M204 P1500 R1500 T1500\n"
+        "M205 X10.00 Y10.00 Z0.20 E2.50\n"
+        "M106 S0\n"
+        "M204 P20000 R5000 T20000 ; the start sequence's own\n"
+        "M204 S3000\n"
+        "G1 X1 Y1 E1\n"
+    )
+
+    def test_only_the_opening_run_goes(self, tmp_path: Path) -> None:
+        from kiln.slicer import _drop_unasked_machine_limits
+
+        path = tmp_path / "plate.gcode"
+        path.write_text(self._FILE, encoding="utf-8")
+        assert _drop_unasked_machine_limits(str(path)) == 4
+        kept = path.read_text(encoding="utf-8").splitlines()
+        assert kept == [
+            "; HEADER_BLOCK_END",
+            "M204 S999 ; a comment line before the block, not the slicer's",
+            "; EXECUTABLE_BLOCK_START",
+            "M73 P0 R10",
+            "M106 S0",
+            "M204 P20000 R5000 T20000 ; the start sequence's own",
+            "M204 S3000",
+            "G1 X1 Y1 E1",
+        ]
+
+    def test_a_file_with_no_such_opening_is_left_byte_for_byte(self, tmp_path: Path) -> None:
+        from kiln.slicer import _drop_unasked_machine_limits
+
+        path = tmp_path / "plate.gcode"
+        body = "; EXECUTABLE_BLOCK_START\r\nG28\r\nM204 S500\r\nM201 X9 Y9\r\n"
+        path.write_bytes(body.encode())
+        assert _drop_unasked_machine_limits(str(path)) == 0
+        assert path.read_bytes() == body.encode()
+        assert not list(tmp_path.glob("*.limits"))
 
 
 def _find_prusaslicer() -> str | None:
@@ -499,8 +565,48 @@ def _find_orca() -> str | None:
     return mac if os.path.isfile(mac) and os.access(mac, os.X_OK) else None
 
 
+def _find_bambu_studio() -> str | None:
+    for name in ("bambu-studio", "BambuStudio", "bambustudio"):
+        found = shutil.which(name)
+        if found:
+            return found
+    mac = "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio"
+    return mac if os.path.isfile(mac) and os.access(mac, os.X_OK) else None
+
+
+def _find_creality_print() -> str | None:
+    named = os.environ.get("KILN_TEST_CREALITY_PRINT")
+    if named and os.path.isfile(named) and os.access(named, os.X_OK):
+        return named
+    for name in ("CrealityPrint", "crealityprint"):
+        found = shutil.which(name)
+        if found:
+            return found
+    mac = "/Applications/Creality Print.app/Contents/MacOS/CrealityPrint"
+    return mac if os.path.isfile(mac) and os.access(mac, os.X_OK) else None
+
+
 _PRUSA = _find_prusaslicer()
 _ORCA = _find_orca()
+_BAMBU_STUDIO = _find_bambu_studio()
+_CREALITY_PRINT = _find_creality_print()
+
+#: Every acceleration a slicer of the Orca family reads from its process
+#: preset.  Each is handed over on every slice.
+_EVERY_FAMILY_ACCELERATION = (
+    "default_acceleration",
+    "inner_wall_acceleration",
+    "outer_wall_acceleration",
+    "sparse_infill_acceleration",
+    "internal_solid_infill_acceleration",
+    "top_surface_acceleration",
+    "initial_layer_acceleration",
+    "bridge_acceleration",
+    "travel_acceleration",
+    "travel_short_distance_acceleration",
+    "initial_layer_travel_acceleration",
+    "prime_tower_acceleration",
+)
 
 
 def _box(x0: float, y0: float, x1: float, y1: float, h: float) -> list[tuple]:
@@ -603,7 +709,7 @@ def _peak_flow(gcode: str, filament_diameter: float) -> float:
 
     Read from the extruder's commands rather than a line's reported width:
     a width times a height overstates a rounded line by several percent.
-    Moves under half a millimetre are skipped, where E's rounding dominates.
+    Moves under half a millimeter are skipped, where E's rounding dominates.
     """
     area = 3.141592653589793 * filament_diameter**2 / 4
     x = y = e = feed = 0.0
@@ -658,7 +764,52 @@ def _prusa_slice(ini: str, model: str, out_dir: str) -> str:
     return Path(out).read_text(encoding="utf-8", errors="replace")
 
 
-_MOTION_LIMIT = re.compile(r"^(M201|M203|M204|M205|SET_VELOCITY_LIMIT)\b", re.MULTILINE)
+_MOTION_LIMIT = re.compile(r"^(M201|M203|M204|M205|SET_VELOCITY_LIMIT)\b[^;\n]*", re.MULTILINE)
+_PRINT_ACCELERATION = re.compile(r"^M204\s+S(\d+(?:\.\d+)?)\s*$")
+
+
+def _stated_accelerations(settings: dict[str, str]) -> set[float]:
+    """The accelerations *settings* ask for, in mm/s²."""
+    stated: set[float] = set()
+    for key in sp_mod._ROLE_ACCELERATIONS:
+        try:
+            value = float(str(settings.get(key, "")).strip() or 0)
+        except ValueError:
+            continue
+        if value > 0:
+            stated.add(value)
+    return stated
+
+
+def _written_accelerations(gcode: str) -> set[float]:
+    """Every acceleration the G-code sets for the print itself."""
+    return {
+        float(m.group(1))
+        for found in _MOTION_LIMIT.finditer(gcode)
+        if (m := _PRINT_ACCELERATION.match(found.group(0).strip()))
+    }
+
+
+def _unasked_motion(settings: dict[str, str], gcode: str) -> list[str]:
+    """The motion-limit lines in *gcode* that *settings* did not ask for.
+
+    A print's acceleration (``M204 S``) is asked for when the settings state
+    that value for some role.  Every other limit -- an axis limit, a jerk, a
+    machine acceleration limit -- is asked for only by settings that say
+    their limits go into the G-code.
+    """
+    stated = _stated_accelerations(settings)
+    emits = str(settings.get("machine_limits_usage", "")).strip() == "emit_to_gcode"
+    unasked: set[str] = set()
+    for found in _MOTION_LIMIT.finditer(gcode):
+        line = found.group(0).strip()
+        m = _PRINT_ACCELERATION.match(line)
+        if m:
+            if float(m.group(1)) not in stated:
+                unasked.add(line)
+        elif not emits:
+            unasked.add(line)
+    return sorted(unasked)
 
 
 @pytest.fixture(scope="module")
@@ -685,7 +836,7 @@ def slice_ceilings(prusa_slices) -> dict[str, float | None]:
     signed-out autouse fixture, so a ceiling read in the test body would come
     from the generic floor while the G-code came from the printer's own
     record, judging every printer against the floor's ceiling wherever
-    kiln-pro's catalogue is on the machine."""
+    kiln-pro's catalog is on the machine."""
     from kiln.safety_profiles import get_profile
 
     return {pid: get_profile(pid).max_volumetric_flow for pid in prusa_slices}
@@ -707,8 +858,7 @@ class TestTheGcodeKeepsThePace:
 
     def test_no_line_asks_the_hotend_for_more_than_its_ceiling(self, prusa_slices, slice_ceilings) -> None:
         """Faster features must stay inside the flow the printer is rated
-        for.  Before the ceiling was stated, ``aon_m2_plus`` asked 36.6 mm³/s
-        of a hotend rated at 30 (its own 200 mm/s sparse infill)."""
+        for."""
         over: list[str] = []
         for pid, (settings, gcode) in sorted(prusa_slices.items()):
             ceiling = slice_ceilings[pid]
@@ -722,11 +872,22 @@ class TestTheGcodeKeepsThePace:
         assert not over, "\n".join(over)
 
     def test_no_motion_limit_kiln_did_not_ask_for(self, prusa_slices) -> None:
-        """No bundled profile states an acceleration or a limit, so none may
-        reach a printer: the machine keeps its own."""
-        for pid, (_settings, gcode) in prusa_slices.items():
-            found = _MOTION_LIMIT.findall(gcode)
-            assert not found, f"{pid}: {sorted(set(found))}"
+        """Every acceleration in the G-code is one the profile states, and
+        no other limit reaches a printer: the machine keeps its own."""
+        unasked = {pid: _unasked_motion(settings, gcode) for pid, (settings, gcode) in prusa_slices.items()}
+        assert not any(unasked.values()), {pid: lines for pid, lines in unasked.items() if lines}
+
+    def test_a_stated_acceleration_is_written(self, prusa_slices) -> None:
+        """The other half: what a profile states is in the file."""
+        # The working acceleration, which every print uses; a role the
+        # fixture never prints (a bridge, a raft) writes nothing.
+        missing = [
+            pid
+            for pid, (settings, gcode) in prusa_slices.items()
+            if settings.get("default_acceleration", "0") not in ("", "0")
+            and float(settings["default_acceleration"]) not in _written_accelerations(gcode)
+        ]
+        assert not missing, missing
 
     def test_the_solid_layers_print_at_the_derived_speed(self, prusa_slices) -> None:
         """The printing half, read off the feedrates: the A1's solid infill
@@ -766,7 +927,7 @@ class TestTheGcodeKeepsThePace:
 # The material axis: a slice declared for a material keeps ITS pace
 # ---------------------------------------------------------------------------
 
-#: Two flavours: a Bambu (wrapped later, relative E) and a Klipper machine.
+#: Two flavors: a Bambu (wrapped later, relative E) and a Klipper machine.
 _MATERIAL_PRINTERS = ("bambu_a1", "voron_2")
 
 
@@ -843,7 +1004,7 @@ class TestEveryMaterialKeepsItsOwnPace:
         assert sum(1 for _, gcode in material_slices.values() if gcode) >= len(_MATERIAL_PRINTERS) * 5
 
 
-# Orca: one profile per G-code flavour is enough to prove the translation.
+# Orca: one profile per G-code flavor is enough to prove the translation.
 _ORCA_SAMPLE = ("bambu_a1", "k1c", "ender3")
 
 
@@ -887,9 +1048,142 @@ class TestOrcaPrintsTheSameProfile:
                 assert m and m.group(1).strip() == settings[src], f"{pid}: {dst}"
 
     def test_orca_writes_no_motion_limit_kiln_did_not_ask_for(self, orca_slices) -> None:
-        for pid, (_settings, gcode) in orca_slices.items():
-            found = _MOTION_LIMIT.findall(gcode)
-            assert not found, f"{pid}: {sorted(set(found))}"
+        for pid, (settings, gcode) in orca_slices.items():
+            assert not _unasked_motion(settings, gcode), f"{pid}: {_unasked_motion(settings, gcode)}"
+
+
+# ---------------------------------------------------------------------------
+# Every slicer Kiln can drive, through the door a slice really goes through
+# ---------------------------------------------------------------------------
+
+_SLICERS = {
+    "PrusaSlicer": _PRUSA, "OrcaSlicer": _ORCA, "Bambu Studio": _BAMBU_STUDIO, "Creality Print": _CREALITY_PRINT,
+}
+
+#: One printer per start-sequence family and G-code flavor, and the generic
+#: profile.  A printer whose record is not in hand slices as the generic one.
+_MOTION_SAMPLE = ("bambu_p1s", "bambu_a1", "k1c", "ender3", "default")
+
+#: A case that states accelerations whatever records are in hand, so the
+#: stated path is judged on every machine that has a slicer.
+_STATED_CASE = "default, accelerations stated"
+_STATED_OVERRIDES = {
+    "default_acceleration": "3000",
+    "first_layer_acceleration": "1000",
+    "external_perimeter_acceleration": "2000",
+}
+
+
+@pytest.fixture(scope="module")
+def door_slices(tmp_path_factory: pytest.TempPathFactory) -> dict[tuple[str, str], tuple[dict, str]]:
+    """(slicer, case) -> the effective settings and the G-code
+    :func:`kiln.slicer.slice_file` hands back, for every slicer installed."""
+    from kiln.slicer import slice_file
+
+    work = tmp_path_factory.mktemp("door_motion")
+    model = _write_fixture(work / "plate.stl")
+    sp_mod._cache.clear()
+    sp_mod._loaded = False
+    inis = {pid: resolve_slicer_profile(pid) for pid in _MOTION_SAMPLE}
+    inis[_STATED_CASE] = resolve_slicer_profile("default", overrides=dict(_STATED_OVERRIDES))
+    jobs = [(name, path, case) for name, path in _SLICERS.items() if path for case in inis]
+
+    def run(job: tuple[str, str, str]):
+        name, path, case = job
+        out_dir = tempfile.mkdtemp(dir=work)
+        result = slice_file(model, output_dir=out_dir, profile=inis[case], slicer_path=path, timeout=600)
+        return (name, case), (_ini(inis[case]), Path(result.output_path).read_text(encoding="utf-8", errors="replace"))
+
+    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 2)) as pool:
+        return dict(pool.map(run, jobs))
+
+
+class TestEverySlicerWritesTheAccelerationsKilnStates:
+    """The G-code of every installed slicer carries the accelerations the
+    settings state and no motion limit besides, judged on the file each one
+    writes."""
+
+    @pytest.mark.parametrize("slicer", list(_SLICERS))
+    def test_no_motion_limit_kiln_did_not_ask_for(self, slicer: str, door_slices) -> None:
+        if not _SLICERS[slicer]:
+            pytest.skip(f"{slicer} not installed")
+        unasked = {
+            case: _unasked_motion(settings, gcode)
+            for (name, case), (settings, gcode) in door_slices.items()
+            if name == slicer
+        }
+        assert unasked, f"{slicer} sliced nothing"
+        assert not any(unasked.values()), {case: lines for case, lines in unasked.items() if lines}
+
+    @pytest.mark.parametrize("slicer", list(_SLICERS))
+    def test_the_stated_accelerations_are_written(self, slicer: str, door_slices) -> None:
+        if not _SLICERS[slicer]:
+            pytest.skip(f"{slicer} not installed")
+        settings, gcode = door_slices[(slicer, _STATED_CASE)]
+        assert _written_accelerations(gcode) == {3000.0, 1000.0, 2000.0}, settings
+
+    def test_every_slicer_writes_the_same_accelerations(self, door_slices) -> None:
+        installed = [name for name, path in _SLICERS.items() if path]
+        if len(installed) < 2:
+            pytest.skip("fewer than two slicers installed: nothing to compare")
+        cases = {case for _name, case in door_slices}
+        differing = {}
+        for case in cases:
+            written = {name: sorted(_written_accelerations(door_slices[(name, case)][1])) for name in installed}
+            if len({tuple(v) for v in written.values()}) > 1:
+                differing[case] = written
+        assert not differing, differing
+
+
+_FIRST_LAYER_INFILL = re.compile(r"infill|surface", re.IGNORECASE)
+
+
+def _first_layer_infill_speeds(gcode: str) -> set[float]:
+    """The speeds, in mm/s, of every extruding infill move on the first
+    layer, as each slicer marks its layers and line types."""
+    layer = 0
+    feature = ""
+    feed = 0.0
+    found: set[float] = set()
+    for raw in gcode.splitlines():
+        line = raw.strip()
+        if line.startswith((";LAYER_CHANGE", "; CHANGE_LAYER")):
+            layer += 1
+            if layer > 1:
+                break
+            continue
+        marked = re.match(r";\s*(?:TYPE|FEATURE):\s*(.+)", line)
+        if marked:
+            feature = marked.group(1).strip()
+            continue
+        if layer != 1 or not re.match(r"G[123]\b", line):
+            continue
+        words = dict(_WORD.findall(line.split(";", 1)[0]))
+        if "F" in words:
+            feed = float(words["F"]) / 60.0
+        if _FIRST_LAYER_INFILL.search(feature) and float(words.get("E", 0)) > 0 and ("X" in words or "Y" in words):
+            found.add(round(feed, 1))
+    return found
+
+
+class TestEverySlicerPrintsTheFirstLayerAtItsSpeed:
+    """The first layer's infill prints no faster than the first-layer speed
+    on every installed slicer, judged on the file each one writes."""
+
+    @pytest.mark.parametrize("slicer", list(_SLICERS))
+    def test_the_first_layers_infill_keeps_the_first_layer_speed(self, slicer: str, door_slices) -> None:
+        if not _SLICERS[slicer]:
+            pytest.skip(f"{slicer} not installed")
+        faster = {}
+        for (name, case), (settings, gcode) in door_slices.items():
+            if name != slicer:
+                continue
+            first = speed_mm_s(settings, "first_layer_speed")
+            speeds = _first_layer_infill_speeds(gcode)
+            assert speeds, f"{slicer} {case}: no first-layer infill read"
+            if first and max(speeds) > first + 0.5:
+                faster[case] = (first, sorted(speeds))
+        assert not faster, faster
 
 
 # ---------------------------------------------------------------------------

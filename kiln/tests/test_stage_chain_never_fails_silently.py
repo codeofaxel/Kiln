@@ -293,8 +293,7 @@ class TestAPanelThatCannotFetchFallsBackToTheLink:
     def test_a_fetch_inside_the_grace_keeps_results_lean(
         self, tmp_path, monkeypatch, clock
     ):
-        """The measured hosts fetch immediately on render; a working panel
-        must cost nothing extra."""
+        """A panel that fetches on render must cost nothing extra."""
         calls = _wire_link(monkeypatch)
         first = _make(_apps_host(), _real_cube(tmp_path / "a.stl"))
         assert len(calls) == 1, "the first make rides with the link until a panel proves itself"

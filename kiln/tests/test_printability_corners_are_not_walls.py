@@ -1,12 +1,7 @@
 """A sharp corner is not a wall.
 
-Text a product generator sinks into a part leaves sharp corners of the part
-between the strokes of a letter: at the crotch of an m, the material between
-the stem and the arch narrows to a point.  A wall check that measures that
-point (0.11 mm on a "Home" keychain) calls the part "Won't print as it is",
-with advice nobody can act on: "Thicken it to at least 0.8 mm".  A corner
-whose two faces close into an edge is told apart from a wall whose
-faces stay apart; every wall thinner than the nozzle is still a wall, which
+A sharp corner, where two faces close into an edge, is not a wall and is not
+reported as thin; every wall thinner than the nozzle is still a wall, which
 stops the print where Kiln's slice drops it
 (test_printability_judges_what_the_slicer_drops.py).
 """
@@ -51,10 +46,10 @@ def _prism(outline, z0: float, z1: float, *, max_edge: float = 0.3):
     ring = np.asarray(ring)
     layers = max(1, int(np.ceil((z1 - z0) / max_edge)))
     m = len(ring)
-    centre = ring.mean(axis=0)
+    center = ring.mean(axis=0)
     verts = np.vstack(
         [np.c_[ring, np.full(m, z)] for z in np.linspace(z0, z1, layers + 1)]
-        + [np.array([[centre[0], centre[1], z0], [centre[0], centre[1], z1]])]
+        + [np.array([[center[0], center[1], z0], [center[0], center[1], z1]])]
     )
     bottom, top = len(verts) - 2, len(verts) - 1
     faces = []
@@ -135,7 +130,10 @@ class TestACornerIsNotAWall:
         walls = report.thin_walls
         assert (walls.thin_wall_count, walls.problematic_regions) == (0, []), walls
         assert walls.min_wall_thickness_mm >= NOZZLE, walls
-        assert verdict(report)[0] == "ready", verdict(report)
+        # No wall stops it or asks for a check.  A spike this tall on its
+        # footing is told how to hold it down, which is not a wall's doing.
+        key, said = verdict(report)
+        assert key != "wont_print" and "wall" not in said.lower(), (key, said)
 
     def test_the_crotch_of_a_sunk_letter_prints(self, tmp_path):
         report = _report(tmp_path, "crotch", _crotch())
@@ -156,6 +154,7 @@ class TestACornerIsNotAWall:
         assert walls.min_wall_thickness_mm >= 1.2, walls
 
 
+@pytest.mark.usefixtures("kilns_slice_lines")
 class TestAWallIsStillAWall:
     def test_a_fin_thinner_than_the_nozzle(self, tmp_path):
         """A 0.3 mm fin is a wall, printed as one thin line; a 0.1 mm one is
@@ -280,7 +279,7 @@ class TestTheCornerReadingIsBounded:
 
 
 # ---------------------------------------------------------------------------
-# What the rule stands on, measured in the slicer Kiln drives
+# The slicer Kiln drives prints a spike and drops a fin
 # ---------------------------------------------------------------------------
 
 
@@ -291,6 +290,7 @@ def _prusaslicer() -> str | None:
 
 
 _MOVE = re.compile(r"^G1 X(-?[\d.]+) Y(-?[\d.]+)(?: Z[-\d.]+)? E([\d.]+)")
+_MARK = re.compile(r"^;\s*(Z|Z_HEIGHT|WIDTH|LINE_WIDTH)\s*:\s*([\d.]+)")
 
 
 def _layers(gcode: Path) -> dict[float, np.ndarray]:
@@ -298,11 +298,14 @@ def _layers(gcode: Path) -> dict[float, np.ndarray]:
     extrusion in it."""
     out: dict[float, list[tuple[float, ...]]] = {}
     layer, width, x, y = None, 0.0, 0.0, 0.0
-    for line in gcode.read_text().splitlines():
-        if line.startswith(";Z:"):
-            layer = float(line[3:])
-        elif line.startswith(";WIDTH:"):
-            width = float(line[7:])
+    for line in gcode.read_text(errors="replace").splitlines():
+        # A layer's height and a line's width, as each slicer writes them:
+        # ``;Z:`` and ``;WIDTH:``, or Bambu Studio's ``; Z_HEIGHT:`` and ``; LINE_WIDTH:``.
+        marked = _MARK.match(line)
+        if marked and marked.group(1) in ("Z", "Z_HEIGHT"):
+            layer = float(marked.group(2))
+        elif marked:
+            width = float(marked.group(2))
         elif line.startswith(("G1", "G0")):
             hit = _MOVE.match(line)
             nx = float(re.search(r"X(-?[\d.]+)", line).group(1)) if " X" in line else x
@@ -322,23 +325,31 @@ def _covered(point: np.ndarray, beads: np.ndarray) -> bool:
 
 @pytest.mark.skipif(_prusaslicer() is None, reason="PrusaSlicer is not installed")
 def test_the_premise_a_slicer_prints_a_corner_and_leaves_out_a_hairline_fin(tmp_path):
-    """Kiln's own slice of a 27 degree spike and of a 0.1 mm fin: the spike is
-    printed to within a millimetre of its point, the fin not at all."""
-    from kiln.slicer import slice_file
+    """Kiln's own slice of a narrow spike and of a fin too thin to print:
+    the spike is printed, the fin is left out."""
+    from kiln.multicolor_3mf import ColorPart, compose_multicolor_3mf
+    from kiln.slicer import _CLI_PRUSA, find_slicer, slice_file, slicer_cli_family
     from kiln.slicer_profiles import resolve_slicer_profile
 
     profile = resolve_slicer_profile("bambu_a1")
+    # The part has to stay where it is put.
+    prusa = slicer_cli_family(find_slicer()) == _CLI_PRUSA
 
     def sliced(name: str, mesh) -> Path:
         mesh.apply_translation((128.0, 128.0, 0.0))
-        stl = tmp_path / f"{name}.stl"
-        mesh.export(stl)
+        part = tmp_path / f"{name}.stl"
+        mesh.export(part)
+        if not prusa:
+            placed = compose_multicolor_3mf([ColorPart(str(part), extruder=1, name=name)],
+                                            output_path=str(tmp_path / f"{name}.3mf"))
+            assert placed["success"], placed
+            part = Path(placed["output_path"])
         result = slice_file(
-            str(stl),
+            str(part),
             profile=profile,
             output_dir=str(tmp_path),
             output_name=f"{name}.gcode",
-            extra_args=["--dont-arrange"],
+            extra_args=["--dont-arrange"] if prusa else None,
         )
         return Path(result.output_path)
 

@@ -1,23 +1,13 @@
 """Argument shapes at the tool door — one helper, every door.
 
-Two things every MCP tool needs and none should re-implement:
+**JSON-carrying parameters arrive in three shapes**: the JSON string, the
+already-parsed object, or nothing.  Such a parameter is annotated
+``str | dict[str, Any] | None`` (or the list twin) and its body calls
+:func:`parse_json_object` / :func:`parse_json_array`.
 
-**JSON-carrying parameters arrive in three shapes.**  A parameter documented
-as "a JSON string" is handed the string, the already-parsed object (agents
-pass real objects, and FastMCP's own pre-parse turns a JSON string into one
-before pydantic ever sees it), or nothing.  A tool typed ``overrides: str |
-None`` raised on the first two — the SDK parses any string whose annotation
-is not bare ``str``, then pydantic rejects the dict — so the docstring's own
-example never worked (``reslice_with_overrides`` from v1.4.0 through
-v1.4.1.1; three printer models in our own failure telemetry).
-Such a parameter is annotated ``str | dict[str, Any] | None`` (or the list
-twin) and its body calls :func:`parse_json_object` / :func:`parse_json_array`.
-
-**The chokepoint half.**  An explicit ``null`` for a field that is not
-Optional, and a bare string for a ``list[str]`` field, are both things an
-agent does every day, and left to pydantic both escape as a stack trace the
-agent has to read.  The dispatch wrapper in ``kiln.server`` calls
-:func:`coerce_tool_arguments` for the two safe shapes and
+**The chokepoint half.**  The dispatch wrapper in ``kiln.server`` calls
+:func:`coerce_tool_arguments` for two safe shapes (an explicit ``null`` for
+a field that is not Optional, a bare string for a ``list[str]`` field) and
 :func:`invalid_arguments_envelope` for whatever is left, so a mis-shaped
 call is a counted failure with the accepted parameters named, not a raise.
 """
@@ -28,6 +18,8 @@ import json
 import types
 import typing
 from typing import Any
+
+from kiln import plain_words as _plain_words
 
 # Kiln's failure envelope, mirrored rather than imported: ``kiln.server``
 # imports this module, and a door helper must not boot the server.
@@ -59,7 +51,7 @@ def parse_json_object(
         try:
             parsed = json.loads(value)
         except json.JSONDecodeError as exc:
-            return None, _error(f"{name} is not valid JSON: {exc}")
+            return None, _error(f"{name} is not valid JSON: {_plain_words.said(exc)}")
         if not isinstance(parsed, dict):
             return None, _error(
                 f"{name} must be a JSON object (key-value pairs), "
@@ -88,7 +80,7 @@ def parse_json_array(
         try:
             parsed = json.loads(value)
         except json.JSONDecodeError as exc:
-            return None, _error(f"{name} is not valid JSON: {exc}")
+            return None, _error(f"{name} is not valid JSON: {_plain_words.said(exc)}")
         if not isinstance(parsed, list):
             return None, _error(
                 f"{name} must be a JSON array, got {type(parsed).__name__}."
@@ -220,14 +212,9 @@ def invalid_arguments_envelope(
 def published_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
     """The inputSchema a tool publishes: the registry's, minus ``default``.
 
-    A parameter's default belongs to the server — pydantic applies it when
-    the argument is omitted — and the ``default`` keyword is annotation-only
-    in JSON Schema, so dropping it from the wire changes nothing about what
-    the tool accepts.  The exported schema omits it; a non-null default is
-    restated in ``description``.
-
-    Returns a new dict; the registry's schema — the one Kiln validates and
-    exports from — is never touched.
+    The exported schema omits ``default``; a non-null default is restated in
+    ``description``.  Returns a new dict; the registry's schema is never
+    touched.
     """
     props = schema.get("properties")
     if not isinstance(props, dict):

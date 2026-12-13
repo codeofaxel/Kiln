@@ -38,6 +38,9 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from kiln.api_device import client_headers
+from kiln.served_answer import read_refusal
+
 logger = logging.getLogger(__name__)
 
 #: The version of the manifest block this build reads.
@@ -165,15 +168,19 @@ def _file_text(value: str) -> str | None:
 
 
 def ask(
-    name: str, arguments: dict[str, Any], entry: dict[str, Any],
+    name: str, arguments: dict[str, Any], entry: dict[str, Any], *, timeout_s: float | None = None,
 ) -> tuple[dict[str, Any] | None, Any]:
     """Run *name* on Kiln's servers.  ``(answer, None)`` with every file it
-    wrote saved here, or ``(None, miss)`` when it should run here instead:
+    wrote saved here (or, for a picture whose hidden details could not be
+    removed, the refusal that says so: nothing was sent and nothing runs
+    here), or ``(None, miss)`` when it should run here instead:
     *miss* is the :class:`kiln.served_answer.Miss` to say, or ``None`` when
     there is nothing to say (the tool, run here, names a missing file
-    itself).  Blocking; never raises."""
+    itself).  *timeout_s* bounds the wait for the answer (default: the wait
+    a make gets).  Blocking; never raises."""
     import kiln.server as srv
     from kiln import served_makes
+    from kiln.photo_privacy import NOT_CLEANED_CODE
     from kiln.served_answer import SESSION_EXPIRED_CODE, Miss, classify_answer
 
     try:
@@ -191,19 +198,26 @@ def ask(
         if refusal is not None:
             if refusal.get("code") == "FILE_NOT_FOUND":
                 return None, None
+            if refusal.get("code") == NOT_CLEANED_CODE:
+                # A picture whose hidden details could not be removed was not
+                # sent: that refusal is the answer, never a reason to run here.
+                return refusal, None
             return None, classify_answer(refusal) or Miss("unanswered")
         if facts:
             kwargs["step_results"] = facts
         http: dict[str, Any] = {}
         answer = srv._pro_api_call(
-            name, _timeout=srv._SERVED_MAKE_WAIT_S, _http=http, **kwargs,
+            name, _timeout=timeout_s or srv._SERVED_MAKE_WAIT_S, _http=http, **kwargs,
         )
         if http.get("status") != 200:
-            miss = classify_answer(answer) or Miss("unanswered", "KILN_API_HTTP_ERROR")
-            return None, _in_their_words(miss, answer)
+            return None, classify_answer(answer) or Miss("unanswered", "KILN_API_HTTP_ERROR")
         if isinstance(answer, dict) and answer.get("code") == _FILE_GONE_CODE:
-            return None, Miss("unanswered", _FILE_GONE_CODE, str(answer.get("error") or ""))
+            return None, Miss("unanswered", _FILE_GONE_CODE, read_refusal(answer).said)
         answer, whole = _bring_home(answer, trip)
+        show_the_file_sent(answer, arguments, entry)
+        if trip.get("packed_from") and isinstance(answer, dict) and answer.get("success") is True:
+            # A file that travelled packed is told about as the one given.
+            answer = served_makes._told_about_the_file_given(answer, trip["packed_from"][0])
         if not whole:
             # The servers made a file this computer did not receive: an
             # answer pointing at it would open nothing.
@@ -212,6 +226,37 @@ def ask(
     except Exception as exc:  # noqa: BLE001 -- the tool still runs here
         logger.debug("served public: %s not run on Kiln's servers", name, exc_info=True)
         return None, Miss("unanswered", "SERVER_UNREACHABLE", str(exc)[:400])
+
+
+#: The key an answer names the file to show on the 3D stage by.
+_STAGE_KEY = "stage_mesh_path"
+
+
+def show_the_file_sent(answer: Any, arguments: dict[str, Any], entry: dict[str, Any]) -> None:
+    """Point a served answer's stage at the file on this computer, in place.
+
+    Kiln's servers name a file the call sent by its name alone.  When the
+    answer asks the stage to show that file, the stage needs the one here:
+    the file this call sent under that name.  A name no sent file carries
+    is not shown.  A file already on this computer is left alone."""
+    if not isinstance(answer, dict):
+        return
+    shown = answer.get(_STAGE_KEY)
+    if not isinstance(shown, str) or not shown:
+        return
+    if Path(shown).is_absolute() and Path(shown).is_file():
+        return
+    inputs = entry.get("inputs") or {}
+    params = [inputs.get("mesh"), *(inputs.get("files") or {})]
+    sent = {
+        str(Path(value).expanduser().absolute())
+        for value in (arguments.get(p) for p in params if isinstance(p, str))
+        if isinstance(value, str) and Path(value).is_file() and Path(value).name == Path(shown).name
+    }
+    if len(sent) == 1:
+        answer[_STAGE_KEY] = sent.pop()
+    else:
+        answer.pop(_STAGE_KEY, None)
 
 
 def _read_first(
@@ -248,25 +293,6 @@ def _read_first(
 def _a_size(value: Any) -> bool:
     """Whether *value* states a size: a positive number."""
     return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
-
-
-def _in_their_words(miss: Any, answer: Any) -> Any:
-    """*miss* with the servers' own sentence as its detail when their answer
-    has one: a refusal's ``error`` can be a bare code word ("upgrade_required"),
-    with the sentence for a person elsewhere in the answer."""
-    from kiln.served_answer import Miss
-
-    if miss.cause != "refused" or " " in miss.detail or not isinstance(answer, dict):
-        return miss
-    upgrade = answer.get("upgrade")
-    for said in (
-        upgrade.get("headline") if isinstance(upgrade, dict) else None,
-        answer.get("message"),
-        answer.get("detail"),
-    ):
-        if isinstance(said, str) and " " in said.strip():
-            return Miss(miss.cause, miss.code, said.strip()[:400])
-    return Miss(miss.cause, miss.code, "")
 
 
 #: What a free account does for a make, said once when a make ran on this
@@ -325,6 +351,40 @@ def answer_or_missed(name: str, arguments: dict[str, Any]) -> tuple[dict[str, An
     if answer is not None:
         return answer, None
     return None, miss or Miss("unanswered")
+
+
+def missed_here() -> Any:
+    """The :class:`kiln.served_answer.Miss` this call is running for, when
+    it is the one Kiln's servers did not answer (:func:`here_after`), else
+    ``None``.  Asks nothing."""
+    held = _missed.get()
+    if held is _NOT_ASKED:
+        return None
+    from kiln.served_answer import Miss
+
+    return held or Miss("unanswered")
+
+
+def why_made_here(on_the_line: str, *, cannot: str, wont: str, not_asked: str) -> tuple[str, dict[str, Any]]:
+    """``(note, miss fields)`` for an answer made on this computer that
+    lacks what Kiln's servers add to it: the sentence for the miss this call
+    is running for (:func:`missed_here`), in :func:`kiln.served_answer.sentence`'s
+    parts, with ``why`` / ``why_code`` / ``why_detail`` to set beside it.
+    When no served ask was made for this call (the tool's engine called
+    directly), *not_asked* and no fields: there is no cause to name.  With
+    kiln-pro in the process (Kiln's servers) the answer is made whole here,
+    so ``("", {})``."""
+    from kiln.served_answer import fields, sentence
+
+    if _kiln_pro_here():
+        return "", {}
+    miss = missed_here()
+    if miss is None:
+        return not_asked, {}
+    note = sentence(
+        miss, feature="servers", on_the_line=on_the_line, cannot=cannot, wont=wont, then="ask again",
+    )
+    return note, fields(miss)
 
 
 def already_missed() -> bool:
@@ -536,7 +596,7 @@ def _fetch(token: str) -> bytes | None:
     try:
         resp = httpx.get(
             f"{served_makes._api_base()}/api/artifact/{token}",
-            headers={"Authorization": f"Bearer {bearer}"},
+            headers=client_headers({"Authorization": f"Bearer {bearer}"}),
             timeout=_FETCH_TIMEOUT_S,
         )
     except Exception:  # noqa: BLE001 -- the answer stands without the file
@@ -561,4 +621,5 @@ def _reset_for_tests() -> None:
 
 __all__ = [
     "NOTE_KEY", "SCHEMA_VERSION", "already_missed", "ask", "first_this_session", "load", "plan", "say_once",
+    "why_made_here",
 ]

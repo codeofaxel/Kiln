@@ -1,20 +1,9 @@
 """A kind of structural risk costs a part's scores once, however often it repeats.
 
-The design audit's readiness score and the improvement plan's structural score
-are for comparing versions of a part.  Charging for every structural risk the
-analysis lists charges a part for repetition, not for what is wrong with it:
-a sound pegboard with six identical peg roots reads far below the audit's bar
-and is never ready for print, an enclosure with 27 inside corners scores 0,
-and one narrow neck, read at every height the analysis samples, counts once
-per height.
-
-So each kind of risk costs once, at its worst severity.  Different kinds still
-add up, so a part that gains a new kind of risk never scores higher, and a
-kind that turns critical costs more than it did as a warning.  The risks
-themselves are all still listed, counted and named.
-
-Every part here is read through the tool a person calls, as a plain install
-answers it.
+A kind of structural risk costs a part's readiness and structural scores
+once, however often it repeats, and every risk is still listed, counted and
+named.  Every part here is read through the tool a person calls, as a plain
+install answers it.
 """
 
 from __future__ import annotations
@@ -40,7 +29,7 @@ def _union(*parts):
     return trimesh.boolean.union(list(parts), engine="manifold")
 
 
-#: Square pegs, 6 mm across and 15 mm tall, at these centres on a
+#: Square pegs, 6 mm across and 15 mm tall, at these centers on a
 #: 100 x 100 x 3 plate.
 PEGS = [(x, y) for x in (15, 45, 75) for y in (20, 80)]
 
@@ -153,16 +142,16 @@ def test_a_pegboard_with_six_peg_roots_is_ready_for_print(tmp_path):
     audit = _audit(path)
     assert audit["ready_for_print"] is True, (audit["readiness_reasons"], counts)
     assert audit["message"].endswith("The design passes the audit."), audit["message"]
-    # Every peg root is still named: the score stopped counting repeats, the
-    # report did not.
+    # Every peg root is still named in the report.
     gate = next(g for g in audit["gates"] if g["name"] == "structural_integrity")
     assert gate["passed"] is True and gate["details"]["warning_count"] == sum(counts.values()), gate
     assert "6 sharp inside corners" in gate["message"], gate["message"]
 
 
 def test_a_real_fusion_enclosure_is_ready_for_print(tmp_path):
-    """Autodesk Fusion's enclosure: a sound box whose many inside corners are
-    one thing to round, and no reason not to print it."""
+    """A real enclosure exported from CAD: a sound box whose many inside corners
+    are one thing to round, and no reason not to print it.
+    """
     from kiln.step_import import _ocp_available
 
     if not _ocp_available():

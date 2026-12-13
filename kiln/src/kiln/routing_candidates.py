@@ -7,16 +7,15 @@ start gate whether its hotend can melt the job's material, folding in
 queue depth and historical success rate — is the same work no matter
 who is asking, so it lives here and every door calls it.
 
-Two doors do today: the ``kiln route`` CLI path, and the
-``route_print_job`` MCP tool.  The tool used to reach into the CLI
-module for this, which dragged the whole click stack into an MCP call
-and made a plugin depend on a private CLI symbol; the alternative — a
-second copy in the plugin — is how the two would have drifted apart.
+Every door that picks one printer from several calls it: ``route_print_job``
+and ``kiln route``, the multi-copy split and the fleet reroute.  The queue
+reads the same repair record (:mod:`kiln.machine_repairs`) when it hands a
+job to a printer, and every start is held to it at the printer
+(:meth:`kiln.printers.base.PrinterAdapter.start_print`).
 
 Every lookup here is best-effort: a printer that cannot be probed still
 appears as a candidate with unknown status rather than vanishing from
-the fleet, because a router that silently drops machines gives a
-confident answer over a partial fleet.
+the fleet.
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from kiln.materials import normalise_material_type
+from kiln.materials import normalize_material_type
 
 logger = logging.getLogger(__name__)
 
@@ -185,15 +184,6 @@ def collect_routing_candidates(
 
     by_machine = version_results_by_machine(tracker_db, version_id)
 
-    tracker = None
-    if tracker_db is not None:
-        try:
-            from kiln.materials import MaterialTracker
-
-            tracker = MaterialTracker(db=tracker_db)
-        except Exception:
-            tracker = None
-
     for name, adapter in adapters.items():
         if file_ext and not adapter_supports_extension(adapter, file_ext):
             continue
@@ -219,17 +209,17 @@ def collect_routing_candidates(
         except Exception:
             status = "offline"
 
+        # Every slot on record, read the way the queue reads it
+        # (:mod:`kiln.loaded_plastic`), so the two never disagree about what
+        # a printer has loaded.
         supported_materials: list[str] = []
-        if tracker is not None:
-            try:
-                loaded = tracker.get_material(name, tool_index=0)
-                loaded_material = normalise_material_type(
-                    getattr(loaded, "material_type", None)
-                )
-                if loaded_material:
-                    supported_materials = [loaded_material]
-            except Exception:
-                supported_materials = []
+        if tracker_db is not None:
+            from kiln.loaded_plastic import loaded_plastics
+
+            for kind in loaded_plastics(name, db=tracker_db):
+                canonical = normalize_material_type(kind)
+                if canonical and canonical not in supported_materials:
+                    supported_materials.append(canonical)
 
         success_rate: float | None = None
         if tracker_db is not None:
@@ -268,8 +258,8 @@ def collect_routing_candidates(
             if results:
                 candidate["version_results"] = dict(results)
         # What the person said about the machine's condition, keyed the same
-        # way: a machine marked needs repair is not a choice, and a repaired
-        # one is judged by its prints since.  Status and time only.
+        # way and passed to the router as status and time only; a machine
+        # marked needs repair is not a choice.
         repair = repair_block_by_machine(tracker_db, fingerprint)
         if repair:
             candidate["repair"] = repair
@@ -296,6 +286,11 @@ def collect_routing_candidates(
             }
             if hotend:
                 unprobed["hotend"] = hotend
+            # Unprobed is not unknown to the person: a machine they marked
+            # needs repair is not a choice here either.
+            repair = repair_block_by_machine(tracker_db, stable_machine_fingerprint(adapter))
+            if repair:
+                unprobed["repair"] = repair
             candidates.append(unprobed)
 
     return candidates

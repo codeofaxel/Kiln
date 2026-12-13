@@ -30,6 +30,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.edge_plan import CHAMFER, FILLET, Choice, EdgePlan, PrintFrame, plan_edges
 from kiln.mesh_edit_check import EDIT_REFUSED, TOO_LARGE_TO_CHECK, guarded_edit
 
@@ -62,12 +63,11 @@ def print_frame(
     layer height is the one stated, else the bundled slicing profile's for
     that printer, else Kiln's default profile's.  The overhang limit is the
     printability analyzer's own for the material
-    (:func:`kiln.printability._resolve_overhang_threshold`); it sizes the plan
-    and is never said, since with Kiln Pro it is the tuning for the material.
+    (:func:`kiln.printability.overhang_threshold_deg`); it sizes the plan and
+    is never said, since a plastic's own figure is Kiln's to serve.
     """
     from kiln.assumed_nozzle import assumed_nozzle, stock_setting
-    from kiln.design_intelligence import load_pro_overlay_or_empty
-    from kiln.printability import _resolve_overhang_threshold
+    from kiln.printability import _resolve_overhang_threshold, material_overhangs
     from kiln.slicer_profiles import get_slicer_profile
 
     nozzle = assumed_nozzle(printer_id or None, stated=nozzle_mm, or_only_printer=True)
@@ -88,7 +88,10 @@ def print_frame(
     if layer is None:  # a nozzle finer than the default profile's layers
         layer, layer_from = nozzle.diameter_mm / 2.0, "half the nozzle width"
 
-    overhang = _resolve_overhang_threshold(None, material or None, load_pro_overlay_or_empty("printability_judgment"))
+    overhang = _resolve_overhang_threshold(
+        None, material or None,
+        material_overhangs(material or None, nozzle_mm=nozzle.diameter_mm, layer_height_mm=layer),
+    )
     frame = PrintFrame(nozzle_mm=nozzle.diameter_mm, layer_mm=layer, overhang_deg=overhang)
     said = {
         "nozzle": nozzle.to_dict(),
@@ -203,7 +206,7 @@ def _on_the_cad(
         return {
             "success": False,
             "code": NO_KERNEL,
-            "message": f"Kiln did not {_VERB[kind]} the edges: the CAD kernel that does it is not installed. {install_help()}",
+            "message": f"Kiln did not {_VERB[kind]} the edges: the CAD add-on that does it isn't installed. {install_help()}",
         }
     if output_path is None:
         base = Path(file_path)
@@ -217,7 +220,8 @@ def _on_the_cad(
         return {
             "success": False,
             "code": EDIT_REFUSED,
-            "message": f"Kiln did not {_VERB[kind]} the edges: {exc}. Your file is unchanged.",
+            "message": f"Kiln did not {_VERB[kind]} the edges: {_plain_words.said(exc)}. Your file is unchanged.",
+            **_plain_words.detail_field(exc),
         }
     plan = plan_edges(
         survey, kind=kind, size_mm=size_mm, frame=frame, edges=edges, min_turn_deg=angle_threshold_deg, choose=choose,
@@ -242,9 +246,7 @@ def _on_the_cad(
     def build(scratch: str) -> dict[str, Any]:
         """The kernel's build, refused here when it cost the part a hole.
 
-        Holes are judged on the CAD, where a hole is a face with a radius,
-        not on the mesh: the mesh hole reader loses a hole whose rim was
-        bevelled, and would call a sound lead-in a closed hole.
+        Holes are judged on the CAD, where a hole is a face with a radius.
         """
         kernel = finish_step(source, scratch, treatments=plan.treatments, output_step=scratch_step)
         lost = list(kernel["holes_before_mm"])
@@ -266,7 +268,7 @@ def _on_the_cad(
         except CadEdgeError as exc:
             return {
                 "success": False, "code": EDIT_REFUSED, **common, "edges": plan.to_dict(),
-                "message": f"Kiln did not {_VERB[kind]} the edges: {exc}. Your file is unchanged. {_INSTEAD_FROM_CAD}",
+                "message": f"Kiln did not {_VERB[kind]} the edges: {_plain_words.said(exc)}. Your file is unchanged. {_INSTEAD_FROM_CAD}",
             }
         kernel = reply.pop("engine", None) or {k: reply.pop(k) for k in list(reply) if k in _KERNEL_KEYS}
         _fold_in_dropped(plan, kernel)
@@ -333,9 +335,21 @@ def _why_none(plan: EdgePlan) -> str:
     return f"the {_count(len(plan.left_sharp), 'edge')} selected stayed sharp -- " + "; ".join(reasons) + "."
 
 
+def _finished_as(plan: EdgePlan, kind: str) -> str:
+    """The word for what the plan does to its edge chains: the finish asked
+    for when every chain takes it, and each finish with its count when the
+    plan mixes them.  The one wording the plan note and the done note share,
+    so neither names a finish the edge list beside it does not show."""
+    finishes = [t["kind"] for t in plan.treatments]
+    if set(finishes) <= {kind}:
+        return _DONE[kind]
+    counted = [f"{finishes.count(each)} {_DONE[each]}" for each in (FILLET, CHAMFER) if each in finishes]
+    return f"finished ({', '.join(counted)})"
+
+
 def _plan_note(plan: EdgePlan, kind: str) -> str:
     return (
-        f"Plan only, nothing built: {_count(len(plan.treatments), 'edge chain')} would be {_DONE[kind]}, "
+        f"Plan only, nothing built: {_count(len(plan.treatments), 'edge chain')} would be {_finished_as(plan, kind)}, "
         f"{len(plan.left_sharp)} would stay sharp, {_count(len(plan.cautions), 'caution')}. "
         "all_edges lists every sharp edge with its id."
     )
@@ -343,8 +357,7 @@ def _plan_note(plan: EdgePlan, kind: str) -> str:
 
 def _done_note(plan: EdgePlan, kind: str, reply: dict[str, Any], beside: str) -> str:
     done = len(plan.treatments)
-    finishes = {t["kind"] for t in plan.treatments}
-    what = _DONE[kind] if finishes == {kind} else "finished"
+    what = _finished_as(plan, kind)
     said = f"{_count(done, 'edge chain')} {what} on the CAD file {os.path.basename(reply['cad_source'])}."
     if plan.left_sharp:
         said += f" {_count(len(plan.left_sharp), 'selected edge')} stayed sharp; edges.left_sharp says why."

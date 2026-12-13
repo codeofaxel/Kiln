@@ -16,7 +16,7 @@ rule (it scans the whole tracked tree and commit messages); see
 ``test_public_language.py``.
 
 A green run is the proof we didn't ship the method.  The detection tests
-below also prove the gate CAN fail (a gate that can't fail is theatre) and
+below also prove the gate CAN fail and
 that it stays precise (no false positives on brand examples / public
 standards / plain contract notes / fake secrets / mock hosts).
 Each rule has an inline positive AND negative fixture.  See
@@ -247,7 +247,7 @@ def _pins_in(rel: str, text: str) -> list[str]:
 
 
 def test_catches_research_provenance_in_a_comment() -> None:
-    """A source pin in a code comment is the same leak a catalogue note is
+    """A source pin in a code comment is the same leak a catalog note is
     refused for -- the door 30 pre-existing pins walked through."""
     text = (
         "# Studio's own client sends [] (open-bamboo-networking\n"
@@ -308,10 +308,8 @@ def test_a_pinned_line_is_reported_once() -> None:
 
 
 def test_catches_how_a_vendor_sequence_was_captured() -> None:
-    """The bundled end sequences named the slicer build and the file inside
-    its profile bundle they came from, and a docstring gave the capture
-    method step by step -- a recipe in a header.  A sequence may say it is
-    the maker's own; how it was got stays private."""
+    """A bundled sequence may say it is the maker's own; a header that names
+    where or how it was got is refused."""
     cases = {
         "a slicer build named as a source": (
             "kiln/src/kiln/data/bambu_x_end_gcode.gcode",
@@ -340,7 +338,7 @@ def test_catches_how_a_vendor_sequence_was_captured() -> None:
 
 
 def test_a_sequence_may_say_whose_it_is_and_a_version_may_bound_a_claim() -> None:
-    """The source CLASS, the licence line, a version that bounds a behaviour
+    """The source CLASS, the license line, a version that bounds a behavior
     and a bench measurement are not a capture trail; nor is a path the code
     itself reads."""
     clean = {
@@ -416,10 +414,8 @@ def test_the_source_pin_inventory_only_shrinks() -> None:
 
 
 def test_the_whole_tracked_tree_is_watched() -> None:
-    """Every text file git would commit is in the gate's scope.  The gate
-    once watched five directories and missed the root-level tests, the
-    plugin, the OctoPrint CLI, the launcher, the policies and the
-    workflows; a new top-level surface must never be unwatched again."""
+    """Every text file git would commit is in the gate's scope, a new
+    top-level surface included."""
     assert _GATE._SURFACES == (".",)
     unwatched = [
         p for p in _GATE._tree_paths()

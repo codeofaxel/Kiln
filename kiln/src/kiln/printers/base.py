@@ -14,10 +14,12 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar
 
+from kiln import plain_words as _plain_words
 from kiln import run_program
 from kiln.cli_command import kiln_command
 from kiln.printer_backends import need_where
@@ -55,6 +57,21 @@ def _discard_copies(paths: list[str]) -> None:
     paths.clear()
 
 
+class _NotKept(Exception):
+    """A print the person asked not to keep: its outcome row is not opened."""
+
+
+def _continues_held_print(adapter: Any, file_name: str) -> bool:
+    """Whether *file_name* is a file Kiln made to carry on the print held for
+    *adapter* (:func:`kiln.resume_provenance.continuation_started`)."""
+    try:
+        from kiln.resume_provenance import continuation_started
+
+        return continuation_started(adapter, file_name) is not None
+    except Exception:  # noqa: BLE001 -- unreadable is a new print
+        return False
+
+
 def is_resume_mode_3mf(file_name: str) -> bool:
     """True if ``file_name`` looks like a mid-print resume 3MF.
 
@@ -78,12 +95,131 @@ def is_resume_mode_3mf(file_name: str) -> bool:
 
 
 class PrinterError(Exception):
-    """Base exception for all printer-related errors; ``detail`` holds specifics for an agent, not a person."""
+    """Base exception for all printer-related errors.
 
-    def __init__(self, message: str, *, cause: Exception | None = None, detail: str = "") -> None:
+    The message is the sentence a person reads.  ``detail`` holds specifics
+    for an agent and ``code`` names the refusal for an agent or a script
+    (:func:`kiln.failure_kind.named_code`); neither belongs in the message.
+    """
+
+    def __init__(
+        self, message: str, *, cause: Exception | None = None, detail: str = "", code: str | None = None
+    ) -> None:
         super().__init__(message)
         self.cause = cause
         self.detail = detail
+        self.code = code
+
+
+#: The request methods that only read.  Any other request may make the printer act.
+_READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+#: True while a stop is being sent (:func:`sending_a_stop`).
+_SENDING_A_STOP: ContextVar[bool] = ContextVar("kiln_sending_a_stop", default=False)
+
+
+@contextlib.contextmanager
+def sending_a_stop():
+    """Mark the requests made inside as a stop (an emergency stop or a cancel):
+    safe to repeat and must reach the printer, so :func:`may_send_again` lets
+    it go again however its last try ended.  Every adapter's own stops run
+    inside it (:func:`_wrap_stops_sent_until_answered`)."""
+    token = _SENDING_A_STOP.set(True)
+    try:
+        yield
+    finally:
+        _SENDING_A_STOP.reset(token)
+
+
+def may_send_again(method: str, cause: BaseException | None, *, acts: bool | None = None) -> bool:
+    """Whether a request that failed with *cause* may be sent again.
+
+    A read may, and so may a stop (:func:`sending_a_stop`).  Any other request
+    that makes the printer act (*acts*, else any non-read) may only when *cause*
+    shows the connection was never made: it may still be carrying one out."""
+    if _SENDING_A_STOP.get():
+        return True
+    if not (method.upper() not in _READ_METHODS if acts is None else acts):
+        return True
+    from requests.exceptions import ConnectionError as ReqConnectionError
+    from requests.exceptions import ConnectTimeout
+    from urllib3.exceptions import NewConnectionError
+
+    if isinstance(cause, ConnectTimeout):
+        return True
+    if isinstance(cause, ReqConnectionError) and cause.args:
+        return isinstance(getattr(cause.args[0], "reason", None), NewConnectionError)
+    return False
+
+
+def not_sent_again(error: PrinterError) -> PrinterError:
+    """*error*, saying that the request was sent once and may still be running."""
+    said = PrinterError(
+        f"{error} Kiln sent it once and did not send it again, because the printer may have received it "
+        "and may still be doing it. Look at the printer, or its camera, before you try again.",
+        cause=error.cause, detail=error.detail, code="SENT_ONCE_NO_ANSWER",
+    )
+    said.first = str(error)  # type: ignore[attr-defined] -- what happened, for a later, better-informed sentence
+    return said
+
+
+#: How long Kiln watches a printer that did not answer a command, in seconds.
+UNANSWERED_WATCH_S: float = 120.0
+#: How often it reads the printer while it watches, in seconds.
+UNANSWERED_POLL_S: float = 2.0
+
+
+def settle_unanswered(
+    unanswered: PrinterError,
+    *,
+    arrived: Callable[[], bool | None],
+    busy: Callable[[], bool | None],
+    refused: Callable[[], str | None] = lambda: None,
+    send_again: Callable[[], Any] | None = None,
+    watch_s: float = UNANSWERED_WATCH_S,
+    poll_s: float = UNANSWERED_POLL_S,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> str:
+    """Find out what became of a command the printer did not answer.
+
+    ``"done"`` once its record shows the command and it has finished without
+    an error; ``"sent_again"`` when it stays idle with no record of it on two
+    reads and *send_again* is given (only a command that does no harm twice).
+    Every other outcome raises, saying what Kiln saw; nothing is guessed."""
+    deadline, absent = clock() + watch_s, 0
+    first = getattr(unanswered, "first", str(unanswered))
+    while True:
+        seen, working = arrived(), busy()
+        if seen is None or working is None:
+            raise unanswered
+        if seen and not working:
+            said = refused()
+            if said:
+                raise PrinterError(f"The printer got it and refused it: {said}", cause=unanswered,
+                                   detail=unanswered.detail, code="PRINTER_REFUSED")
+            return "done"
+        absent = absent + 1 if not seen and not working else 0
+        if absent >= 2:
+            if send_again is None:
+                raise PrinterError(
+                    f"{first} The printer has no record of getting it and is not busy, so it most likely "
+                    "never arrived. Kiln did not send it again, because sending it twice would do it twice: look "
+                    "at the printer, or its camera, and send it again if nothing happened.",
+                    cause=unanswered.cause, detail=unanswered.detail, code="SENT_ONCE_NOT_RECORDED",
+                )
+            send_again()
+            return "sent_again"
+        if clock() >= deadline:
+            if seen:
+                raise PrinterError(
+                    f"The printer got it and was still doing it {watch_s:g} s later, so Kiln did not send it "
+                    "again. Check the printer before you send anything else.",
+                    cause=unanswered.cause, detail=unanswered.detail, code="ARRIVED_STILL_RUNNING",
+                )
+            raise unanswered
+        sleep(poll_s)
 
 
 class UnsupportedCommand(PrinterError):
@@ -130,7 +266,11 @@ _UNREAD = object()
 
 
 class ModelDeclarationRequired(PrinterError):
-    """Raised when a motion needs the catalogue and no printer_model names the row."""
+    """Raised when a motion needs the catalog and no printer_model names the row."""
+
+
+class PrinterModelDisagrees(PrinterError):
+    """Raised when a move Kiln plans by model is asked of a printer that reports itself as another model."""
 
 
 class HomingUnsupported(PrinterError):
@@ -187,7 +327,7 @@ INDETERMINATE_STATES: frozenset[PrinterStatus] = frozenset(
 
 
 def as_status(value: Any) -> PrinterStatus | None:
-    """A :class:`PrinterStatus` from a member or its serialised word."""
+    """A :class:`PrinterStatus` from a member or its serialized word."""
     if isinstance(value, PrinterStatus):
         return value
     try:
@@ -215,7 +355,7 @@ def _state_attr(reading: Any, name: str) -> Any:
 
 
 def row_run_state(row: Any) -> str | None:
-    """The run-state WORD from a serialised reading, seen through a headline."""
+    """The run-state WORD from a serialized reading, seen through a headline."""
     if not isinstance(row, dict):
         return None
     last = row.get("last_known_state")
@@ -251,9 +391,6 @@ class DeviceType(enum.Enum):
     """Classification of physical fabrication devices."""
 
     FDM_PRINTER = "fdm_printer"
-    SLA_PRINTER = "sla_printer"
-    CNC_ROUTER = "cnc_router"
-    LASER_CUTTER = "laser_cutter"
     GENERIC = "generic"
 
 
@@ -431,7 +568,7 @@ _FAULT_STOPPED_STATES: frozenset[str] = frozenset({"paused", "error"})
 
 
 def _reading_field(reading: Any, name: str) -> Any:
-    """Attribute-or-key read off a state object or its serialised dict."""
+    """Attribute-or-key read off a state object or its serialized dict."""
     if reading is None:
         return None
     if isinstance(reading, dict):
@@ -882,7 +1019,7 @@ def stuck_job_note(state: PrinterState, job: JobProgress) -> str | None:
     return (
         f"The printer is still holding a job it already finished"
         f"{ended} and has sent no update for {aged}. On the "
-        f"machine itself this is what greys out Load and Unload, so filament "
+        f"machine itself this is what grays out Load and Unload, so filament "
         f"cannot be changed by hand. Power-cycle the printer — switch it off, "
         f"wait about ten seconds, switch it on — and the held job clears. "
         f"Clearing the error code from here does not release it."
@@ -991,7 +1128,7 @@ def diagnose_read_failure(
                 "The printer is powered on and answering, but it allows only "
                 f"a few connections at once and they are taken. {held}"
                 "Closing the leftover servers frees them — run "
-                f"trim_serve_processes (terminal: `{kiln_command('trim')}`). Power-cycling "
+                f"`trim_serve_processes` (terminal: `{kiln_command('trim')}`). Power-cycling "
                 "the printer will not help, and closing Bambu Studio or the "
                 "Handy app frees a slot too."
             ),
@@ -1090,12 +1227,22 @@ class PrintResult:
     message: str
     job_id: str | None = None
     refused_before_send: bool = False
+    #: How a started print is kept (:mod:`kiln.print_keeping`): ``kept``,
+    #: ``local`` or ``none``; ``None`` on anything but a start.
+    print_kept: str | None = None
+    #: The one line a start says about how it is kept, when it says one.
+    print_kept_said: str | None = None
+    #: A bed leveling's answer: ``leveled``, ``not_leveled`` or ``unconfirmed``.
+    verdict: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serialisable dictionary."""
         out = asdict(self)
         if not self.refused_before_send:
             out.pop("refused_before_send", None)
+        for key in ("print_kept", "print_kept_said", "verdict"):
+            if out.get(key) is None:
+                out.pop(key, None)
         return out
 
 
@@ -1514,6 +1661,131 @@ def _wrap_cancel_gives_back(cls: type) -> None:
     cls.cancel_print = _cancel_and_give_back
 
 
+def _command_took(result: Any) -> bool:
+    """Whether a command's result says the printer took it."""
+    ok = getattr(result, "ok", None)
+    if isinstance(ok, bool):
+        return ok
+    success = getattr(result, "success", None)
+    if isinstance(success, bool):
+        return success
+    return result is not False and result is not None
+
+
+def _note_commands_not_as_sliced(adapter: Any, commands: Any) -> None:
+    try:
+        from kiln.ran_as_sliced import note_commands
+
+        note_commands(adapter, commands)
+    except Exception:  # noqa: BLE001 — bookkeeping never changes a command
+        pass
+
+
+#: Adapter commands that change how the running print runs, by the reason
+#: each writes (:mod:`kiln.ran_as_sliced`).
+_NOT_AS_SLICED_COMMANDS: dict[str, str] = {
+    "set_speed_profile": "speed_changed",
+    "skip_objects": "objects_skipped",
+    "firmware_resume_print": "resumed",
+}
+
+
+def _wrap_not_as_sliced(cls: type) -> None:
+    """Wrap *cls*'s own commands that change how a print runs so a command
+    the printer took writes its reason on the open print."""
+    import functools
+
+    for action, kind in _NOT_AS_SLICED_COMMANDS.items():
+        original = cls.__dict__.get(action)
+        if (
+            original is None
+            or not callable(original)
+            or getattr(original, "_kiln_as_sliced_wrapped", False)
+            or getattr(original, "__isabstractmethod__", False)
+        ):
+            continue
+
+        def _make(original: Any, kind: str) -> Any:
+            @functools.wraps(original)
+            def _noted(self, *args, **kwargs):
+                result = original(self, *args, **kwargs)
+                if _command_took(result):
+                    try:
+                        from kiln.ran_as_sliced import note
+
+                        note(self, kind)
+                    except Exception:  # noqa: BLE001 — bookkeeping never changes a command
+                        pass
+                return result
+
+            _noted._kiln_as_sliced_wrapped = True  # type: ignore[attr-defined]
+            return _noted
+
+        setattr(cls, action, _make(original, kind))
+
+
+def _floor_gcode(adapter: Any, commands: Any) -> Any:
+    from kiln.live_speed_floor import guard_gcode
+
+    return guard_gcode(adapter, commands)
+
+
+def _floor_preset(adapter: Any, profile: Any) -> Any:
+    from kiln.live_speed_floor import guard_preset
+
+    return guard_preset(adapter, profile)
+
+
+#: Adapter commands that change a running print's speed, by the floor that
+#: judges each (:mod:`kiln.live_speed_floor`).
+_LIVE_SPEED_COMMANDS: dict[str, Any] = {
+    "send_gcode": _floor_gcode,
+    "set_speed_profile": _floor_preset,
+}
+
+
+def _wrap_live_speed_floor(cls: type) -> None:
+    """Wrap *cls*'s own speed commands so a speed-up above what the running
+    print's file lets the nozzle melt is lowered before it is sent
+    (:mod:`kiln.live_speed_floor`).  Every door that changes a speed reaches
+    the printer through one of these."""
+    import functools
+
+    for action, guard in _LIVE_SPEED_COMMANDS.items():
+        original = cls.__dict__.get(action)
+        if (
+            original is None
+            or not callable(original)
+            or getattr(original, "_kiln_speed_floor_wrapped", False)
+            or getattr(original, "__isabstractmethod__", False)
+        ):
+            continue
+
+        def _make(original: Any, guard: Any) -> Any:
+            @functools.wraps(original)
+            def _floored(self, *args, **kwargs):
+                judged: Any = contextlib.nullcontext()
+                try:
+                    from kiln import live_speed_floor
+
+                    if args:
+                        args = (guard(self, args[0]), *args[1:])
+                    else:
+                        for key in ("commands", "profile"):
+                            if key in kwargs:
+                                kwargs[key] = guard(self, kwargs[key])
+                    judged = live_speed_floor.inside()
+                except Exception:  # noqa: BLE001 -- the floor never breaks a command
+                    pass
+                with judged:
+                    return original(self, *args, **kwargs)
+
+            _floored._kiln_speed_floor_wrapped = True  # type: ignore[attr-defined]
+            return _floored
+
+        setattr(cls, action, _make(original, guard))
+
+
 def _wrap_head_moves(cls: type) -> None:
     """Wrap *cls*'s own ``pause_print`` and ``cancel_print`` so a printer that says where its head is."""
     import functools
@@ -1541,6 +1813,34 @@ def _wrap_head_moves(cls: type) -> None:
             return _watched
 
         setattr(cls, action, _make(action.split("_")[0], original))
+
+
+def _wrap_stops_sent_until_answered(cls: type) -> None:
+    """Wrap *cls*'s own ``emergency_stop`` and ``cancel_print`` in
+    :func:`sending_a_stop`, so a stop whose answer is slow or lost is sent
+    again rather than left to chance."""
+    import functools
+
+    for action in ("emergency_stop", "cancel_print"):
+        original = cls.__dict__.get(action)
+        if (
+            original is None
+            or not callable(original)
+            or getattr(original, "_kiln_stop_resent", False)
+            or getattr(original, "__isabstractmethod__", False)
+        ):
+            continue
+
+        def _make(original):
+            @functools.wraps(original)
+            def _stop(self, *args, **kwargs):
+                with sending_a_stop():
+                    return original(self, *args, **kwargs)
+
+            _stop._kiln_stop_resent = True  # type: ignore[attr-defined]
+            return _stop
+
+        setattr(cls, action, _make(original))
 
 
 def _wrap_emergency_reads_nothing(cls: type) -> None:
@@ -1800,8 +2100,7 @@ class CameraStreamError(PrinterError):
     """A camera gave no picture: the reason in words for a person, the specifics in ``detail``."""
 
     def __init__(self, message: str, *, code: str, detail: str = "") -> None:
-        super().__init__(message, detail=detail)
-        self.code = code
+        super().__init__(message, detail=detail, code=code)
 
 
 NOT_A_PICTURE = "CAMERA_NOT_A_PICTURE"
@@ -1895,6 +2194,20 @@ def _wrap_camera_first(cls: type) -> None:
         cls.get_stream_url = _camera_first_stream
 
 
+def apply_declared_model(adapter: PrinterAdapter, entry: Any) -> None:
+    """Read ``printer_model`` off a config entry onto *adapter*, for every backend."""
+    if not isinstance(entry, dict):
+        return
+    model = str(entry.get("printer_model") or "").strip()
+    if not model:
+        return
+    declare = getattr(adapter, "declare_printer_model", None)
+    if callable(declare):
+        declare(model)
+    else:
+        adapter.set_safety_profile(model)
+
+
 def apply_external_camera(adapter: PrinterAdapter, entry: Any) -> None:
     """Read ``camera_snapshot_url`` / ``camera_stream_url`` off a config entry."""
     if not isinstance(entry, dict):
@@ -1943,10 +2256,14 @@ class PrinterAdapter(ABC):
                     file_path = _preflight_upload_or_raise(self, file_path)
                 except _UnsafeUpload as exc:
                     from kiln.printers import PrinterError
-                    raise PrinterError(str(exc)) from None
-                if refusal := _incomplete_upload_reason(self, file_path):
-                    from kiln.printers import PrinterError
-                    raise PrinterError(refusal)
+                    raise PrinterError(_plain_words.sentence(exc), code=exc.code) from None
+                said = ""
+                if _incomplete_upload_reason(self, file_path):
+                    # Never refused for what only the screen shows: the file
+                    # goes with what Kiln could add, and the line says the rest.
+                    from kiln.printers.gcode_complete import finish_for_upload
+
+                    file_path, said = finish_for_upload(self, file_path)
                 sent = _sent_digest(file_path)
                 if digest is not None and file_path == given and sent != digest:
                     digest = None  # the file changed while it was checked: not the recorded bytes
@@ -1959,6 +2276,8 @@ class PrinterAdapter(ABC):
                 _note_resume_upload(
                     self, file_path, getattr(result, "file_name", None), digest if ok else None, sent, ok=ok,
                 )
+                if said and ok and isinstance(getattr(result, "message", None), str):
+                    result.message = f"{result.message.rstrip()} {said}".strip()
                 return result
 
             _safe_upload_file._kiln_safety_wrapped = True  # type: ignore[attr-defined]
@@ -1974,7 +2293,10 @@ class PrinterAdapter(ABC):
             @functools.wraps(gcode_original)
             def _watched_send_gcode(self, commands, *args, **kwargs):
                 _note_resume_raw_commands(self, commands)
-                return gcode_original(self, commands, *args, **kwargs)
+                result = gcode_original(self, commands, *args, **kwargs)
+                if _command_took(result):
+                    _note_commands_not_as_sliced(self, commands)
+                return result
 
             _watched_send_gcode._kiln_files_watched = True  # type: ignore[attr-defined]
             cls.send_gcode = _watched_send_gcode
@@ -2013,6 +2335,12 @@ class PrinterAdapter(ABC):
                         "outcome lifecycle feed failed", exc_info=True
                     )
                 try:
+                    from kiln.ran_as_sliced import observe_state
+
+                    observe_state(self, state)
+                except Exception:  # noqa: BLE001 — bookkeeping never breaks status
+                    pass
+                try:
                     _feed_slot_observer(self, state)
                 except Exception:  # noqa: BLE001 — bookkeeping never breaks status
                     import logging as _logging
@@ -2030,16 +2358,30 @@ class PrinterAdapter(ABC):
         _wrap_cancel_gives_back(cls)
         _wrap_emergency_reads_nothing(cls)
         _wrap_head_moves(cls)
+        _wrap_not_as_sliced(cls)
+        _wrap_live_speed_floor(cls)
 
         # ------------------------------------------------------------------
         # ------------------------------------------------------------------
         _install_engagement_gate(cls, own_methods_only=True)
+        _wrap_stops_sent_until_answered(cls)
 
         # ------------------------------------------------------------------
-        # A camera the user supplied: the same engine-not-instance shape
+        # A camera the user supplied, used first
         # ------------------------------------------------------------------
         _wrap_camera_first(cls)
 
+
+    def declare_printer_model(self, model: str) -> None:
+        """Record the ``printer_model`` the person declared: the model moves are
+        planned for, unless the adapter was built with its own, and the safety
+        profile limits are read from."""
+        model = str(model or "").strip()
+        if not model:
+            return
+        if not str(getattr(self, "_printer_model", "") or "").strip():
+            self._printer_model = model
+        self.set_safety_profile(model)
 
     def set_safety_profile(self, profile_id: str) -> None:
         """Bind a printer safety profile for temperature validation."""
@@ -2191,7 +2533,36 @@ class PrinterAdapter(ABC):
     # -- print control --------------------------------------------------
 
     def start_print(self, file_name: str, **kwargs: Any) -> PrintResult:
-        """Begin printing a file that already exists on the printer."""
+        """Begin printing a file that already exists on the printer.
+
+        ``keep_record`` (popped here, never sent to the printer) says how the
+        print is kept (:mod:`kiln.print_keeping`): ``False`` not kept,
+        ``True`` kept, absent the account's choice.
+        """
+        from kiln import print_keeping
+
+        keep_record = print_keeping.requested(kwargs.pop("keep_record", None))
+        # A printer stopped with the emergency stop starts nothing until the
+        # stop is cleared, whoever asks and through whichever door.
+        from kiln.emergency_start import start_refusal as _stopped
+
+        stopped = _stopped(self)
+        if stopped is not None:
+            return CodedPrintResult(
+                success=False, message=stopped["reason"], refused_before_send=True, code=stopped["code"],
+            )
+        # The plate printed is worked out once, here: the gate, every reader
+        # and the printer's own command all read this value.
+        from kiln.printers.print_gate import PLATE_NUMBER_REFUSED, printed_plate_number
+
+        try:
+            plate_number = printed_plate_number(kwargs)
+        except ValueError as exc:
+            return CodedPrintResult(
+                success=False, message=_plain_words.sentence(exc), refused_before_send=True, code=PLATE_NUMBER_REFUSED,
+            )
+        if "plate_number" in kwargs:
+            kwargs = {**kwargs, "plate_number": plate_number}
         quiet_contract = _quiet_start_contract(file_name, kwargs)
         if quiet_contract is not None:
             from kiln.plate_state import quiet_start_flags
@@ -2226,11 +2597,24 @@ class PrinterAdapter(ABC):
             if code:
                 return CodedPrintResult(success=False, message=message, refused_before_send=True, code=code)
             return PrintResult(success=False, message=message, refused_before_send=True)
+        # Read before the consent backstop consumes it: whether a person
+        # asked for this print in this call, for the repair rule below.
+        try:
+            from kiln.print_signoff import a_person_asked_now, current
+
+            asking = current()
+            if asking is not None and not asking.covers(
+                file_name=file_name, printer_name=getattr(self, "_kiln_registered_name", None) or None,
+            ):
+                asking = None
+            person_asked = a_person_asked_now(asking)
+        except Exception:  # noqa: BLE001 -- unreadable reads as nobody asking
+            person_asked = False
         # The consent backstop
         try:
             from kiln.print_signoff import adapter_verdict
 
-            unsigned = adapter_verdict(self, file_name, kwargs)
+            unsigned = adapter_verdict(self, file_name, kwargs, printed=kept[0] if kept else None)
         except Exception:  # noqa: BLE001 — bookkeeping must not strand a legitimate print
             import logging as _logging
 
@@ -2240,7 +2624,54 @@ class PrinterAdapter(ABC):
             unsigned = None
         if unsigned is not None:
             _discard_copies(kept)
+            if unsigned.get("code"):
+                return CodedPrintResult(
+                    success=False, message=unsigned["reason"], refused_before_send=True, code=unsigned["code"],
+                )
             return PrintResult(success=False, message=unsigned["reason"], refused_before_send=True)
+        # What the person said about this printer holds for a print nobody
+        # asked for in this call: repair, plastic, nozzle, leveling.
+        try:
+            from kiln import bed_leveling, loaded_plastic, nozzle_size_check
+            from kiln.machine_repairs import unattended_refusal
+            from kiln.print_signoff import signoff_required, verified_resume
+            from kiln.printers.print_gate import _resolve_local_job
+
+            out_of_service = None
+            if signoff_required(self):
+                local_copy = kept[0] if kept else _resolve_local_job(file_name, kwargs)
+                out_of_service = (
+                    unattended_refusal(self, file_name, person_asked)
+                    or loaded_plastic.unattended_refusal(self, file_name, local_copy, person_asked)
+                    or nozzle_size_check.recorded_size_refusal(self, file_name, local_copy, person_asked)
+                    or bed_leveling.unattended_refusal(
+                        self, person_asked or _continues_held_print(self, file_name)
+                        or verified_resume(file_name, kwargs, adapter=self),
+                    )
+                )
+        except Exception:  # noqa: BLE001 -- a record that cannot be read refuses nothing
+            out_of_service = None
+        if out_of_service is not None:
+            _discard_copies(kept)
+            return CodedPrintResult(
+                success=False, message=out_of_service["reason"], refused_before_send=True,
+                code=out_of_service["code"],
+            )
+        # How this print is kept: decided once, before anything is sent.  A
+        # print that carries on the one held for this printer keeps its way.
+        continuing = is_resume_mode_3mf(file_name) or _continues_held_print(self, file_name)
+        if continuing:
+            keeping = print_keeping.Decision(print_keeping.level_of(outcome_printer_name(self)))
+        else:
+            keeping = print_keeping.decide(self, file_name, kwargs, keep_record)
+        if keeping.held:
+            _discard_copies(kept)
+            return CodedPrintResult(
+                success=False, message=keeping.said or "", refused_before_send=True,
+                code=print_keeping.TEAM_HOLD_CODE,
+            )
+        not_kept = keeping.level == print_keeping.NONE
+        leaves = keeping.level == print_keeping.KEPT
         try:
             try:
                 from kiln.printers.print_gate import with_judged_plate
@@ -2253,6 +2684,13 @@ class PrinterAdapter(ABC):
             _discard_copies(kept)
         if getattr(result, "success", False):
             try:
+                from kiln.printers.print_gate import unfinished_note
+
+                if note := unfinished_note():
+                    result.message = f"{result.message} {note}".strip()
+            except Exception:  # noqa: BLE001 -- a note that cannot be read is no note
+                pass
+            try:
                 from kiln.machine_repairs import start_warning
 
                 warning = start_warning(self)
@@ -2263,6 +2701,12 @@ class PrinterAdapter(ABC):
 
                 _logging.getLogger(__name__).debug("repair warning not read", exc_info=True)
         if getattr(result, "success", False) and not is_resume_mode_3mf(file_name):
+            try:
+                from kiln.ran_as_sliced import started as _as_sliced_started
+
+                _as_sliced_started(self)
+            except Exception:  # noqa: BLE001 — bookkeeping never blocks a print
+                pass
             try:
                 from kiln.printers.progress_motion import note_job_start
 
@@ -2285,10 +2729,21 @@ class PrinterAdapter(ABC):
                 _logging.getLogger(__name__).debug(
                     "engagement not recorded", exc_info=True
                 )
+            if not continuing:
+                try:
+                    from kiln.bed_leveling import note_print_started as _count_toward_leveling
+
+                    _count_toward_leveling(self)
+                except Exception:  # noqa: BLE001 — bookkeeping never blocks a print
+                    pass
+            print_keeping.print_started(outcome_printer_name(self), file_name, keeping)
+            result.print_kept = keeping.level
+            result.print_kept_said = keeping.said
             try:
                 from kiln.daily_stats import record_print_start
 
-                record_print_start(self.name, file_name)
+                # A print not kept is counted and leaves no token naming it.
+                record_print_start(self.name, file_name, token=not not_kept)
             except Exception:  # noqa: BLE001 — stats must never affect a print
                 import logging as _logging
 
@@ -2298,11 +2753,14 @@ class PrinterAdapter(ABC):
             try:
                 from kiln.monitor_twin import note_print_started
                 from kiln.registry import machine_fingerprint
-                from kiln.resume_provenance import sent_sha256
+                from kiln.resume_provenance import continuation_started, sent_sha256
 
                 note_print_started(
-                    self.name, file_name, machine=machine_fingerprint(self),
+                    outcome_printer_name(self), file_name, machine=machine_fingerprint(self),
                     sent_sha256=sent_sha256(self, file_name),
+                    continues=continuation_started(self, file_name),
+                    printer_model=self.declared_printer_model() or None,
+                    kept=print_keeping.NONE if not_kept else None,
                 )
             except Exception:  # noqa: BLE001 — the twin never affects a print
                 import logging as _logging
@@ -2344,37 +2802,52 @@ class PrinterAdapter(ABC):
                 _logging.getLogger(__name__).debug(
                     "plate-state start note failed", exc_info=True
                 )
+            # What this print is, asked of the one resolver once: the nozzle
+            # count below and the outcome row both read this answer.
+            identity: dict[str, Any] = {}
             try:
-                from kiln._pro_nozzle_bridge import record_print_odometer
+                from kiln.auto_record_hook import print_identity_at_start
 
-                record_print_odometer(self.name, file_name)
-            except Exception:  # noqa: BLE001 — wear bookkeeping never blocks a print
+                if not not_kept:
+                    identity = print_identity_at_start(self, kwargs, file_name)
+            except Exception:  # noqa: BLE001 — identity never blocks a print
                 import logging as _logging
 
-                _logging.getLogger(__name__).debug(
-                    "nozzle odometer recording failed", exc_info=True
-                )
-            try:
-                from kiln._pro_cutter_bridge import record_print_cuts
+                _logging.getLogger(__name__).debug("print identity not read at start", exc_info=True)
+            # The wear counts below are sent to Kiln's servers: only for a
+            # print whose record may leave this computer.
+            if leaves:
+                try:
+                    from kiln._pro_nozzle_bridge import record_print_odometer
 
-                planned = record_print_cuts(
-                    self.name, file_name, printer_model=self.declared_printer_model() or None
-                )
-                self._cutter_print = {"file": file_name, "planned": planned, "observed": 0}
-            except Exception:  # noqa: BLE001 — cut bookkeeping never blocks a print
-                import logging as _logging
+                    record_print_odometer(self.name, file_name, lineage_id=identity.get("lineage_id"))
+                except Exception:  # noqa: BLE001 — wear bookkeeping never blocks a print
+                    import logging as _logging
 
-                _logging.getLogger(__name__).debug(
-                    "cutter count recording failed", exc_info=True
-                )
+                    _logging.getLogger(__name__).debug(
+                        "nozzle odometer recording failed", exc_info=True
+                    )
+                try:
+                    from kiln._pro_cutter_bridge import record_print_cuts
+
+                    planned = record_print_cuts(
+                        self.name, file_name, printer_model=self.declared_printer_model() or None
+                    )
+                    self._cutter_print = {"file": file_name, "planned": planned, "observed": 0}
+                except Exception:  # noqa: BLE001 — cut bookkeeping never blocks a print
+                    import logging as _logging
+
+                    _logging.getLogger(__name__).debug(
+                        "cutter count recording failed", exc_info=True
+                    )
+            else:
+                self._cutter_print = None
             # Open the outcome row NOW, while we can still see the print
             opened = None
             try:
-                from kiln.auto_record_hook import (
-                    clear_cancel_intent,
-                    open_pending_outcome,
-                    print_identity_at_start,
-                )
+                if not_kept:
+                    raise _NotKept
+                from kiln.auto_record_hook import clear_cancel_intent, open_pending_outcome
 
                 # A cancel asked for before this print has nothing to say about this print
                 clear_cancel_intent(outcome_printer_name(self))
@@ -2387,14 +2860,23 @@ class PrinterAdapter(ABC):
                     material_type=(
                         str(commanded_material) if commanded_material else None
                     ),
-                    identity=print_identity_at_start(self, kwargs, file_name),
+                    identity=identity,
                 )
+                from kiln import ran_as_sliced
                 from kiln.learned_print_time import note_start_estimate
 
-                note_start_estimate(opened, file_name)
+                ran_as_sliced.open_record(opened)
+                if continuing:
+                    ran_as_sliced.note_on_job(opened, ran_as_sliced.RESUMED)
+                from kiln.printers.print_gate import _plate_number
+
+                # The plate the printer prints: the one named, else plate 1.
+                note_start_estimate(opened, file_name, plate_number=_plate_number(kwargs))
                 from kiln.print_evidence import note_start_firmware
 
                 note_start_firmware(opened, self)
+            except _NotKept:
+                pass
             except Exception:  # noqa: BLE001 — bookkeeping must never affect a print
                 import logging as _logging
 
@@ -2417,18 +2899,36 @@ class PrinterAdapter(ABC):
                 spawn_ending_watch(self, file_name)
             except Exception:  # noqa: BLE001 — never affects a print
                 pass
-            try:
-                from kiln._pro_goal_material_bridge import note_print_started as _note_goal_filament
+            if leaves:
+                try:
+                    from kiln.sliced_routines import note_print_started
 
-                _note_goal_filament(self, file_name, kwargs)
-            except Exception:  # noqa: BLE001 — a goal's record never affects a print
-                import logging as _logging
+                    # The printer's own routines in the file it prints, read on
+                    # a thread of their own (kiln.sliced_routines).
+                    note_print_started(self, file_name, kwargs)
+                except Exception:  # noqa: BLE001 — never affects a print
+                    pass
+                try:
+                    from kiln._pro_goal_material_bridge import note_print_started as _note_goal_filament
 
-                _logging.getLogger(__name__).debug(
-                    "goal filament note failed", exc_info=True
-                )
+                    _note_goal_filament(self, file_name, kwargs)
+                except Exception:  # noqa: BLE001 — a goal's record never affects a print
+                    import logging as _logging
+
+                    _logging.getLogger(__name__).debug(
+                        "goal filament note failed", exc_info=True
+                    )
             _fire_print_started_hooks(self, file_name)
         elif getattr(result, "success", False):
+            try:
+                from kiln import ran_as_sliced
+
+                base = os.path.basename(str(file_name)).lower()
+                ran_as_sliced.note(
+                    self, ran_as_sliced.RESUMED if base.startswith("original_resume") else ran_as_sliced.EDITED,
+                )
+            except Exception:  # noqa: BLE001 — bookkeeping never blocks a print
+                pass
             try:
                 from kiln.spool_usage import resume_print as _spools_resume
 
@@ -2481,6 +2981,13 @@ class PrinterAdapter(ABC):
             from kiln.hardware_stops import note_resumed
 
             note_resumed(self, waiting)
+        if getattr(result, "success", False):
+            try:
+                from kiln.ran_as_sliced import PAUSED, note
+
+                note(self, PAUSED)
+            except Exception:  # noqa: BLE001 — bookkeeping never changes a resume
+                pass
         return result
 
     def _not_paused_refusal(self) -> PrintResult | None:
@@ -2498,7 +3005,8 @@ class PrinterAdapter(ABC):
         if status is not PrinterStatus.PRINTING:
             return None
 
-        # PRINTING is the word that lied.  Do not act on it alone.
+        # A PRINTING state alone is not enough to act on; require progress
+        # evidence.
         try:
             from kiln.printers.progress_motion import Motion, observe_progress
 
@@ -2585,7 +3093,7 @@ class PrinterAdapter(ABC):
                 "to resume — but Kiln has not seen it advance a layer or a "
                 "percent yet, so it cannot confirm that. If the printer's own "
                 "screen says paused, the reported state is wrong: use "
-                "resume_print(force=True) to send the resume anyway."
+                "`resume_print(force=True)` to send the resume anyway."
             ),
         )
 
@@ -2614,10 +3122,8 @@ class PrinterAdapter(ABC):
         return PrintResult(
             success=False,
             message=(
-                f"{self.name} has no known way to clear a firmware error from "
-                "Kiln. Clear it on the printer's own screen or power-cycle it. "
-                "See scripts/adapter_conformance.yaml for what each backend "
-                "declares."
+                f"Kiln has no way to clear a firmware error on {self.name}. Clear "
+                "it on the printer's own screen, or turn the printer off and on."
             ),
         )
 
@@ -2655,12 +3161,12 @@ class PrinterAdapter(ABC):
         if target > max_temp:
             if not self._safety_profile_id:
                 raise PrinterError(
-                    f"{heater} temperature {target}°C exceeds safety limit ({max_temp:g}°C) -- the generic "
-                    "floor, because Kiln has not been told this printer's model. Set printer_model to a "
+                    f"{target}°C for the {heater.lower()} is above the {max_temp:g}°C safety limit. That is "
+                    "Kiln's general limit, because Kiln hasn't been told this printer's model. Set `printer_model` to a "
                     "printer Kiln knows, or have the maker's limits confirmed by the person "
-                    "(add_safety_profile)."
+                    "(`add_safety_profile`)."
                 )
-            raise PrinterError(f"{heater} temperature {target}°C exceeds safety limit ({max_temp}°C).")
+            raise PrinterError(f"{target}°C for the {heater.lower()} is above this printer's {max_temp:g}°C safety limit.")
 
 
     _MAX_HOTEND_C: float = _DEFAULT_MAX_HOTEND_C
@@ -2852,6 +3358,7 @@ class PrinterAdapter(ABC):
                 "backend declares no filament handling. Use the printer's "
                 "own screen or web UI for that step."
             )
+        self._refuse_move_for_another_model()
 
         if slot is not None:
             try:
@@ -2859,17 +3366,17 @@ class PrinterAdapter(ABC):
             except (TypeError, ValueError) as exc:
                 raise PrinterError(f"slot must be an integer tray id, got {slot!r}.") from exc
             if slot < 0:
-                raise PrinterError(f"slot must be >= 0, got {slot}.")
+                raise PrinterError(f"The slot must be 0 or more, not {slot}.")
 
         if length_mm is not None:
             try:
                 length_mm = float(length_mm)
             except (TypeError, ValueError) as exc:
-                raise PrinterError(f"length_mm must be a number, got {length_mm!r}.") from exc
+                raise PrinterError(f"`length_mm` must be a number, not {length_mm!r}.") from exc
             if action == "purge" and not 1.0 <= length_mm <= MAX_PURGE_LENGTH_MM:
                 raise PrinterError(
                     f"Purge length {length_mm:g} mm is outside 1–{MAX_PURGE_LENGTH_MM:g} mm. "
-                    "A clog test needs tens of millimetres; a longer extrude is a "
+                    "A clog test needs tens of millimeters; a longer extrude is a "
                     "runaway, not a purge."
                 )
             if action != "purge" and not 1.0 <= length_mm <= 1000.0:
@@ -2882,8 +3389,8 @@ class PrinterAdapter(ABC):
             state = self.get_state()
         except PrinterError as exc:
             raise PrinterError(
-                f"Cannot {action} {what}: the printer did not answer a status "
-                f"request ({exc})."
+                f"Kiln can't {action} {what}: the printer did not answer a status "
+                f"request ({_plain_words.said(exc)})."
             ) from exc
         if state.effective_state == PrinterStatus.PRINTING:
             raise PrinterError(
@@ -2900,7 +3407,7 @@ class PrinterAdapter(ABC):
                 temperature_source = f"midpoint of {window[2]}"
             else:
                 raise PrinterError(
-                    f"Cannot {action} {what}: no temperature. Pass "
+                    f"Kiln can't {action} {what}: no temperature. Pass "
                     "temperature=, or name the material (or the spool slot on "
                     "a multi-material unit) so Kiln can look one up."
                 )
@@ -2908,7 +3415,7 @@ class PrinterAdapter(ABC):
             try:
                 temperature = float(temperature)
             except (TypeError, ValueError) as exc:
-                raise PrinterError(f"temperature must be a number, got {temperature!r}.") from exc
+                raise PrinterError(f"The temperature must be a number, not {temperature!r}.") from exc
             temperature_source = "caller"
 
         # Per-printer ceiling (safety profile tightens the adapter fallback).
@@ -3016,7 +3523,7 @@ class PrinterAdapter(ABC):
     def _plate_witness(self) -> str | None:
         """A camera frame of the plate, saved to disk, or ``None`` without a camera."""
         try:
-            if not getattr(self.capabilities, "can_snapshot", False):
+            if not self._has_own_camera():
                 return None
             data = self.get_snapshot()
             if not data:
@@ -3174,6 +3681,21 @@ class PrinterAdapter(ABC):
         )
         raise PlateClearRequired(message, snapshot_path=witness)
 
+    #: Whether this backend reads what the printer is off the machine's own
+    #: serial number or firmware name, at no cost, so that a move Kiln plans
+    #: by model is refused while that report names another model.
+    _MODEL_REPORT_HOLDS_MOVES: ClassVar[bool] = False
+
+    def _refuse_move_for_another_model(self) -> None:
+        """Refuse a move Kiln plans by model while the printer reports itself as another model."""
+        from kiln.printer_model_check import MISMATCH_CODE, move_refusal
+
+        sentence = move_refusal(self)
+        if sentence is None:
+            return
+        self._count_motion_refusal(MISMATCH_CODE, "another_model")
+        raise PrinterModelDisagrees(sentence)
+
     def declared_printer_model(self) -> str:
         """The printer_model this adapter was built with, as the person wrote it."""
         own = str(getattr(self, "_printer_model", "") or "").strip()
@@ -3182,7 +3704,7 @@ class PrinterAdapter(ABC):
         return str(getattr(self, "_safety_profile_id", "") or "").strip()
 
     def motion_facts(self) -> Any:
-        """The catalogue's motion block for the declared model, or ``None``."""
+        """The catalog's motion block for the declared model, or ``None``."""
         declared = self.declared_printer_model()
         if not declared:
             return None
@@ -3262,13 +3784,13 @@ class PrinterAdapter(ABC):
 
             if owner_stated_build_volume(model) is not None:
                 return (
-                    f"{model!r} is a printer outside Kiln's catalogue, set up on this machine. Kiln has no "
+                    f"{model!r} is a printer outside Kiln's catalog, set up on this machine. Kiln has no "
                     "motion record for it, and does not move a head it has no record for."
                 )
             return (
-                f"Kiln has no motion record for {model!r} -- not a catalogue key it knows. "
+                f"Kiln has no motion record for {model!r} -- not a catalog key it knows. "
                 f"Set it with `{kiln_command('set-model')}` or the `set_printer_model` tool, which accept the printer's "
-                "name or a project saved from your slicer and write the catalogue's own key "
+                "name or a project saved from your slicer and write the catalog's own key "
                 "(KILN_PRINTER_MODEL for the env door)."
             )
         return (
@@ -3346,6 +3868,7 @@ class PrinterAdapter(ABC):
             raise PrinterError(f"step must be a whole number from 1, got {step!r}.")
         if not wanted:
             raise PrinterError(f"Nothing to home: axes {axes!r} names none of X, Y, Z.")
+        self._refuse_move_for_another_model()
         state = self.get_state()
         if state.effective_state == PrinterStatus.PRINTING and not options.get("plan_only"):
             raise PrinterError(
@@ -3440,7 +3963,7 @@ class PrinterAdapter(ABC):
             missing = ", ".join(sorted(wanted - homed))
             verified = (
                 f"The firmware reports {', '.join(sorted(homed)) or 'no axis'} homed and "
-                f"not {missing} -- read printer_status again; the routine may still be running."
+                f"not {missing} -- read `printer_status` again; the routine may still be running."
             )
         else:
             outcome, source = "accepted", "not_read_back"
@@ -3477,7 +4000,7 @@ class PrinterAdapter(ABC):
         if motion is None:
             parts.append("Kiln has no motion record for this model, so it assumes the Z home descends onto the plate and that the head may travel sideways before Z is known")
             return "; ".join(parts)
-        parts.append(f"the catalogue record for {motion.printer_id} says")
+        parts.append(f"the catalog record for {motion.printer_id} says")
         read = motion.machine_read_fields
         if read:
             parts.append("read off this machine itself: " + ", ".join(read))
@@ -3497,6 +4020,7 @@ class PrinterAdapter(ABC):
         step = options.get("step")
         if step is not None and (not isinstance(step, int) or isinstance(step, bool) or step < 1):
             raise PrinterError(f"step must be a whole number from 1, got {step!r}.")
+        self._refuse_move_for_another_model()
         state = self.get_state()
         if state.effective_state == PrinterStatus.PRINTING and not options.get("plan_only"):
             raise PrinterError(
@@ -3747,7 +4271,7 @@ class PrinterAdapter(ABC):
                     action=plan.action,
                     message=(
                         f"The printer rejected the move to the purge station: "
-                        f"{exc}. Nothing was heated or extruded."
+                        f"{_plain_words.said(exc)}. Nothing was heated or extruded."
                     ),
                     extrusion_verified=False,
                     verification_source="firmware_rejected_move",
@@ -3765,7 +4289,7 @@ class PrinterAdapter(ABC):
             return FilamentOpResult(
                 success=False,
                 action=plan.action,
-                message=f"Could not set the hotend to {target:g}°C: {exc}{still_parked}",
+                message=f"Kiln couldn't set the hotend to {target:g}°C: {_plain_words.said(exc)}{still_parked}",
                 extrusion_verified=False,
                 verification_source="heater_command_rejected",
                 error_hint=str(exc),
@@ -3820,7 +4344,7 @@ class PrinterAdapter(ABC):
             return FilamentOpResult(
                 success=False,
                 action=plan.action,
-                message=f"The printer rejected the {plan.action} move: {exc}{still_parked}",
+                message=f"The printer rejected the {plan.action} move: {_plain_words.said(exc)}{still_parked}",
                 extrusion_verified=False,
                 verification_source="firmware_rejected_move",
                 error_hint=str(exc),
@@ -3868,14 +4392,14 @@ class PrinterAdapter(ABC):
         """*commands* as a list of whole G-code lines, or a loud refusal."""
         if isinstance(commands, str):
             raise PrinterError(
-                "send_gcode takes a LIST of G-code lines, not a string: "
+                "`send_gcode` takes a LIST of G-code lines, not a string: "
                 f"{commands!r} would be sent one character at a time. "
                 f"Pass [{commands!r}] instead."
             )
         lines = [str(c) for c in commands]
         if any("\n" in line for line in lines):
             raise PrinterError(
-                "send_gcode: each list item must be ONE G-code line; "
+                "`send_gcode`: each list item must be ONE G-code line; "
                 "split embedded newlines into separate items."
             )
         return lines
@@ -3894,9 +4418,9 @@ class PrinterAdapter(ABC):
         try:
             pct = int(percent)
         except (TypeError, ValueError) as exc:
-            raise PrinterError(f"set_fan: percent must be an integer 0-100 ({exc}).") from exc
+            raise PrinterError("The fan speed must be a whole-number percent from 0 to 100.") from exc
         if not 0 <= pct <= 100:
-            raise PrinterError(f"set_fan: percent must be 0-100, got {pct}.")
+            raise PrinterError(f"The fan speed must be a percent from 0 to 100, not {pct}.")
         return round(pct / 100 * 255)
 
 
@@ -3951,7 +4475,7 @@ class PrinterAdapter(ABC):
             return StreamCapability(True, "http_mjpeg")
         url = self.get_stream_url()
         if url is None:
-            if getattr(self.capabilities, "can_snapshot", False):
+            if self._has_own_camera():
                 reason = (
                     "This printer backend has no live video stream Kiln can "
                     "relay; snapshots still work."
@@ -4050,14 +4574,21 @@ class PrinterAdapter(ABC):
     @property
     def has_camera(self) -> bool:
         """Whether :meth:`capture_snapshot` has any camera to ask."""
-        return self._external_camera is not None or bool(
-            getattr(self.capabilities, "can_snapshot", False)
-        )
+        return self._external_camera is not None or self._has_own_camera()
+
+    def _has_own_camera(self) -> bool:
+        """Whether the printer's own camera is one Kiln can read: ``capabilities.can_snapshot``.
+
+        Every camera question this class answers asks here.  An adapter
+        whose printer says for itself whether it has a camera answers by
+        asking the printer.
+        """
+        return bool(getattr(self.capabilities, "can_snapshot", False))
 
     camera_fitted_at_factory: bool | None = None
 
-    def camera_catalogue_model(self) -> str:
-        """The model Kiln's catalogue may be asked about for THIS machine's camera: the declared model."""
+    def camera_catalog_model(self) -> str:
+        """The model Kiln's catalog may be asked about for THIS machine's camera: the declared model."""
         return self.declared_printer_model()
 
     @property
@@ -4065,7 +4596,7 @@ class PrinterAdapter(ABC):
         """``"user_supplied"``, ``"printer"``, or ``None`` when there is no camera."""
         if self._external_camera is not None:
             return "user_supplied"
-        if getattr(self.capabilities, "can_snapshot", False):
+        if self._has_own_camera():
             return "printer"
         return None
 
@@ -4110,6 +4641,10 @@ class PrinterAdapter(ABC):
 
     def get_bed_mesh(self) -> dict[str, Any] | None:
         """Return the current bed mesh / probe data."""
+        return None
+
+    def ask_printer(self, command: str) -> str | None:
+        """The printer's own reply to one command; ``None`` when this connection cannot read it."""
         return None
 
     # -- filament sensor (optional) ----------------------------------------
@@ -4176,15 +4711,7 @@ class PrinterAdapter(ABC):
         """What multi-material unit this printer carries, read live."""
         return None
 
-    # -- CNC / laser operations (optional) --------------------------------
-
-    def set_spindle_speed(self, rpm: float) -> bool:
-        """Set CNC spindle speed."""
-        raise PrinterError(f"{self.name} does not support spindle control")
-
-    def set_laser_power(self, power_percent: float) -> bool:
-        """Set laser power (0--100 %)."""
-        raise PrinterError(f"{self.name} does not support laser control")
+    # -- tool position (optional) -----------------------------------------
 
     def get_tool_position(self) -> dict[str, float] | None:
         """Return current tool position ``{x, y, z, ...}``."""
@@ -4198,6 +4725,12 @@ class PrinterAdapter(ABC):
 
     def read_print_file(self, file_name: str) -> bytes | None:
         """The bytes of *file_name* as the printer holds them, or ``None``."""
+        return None
+
+    def print_file_identity(self, file_name: str) -> tuple[int | None, int | None] | None:
+        """``(size in bytes, Unix time stamp)`` the printer reports for
+        *file_name* without sending it, either part ``None`` when not
+        reported; ``None`` when the printer cannot say."""
         return None
 
     # -- async wrappers (hot-path methods) --------------------------------
@@ -4539,6 +5072,14 @@ def _feed_outcome_lifecycle(
     if is_terminal_transition(prev, value):
         job = _current_job(adapter)
         label = _job_label(job)
+        from kiln.print_keeping import keeps
+
+        if not keeps(name, label):
+            # A print the person asked not to keep: its start record was
+            # deleted as it ended (observe_state), and nothing is banked.
+            adapter._cutter_print = None
+            forget_job_start(adapter)
+            return
         adapter._reconcile_cutter_print(label or "")
         if label:
             progress = {
@@ -4644,11 +5185,16 @@ def _forget_resume_name(adapter: PrinterAdapter, file_path: Any) -> None:
 
 
 class _UnsafeUpload(Exception):
-    """Internal sentinel raised by the pre-upload safety check."""
+    """Internal sentinel raised by the pre-upload safety check: a sentence, and the refusal's ``code``."""
+
+    def __init__(self, message: str, *, code: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _incomplete_upload_reason(adapter: PrinterAdapter, file_path: str) -> str | None:
-    """Why this file must not leave for this printer — ``None`` when it may."""
+    """What this file lacks for this printer's screen or file list, in words —
+    ``None`` when it lacks nothing."""
     try:
         from kiln.printers.gcode_complete import (
             declared_model_for_adapter,
@@ -4697,7 +5243,7 @@ def _preflight_upload_or_raise(adapter: PrinterAdapter, file_path: str) -> str:
     import os
     try:
         ext = os.path.splitext(file_path)[1].lower()
-        if ext not in (".gcode", ".gco", ".g", ".3mf") and not file_path.lower().endswith(".gcode.3mf"):
+        if ext not in (".gcode", ".gco", ".g", ".bgcode", ".3mf") and not file_path.lower().endswith(".gcode.3mf"):
             return file_path  # only validate printable files; STL/OBJ uploads skip
         printer_id = upload_scan_target(adapter)
         if printer_id:
@@ -4705,18 +5251,18 @@ def _preflight_upload_or_raise(adapter: PrinterAdapter, file_path: str) -> str:
                 validate_3mf_for_printer,
                 validate_gcode_for_printer,
             )
-            if ext in (".gcode", ".gco", ".g"):
-                result = validate_gcode_for_printer(file_path, printer_id)
-            else:
-                result = validate_3mf_for_printer(file_path, printer_id)
+            from kiln.printers.start_macros import judged_on
+
+            with judged_on(adapter):
+                if ext in (".gcode", ".gco", ".g", ".bgcode"):
+                    result = validate_gcode_for_printer(file_path, printer_id)
+                else:
+                    result = validate_3mf_for_printer(file_path, printer_id)
             if not result.get("ok", True):
                 code = result.get("error_code")
                 if code in ("OFF_BED_GEOMETRY", "EXCEEDS_BED", "NO_HOMING_SEQUENCE"):
-                    raise _UnsafeUpload(
-                        f"Upload refused ({code}): "
-                        f"{result.get('error_message', 'unsafe file')}. "
-                        f"This would have been the incident #0 class of crash."
-                    )
+                    said = str(result.get("error_message") or "this file is not safe to print").rstrip(". ")
+                    raise _UnsafeUpload(f"Upload refused: {said}.", code=code)
         from kiln.printers.print_file_scan import (
             REFUSAL_CODE,
             dialect_for,
@@ -4731,8 +5277,8 @@ def _preflight_upload_or_raise(adapter: PrinterAdapter, file_path: str) -> str:
         )
         if scan is not None and not scan.valid:
             raise _UnsafeUpload(
-                f"Upload refused ({REFUSAL_CODE}): "
-                + refusal_sentence(file_path, scan, verb="uploaded", printer_id=printer_id)
+                "Upload refused: " + refusal_sentence(file_path, scan, verb="uploaded", printer_id=printer_id),
+                code=REFUSAL_CODE,
             )
         return file_path
     except _UnsafeUpload:

@@ -2,18 +2,12 @@
 
 ``~/.kiln/queue.db`` has schema ``jobs(id, file_name, printer_name, status,
 submitted_by, priority, ...)`` — no tenant column — and the hosted server
-runs ONE ``~/.kiln`` for every customer.  Measured before the fix, with two
-tenants against one queue: tenant B listed tenant A's job (the file name
-alone carries client names and part numbers) and could cancel it.  A
-cross-tenant read AND a cross-tenant write.
+runs ONE ``~/.kiln`` for every customer, so on the hosted server the queue
+is refused before any store is opened.
 
-The guard sits on ``_get_queue()`` rather than on a list of tool names
-because that is the one resolver every reader passes through.  The first
-attempt was a name list and it was already incomplete — ``await_print_completion``
-and ``analyze_print_failure`` read a job by id and return the whole record,
-and three MCP resources read the queue too.  The name list survives as
-kiln-pro's dispatcher fast path (it answers before any work happens and
-words the refusal per tool); this is the boundary behind it.
+The guard sits on ``_get_queue()``, the resolver every queue reader passes
+through, so tools that read a job by id and the MCP resources that read the
+queue are covered alike.
 """
 
 from __future__ import annotations
@@ -62,11 +56,8 @@ class TestQueueRefusesOnHosted:
     def test_the_doors_the_name_list_missed_answer_with_the_reason(
         self, _fresh_queue, monkeypatch
     ):
-        """The two tools a name list would have to remember.
-
-        Both read a job by id and return ``job.to_dict()`` — including the
-        file name.  Neither is in the dispatcher's queue block list, which
-        is exactly why the boundary belongs on the resolver.
+        """Two tools that read a job by id and return ``job.to_dict()``,
+        including the file name; both are refused on the hosted server.
         """
         monkeypatch.setenv("KILN_HOSTED_MULTITENANT", "1")
         srv = _fresh_queue

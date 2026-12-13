@@ -22,7 +22,10 @@ from typing import Any
 
 import click
 
+from kiln import plain_words as _plain_words
+from kiln.api_device import client_headers
 from kiln.cli.history_commands import _finish, _shown
+from kiln.served_answer import read_refusal
 
 _ARTIFACT_TYPES = click.Choice(["design", "preset", "feature"])
 
@@ -471,7 +474,7 @@ def ab_report(design_id: str, min_outcomes: int, json_mode: bool) -> None:
 
 @click.group("creator")
 def creator_group() -> None:
-    """The creator credit and licence Kiln puts on your signed files."""
+    """The creator credit and license Kiln puts on your signed files."""
 
 
 @creator_group.command("show")
@@ -489,8 +492,8 @@ def creator_show(json_mode: bool) -> None:
 @click.option("--license-name", default=None)
 @click.option("--license-url", default=None)
 @click.option("--license-text", default=None)
-@click.option("--clear-license", is_flag=True, help="Remove the saved licence terms.")
-@click.option("--license-on/--license-off", default=None, help="Show the licence on your files.")
+@click.option("--clear-license", is_flag=True, help="Remove the saved license terms.")
+@click.option("--license-on/--license-off", default=None, help="Show the license on your files.")
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def creator_set(handle: str, show_on_artifacts: bool | None, links: tuple[str, ...], clear_links: bool,
                 license_name: str | None, license_url: str | None, license_text: str | None,
@@ -509,15 +512,15 @@ def creator_set(handle: str, show_on_artifacts: bool | None, links: tuple[str, .
             if not separator:
                 raise click.UsageError("Each --link must look like LABEL=HTTPS_URL.")
             parsed.append({"label": label, "url": url})
-    licence: dict[str, Any] | None = None
+    license: dict[str, Any] | None = None
     if clear_license:
-        licence = {}
+        license = {}
     elif license_name or license_url or license_text:
-        licence = {k: v for k, v in (("name", license_name), ("terms_url", license_url),
+        license = {k: v for k, v in (("name", license_name), ("terms_url", license_url),
                                      ("terms_text", license_text)) if v}
     _finish(
         _ask("set_creator_credit", handle=handle, show_on_artifacts=show_on_artifacts, links=parsed,
-             default_license=licence, show_license_on_artifacts=license_on),
+             default_license=license, show_license_on_artifacts=license_on),
         json_mode, lambda a: json.dumps({"profile": a.get("profile")}, indent=2),
     )
 
@@ -563,6 +566,95 @@ def design_unarchive(design_id: str, json_mode: bool) -> None:
     _finish(_ask("unarchive_design", design_id=design_id), json_mode, _say_archive)
 
 
+def _delete_question(answer: dict[str, Any], design_id: str) -> str:
+    """The first answer, said to a person at a terminal (the answer's own
+    ``message`` is worded for an agent's second call)."""
+    where = answer.get("where") or "everywhere"
+    name = _shown(design_id)
+    if answer.get("action") != "permanent_delete":
+        lines = [f"Archive '{name}'? It is hidden everywhere, kept whole, and can be brought back any time."]
+    elif where == "computer":
+        lines = [f"Remove '{name}' from this computer?"]
+    elif where == "account":
+        lines = [f"Erase '{name}' from your Kiln account for good? The copy on this computer is kept."]
+    else:
+        lines = [f"Erase '{name}' for good, from your Kiln account and this computer?"]
+    if answer.get("what_is_lost"):
+        lines.append(_shown(answer["what_is_lost"]))
+    lines += [f"  - {_shown(line)}" for line in answer.get("goes_with_it") or []]
+    return "\n".join(lines)
+
+
+def _say_delete(answer: dict[str, Any]) -> str:
+    """What happened in each place, and what can be brought back."""
+    if answer.get("confirm_required"):
+        return _shown(str(answer.get("message") or ""), lines=True)
+    happened = answer.get("what_happened") if isinstance(answer.get("what_happened"), dict) else {}
+    lines = []
+    if happened.get("account"):
+        lines.append(f"Your Kiln account: {happened['account']}.")
+    if happened.get("computer"):
+        lines.append(f"This computer: {happened['computer']}.")
+    if answer.get("bring_back"):
+        lines.append(f"Can be brought back: {answer['bring_back']}")
+    return _shown("\n".join(lines) or "Deleted.", lines=True)
+
+
+@click.command("delete")
+@click.argument("design_id")
+@click.option("--permanent", is_flag=True, help="Erase it for good instead of archiving it.")
+@click.option(
+    "--where", type=click.Choice(["everywhere", "account", "computer"]), default="everywhere",
+    show_default=True,
+    help="With --permanent: remove it from your Kiln account, from this computer, or both.",
+)
+@click.option("--yes", is_flag=True, help="Do it without being asked to type the design's id.")
+@click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
+def design_delete(design_id: str, permanent: bool, where: str, yes: bool, json_mode: bool) -> None:
+    """Delete DESIGN_ID.  Archives it by default: hidden, kept whole, brought back any time.
+
+    With --permanent it is erased for good, from your Kiln account, this
+    computer, or both (--where).  It first says what will happen and asks
+    you to type the design's id.
+    """
+    if where != "everywhere" and not permanent:
+        click.echo(
+            "Removing it from one place is permanent there, so it needs --permanent. "
+            "Leave --where out to archive it everywhere instead (that can be undone).",
+            err=True,
+        )
+        sys.exit(1)
+    asked = _ask("delete_design", design_id=design_id, permanent=permanent, where=where)
+    if asked.get("this_computer") and not json_mode:
+        # The servers gave no answer (offline, signed out): nothing was
+        # deleted anywhere.  Say how to remove only the copy here.
+        click.echo(_shown(str(asked.get("error") or "Kiln's servers didn't answer."), lines=True), err=True)
+        click.echo(
+            "Nothing was deleted. To remove only this computer's copy, without your account: "
+            f"kiln design delete {design_id} --permanent --where computer",
+            err=True,
+        )
+        sys.exit(1)
+    if not asked.get("confirm_required"):
+        _finish(asked, json_mode, _say_delete)
+        return
+    if not yes:
+        if json_mode:
+            _finish(asked, json_mode, _say_delete)
+            return
+        click.echo(_delete_question(asked, design_id))
+        typed = click.prompt(
+            f"Type {design_id} to confirm, or press Enter to cancel", default="", show_default=False,
+        )
+        if typed.strip() != design_id:
+            click.echo("Nothing was deleted.")
+            return
+    _finish(
+        _ask("delete_design", design_id=design_id, permanent=permanent, where=where, confirm=design_id),
+        json_mode, _say_delete,
+    )
+
+
 # ---------------------------------------------------------------------------
 # kiln manual (the history of a design's assembly manuals)
 # ---------------------------------------------------------------------------
@@ -592,10 +684,11 @@ def _verify_file(path: str, *, release_id: str | None = None, design_id: str | N
     try:
         with open(path, "rb") as handle:
             resp = httpx.post(f"{_api_base()}/api/public/verify", files={"file": (Path(path).name, handle)},
-                              data=fields, timeout=120.0)
+                              data=fields, headers=client_headers(), timeout=120.0)
     except OSError as exc:
         return {"status": "error", "success": False, "code": "PDF_UNREADABLE",
-                "error": f"Could not read {path}: {exc.strerror or exc}"}
+                "error": f"Kiln couldn't read {path}: {_plain_words.said(exc)}.",
+                **_plain_words.detail_field(exc),}
     except Exception as exc:  # noqa: BLE001 — no answer is worded, never a yes
         return envelope_for_transport(tool, exc, host=_api_base(), kind="verdict")
     try:
@@ -655,7 +748,7 @@ def manual_verify_batch(paths: tuple[str, ...], release_id: str | None, json_mod
         verdict = _verdict(answer)
         failed = answer.get("status") == "error" or answer.get("success") is False
         results.append({"path": path, "authentic": bool(verdict.get("authentic")) and not failed,
-                        "error": answer.get("error") if failed else None,
+                        "error": read_refusal(answer).words("Kiln couldn't check this file.") if failed else None,
                         "reason": None if failed else verdict.get("reason")})
     authentic = sum(1 for r in results if r["authentic"])
     if json_mode:
@@ -833,7 +926,7 @@ _INTO_GROUPS: dict[str, tuple[click.Command, ...]] = {
     "release": (release_yank,),
     "merge": (merge_source,),
     "versions": (versions_best,),
-    "design": (design_archive, design_unarchive),
+    "design": (design_archive, design_unarchive, design_delete),
 }
 
 _TOP_LEVEL: tuple[click.Command, ...] = (

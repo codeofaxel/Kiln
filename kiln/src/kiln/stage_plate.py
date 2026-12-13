@@ -53,7 +53,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: Edge length of the reference plate, in millimetres.  Sits near the middle
+#: Edge length of the reference plate, in millimeters.  Sits near the middle
 #: of consumer FDM beds (Ender 235, Prusa 250, Bambu 256) so an unknown
 #: machine is neither flattered nor shortchanged.  The stage carries the same
 #: number as its own fallback — this one is what the payload states when it
@@ -62,7 +62,7 @@ DEFAULT_PLATE_MM = 256.0
 
 
 def _display_name(printer_id: str) -> str | None:
-    """Catalogue name for an already-canonical printer id, or ``None``.
+    """Catalog name for an already-canonical printer id, or ``None``.
 
     Exact match only.  The fuzzy lookups elsewhere fall back to a ``default``
     profile, which is fine for settings advice and wrong here: a plate etched
@@ -92,7 +92,7 @@ def resolve_stage_plate(printer_id: str | None = None) -> dict[str, Any]:
     """Resolve the plate for this install (or for an explicit *printer_id*).
 
     Falls back to :func:`default_stage_plate` for every unknown: no printer
-    model configured, a model the catalogue does not carry, a hosted process,
+    model configured, a model the catalog does not carry, a hosted process,
     or any error at all along the way.  A hosted call that carries the
     caller's printers (:mod:`kiln.callers_printers`) resolves the caller's.
     """
@@ -147,20 +147,20 @@ def attach_stage_plate(
     The single call every payload-producing door makes, so a door added later
     cannot ship a stage with no bed under it — or, the same mistake from the
     other side, a correct bed with the part parked in a corner of it.  The
-    stage draws the bed centred on the origin; geometry arrives wherever its
-    file put it (a slicer-placed 3MF sits at the bed's centre in ITS bed
+    stage draws the bed centered on the origin; geometry arrives wherever its
+    file put it (a slicer-placed 3MF sits at the bed's center in ITS bed
     coordinates, 128 mm from the origin).  A door that stamps no plate and
-    centres nothing renders a jar centred on the printer's plate at the far
-    corner of the stage's.  Centring lives here so the plate and the
+    centers nothing renders a jar centered on the printer's plate at the far
+    corner of the stage's.  Centering lives here so the plate and the
     placement cannot come apart.
 
     The same reasoning puts the slicer-added geometry here — skirt, brim,
     prime tower, supports, the things the printer prints that the model
     never contained (:mod:`kiln.slicer_geometry`).  They share the plate's
-    coordinate frame and must move with the same centring the part gets,
+    coordinate frame and must move with the same centering the part gets,
     so the one door that decides placement is the one that attaches them.
     When the slice says the slicer turned the part, the part is turned the
-    same way here, about its own centre, before the extras are laid
+    same way here, about its own center, before the extras are laid
     around it (:func:`kiln.slicer_geometry.apply_pose_to_payload`) — the
     stage shows what will print, and ``payload["pose"]`` says it did.
     A door passes ``gcode_path`` when it holds the slice (the print twin),
@@ -176,8 +176,8 @@ def attach_stage_plate(
     and height from the record, or — when a door holds a placement verdict
     and passes its block as *occupancy* — the engine's own reading, with the
     proposed spot.  A clear or unrecorded plate
-    carries none.  Rects are in bed millimetres with ``bed_mm`` alongside;
-    the part's own positions have been centred by :func:`stand_on_plate`,
+    carries none.  Rects are in bed millimeters with ``bed_mm`` alongside;
+    the part's own positions have been centered by :func:`stand_on_plate`,
     so a drawing places the occupant against ``proposed.rect_mm`` when the
     block has one and against the bed otherwise.
 
@@ -229,11 +229,9 @@ def occupancy_for_plate(plate: dict[str, Any] | None = None) -> dict[str, Any] |
 
 
 #: A print on the plate is drawn from its own files -- the model it was
-#: printed from, and the slicer's additions from its G-code -- never from
-#: the clearance engine's height grid, which is sized for checking where a
-#: head can go and reads as blocks when drawn.  Capped per print so a busy
-#: plate cannot swell the stage past what a panel will carry; a model over
-#: the cap is thinned by the mesh builder, never dropped silently.
+#: printed from, and the slicer's additions from its G-code.  Capped per print
+#: so a busy plate cannot swell the stage past what a panel will carry; a
+#: model over the cap is thinned by the mesh builder, never dropped silently.
 OCCUPANT_MAX_TRIANGLES = 40_000
 _OCCUPANT_MAX_PRINTS = 4
 _MODEL_SUFFIXES = (".3mf", ".stl", ".obj")
@@ -403,7 +401,7 @@ def resolve_sliced_gcode(
 ) -> str | None:
     """The sliced G-code to draw around *mesh_path*, or ``None``.
 
-    An explicit *gcode_path* is honoured as given — the door that holds a
+    An explicit *gcode_path* is honored as given — the door that holds a
     slice knows more than any ledger.  Otherwise the machine's own slice
     ledger answers, EXCEPT on the hosted server: one process there serves
     every customer out of one ``~/.kiln``, so its ledger is nobody's, and
@@ -490,7 +488,7 @@ def stand_on_plate(payload: dict | None) -> dict | None:
         dx = -(float(lo[0]) + float(hi[0])) / 2.0
         dy = -(float(lo[1]) + float(hi[1])) / 2.0
         if not dx and not dy:
-            return payload  # already centred — nothing to re-encode
+            return payload  # already centered — nothing to re-encode
 
         import numpy as np
 
@@ -507,7 +505,7 @@ def stand_on_plate(payload: dict | None) -> dict | None:
         bbox["min"] = [round(float(lo[0]) + dx, 4), round(float(lo[1]) + dy, 4), lo[2]]
         bbox["max"] = [round(float(hi[0]) + dx, 4), round(float(hi[1]) + dy, 4), hi[2]]
         # The slicer's additions share this frame and ride the same slide:
-        # a skirt left behind by a centring is a skirt around empty plate.
+        # a skirt left behind by a centering is a skirt around empty plate.
         if isinstance(payload.get("slicer"), dict):
             from kiln.slicer_geometry import shift_block
 
@@ -524,8 +522,8 @@ def stand_on_plate(payload: dict | None) -> dict | None:
             from kiln.mechanism_stage import shift_block as shift_mechanism
 
             shift_mechanism(payload["mechanism"], dx, dy)
-    except Exception:  # noqa: BLE001 — the stage may be off-centre, never broken
-        logger.debug("stage centring skipped", exc_info=True)
+    except Exception:  # noqa: BLE001 — the stage may be off-center, never broken
+        logger.debug("stage centering skipped", exc_info=True)
     return payload
 
 

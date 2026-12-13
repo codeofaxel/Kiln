@@ -308,7 +308,7 @@ class TestCenterModelOnBed:
     @patch("kiln.generation.validation.center_on_bed")
     def test_printer_id_resolves_bed_size(self, mock_center, _auth, mesh_tools) -> None:
         # Named by its display name; a synthetic printer the session holds
-        # (a 350 x 350 bed).  A real printer's bed is its catalogue record,
+        # (a 350 x 350 bed).  A real printer's bed is its catalog record,
         # which public CI does not hold.
         mock_center.return_value = {"translation_mm": {"x": 175, "y": 175, "z": 0}}
         result = mesh_tools["center_model_on_bed"](
@@ -752,7 +752,7 @@ class TestSimplifyMeshModel:
         assert result["reduction_pct"] == 50.0
         assert result["path"] == "/tmp/model_simplified.stl"
         mock_simplify.assert_called_once_with(
-            "/tmp/model.stl", target_ratio=0.5, output_path="",
+            "/tmp/model.stl", target_ratio=0.5, output_path="", max_megabytes=0,
         )
 
     @patch("kiln.server._check_auth", return_value=None)
@@ -764,8 +764,16 @@ class TestSimplifyMeshModel:
         )
 
         mock_simplify.assert_called_once_with(
-            "/tmp/m.stl", target_ratio=0.25, output_path="/tmp/out.stl",
+            "/tmp/m.stl", target_ratio=0.25, output_path="/tmp/out.stl", max_megabytes=0,
         )
+
+    @patch("kiln.server._check_auth", return_value=None)
+    @patch("kiln._pro_simplify_bridge.simplify")
+    def test_a_size_asked_for_reaches_the_simplifier(self, mock_simplify, _auth, mesh_tools) -> None:
+        mock_simplify.return_value = {"success": True, "path": "/tmp/out.stl"}
+        mesh_tools["simplify_mesh_model"](file_path="/tmp/m.stl", max_megabytes=50)
+
+        assert mock_simplify.call_args.kwargs["max_megabytes"] == 50
 
     @patch("kiln.server._check_auth", return_value=None)
     @patch("kiln._pro_simplify_bridge.simplify")
@@ -1130,7 +1138,7 @@ class TestAnalyzeMeshGeometryHonesty:
     ):
         """This tool never answers a .step by telling the user to convert it
         themselves: it goes through the shared mesh-input door.  Volume,
-        area, centre of mass and overhangs are all questions about the
+        area, center of mass and overhangs are all questions about the
         SHAPE, and a tessellation answers every one of them.
         """
         import inspect
@@ -1381,7 +1389,7 @@ class TestEstimateMeshWeight:
             patch("kiln.server._check_auth", return_value=_auth_error()),
             patch("kiln.design_reasoning.estimate_weight") as mock_estimate,
         ):
-            result = mesh_tools["estimate_mesh_weight"](file_path="/tmp/model.stl")
+            result = mesh_tools["estimate_mesh_weight"](file_path="/tmp/model.stl", material="PLA")
 
         assert result["success"] is False
         assert result["error"]["code"] == "AUTH_ERROR"
@@ -1392,7 +1400,7 @@ class TestEstimateMeshWeight:
     @patch("kiln.design_reasoning.estimate_weight")
     def test_happy_path(self, mock_estimate, _auth, mesh_tools) -> None:
         mock_estimate.return_value.to_dict.return_value = {"weight_grams": 42.0}
-        result = mesh_tools["estimate_mesh_weight"](file_path="/tmp/model.stl")
+        result = mesh_tools["estimate_mesh_weight"](file_path="/tmp/model.stl", material="pla")
 
         assert result["success"] is True
         assert result["weight_grams"] == 42.0

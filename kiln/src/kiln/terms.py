@@ -14,6 +14,8 @@ import contextlib
 import os
 import time
 
+from kiln import plain_words as _plain_words
+from kiln.api_device import client_headers
 from kiln.cli_command import kiln_command
 
 # The header of the document at kiln3d.com/terms carries its own page
@@ -46,8 +48,9 @@ _TERMS_SUMMARY = """\
      own designs. Fulfilling client and custom orders is a
      Business-tier feature.
   4. Fees are shown up front. Fulfillment orders carry a 5%
-     orchestration fee (min $0.25, max $200); your first 3 each month
-     are free. Printing on your own printer is always free.
+     orchestration fee (min $0.25, max $200): none on your first
+     order, or on Pro's first 3 each month. Printing on your own
+     printer is always free.
   5. Third parties set their own rules. Marketplaces and fulfillment
      partners are governed by their terms, not Kiln's.
   6. Kiln is provided "as is", without warranty.
@@ -177,7 +180,7 @@ def _server_request(path: str, method: str, bearer: str, payload: dict | None = 
     from kiln.api_device import device_fingerprint_headers
 
     try:
-        headers = {"Authorization": f"Bearer {bearer}"}
+        headers = client_headers({"Authorization": f"Bearer {bearer}"})
         # The /api/terms/* routes are gated by _require_authed_tenant; the
         # device fingerprint names this machine to them.
         headers.update(device_fingerprint_headers())
@@ -195,7 +198,7 @@ def _server_request(path: str, method: str, bearer: str, payload: dict | None = 
         return None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         # Nothing answered: the question never arrived or the answer never came.
-        raise TermsCheckUnreachable(str(exc)) from exc
+        raise TermsCheckUnreachable(_plain_words.sentence(exc)) from exc
     except Exception:
         # An answer we could not read — the local record is the fallback.
         return None

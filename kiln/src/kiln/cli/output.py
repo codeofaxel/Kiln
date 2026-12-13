@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import sys
 from datetime import datetime
 from io import StringIO
 from typing import Any
 
-# How each printer state is coloured in the terminal.  ONE table for both
+# How each printer state is colored in the terminal.  ONE table for both
 # readouts below — they carried separate copies of it, which is how a new
-# state ends up coloured in one place and not the other.  Everything that
+# state ends up colored in one place and not the other.  Everything that
 # means "Kiln cannot give you a current answer" is red; "stale" is amber,
 # because the printer is answering, just not recently.
 _STATE_COLORS: dict[str, str] = {
@@ -26,7 +28,7 @@ _STATE_COLORS: dict[str, str] = {
     "busy": "yellow",
     "cancelling": "yellow",
     "stale": "yellow",
-    # Not a verdict, so not a colour that implies one.
+    # Not a verdict, so not a color that implies one.
     "unknown": "white",
     "error": "red",
     "offline": "red",
@@ -121,6 +123,23 @@ def _render(renderable: Any) -> str:
 # Envelope
 # ---------------------------------------------------------------------------
 
+#: What a person reads when an error came with no sentence, only a code word.
+NO_SENTENCE = "Kiln couldn't finish that. Run the command again with --json for the details."
+
+# One word in snake or shouting case ("unauthorized", "NOT_FOUND") is a code,
+# not a sentence.
+_CODE_WORD = re.compile(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*")
+
+
+def said_to_a_person(message: Any) -> str:
+    """*message* when it is a sentence; :data:`NO_SENTENCE` when it is empty
+    or a bare code word, which a person cannot act on."""
+    text = str(message or "").strip()
+    if not text or (_CODE_WORD.fullmatch(text) and (text.isupper() or "_" in text or text.islower())):
+        return NO_SENTENCE
+    return text
+
+
 
 def format_response(
     status: str,
@@ -139,15 +158,11 @@ def format_response(
         return json.dumps(envelope, indent=2, sort_keys=False)
 
     if status == "error" and error:
-        code = error.get("code", "UNKNOWN")
-        msg = error.get("message", "An unknown error occurred.")
+        # A person reads the sentence; the code is for --json and agents.
+        msg = said_to_a_person(error.get("message"))
         if RICH_AVAILABLE:
-            t = Text()
-            t.append("Error", style="bold red")
-            t.append(f" [{code}]: ", style="red")
-            t.append(msg)
-            return _render(Panel(t, title="Error", border_style="red"))
-        return f"Error [{code}]: {msg}"
+            return _render(Panel(Text(msg), title="Error", border_style="red"))
+        return f"Error: {msg}"
 
     if data:
         if RICH_AVAILABLE:
@@ -177,6 +192,13 @@ def format_error(
     in the command's "verify the material ID".
     """
     error: dict[str, Any] = {"code": code, "message": message}
+    try:
+        from kiln.failure_kind import named_code
+
+        # Built inside an except: the refusal names itself, not the door.
+        error["code"] = named_code(sys.exc_info()[1]) or code
+    except Exception:  # noqa: BLE001 -- an error message never fails to print
+        pass
     try:
         from kiln.printers.engagement import refusal_in_flight, refusal_words
 
@@ -488,6 +510,13 @@ def format_printers(
 # ---------------------------------------------------------------------------
 
 
+def _plastic_said(job: dict[str, Any]) -> str:
+    """How much plastic a history entry's print used, in the record's own
+    words (:func:`kiln.material_used.with_material_used`), or nothing."""
+    used = job.get("material_used")
+    return str(used.get("said") or "") if isinstance(used, dict) else ""
+
+
 def format_history(
     jobs: list[dict[str, Any]],
     *,
@@ -516,6 +545,7 @@ def format_history(
         table.add_column("Status")
         table.add_column("Printer")
         table.add_column("Duration", justify="right")
+        table.add_column("Plastic")
         table.add_column("Date")
 
         for j in jobs:
@@ -545,6 +575,7 @@ def format_history(
                 f"[{color}]{status}[/{color}]",
                 j.get("printer_name", "") or "",
                 duration,
+                _plastic_said(j),
                 date_str,
             )
         return _render(table)
@@ -569,6 +600,7 @@ def format_history(
         lines.append(
             f"{j.get('file_name', ''):<30} {j.get('status', ''):<12} "
             f"{(j.get('printer_name') or ''):<15} {duration:>10} {date_str}"
+            + (f"  {_plastic_said(j)}" if _plastic_said(j) else "")
         )
     return "\n".join(lines)
 

@@ -68,7 +68,7 @@ def _bridge(span: float, x0: float = 0.0) -> list[_Tri]:
 def _blocks(xs: list[float], ys: list[float], zs: list[float], filled) -> list[_Tri]:
     """One closed solid from the cells of a grid: *filled(i, j, k)* says
     which cells are material.  Every face is a whole cell face, so
-    neighbouring faces always share their edges."""
+    neighboring faces always share their edges."""
     def solid(i: int, j: int, k: int) -> bool:
         inside = 0 <= i < len(xs) - 1 and 0 <= j < len(ys) - 1 and 0 <= k < len(zs) - 1
         return inside and bool(filled(i, j, k))
@@ -96,7 +96,7 @@ def _blocks(xs: list[float], ys: list[float], zs: list[float], filled) -> list[_
 
 def _corner_shelf() -> list[_Tri]:
     """Two 4 mm walls meeting at a corner under a 30 mm square deck: the
-    deck is held along two neighbouring sides and its far corner hangs
+    deck is held along two neighboring sides and its far corner hangs
     26 mm from the nearer wall."""
     return _blocks([0, 4, 30], [0, 4, 30], [0, 20, 23], lambda i, j, k: k == 1 or i == 0 or j == 0)
 
@@ -145,7 +145,7 @@ def test_a_bridge_keeps_its_words(tmp_path: Path) -> None:
     report = analyze_printability(_stl(tmp_path / "bridge.stl", _bridge(30.0)), material="pla")
     assert support_verdict(report) == "bridges=30.0mm"
     assert report.bridging.sticks_out_mm == 0.0 and report.bridging.bridge_needing_supports_mm == 30.0
-    assert "Long bridges detected (30.0 mm).  Enable supports or reduce bridge spans." in report.recommendations
+    assert "Long bridge (30.0 mm): it may sag.  Your slicer may bridge it on its own; if it does not, turn supports on or shorten the span." in report.recommendations
     assert not any("sticks out" in line for line in report.recommendations)
 
 
@@ -155,7 +155,7 @@ def test_a_part_with_both_says_both_each_with_its_own_number(tmp_path: Path) -> 
     report = analyze_printability(_stl(tmp_path / "both.stl", faces), material="pla")
     verdict = support_verdict(report)
     assert verdict is not None and verdict.endswith("bridges=35.0mm, sticks out 30.0mm"), verdict
-    assert "Long bridges detected (35.0 mm).  Enable supports or reduce bridge spans." in report.recommendations
+    assert "Long bridge (35.0 mm): it may sag.  Your slicer may bridge it on its own; if it does not, turn supports on or shorten the span." in report.recommendations
     assert any("sticks out 30.0 mm" in line for line in report.recommendations)
 
 
@@ -192,7 +192,7 @@ def test_the_design_check_reads_no_bridge_limit_against_a_shelf(tmp_path: Path) 
 
 
 def test_a_shelf_in_a_corner_is_said_by_its_far_corner(tmp_path: Path) -> None:
-    """Held along two neighbouring walls, its far corner still hangs off
+    """Held along two neighboring walls, its far corner still hangs off
     one side: it was "bridges=34.7mm", read against the bridge limit."""
     report = analyze_printability(_stl(tmp_path / "corner.stl", _corner_shelf()), material="pla")
     verdict = support_verdict(report)

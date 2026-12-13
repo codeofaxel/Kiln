@@ -4,15 +4,14 @@ Gives agents structured knowledge about materials, design patterns, and
 manufacturing constraints so they can reason about what makes a design
 *good* — not just generate geometry.
 
-The knowledge base is domain-extensible: FDM desktop printing today,
-construction / medical / CNC tomorrow.  Same query interface, different
-data files.
+The knowledge base is organized by domain: one query interface, one set
+of data files per domain.
 
 Public API:
     get_material_profile      — full property sheet for a material
     list_material_profiles    — all materials in a domain
-    recommend_material        — best material for functional requirements
-    check_environment_compatibility — survivability check by environment
+    recommend_material_for_design — Kiln's material pick for one part
+    basic_material_answer     — the plastics a printer can melt, when no pick came
     get_printer_design_profile — capability profile for a printer
     list_printer_profiles     — all known printer capability profiles
     get_design_template       — constraints for a design template
@@ -23,10 +22,10 @@ Public API:
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import re
+import sys
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -43,14 +42,14 @@ logger = logging.getLogger(__name__)
 _DATA_DIR = Path(__file__).parent / "data" / "design_knowledge"
 #: The printer capability roster.  Each printer's row is its id and
 #: display name; the capability profile itself is the printer's
-#: catalogue record's ``design`` block, fetched one printer at a time
-#: through :mod:`kiln._pro_catalogue_bridge` (see :func:`get_printer_design_profile`).
+#: catalog record's ``design`` block, fetched one printer at a time
+#: through :mod:`kiln._pro_catalog_bridge` (see :func:`get_printer_design_profile`).
 #: The generic ``default`` row stays whole, as the floor.  Named on its own
 #: so the test suite can point the loader at a copy carrying synthetic rows.
 _PRINTER_PROFILES_FILE = _DATA_DIR / "printer_profiles.json"
 #: The printer-to-material compatibility floor.  It holds only the
-#: generic ``default`` row; a catalogued printer's own row is its
-#: catalogue record's ``compat`` block, fetched one printer at a time (see
+#: generic ``default`` row; a cataloged printer's own row is its
+#: catalog record's ``compat`` block, fetched one printer at a time (see
 #: :func:`check_printer_material_compatibility`).  Named on its own for the
 #: same reason as the file above.
 _COMPAT_FILE = _DATA_DIR / "printer_material_compatibility.json"
@@ -115,17 +114,10 @@ def _merge_pro_overlay_if_available(
 def _engineering_overlay_loaded(kind: str = "materials") -> bool:
     """Probe whether one kiln-pro engineering overlay actually merged.
 
-    Used by free-tier-honest consumer tools (``troubleshoot_print_issue``,
-    ``get_post_processing``, ``check_environment_compatibility``, the
+    Used by consumer tools (``troubleshoot_print_issue``, the
     ``troubleshoot_printer`` MCP wrapper) to attach an ``upgrade_hint``
-    field when the response shape is shallow because the overlay didn't
-    merge — so a free user (or an agent acting on their behalf) sees an
-    honest "here's where to find the depth" signal instead of an empty
-    array with no context.
-
-    The default retains the historical materials probe. Consumer tools pass
-    their own table kind so checking an upgrade hint never reads an unrelated
-    private dataset.
+    field when the overlay didn't merge.  Consumer tools pass their own
+    table kind.
 
     Returns False when kiln-pro is absent, the license is invalid, the caller's
     tier has not earned this table, the network is past the offline-grace
@@ -186,16 +178,8 @@ _TIER_OF_PRODUCT: dict[str, str] = {name: tier for tier, name in _TIER_PRODUCT_N
 def _upgrade_product_name(kind: str) -> str:
     """Which Kiln product actually carries the depth withheld for *kind*.
 
-    Upgrade copy that says "Kiln Pro" everywhere holds only while every
-    gate is Pro-band — and one is not.  A ``skin_contact`` record
-    carries Business- and Enterprise-band depth, so it is withheld from a free
-    caller AND from a paying Pro one; hardcoded copy would tell that Pro
-    customer to buy the tier they are already on.
-
-    kiln-pro is the half that withheld the depth, so it is the half that knows
-    what would return it.  Absent (a free / public install), erroring, or
-    unable to name a tier, fall back to the generic product rather than
-    guessing: a wrong tier in upgrade copy is worse than a vague one.
+    Asked of kiln-pro; absent (a free / public install), erroring, or
+    unable to name a tier, it falls back to the generic product name.
     """
     try:
         from kiln_pro.hosted_intelligence import (  # type: ignore[import-not-found]
@@ -212,11 +196,8 @@ def _upgrade_product_name(kind: str) -> str:
     return _TIER_PRODUCT_NAMES.get(tier.strip().lower(), _DEFAULT_UPGRADE_PRODUCT)
 
 
-# Shared tail for :func:`unestablished_caution`.  Says where the missing depth
-# lives without implying the answer is knowable only by paying — the caution
-# itself already told the user what to do.  ``{product}`` is resolved per
-# caller by :func:`_upgrade_product_name`, so the tail names the tier that
-# really has the notes instead of assuming Pro.
+# Shared tail for :func:`unestablished_caution`: where the missing depth
+# lives.  ``{product}`` is resolved per caller by :func:`_upgrade_product_name`.
 _UNESTABLISHED_TAIL = (
     "{product} carries the curated notes for this. See https://kiln3d.com/pricing"
 )
@@ -236,25 +217,11 @@ def unestablished_caution(
     what_is_unknown: str,
     *,
     curated_entry_exists: bool | None = None,
+    table_read: bool | None = None,
 ) -> str:
     """The honest answer when a caution's only source could not be read.
 
-    A ``.get(field, <empty>)`` over a table whose curated cautions live in a
-    kiln-pro overlay cannot tell two very different things apart: *we looked
-    and there is nothing to warn about*, and *we could not read the thing
-    that would have warned us*.  Both arrive as an empty value, the caution
-    silently becomes nothing, and no branch anywhere notices — which reads to
-    the user as a clearance.  SILENCE IS NOT AN ACCEPTABLE ANSWER, the same
-    reason :func:`get_skin_contact_floor` returns an explicit uncharacterized
-    floor instead of ``None``.
-
-    THERE ARE THREE STATES, NOT TWO, and conflating the last two is how this
-    function stayed silent on the case it was written for.  "Did the table
-    merge?" is a question about the TABLE, and a table answers yes on the
-    strength of whichever entities it does describe — so an entity it says
-    nothing about got ``""``, this function's own signal for a real, checked
-    silence.  A bare engineering figure then reads as a clearance nobody
-    issued, and it reads that way for every caller, not just the free one.
+    Three states:
 
       1. The table could not be read (absent, or this caller's tier has not
          earned it) -> the caution, pointing at the tier that has the depth.
@@ -262,8 +229,7 @@ def unestablished_caution(
          caution, saying plainly that nobody has written one.  Pass
          ``curated_entry_exists=False``.
       3. The table was read, this entity IS curated, and the field is still
-         empty -> ``""``.  Someone looked and had nothing to add; speaking
-         over that would be dishonest in the other direction.
+         empty -> ``""``.
 
     Callers pass the plain-English statement of what could not be
     established; this adds the shared pointer to where that depth lives.
@@ -279,11 +245,15 @@ def unestablished_caution(
     :param curated_entry_exists: Whether the merged table has an entry for the
         entity being asked about, from
         :func:`curated_entry_exists` at the call site.  ``None`` keeps the
-        table-level behaviour, for callers whose overlay is keyed by something
+        table-level behavior, for callers whose overlay is keyed by something
         the entity id alone cannot address (a material PAIR, a nested block).
+    :param table_read: Whether the table was read for this caller, when the
+        answer itself says so (an answer from Kiln's servers states whether
+        they read it).  ``None`` asks this computer.
     :returns: The caution, or ``""`` in state 3 only.
     """
-    if not _engineering_overlay_loaded(overlay_kind):
+    loaded = _engineering_overlay_loaded(overlay_kind) if table_read is None else table_read
+    if not loaded:
         from kiln.tiers_and_terms import plan_offer
 
         product = _upgrade_product_name(overlay_kind)
@@ -300,15 +270,9 @@ def curated_entry_exists(overlay_kind: str, entity_id: str) -> bool:
     """Whether the curated overlay this caller was served has an entry for one
     entity.
 
-    The RECORD-level twin of :func:`_engineering_overlay_loaded`, which is
-    TABLE-level.  Presence of an entry is the test, not presence of any
-    particular field inside it: an entity somebody curated and chose to write
-    no note for is a real checked silence (state 3 above), while an entity the
-    curated source has never heard of is not.
-
-    False whenever the overlay is unreadable, so a caller that asks this first
-    still lands in state 1 rather than mislabelling an entitlement refusal as
-    an uncurated entity.
+    The record-level twin of :func:`_engineering_overlay_loaded`: presence
+    of an entry is the test, not of any field inside it.  False whenever the
+    overlay is unreadable.
     """
     return _get_kb().has_private_overlay_entry(overlay_kind, entity_id)
 
@@ -319,21 +283,11 @@ def curated_entry_exists(overlay_kind: str, entity_id: str) -> bool:
 # Keyed by the overlay kind whose depth is missing, because that kind is what
 # decides ``{product}`` — see :func:`_upgrade_product_name`.
 _UPGRADE_HINT_TEMPLATES: dict[str, str] = {
-    "material_troubleshooting": (
-        "{product} adds per-symptom diagnostic playbooks "
-        "(root cause + ordered fixes + prevention). "
-        "See https://kiln3d.com/pricing"
-    ),
-    # Deliberately does NOT mention safety notes.  Those ship free at every
-    # tier — a dust mask, a respirator, "uncured epoxy is a skin sensitizer" —
-    # so listing them here told a free user their protective-equipment guidance
-    # was behind the paywall when they already had it.  A paywall that
-    # overstates itself costs more trust than the sale is worth, and on safety
-    # guidance it is the wrong claim to make at all.
+    # Does NOT mention safety notes: those ship free at every tier.
     "post_processing": (
-        "{product} adds step-by-step procedures "
-        "and strengthening tradeoffs. "
-        "See https://kiln3d.com/pricing"
+        "{product} adds checked steps for annealing (baking a finished print "
+        "in an oven to make it tougher) and the trade-offs of each way to "
+        "strengthen a part. See https://kiln3d.com/pricing"
     ),
     "environment_compatibility": (
         "{product} adds curated SME notes on what each rating means "
@@ -346,8 +300,7 @@ _UPGRADE_HINT_TEMPLATES: dict[str, str] = {
 #: What each hint offers, as the plan check names it to someone who already
 #: pays for the plan.
 _HINT_SUBJECTS: dict[str, str] = {
-    "material_troubleshooting": "A diagnostic playbook for this symptom",
-    "post_processing": "The step-by-step procedure",
+    "post_processing": "The checked annealing steps",
     "environment_compatibility": "The curated note on each rating",
 }
 
@@ -365,11 +318,7 @@ def _upgrade_hint(kind: str) -> str:
 
 
 # The default rendering of each hint: what a public-only install shows, and
-# what any caller falls back to when no tier can be named.  Byte-identical to
-# the copy that shipped before the product name was allowed to vary.
-_UPGRADE_HINT_TROUBLESHOOTING = _UPGRADE_HINT_TEMPLATES[
-    "material_troubleshooting"
-].format(product=_DEFAULT_UPGRADE_PRODUCT)
+# what any caller falls back to when no tier can be named.
 _UPGRADE_HINT_POST_PROCESSING = _UPGRADE_HINT_TEMPLATES["post_processing"].format(
     product=_DEFAULT_UPGRADE_PRODUCT
 )
@@ -379,10 +328,8 @@ _UPGRADE_HINT_ENVIRONMENT = _UPGRADE_HINT_TEMPLATES["environment_compatibility"]
 # Free-tier bonding nudge: shown when a recommended material carries the
 # public common-knowledge `hard_to_bond` floor flag but no overlay depth (so no
 # precise verdict).  States the risk and points at the paid fix without
-# telling the user to abandon gluing.  `{name}` = material display name.
-# The withheld depth is the materials overlay's own `bonding` block, so
-# `{product}` resolves against that kind rather than naming a tier outright:
-# copy that hardcodes one cannot follow the gate if the band ever moves.
+# telling the user to abandon gluing.  `{name}` = material display name;
+# `{product}` resolves against the materials overlay kind.
 _BONDING_FLOOR_WARNING = "{name} bonds poorly with common glues."
 _BONDING_FLOOR_NUDGE = (
     "{product} names the adhesive "
@@ -393,16 +340,13 @@ _BONDING_FLOOR_NUDGE = (
 def load_pro_overlay_or_empty(kind: str) -> dict[str, Any]:
     """Load a kiln-pro parameter-bag overlay, or ``{}`` on any failure.
 
-    Public modules that need PARAMETER overlays — orientation scoring
-    weights, structural thresholds, scorecard deduction rules,
-    printability judgment tables — call this and branch on whether
-    the returned dict is empty:
+    Public modules that need a parameter overlay call this and branch on
+    whether the returned dict is empty:
 
     - ``{}`` → no overlay loaded (kiln-pro not installed, no license,
       network down past the grace window, or unknown kind).  Caller
       uses its safe defaults.
-    - non-empty → overlay loaded successfully.  Caller uses the
-      curated values inside.
+    - non-empty → overlay loaded successfully.
 
     Unlike :func:`_merge_pro_overlay_if_available`, this helper does
     not deep-merge — parameter overlays aren't entity-keyed; they're
@@ -499,10 +443,8 @@ class MaterialProfile:
     design_limits: dict[str, Any] = field(default_factory=dict)
     use_case_ratings: dict[str, Any] = field(default_factory=dict)
     agent_guidance: list[str] = field(default_factory=list)
-    # kiln-pro adhesive-intelligence reverse-link: how hard this material
-    # is to glue (bonding_difficulty / primer_required / recommended_primer
-    # / compatible_adhesive_chemistries / bonding_note).  Present only when
-    # the overlay merged (Pro+); empty for free tier.  See bonding_caveat().
+    # kiln-pro adhesive guidance for this material.  Present only when the
+    # overlay merged (Pro+); empty for free tier.  See bonding_caveat().
     bonding: dict[str, Any] = field(default_factory=dict)
     # What a slicer must be told for this material whatever the printer:
     # the melt-rate ceiling and the part fan's range.  A floor every tier
@@ -514,8 +456,7 @@ class MaterialProfile:
 
         Returns False when the kiln-pro engineering overlay isn't
         loaded — consumers should fall back to safety-floor
-        inference (see :func:`_recommend_from_safety_floor`) and
-        emit the upgrade nudge in their response.
+        inference and emit the upgrade nudge in their response.
         """
         return bool(self.mechanical) and bool(self.use_case_ratings)
 
@@ -524,12 +465,9 @@ class MaterialProfile:
 
         Two tiers, by what the merged ``bonding`` block carries:
 
-        * **Pro** (overlay supplied a ``bonding_difficulty``): a precise
-          caveat that fires on ``hard``/``very_hard`` — never on
-          ``primer_required`` alone, so a flexible material like TPU (hard
-          to bond because rigid glue peels off, not because it needs a
-          primer) still warns.  The ``bonding_note`` carries the how-to and
-          ``recommend_adhesive`` has the full per-adhesive matrix.
+        * **Pro** (the overlay grades the material's bonding): a precise
+          caveat for a material it grades hard to bond, with the overlay's
+          how-to note; ``recommend_adhesive`` gives the per-adhesive detail.
         * **Free** (only the public common-knowledge ``hard_to_bond`` floor
           flag, no precise verdict): a generic nudge that states the risk
           and points at the paid fix.
@@ -690,29 +628,6 @@ class MaterialRecommendation:
 
 
 @dataclass
-class EnvironmentReport:
-    """Material survivability report for a described environment.
-
-    ``upgrade_hint`` is set (with the canonical Kiln Pro upsell + pricing
-    URL) only when the kiln-pro engineering overlay didn't merge — i.e.
-    free tier, missing license, or overlay endpoint unreachable past
-    grace.  Pro+ tier with a valid license sees this field empty.  Lets
-    an MCP agent surface the upgrade path verbatim without having to
-    invent the copy.
-    """
-
-    material: str
-    environment: str
-    per_category_ratings: dict[str, Any]
-    warnings: list[str]
-    overall_verdict: str
-    upgrade_hint: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-@dataclass
 class PrinterDesignProfile:
     """Printer capability profile for design-for-manufacturing decisions.
 
@@ -770,9 +685,12 @@ class DesignBrief:
     applicable_patterns: list[DesignTemplate]
     combined_guidance: list[str]
     combined_rules: dict[str, Any]
+    #: When no material pick came: :func:`basic_material_answer`'s block (the
+    #: plastics the printer can melt, the cautions, and why there is no pick).
+    material_basic: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "functional_constraints": [c.to_dict() for c in self.functional_constraints],
             "recommended_material": self.recommended_material.to_dict()
             if self.recommended_material
@@ -781,6 +699,9 @@ class DesignBrief:
             "combined_guidance": self.combined_guidance,
             "combined_rules": self.combined_rules,
         }
+        if self.material_basic is not None:
+            out["material_basic"] = dict(self.material_basic)
+        return out
 
 
 @dataclass
@@ -788,11 +709,17 @@ class TroubleshootingResult:
     """Matched print issues with fixes for a material+symptom query.
 
     ``upgrade_hint`` is set (with the canonical Kiln Pro upsell + pricing
-    URL) only when the kiln-pro engineering overlay didn't merge — i.e.
-    free tier, missing license, or overlay endpoint unreachable past
-    grace.  Pro+ tier with a valid license sees this field empty.  Lets
-    an MCP agent surface the upgrade path verbatim without having to
-    invent the copy.
+    URL) only where kiln-pro runs in this process and its engineering
+    overlay didn't merge.  Pro+ tier with a valid license sees this field
+    empty.  Lets an MCP agent surface the upgrade path verbatim without
+    having to invent the copy.
+
+    ``fixes_note`` is set on an install without kiln-pro whose answer was
+    made on this computer: the step-by-step fixes come from Kiln's servers
+    (https://kiln3d.com) for any signed-in account, and the note says, in
+    one sentence, why they are not in this answer.  When a served ask
+    missed, ``to_dict`` carries the miss beside it as ``why``,
+    ``why_code`` and ``why_detail`` (:func:`kiln.served_answer.fields`).
     """
 
     material: str
@@ -800,9 +727,11 @@ class TroubleshootingResult:
     storage_requirements: dict[str, Any] | None
     break_in_tips: list[str]
     upgrade_hint: str = ""
+    fixes_note: str = ""
+    fixes_why: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return _with_fixes_note(asdict(self))
 
 
 @dataclass
@@ -824,47 +753,56 @@ class PrinterCompatibilityReport:
 
 
 @dataclass
-class PostProcessingGuide:
-    """Post-processing techniques, paintability, and strengthening for a material.
-
-    ``upgrade_hint`` is set (with the canonical Kiln Pro upsell + pricing
-    URL) only when the kiln-pro engineering overlay didn't merge — i.e.
-    free tier, missing license, or overlay endpoint unreachable past
-    grace.  Pro+ tier with a valid license sees this field empty.  Lets
-    an MCP agent surface the upgrade path verbatim without having to
-    invent the copy.
-    """
-
-    material: str
-    techniques: list[dict[str, Any]]
-    paintability: dict[str, Any] | None
-    strengthening: list[dict[str, Any]]
-    upgrade_hint: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-@dataclass
 class MultiMaterialReport:
     """Co-print compatibility report between two materials.
 
     ``caution`` is set when the reasoning behind the verdict could not be
-    read — the public pairing matrix carries the verdict but no ``notes`` and
-    no ``general_rules``.  See :func:`unestablished_caution`.
+    read — the verdict came without ``notes`` or ``general_rules``.  See
+    :func:`unestablished_caution`.
+
+    ``basic`` marks an answer made on this computer alone because Kiln's
+    pairing verdict did not come: ``compatible`` is then ``None`` (never a
+    yes), ``notes`` says what the nozzle temperatures alone show, and
+    ``caution`` says why the verdict is missing and how to get it, with
+    ``why`` / ``why_code`` / ``why_detail`` beside it, and ``retry_after_s``
+    when the miss is said again from an earlier ask
+    (:func:`kiln.served_answer.fields`).  Those keys appear on a basic answer
+    only.
+
+    ``hardware_warnings`` names a filled filament's need for a hardened
+    nozzle (:func:`kiln.material_safety.is_abrasive_filament`), on every
+    answer, served or basic; it appears only when there is one.
     """
 
     material_a: str
     material_b: str
-    compatible: bool
+    compatible: bool | None
     interface_adhesion: str
     notes: str
     support_pair: dict[str, Any] | None
     general_rules: list[str]
     caution: str = ""
+    basic: bool = False
+    why: str = ""
+    why_code: str = ""
+    why_detail: str = ""
+    retry_after_s: int = 0
+    hardware_warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        out = asdict(self)
+        if not self.basic:
+            for key in _BASIC_ANSWER_KEYS:
+                out.pop(key, None)
+        if not out.get("retry_after_s"):
+            out.pop("retry_after_s", None)
+        if not self.hardware_warnings:
+            out.pop("hardware_warnings", None)
+        return out
+
+
+#: The keys only a basic pairing answer carries.
+_BASIC_ANSWER_KEYS = ("basic", "why", "why_code", "why_detail", "retry_after_s")
 
 
 @dataclass
@@ -879,9 +817,23 @@ class PrintDiagnostic:
     storage_requirements: dict[str, Any] | None
     post_processing_tips: list[str]
     combined_guidance: list[str]
+    #: As on :class:`TroubleshootingResult`.
+    fixes_note: str = ""
+    fixes_why: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return _with_fixes_note(asdict(self))
+
+
+def _with_fixes_note(out: dict[str, Any]) -> dict[str, Any]:
+    """*out* with ``fixes_note`` only when it says something, and the miss
+    behind it (``why``, ``why_code``, ``why_detail``) at the top level."""
+    why = out.pop("fixes_why", None) or {}
+    if not out.get("fixes_note"):
+        out.pop("fixes_note", None)
+        return out
+    out.update(why)
+    return out
 
 
 @dataclass
@@ -889,7 +841,7 @@ class BrandFilamentProfile:
     """Brand-specific filament profile with printing parameters.
 
     The names come from the public roster (``materials.json``, each family's
-    ``brand_profiles``); the figures are the family's catalogue record,
+    ``brand_profiles``); the figures are the family's catalog record,
     served one material at a time through :mod:`kiln._pro_material_bridge`.
     A profile whose figures could not be had (signed out, offline) carries
     its names and ``None`` for every figure -- :meth:`has_figures` says
@@ -957,33 +909,18 @@ class _DesignKnowledgeBase:
         self._templates: dict[str, dict[str, Any]] = {}
         self._requirements: dict[str, dict[str, Any]] = {}
         self._load_tables: dict[str, dict[str, Any]] = {}
-        self._environment: dict[str, dict[str, Any]] = {}
         self._printers: dict[str, dict[str, Any]] = {}
         self._troubleshooting: dict[str, dict[str, Any]] = {}
         self._printer_compatibility: dict[str, dict[str, Any]] = {}
-        self._post_processing: dict[str, dict[str, Any]] = {}
-        self._multi_material: dict[str, Any] = {}
         self._skin_contact: dict[str, dict[str, Any]] = {}
-        # Each table's ``_meta`` block, keyed by table attribute.  The tables
-        # themselves drop every underscore key (that rule keeps metadata and
-        # paid-tier fields out of the merged material dicts), so curated
-        # table-level policy —
-        # which is legitimately public — would otherwise be unreachable.
+        # Each table's ``_meta`` block, keyed by table attribute (the tables
+        # themselves drop every underscore key).
         self._table_meta: dict[str, dict[str, Any]] = {}
         #: Overlay kind -> ``(the overlay payload that was merged, the merged
-        #: table)``.  Two questions live in this class and they have different
-        #: lifetimes.  WHAT DATA EXISTS is the same for every caller — the same
-        #: JSON files, the same merge — so it is decoded and merged once.
-        #: WHETHER A CALLER MAY READ the curated half is a question about the
-        #: caller, so :meth:`_table` asks it on every read.
-        #:
-        #: Keeping the payload OBJECT rather than a "merged already" flag is
-        #: what keeps those two apart: the merge is reused exactly as long as it
-        #: is still the same data, and re-merges by itself when kiln-pro serves
-        #: this kind differently per caller — a field-level tier projection
-        #: hands back a different object, which this comparison notices.
+        #: table)``.  The merge is reused while the payload is the same object;
+        #: whether a caller may read it is asked on every read (:meth:`_table`).
         self._merged: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
-        #: ``(the overlay merged, the catalogue rows version, the table)`` for
+        #: ``(the overlay merged, the catalog rows version, the table)`` for
         #: :attr:`printer_compatibility`, whose base grows as printers' records
         #: are fetched, so it is rebuilt when either changes.
         self._compat_cache: tuple[dict[str, Any] | None, int, dict[str, Any]] | None = None
@@ -998,12 +935,9 @@ class _DesignKnowledgeBase:
             ("design_templates.json", "_templates"),
             ("functional_requirements.json", "_requirements"),
             ("load_tables.json", "_load_tables"),
-            ("environment_compatibility.json", "_environment"),
             ("printer_profiles.json", "_printers"),
             ("material_troubleshooting.json", "_troubleshooting"),
             ("printer_material_compatibility.json", "_printer_compatibility"),
-            ("post_processing.json", "_post_processing"),
-            ("multi_material_pairing.json", "_multi_material"),
             ("skin_contact.json", "_skin_contact"),
         ]
 
@@ -1022,17 +956,15 @@ class _DesignKnowledgeBase:
         self._loaded = True
         logger.info(
             "Design knowledge loaded: %d materials, %d templates, %d requirements, "
-            "%d load tables, %d environments, %d printers, %d troubleshooting, "
-            "%d printer-compat, %d post-processing",
+            "%d load tables, %d printers, %d troubleshooting, "
+            "%d printer-compat",
             len(self._materials),
             len(self._templates),
             len(self._requirements),
             len(self._load_tables),
-            len(self._environment),
             len(self._printers),
             len(self._troubleshooting),
             len(self._printer_compatibility),
-            len(self._post_processing),
         )
 
     def _table(
@@ -1042,20 +974,9 @@ class _DesignKnowledgeBase:
     ) -> dict[str, Any]:
         """Return one table at the depth THIS caller is entitled to, right now.
 
-        ``kiln_pro.data_overlays.load_overlay`` is the authority on that and is
-        asked on every read, because it is the thing that knows the answer per
-        caller: it owns whether the overlay exists at all, whether the calling
-        tool declared this kind, and whether this caller's tier has earned it.
-        Public Kiln deliberately re-implements none of that — it asks, and it
-        degrades to the public floor on a no.
-
-        Asking every time is cheap: kiln-pro caches the payload for the
-        process, so a repeat ask is a dict lookup plus the entitlement check,
-        never a re-fetch.  What must not happen after the ask is the merged
-        table being written back over the public one behind a "merged already"
-        flag — then the first read of the process decides what every later
-        read gets.  The merge is done once per payload; its result is kept
-        beside the public floor, never on top of it.
+        ``kiln_pro.data_overlays.load_overlay`` is asked on every read and
+        decides per caller; on a no this returns the public floor.  The
+        merged result is kept beside the public floor, never written over it.
         """
         self._load()
         public_data: dict[str, Any] = getattr(self, attr)
@@ -1111,10 +1032,6 @@ class _DesignKnowledgeBase:
         return self._table("_load_tables", "load_tables")
 
     @property
-    def environment(self) -> dict[str, dict[str, Any]]:
-        return self._table("_environment", "environment_compatibility")
-
-    @property
     def printers(self) -> dict[str, dict[str, Any]]:
         return self._table("_printers", "printer_profiles")
 
@@ -1125,7 +1042,7 @@ class _DesignKnowledgeBase:
     @property
     def printer_compatibility(self) -> dict[str, dict[str, Any]]:
         """The rows this process can answer from: the bundled floor (the
-        generic ``default`` row) plus every printer whose catalogue record is
+        generic ``default`` row) plus every printer whose catalog record is
         in hand, its ``compat`` block as its row.  The private notes are
         merged onto those rows only: a printer with no verdict in hand gets
         no row, so it resolves to the floor rather than to a row of notes
@@ -1141,7 +1058,7 @@ class _DesignKnowledgeBase:
         if cached is not None and cached[0] is overlay and cached[1] == version:
             return cached[2]
         base: dict[str, Any] = dict(self._printer_compatibility)
-        base.update(_pi.held_catalogue_blocks("compat"))
+        base.update(_pi.held_catalog_blocks("compat"))
         if overlay is not None:
             notes = {key: value for key, value in overlay.items() if key in base}
             base = _deep_merge_dicts(base, notes)
@@ -1155,14 +1072,6 @@ class _DesignKnowledgeBase:
         records this process has fetched."""
         self._load()
         return self._printer_compatibility
-
-    @property
-    def post_processing(self) -> dict[str, dict[str, Any]]:
-        return self._table("_post_processing", "post_processing")
-
-    @property
-    def multi_material(self) -> dict[str, Any]:
-        return self._table("_multi_material", "multi_material_pairing")
 
     @property
     def skin_contact(self) -> dict[str, dict[str, Any]]:
@@ -1226,7 +1135,7 @@ def _inheritance_candidates(
     Derived from the material id's own tokens against the curated
     ``_meta.family_inheritance.token_families`` map, so a NEW grade inherits
     with no code change: ``petg_esd`` yields ``petg``, ``cf_pla`` yields the
-    fibre record (and plain PLA), and the caller takes the most restrictive.
+    fiber record (and plain PLA), and the caller takes the most restrictive.
     """
     families = ((meta.get("family_inheritance") or {}).get("token_families") or {})
     tokens = [t for t in re.split(r"[^a-z0-9]+", material_id.lower()) if t]
@@ -1269,7 +1178,7 @@ def get_skin_contact_floor(material_id: str) -> SkinContactFloor | None:
     meta = kb.skin_contact_meta
     mid = (material_id or "").lower().strip()
     # No material named at all is a different condition from a material we do
-    # not recognise: the caller has nothing to warn about, so there is nothing
+    # not recognize: the caller has nothing to warn about, so there is nothing
     # to say.  Only an actual unrecognised material gets the generic floor.
     if not mid:
         return None
@@ -1390,13 +1299,15 @@ def _public_material_profile_from_data(
         if "hard_to_bond" in bonding
         else {}
     )
+    from kiln.material_limits import general_design_limits
+
     return _PublicMaterialProfile(
         material_id=material_id.lower(),
         display_name=data["display_name"],
         category=data["category"],
         thermal=dict(data.get("thermal") or {}),
         chemical=dict(data.get("chemical") or {}),
-        design_limits=dict(data.get("design_limits") or {}),
+        design_limits=general_design_limits(),
         bonding=bonding_floor,
     )
 
@@ -1480,109 +1391,23 @@ def list_public_material_profiles() -> list[_PublicMaterialProfile]:
 
 
 # ---------------------------------------------------------------------------
-# Safety-floor recommendation fallback
+# Words a request is read by
 # ---------------------------------------------------------------------------
-#
-# Public Kiln's materials.json carries only the safety floor: thermal
-# limits, chemical safety (UV/food/outgassing), process-floor design
-# limits (min wall thickness, overhangs), and brand identification +
-# safety-relevant tunings.  The curated layer (mechanical
-# properties, design_limits beyond process floor, use_case_ratings,
-# agent_guidance paragraphs) ships in kiln-pro's overlay.
-#
-# When Kiln Pro has no pick to give (a plain install, a caller below Pro
-# on Kiln's servers), ``recommend_material_for_design`` answers with this
-# fallback.  It uses ONLY the safety-floor fields plus a small set of
-# public-domain DIY heuristics (UV, food, heat, load, outgassing,
-# flexibility) to produce a useful recommendation, honest about what it
-# can and can't see.
-#
-# Inputs are public-domain trigger keywords + material datasheet
-# common knowledge.  No curated data ships in this function.
 
-# Heat-exposure trigger words (parsed from requirements_text alongside
-# the matched ``heat_exposure`` requirement profile).  Public-domain.
-_HEAT_KEYWORDS: frozenset[str] = frozenset({
-    "heat", "hot", "oven", "dishwasher", "car", "summer",
-    "engine", "thermal", "warm", "near heat",
-})
-
-# Default target service temperature when the user implies "hot
-# environment" without a number.  60C = hot car interior in summer
-# shade / typical near-electronics ambient — the threshold at which
-# PLA starts visibly creeping.
-_DEFAULT_HOT_TARGET_C = 60
-
-# Outdoor / UV-exposure triggers.  Same vocabulary the
-# ``outdoor_use`` requirement profile uses; we re-parse here so the
-# fallback works even when the requirement profile didn't match.
-_OUTDOOR_KEYWORDS: frozenset[str] = frozenset({
-    "outdoor", "outside", "sun", "sunlight", "uv",
-    "weather", "garden", "patio", "yard", "balcony",
-})
-
-# Food / drink contact triggers.
+# Food / drink contact triggers: the food-contact detector
+# (:mod:`kiln.material_safety`) folds them in, and a material answer for a
+# request that names one carries the nozzle advisory.
 _FOOD_KEYWORDS: frozenset[str] = frozenset({
     "food", "drink", "kitchen", "cookie", "cup", "bowl",
     "utensil", "plate", "mug",
 })
 
-# Indoor-air / outgassing-sensitivity triggers.
-_INDOOR_KEYWORDS: frozenset[str] = frozenset({
-    "indoor", "office", "bedroom", "nursery", "classroom",
-    "living room",
-})
-
-# Flexibility / elastomer triggers.
-_FLEXIBLE_KEYWORDS: frozenset[str] = frozenset({
-    "flexible", "rubber", "soft", "bendy", "squishy",
-    "gasket", "seal", "grip",
-})
-
-# Sustained-load / hanging-weight triggers (creep concern, even when
-# the load-bearing detector itself doesn't fire).
-_SUSTAINED_LOAD_KEYWORDS: frozenset[str] = frozenset({
-    "shelf", "bracket", "hold", "weight", "hang",
-    "hanger", "mount", "support",
-})
-
-# Cosmetic / fine-detail triggers — bias toward PLA when neither
-# load-bearing nor environmental constraints fire.
-_COSMETIC_KEYWORDS: frozenset[str] = frozenset({
-    "decorative", "cosmetic", "figurine", "ornament", "display",
-    "art", "sculpture", "miniature", "gift", "show piece",
-    "showpiece", "pretty", "beautiful",
-})
-
-# Material families recognized by id-prefix when the safety-floor
-# ``category`` field is inconsistent (TPU 95A / TPU 85A are tagged
-# "thermoplastic" in materials.json; PLA family includes pla, pla_plus,
-# pla_matte, pla_tough, silk_pla, cf_pla).
-_TPU_FAMILY_PREFIXES: tuple[str, ...] = ("tpu",)
+# The PLA family by id (low glass transition, brittle, creeps under a load
+# left on it), for the free load caution.
 _PLA_FAMILY_IDS: frozenset[str] = frozenset({
     "pla", "pla_plus", "pla_matte", "pla_tough", "silk_pla",
     "wood_pla", "cf_pla", "pvb",  # PVB behaves like PLA thermally
 })
-
-
-def _is_tpu_family(material_id: str) -> bool:
-    """True if the material id belongs to the TPU/elastomer family."""
-    return material_id.lower().startswith(_TPU_FAMILY_PREFIXES)
-
-
-def _load_judgement_is_paid() -> bool:
-    """True for a caller below Kiln Pro: the recommender's load judgement
-    is Pro's, and free is told so in words.  The CALLER's plan
-    (``kiln.licensing``: on Kiln's servers the person asking, never the
-    server's own sign-in).  A tier that cannot be read is treated as free,
-    the direction that promises less."""
-    try:
-        from kiln.licensing import LicenseTier, check_tier
-
-        tier_ok, _msg = check_tier(LicenseTier.PRO)
-        return not tier_ok
-    except Exception:  # noqa: BLE001
-        return True
 
 
 def _is_pla_family(material_id: str) -> bool:
@@ -1629,390 +1454,30 @@ def _any_keyword(text: str, keywords: frozenset[str]) -> bool:
     return any(matches_trigger(text, kw) for kw in keywords)
 
 
-def _hotend_ceiling_warning(
-    over_ceiling: list[tuple[str, int]], max_hotend_temp_c: int
-) -> str:
-    """The honest answer when the hotend cannot melt anything in the catalogue.
+#: The load-bearing caution said beside a material pick.
+_PICK_LOAD_CAUTION = (
+    "This appears to be a load-bearing application; the safety-floor "
+    "recommendation above doesn't account for cross-section shape, "
+    "buckling, fatigue, creep, or FDM anisotropy."
+)
+#: The same caution beside a list of plastics with no pick.
+_BASIC_LOAD_CAUTION = (
+    "This appears to be a load-bearing application; none of the plastics "
+    "listed is checked for cross-section shape, buckling, fatigue, creep, "
+    "or FDM anisotropy."
+)
 
-    Names the ceiling and the coolest filament that would clear it, so the
-    reply is actionable rather than a shrug.  Both recommendation paths use
-    this, so the free floor and the full catalogue answer an impossible printer
-    the same way.
-    """
-    coolest_id, coolest_temp = min(over_ceiling, key=lambda pair: pair[1])
-    return (
-        f"No material in the catalogue satisfied your constraints: the printer's "
-        f"hotend is capped at {max_hotend_temp_c}C and the coolest option "
-        f"({coolest_id}) needs {coolest_temp}C. Nothing here can be printed on "
-        f"this machine — raise the hotend ceiling or use a different printer."
-    )
-
-
-def _recommend_from_safety_floor(
-    requirements_text: str,
-    materials: dict[str, dict[str, Any]],
-    *,
-    printer_has_enclosure: bool = False,
-    printer_has_direct_drive: bool = True,
-    max_hotend_temp_c: int = 300,
-    supported_materials: list[str] | None = None,
-) -> MaterialRecommendation:
-    """Recommend a material using ONLY safety-floor fields.
-
-    Fallback for ``recommend_material_for_design`` when Kiln Pro has no
-    pick to give.  Scores materials against
-    thermal limits, chemical safety (UV/food/outgassing), and a
-    small set of public-domain DIY heuristics (heat / outdoor /
-    food / flexibility / sustained-load / cosmetic).
-
-    Always runs the load-bearing detector and, when it trips,
-    attaches the upgrade-nudge dict to the result's ``warnings`` list
-    so callers without the overlay see the path to the engineering-
-    grade analysis.
-
-    :param requirements_text: Natural-language description.
-    :param materials: Safety-floor materials dict (from
-        ``_get_kb().materials`` — overlay assumed NOT loaded).
-    :param printer_has_enclosure: Whether the printer has an enclosed
-        build chamber (gates ABS / ASA / PC / Nylon).
-    :param printer_has_direct_drive: Direct-drive extruder presence
-        (required for TPU).
-    :param max_hotend_temp_c: Hotend ceiling (gates PC / Nylon / CF).
-    :param supported_materials: Optional allowlist from a printer
-        profile; materials outside this set are heavily penalized.
-    :returns: :class:`MaterialRecommendation`.  When the load-bearing
-        detector trips, ``warnings`` includes a single human-readable
-        upgrade-nudge string (the full structured nudge is in
-        ``upgrade_recommendation`` if callers want to surface it
-        programmatically).
-    """
-    # Lazy import — load_bearing_detector lives in the same package
-    # but we keep the import here to make the cross-module dependency
-    # obvious to readers.
-    from kiln.load_bearing_detector import detect_load_bearing
-
-    text = requirements_text.lower()
-    matched = match_requirements(requirements_text)
-    matched_ids = {cs.requirement_id for cs in matched}
-
-    # ---- Detect what kind of constraint set is in play -----------------
-    needs_heat = (
-        "heat_exposure" in matched_ids
-        or _any_keyword(text, _HEAT_KEYWORDS)
-    )
-    needs_outdoor = (
-        "outdoor_use" in matched_ids
-        or _any_keyword(text, _OUTDOOR_KEYWORDS)
-    )
-    needs_food = (
-        "food_contact" in matched_ids
-        or _any_keyword(text, _FOOD_KEYWORDS)
-    )
-    needs_low_outgassing = _any_keyword(text, _INDOOR_KEYWORDS)
-    needs_flexible = (
-        "flexibility_required" in matched_ids
-        or _any_keyword(text, _FLEXIBLE_KEYWORDS)
-    )
-    is_cosmetic = (
-        "aesthetic_decorative" in matched_ids
-        or _any_keyword(text, _COSMETIC_KEYWORDS)
-    )
-
-    # Load-bearing detector — the trip authoritatively tells us this is
-    # a sustained-load case.  We also OR in keyword sustained-load
-    # signals so "shelf for my books" still flags creep without
-    # tripping the heuristic.
-    verdict = detect_load_bearing(requirements_text)
-    needs_sustained_load = (
-        verdict.is_load_bearing
-        or _any_keyword(text, _SUSTAINED_LOAD_KEYWORDS)
-    )
-    needs_hot_load = needs_heat and needs_sustained_load
-
-    # Heat target temperature — if the user mentioned a number (e.g.
-    # "must survive 80C"), prefer that over the default 60C floor.
-    target_temp_c = _DEFAULT_HOT_TARGET_C
-    temp_match = re.search(r"(\d+)\s*°?\s*[cC]\b", requirements_text)
-    if temp_match:
-        with contextlib.suppress(ValueError):
-            target_temp_c = max(target_temp_c, int(temp_match.group(1)))
-
-    supported = (
-        {m.lower() for m in supported_materials}
-        if supported_materials else None
-    )
-
-    # ---- Score each material against the constraints -------------------
-    scores: list[tuple[float, str, list[str], list[str]]] = []
-    fired_filters: list[str] = []  # rationale building blocks
-    over_ceiling: list[tuple[str, int]] = []  # (material, its minimum temp)
-
-    for mid, mdata in materials.items():
-        score = 50.0  # neutral baseline
-        reasons: list[str] = []
-        warnings: list[str] = []
-
-        thermal = mdata.get("thermal", {})
-        chemical = mdata.get("chemical", {})
-        max_service_temp = thermal.get("max_service_temp_c", 0) or 0
-        warping = thermal.get("warping_tendency", "low")
-        uv_resistance = chemical.get("uv_resistance", "moderate")
-        food_safe = chemical.get("food_safe", "no")
-        outgassing = chemical.get("outgassing", "moderate")
-        min_print_temp = (thermal.get("print_temp_range_c", [0, 0]) or [0, 0])[0]
-
-        # --- Hard exclusions (skip the material entirely) -----------
-        # Flexibility: only TPU family qualifies.  Kill everything else
-        # so the recommendation can't accidentally hand back PETG for
-        # a phone case.
-        if needs_flexible and not _is_tpu_family(mid):
-            continue
-
-        # Outside flexibility, never propose TPU as the primary
-        # recommendation — it's a niche material.
-        if not needs_flexible and _is_tpu_family(mid):
-            continue
-
-        # Food contact: must be food_safe yes/conditional.
-        if needs_food and food_safe not in ("yes", "conditional"):
-            continue
-
-        # Hotend ceiling: the printer physically cannot melt this filament,
-        # which is not a preference to be weighed against the others.  Scored
-        # as a penalty it stopped constraining anything the moment it applied
-        # to EVERY candidate — the deduction cancelled out and the remaining
-        # preferences decided, so a 180C hotend was recommended ASA (235C),
-        # and the recommendation got HOTTER as the ceiling got lower.
-        if min_print_temp and min_print_temp > max_hotend_temp_c:
-            over_ceiling.append((mdata.get("display_name") or mid, min_print_temp))
-            continue
-
-        # --- Soft scoring per fired filter --------------------------
-        if needs_heat:
-            if max_service_temp >= target_temp_c + 10:
-                score += 15
-                reasons.append(
-                    f"survives target temperature ({max_service_temp}C >= {target_temp_c}C + margin)."
-                )
-            elif max_service_temp >= target_temp_c:
-                score += 5
-                reasons.append(
-                    f"marginal at target temperature ({max_service_temp}C ≈ {target_temp_c}C)."
-                )
-            else:
-                score -= 30
-                warnings.append(
-                    f"deforms at target temperature "
-                    f"(max service {max_service_temp}C < {target_temp_c}C)."
-                )
-
-        if needs_outdoor:
-            if uv_resistance == "excellent":
-                score += 25
-                reasons.append("excellent UV resistance for sustained sun exposure.")
-            elif uv_resistance == "moderate":
-                score += 5
-                reasons.append("moderate UV resistance — survives 1-2 outdoor seasons.")
-            else:  # poor
-                score -= 30
-                warnings.append(
-                    "poor UV resistance — becomes brittle in direct sunlight within weeks."
-                )
-
-        if needs_food:
-            if food_safe == "yes":
-                score += 20
-                reasons.append("food-safe polymer family.")
-            elif food_safe == "conditional":
-                score += 5
-                reasons.append("conditionally food-safe (single-use only — FDM layer lines harbor bacteria).")
-
-        if needs_low_outgassing:
-            if outgassing == "minimal":
-                score += 8
-                reasons.append("minimal outgassing — safe for indoor / occupied spaces.")
-            elif outgassing == "low":
-                score += 4
-                reasons.append("low outgassing — acceptable for indoor spaces with ventilation.")
-            else:  # moderate / high
-                score -= 10
-                warnings.append("moderate outgassing — print and cure with ventilation.")
-
-        if needs_sustained_load:
-            # Creep + thermal floor — PLA family creeps badly under
-            # sustained load even at room temperature.  PETG / ASA /
-            # ABS / Nylon / PC are all engineered options.
-            if _is_pla_family(mid):
-                score -= 35
-                warnings.append(
-                    "PLA family creeps under sustained load — not safe long-term for shelves, hooks, or hangers."
-                )
-            elif max_service_temp >= 65 and warping in ("low", "moderate", "none"):
-                score += 12
-                if _load_judgement_is_paid():
-                    warnings.append("Load not checked: Kiln Pro sizes the part for the weight and how long it's held.")
-                else:
-                    reasons.append("dimensional stability suitable for sustained-load applications.")
-
-        if needs_hot_load and (_is_pla_family(mid) or mid.startswith("petg")):
-            # Hot environment + load — eliminate PLA AND PETG (PETG
-            # softens at 65C and creeps under load).
-            score -= 25
-            warnings.append(
-                "softens under combined heat and sustained load — choose ABS / ASA / PC / Nylon."
-            )
-
-        if needs_flexible:
-            # We've already filtered to TPU family — boost it strongly.
-            score += 30
-            reasons.append("TPU family — the only FDM material with genuine flexibility.")
-
-        if (
-            is_cosmetic
-            and not (
-                needs_heat
-                or needs_outdoor
-                or needs_food
-                or needs_sustained_load
-                or needs_flexible
-            )
-            and _is_pla_family(mid)
-        ):
-            # Pure cosmetic case — PLA wins on surface finish + ease
-            # of print (no warping, low temp, smooth layer adhesion).
-            score += 18
-            reasons.append("PLA family — best surface finish for cosmetic prints.")
-
-        # --- Printer capability filters -----------------------------
-        if supported is not None and mid not in supported:
-            warnings.append("not in the target printer's supported material set.")
-            score -= 60
-
-        needs_enclosure = warping in ("high", "very_high")
-        if needs_enclosure and not printer_has_enclosure:
-            warnings.append("requires enclosure for reliable printing — printer does not have one.")
-            score -= 30
-
-        if _is_tpu_family(mid) and not printer_has_direct_drive:
-            warnings.append("requires direct drive extruder — bowden setups cannot reliably print TPU.")
-            score -= 40
-
-        # Mild ease-of-print bias when nothing else is firing — PLA
-        # is the easiest to print, so it should win ties for vague
-        # prompts.
-        if (
-            not needs_heat and not needs_outdoor and not needs_food
-            and not needs_sustained_load and not needs_flexible
-            and warping == "low"
-        ):
-            score += 2
-
-        scores.append((score, mid, reasons, warnings))
-
-    scores.sort(key=lambda x: x[0], reverse=True)
-
-    # Track which filters fired for the top-level rationale string.
-    if needs_flexible:
-        fired_filters.append("flexibility")
-    if needs_food:
-        fired_filters.append("food contact")
-    if needs_outdoor:
-        fired_filters.append("outdoor / UV exposure")
-    if needs_heat:
-        fired_filters.append("heat exposure")
-    if needs_sustained_load:
-        fired_filters.append("sustained load")
-    if needs_low_outgassing:
-        fired_filters.append("indoor air quality")
-    if is_cosmetic and not fired_filters:
-        fired_filters.append("cosmetic / display")
-
-    if not scores:
-        # Absolute fallback — e.g. flexibility required but no TPU in
-        # the dict.  Never raise when the overlay isn't loaded;
-        # return PLA with the full warning set so the user knows we
-        # couldn't satisfy it.
-        pla_data = materials.get("pla")
-        if pla_data is None:
-            raise RuntimeError("PLA material profile not found in safety-floor knowledge base")
-        pla_profile = MaterialProfile(
-            material_id="pla",
-            display_name=pla_data["display_name"],
-            category=pla_data["category"],
-            thermal=pla_data.get("thermal", {}),
-            chemical=pla_data.get("chemical", {}),
-        )
-        if over_ceiling:
-            warnings = [_hotend_ceiling_warning(over_ceiling, max_hotend_temp_c)]
-        else:
-            warnings = ["No material in the safety-floor catalogue satisfied your constraints — falling back to PLA."]
-        if verdict.is_load_bearing:
-            warnings.append(_format_upgrade_nudge(verdict))
-        return MaterialRecommendation(
-            material=pla_profile,
-            score=50.0,
-            reasons=[],
-            warnings=warnings,
-            design_limits_summary=pla_data.get("design_limits", {}),
-            alternatives=[],
-        )
-
-    top_score, top_mid, top_reasons, top_warnings = scores[0]
-    top_data = materials[top_mid]
-    top_profile = MaterialProfile(
-        material_id=top_mid,
-        display_name=top_data["display_name"],
-        category=top_data["category"],
-        thermal=top_data.get("thermal", {}),
-        chemical=top_data.get("chemical", {}),
-    )
-
-    # Compose the rationale prefix from the fired filters.
-    if fired_filters:
-        prefix = (
-            f"Recommended for: {', '.join(fired_filters)}. "
-            f"{top_profile.display_name} chosen — "
-            f"{top_reasons[0] if top_reasons else 'best matches the safety-floor constraints.'}"
-        )
-    else:
-        prefix = (
-            f"{top_profile.display_name} recommended — no specific functional "
-            f"constraints detected; defaulted to easiest-to-print material."
-        )
-    final_reasons = [prefix] + top_reasons[1:]
-
-    # Always attach the upgrade nudge when the load detector tripped,
-    # so callers without the overlay see the path to engineering-
-    # grade analysis.
-    final_warnings = list(top_warnings)
-    if verdict.is_load_bearing:
-        final_warnings.append(_format_upgrade_nudge(verdict))
-
-    # Build alternatives from the next 2-3 ranked materials.
-    alternatives: list[dict[str, Any]] = []
-    for alt_score, alt_mid, alt_reasons, alt_warnings in scores[1:4]:
-        alt_data = materials[alt_mid]
-        alternatives.append(
-            {
-                "material_id": alt_mid,
-                "display_name": alt_data["display_name"],
-                "score": round(alt_score, 1),
-                "reasons": alt_reasons,
-                "warnings": alt_warnings,
-            }
-        )
-
-    return MaterialRecommendation(
-        material=top_profile,
-        score=round(top_score, 1),
-        reasons=final_reasons,
-        warnings=final_warnings,
-        design_limits_summary=top_profile.design_limits,
-        alternatives=alternatives,
-    )
+#: The skin-contact caution every material answer for a worn or handled
+#: part carries; the material's own honesty note goes between the two.
+_SKIN_CONTACT_LEAD = (
+    "SKIN CONTACT: no 3D-printed part is skin-safe, hypoallergenic, or biocompatible."
+)
+_SKIN_CONTACT_TAIL = (
+    "For any mouth, eye, broken-skin, piercing, or implant use, see a medical professional."
+)
 
 
-def _format_upgrade_nudge(verdict: Any) -> str:
+def _format_upgrade_nudge(verdict: Any, caution: str = _PICK_LOAD_CAUTION) -> str:
     """Render the load-bearing upgrade nudge as a single user-facing string.
 
     The structured ``upgrade_recommendation`` dict from the verdict is
@@ -2023,70 +1488,40 @@ def _format_upgrade_nudge(verdict: Any) -> str:
     and linking kiln3d.com from public Kiln is a funnel, not a leak.
     The caution is said to every caller; the plan line only to one who would
     buy the plan, and the plan check's own words to one who pays for it.
+    This line is the one place a material answer names the plan: what it
+    would do for this part first, the plan once, the link once.
+    *caution* is the sentence that leads: beside a pick by default, beside a
+    list of plastics with no pick (:data:`_BASIC_LOAD_CAUTION`).
     """
     from kiln.tiers_and_terms import plan_offer
 
-    caution = (
-        "This appears to be a load-bearing application; the safety-floor "
-        "recommendation above doesn't account for cross-section shape, "
-        "buckling, fatigue, creep, or FDM anisotropy."
-    )
-    plan = plan_offer("pro", "The engineering math for this part").nudge(
-        "For real-engineering "
-        "math (beam mechanics with FoS control, ISO 286 fits, fatigue + "
-        "creep derating, calibrated tolerances), see "
-        "https://kiln3d.com/pricing."
+    plan = plan_offer("pro", "The full load check for this part").nudge(
+        "Kiln Pro sizes the part for the weight, how long it's held and the "
+        "way it's printed, and checks its fits against your own printer → "
+        "https://kiln3d.com/pricing"
     )
     return f"{caution} {plan}" if plan else caution
 
 
-def recommend_material_for_design(
+def material_pick_for_design(
     requirements_text: str,
     *,
     printer_has_enclosure: bool = False,
     printer_has_direct_drive: bool = True,
     max_hotend_temp_c: int = 300,
     supported_materials: list[str] | None = None,
-) -> MaterialRecommendation:
-    """Recommend a material, and say what it will be extruded through.
+) -> tuple[MaterialRecommendation | None, Any]:
+    """Kiln's pick of a material for one part, and what it will be extruded
+    through; or ``(None, miss)`` saying why no pick came.
 
-    Thin wrapper over the scorer.  The food-contact nozzle advisory is
-    attached HERE rather than inside the scoring loop because the scorer
-    has several exits — a constraint match, a safety-floor fallback, the
-    scored winner — and an advisory added on one of them is an advisory
-    that depends on which branch your wording happened to take.
-    """
-    rec = _recommend_material_for_design(
-        requirements_text,
-        printer_has_enclosure=printer_has_enclosure,
-        printer_has_direct_drive=printer_has_direct_drive,
-        max_hotend_temp_c=max_hotend_temp_c,
-        supported_materials=supported_materials,
-    )
-    if _any_keyword((requirements_text or "").lower(), _FOOD_KEYWORDS):
-        from kiln.material_safety import food_contact_nozzle_advisory
+    The pick is Kiln's (:mod:`kiln._pro_material_pick_bridge`), on every
+    signed-in plan, with Kiln Pro's own pick where the plan includes it
+    (https://kiln3d.com/pricing).  A miss (offline, signed out, no answer,
+    refused) is a :class:`kiln.served_answer.Miss`; a door answers it with
+    :func:`basic_material_answer`, which picks nothing.
 
-        advisory = food_contact_nozzle_advisory()
-        if advisory not in rec.warnings:
-            rec.warnings.append(advisory)
-    return rec
-
-
-def _recommend_material_for_design(
-    requirements_text: str,
-    *,
-    printer_has_enclosure: bool = False,
-    printer_has_direct_drive: bool = True,
-    max_hotend_temp_c: int = 300,
-    supported_materials: list[str] | None = None,
-) -> MaterialRecommendation:
-    """Recommend a material for a set of functional requirements.
-
-    Where kiln-pro is present, as on Kiln's hosted service, Kiln Pro's own
-    recommender picks (https://kiln3d.com/pricing).  On a plain install, and
-    whenever kiln-pro has no pick for this call or fails, the safety-floor
-    recommender answers (:func:`_recommend_from_safety_floor`), with its
-    warnings.
+    A request that names food contact gets the food-contact nozzle advisory
+    on whatever pick comes back, once.
 
     :param requirements_text: Natural language description of what the
         object needs to do (e.g. ``"hold 5 kg of books outdoors"``).
@@ -2097,39 +1532,117 @@ def _recommend_material_for_design(
     :param max_hotend_temp_c: Maximum hotend temperature the printer
         can reach.
     :param supported_materials: Optional allowlist from the target printer
-        profile. Materials outside this set are heavily penalized.
+        profile. Materials outside this set are ranked lower and warned
+        about.
     """
+    from kiln.served_answer import Miss
+
     printer = {
         "printer_has_enclosure": printer_has_enclosure,
         "printer_has_direct_drive": printer_has_direct_drive,
         "max_hotend_temp_c": max_hotend_temp_c,
         "supported_materials": supported_materials,
     }
-    curated = _kiln_pro_recommendation(requirements_text, printer)
-    if curated is not None:
-        return curated
-    return _recommend_from_safety_floor(requirements_text, _get_kb().materials, **printer)
-
-
-def _kiln_pro_recommendation(
-    requirements_text: str, printer: dict[str, Any],
-) -> MaterialRecommendation | None:
-    """Kiln Pro's pick, or ``None`` for the safety floor.
-
-    Asked through :mod:`kiln._pro_material_pick_bridge`: kiln-pro on this
-    computer when it is here, else Kiln's servers when the signed-in plan
-    includes Kiln Pro (https://kiln3d.com/pricing).  ``None`` means the plan
-    does not include it, there was no pick for this call, or nothing
-    answered.  The safety floor always answers.
-    """
     try:
         from kiln import _pro_material_pick_bridge as _bridge
 
-        rec = _bridge.recommend(requirements_text, printer)
-    except Exception as exc:  # noqa: BLE001 -- the safety floor still answers
-        logger.warning("Kiln Pro material pick unavailable, answering with the safety floor: %s", exc)
+        rec, miss = _bridge.pick(requirements_text, printer)
+    except Exception as exc:  # noqa: BLE001 -- a door is never failed by its pick
+        from kiln.served_answer import local_fault
+
+        return None, local_fault(exc, where="the material pick")
+    if not isinstance(rec, MaterialRecommendation):
+        return None, miss or Miss("unanswered", detail="no pick")
+    if _any_keyword((requirements_text or "").lower(), _FOOD_KEYWORDS):
+        from kiln.material_safety import food_contact_nozzle_advisory
+
+        advisory = food_contact_nozzle_advisory()
+        if advisory not in rec.warnings:
+            rec.warnings.append(advisory)
+    return rec, None
+
+
+def recommend_material_for_design(
+    requirements_text: str,
+    *,
+    printer_has_enclosure: bool = False,
+    printer_has_direct_drive: bool = True,
+    max_hotend_temp_c: int = 300,
+    supported_materials: list[str] | None = None,
+) -> MaterialRecommendation | None:
+    """Kiln's pick of a material for one part, with what it will be extruded
+    through, or ``None`` when no pick came (:func:`material_pick_for_design`
+    says why).  The parameters are :func:`material_pick_for_design`'s."""
+    rec, _miss = material_pick_for_design(
+        requirements_text,
+        printer_has_enclosure=printer_has_enclosure,
+        printer_has_direct_drive=printer_has_direct_drive,
+        max_hotend_temp_c=max_hotend_temp_c,
+        supported_materials=supported_materials,
+    )
+    return rec
+
+
+def material_basic_of(brief: Any) -> dict[str, Any] | None:
+    """The basic material block (:func:`basic_material_answer`) a reply built
+    from the design analysis *brief* carries when no material was picked for
+    it, or ``None`` when one was picked or named.
+
+    Every reply built from an analysis (the validator's report, a generation
+    prompt) reads it here, so none drops the material without saying that
+    Kiln did not pick one, why, and what fixes it.
+    """
+    if getattr(brief, "recommended_material", None) is not None:
         return None
-    return rec if isinstance(rec, MaterialRecommendation) else None
+    block = getattr(brief, "material_basic", None)
+    return dict(block) if isinstance(block, dict) else None
+
+
+def basic_material_answer(requirements_text: str, max_hotend_temp_c: Any, miss: Any) -> dict[str, Any]:
+    """The answer when no pick came (``basic: true``): the plastics this
+    printer can melt, in no order and with nothing said about any one of
+    them beyond what Kiln's public rules for this part leave out or allow
+    only with conditions; the cautions every answer to this request carries
+    (those rules, a load-bearing part, food contact, a part worn against
+    skin); and one line saying that Kiln did not pick a plastic for this
+    part, why, and what fixes it.
+
+    Reads nothing about a material but the nozzle temperature table Kiln
+    ships with and the public requirement rules (:mod:`kiln.material_basics`).
+
+    :param requirements_text: What the part is for, as asked.
+    :param max_hotend_temp_c: The printer's hotend ceiling; a plastic whose
+        lowest printing temperature is above it is left out.
+    :param miss: The :class:`kiln.served_answer.Miss` saying why no pick came.
+    """
+    from kiln import served_answer
+    from kiln._pro_material_pick_bridge import FEATURE
+    from kiln.load_bearing_detector import detect_load_bearing
+    from kiln.material_basics import basic_list, basic_pick_line
+    from kiln.material_safety import food_contact_nozzle_advisory, use_case_implies_food_contact
+
+    text = requirements_text if isinstance(requirements_text, str) else ""
+    listed = basic_list(text, max_hotend_temp_c)
+    warnings: list[str] = [listed.rules_line] if listed.rules_line else []
+    verdict = detect_load_bearing(text)
+    if verdict.is_load_bearing:
+        warnings.append(_format_upgrade_nudge(verdict, _BASIC_LOAD_CAUTION))
+    if _any_keyword(text.lower(), _FOOD_KEYWORDS):
+        warnings.append(food_contact_nozzle_advisory())
+    if use_case_implies_skin_contact(text):
+        warnings.append(f"{_SKIN_CONTACT_LEAD} {_SKIN_CONTACT_TAIL}")
+    out: dict[str, Any] = {
+        "success": True,
+        "basic": True,
+        "message": basic_pick_line(miss, feature=FEATURE, hotend_known=max_hotend_temp_c is not None),
+        "plastics": listed.plastics,
+        "warnings": warnings,
+    }
+    if use_case_implies_food_contact(text):
+        out["food_contact_use_case_detected"] = True
+    out["retryable"] = bool(getattr(miss, "no_answer", False))
+    out.update(served_answer.fields(miss))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -2138,7 +1651,7 @@ def _kiln_pro_recommendation(
 
 
 def _material_record(material_id: str) -> dict[str, Any] | None:
-    """ONE material's catalogue record -- its brand figures -- through
+    """ONE material's catalog record -- its brand figures -- through
     :mod:`kiln._pro_material_bridge`, or ``None`` (no row, or a miss the
     bridge words).  Never raises."""
     try:
@@ -2161,7 +1674,7 @@ def _figures_unanswered(material_id: str) -> str | None:
 
 def brand_figures_unanswered(parent_material: str) -> str | None:
     """Why a family's brand figures could not be had, as a clause, or
-    ``None`` when they were (or the family has no catalogue row)."""
+    ``None`` when they were (or the family has no catalog row)."""
     return _figures_unanswered(parent_material)
 
 
@@ -2191,7 +1704,7 @@ def get_brand_filament_profile(profile_id: str) -> BrandFilamentProfile | None:
     """Get a specific brand filament profile by ID.
 
     The roster says which family the profile belongs to; the family's
-    catalogue record supplies the figures (one material, one record).
+    catalog record supplies the figures (one material, one record).
 
     :param profile_id: Profile key (e.g. ``"bambu_pla_basic"``, ``"prusament_petg"``).
     """
@@ -2223,9 +1736,9 @@ def list_brand_filament_profiles(
     kb = _get_kb()
     results: list[BrandFilamentProfile] = []
     try:
-        from kiln._pro_material_bridge import available as _catalogue_here
+        from kiln._pro_material_bridge import available as _catalog_here
 
-        every_family = _catalogue_here()
+        every_family = _catalog_here()
     except Exception:  # noqa: BLE001
         every_family = False
     for mid, mat_data in sorted(kb.materials.items()):
@@ -2509,157 +2022,6 @@ def load_table_materials() -> list[str]:
     return sorted(k for k in _get_kb().load_tables if not k.startswith("_"))
 
 
-def check_environment_compatibility(
-    material_id: str,
-    environment: str,
-) -> EnvironmentReport | None:
-    """Check if a material survives in a described environment."""
-    kb = _get_kb()
-    material_key = resolve_material_key(material_id, kb.environment) or material_id.lower()
-    material_data = kb.environment.get(material_key)
-    if material_data is None:
-        return None
-
-    env_text = environment.lower()
-    per_category: dict[str, Any] = {}
-    warnings: list[str] = []
-    has_fail = False
-    has_warning = False
-
-    # --- Simple keyword-to-rating factors (same pattern each) ---
-    _simple_factors: list[tuple[str, tuple[str, ...]]] = [
-        ("uv_resistance", ("uv", "sun", "sunlight", "outdoor", "weather")),
-        (
-            "moisture",
-            (
-                "water", "wet", "moisture", "humidity", "rain",
-                "immersion", "submerged", "wash", "dishwasher", "marine",
-            ),
-        ),
-        ("vibration_fatigue", ("vibration", "vibrate", "fatigue", "cyclic", "oscillation")),
-        ("abrasion_resistance", ("abrasion", "wear", "friction", "rubbing", "sliding", "scratch")),
-    ]
-    for data_key, keywords in _simple_factors:
-        if any(k in env_text for k in keywords):
-            section = material_data.get(data_key, {})
-            rating = str(section.get("rating", "conditional")).lower()
-            per_category[data_key] = rating
-            has_fail, has_warning = _accumulate_rating_outcome(
-                category=data_key,
-                rating=rating,
-                has_fail=has_fail,
-                has_warning=has_warning,
-                warnings=warnings,
-            )
-
-    # Moisture immersion sub-check (only when moisture was already matched)
-    if "moisture" in per_category:
-        moisture_data = material_data.get("moisture", {})
-        immersion_keywords = ("immersion", "submerged", "underwater", "continuous water")
-        if any(k in env_text for k in immersion_keywords) and not moisture_data.get(
-            "immersion_safe", False
-        ):
-            has_fail = True
-            warnings.append("Material is not rated immersion-safe for this environment.")
-
-    # --- Temperature (special: numeric extraction + heat/cold sub-branches) ---
-    heat_keywords = (
-        "heat", "hot", "temperature", "engine", "dashboard", "thermal", "summer", "oven",
-    )
-    cold_keywords = ("cold", "freez", "winter", "subzero", "ice")
-    detected_temps = _extract_temperatures_c(environment)
-    if detected_temps or any(k in env_text for k in heat_keywords + cold_keywords):
-        temp = material_data.get("temperature_range", {})
-        min_service = float(temp.get("min_service_c", -273.0))
-        max_service = float(temp.get("max_service_c", 1000.0))
-        per_category["temperature_range"] = {
-            "min_service_c": min_service,
-            "max_service_c": max_service,
-        }
-        if detected_temps:
-            out_of_range = [t for t in detected_temps if t < min_service or t > max_service]
-            if out_of_range:
-                has_fail = True
-                warnings.append(
-                    "Temperature demand outside service range: "
-                    f"{out_of_range} C not within [{min_service:.0f}, {max_service:.0f}] C."
-                )
-        else:
-            if any(k in env_text for k in heat_keywords) and max_service < 70:
-                has_warning = True
-                warnings.append(
-                    f"Heat-exposed use is conditional; max service temperature is {max_service:.0f}C."
-                )
-            if any(k in env_text for k in cold_keywords) and min_service > -15:
-                has_warning = True
-                warnings.append(
-                    f"Cold-exposed use is conditional; minimum service temperature is {min_service:.0f}C."
-                )
-
-    # --- Chemicals (sub-map with per-chemical-class keywords) ---
-    chemical_map: dict[str, tuple[str, ...]] = {
-        "household_cleaners": ("cleaner", "detergent", "bleach", "soap", "ammonia"),
-        "oils_greases": ("oil", "grease", "lubricant"),
-        "fuels": ("fuel", "gasoline", "diesel", "petrol", "kerosene"),
-        "solvents": ("solvent", "acetone", "ipa", "isopropyl", "thinner", "mek"),
-        "acids": ("acid", "vinegar", "citric"),
-    }
-    chemical_data = material_data.get("chemicals", {})
-    for chemical_key, keywords in chemical_map.items():
-        if any(k in env_text for k in keywords):
-            rating = str(chemical_data.get(chemical_key, "conditional")).lower()
-            per_category[f"chemicals_{chemical_key}"] = rating
-            has_fail, has_warning = _accumulate_rating_outcome(
-                category=f"chemicals_{chemical_key}",
-                rating=rating,
-                has_fail=has_fail,
-                has_warning=has_warning,
-                warnings=warnings,
-            )
-
-    if not per_category:
-        # Keep output useful when environment text is vague.
-        per_category = {
-            "uv_resistance": material_data.get("uv_resistance", {}).get(
-                "rating",
-                "conditional",
-            ),
-            "moisture": material_data.get("moisture", {}).get("rating", "conditional"),
-            "vibration_fatigue": material_data.get("vibration_fatigue", {}).get(
-                "rating",
-                "conditional",
-            ),
-            "abrasion_resistance": material_data.get("abrasion_resistance", {}).get(
-                "rating",
-                "conditional",
-            ),
-        }
-        has_warning = True
-        warnings.append(
-            "No specific environment factors detected; returned baseline survivability ratings."
-        )
-
-    if has_fail:
-        verdict = "not_recommended"
-    elif has_warning:
-        verdict = "conditional"
-    else:
-        verdict = "recommended"
-
-    return EnvironmentReport(
-        material=material_key,
-        environment=environment,
-        per_category_ratings=per_category,
-        warnings=warnings,
-        overall_verdict=verdict,
-        upgrade_hint=(
-            ""
-            if _engineering_overlay_loaded("environment_compatibility")
-            else _upgrade_hint("environment_compatibility")
-        ),
-    )
-
-
 # Map a printer_id prefix to its manufacturer for intel-derived profiles.
 # Order matters: more specific prefixes first.
 _MANUFACTURER_PREFIXES: list[tuple[str, str]] = [
@@ -2695,7 +2057,7 @@ def _derive_manufacturer(printer_id: str, display_name: str) -> str:
 # Fallback estimates for printers without a curated printer_profiles.json
 # record. Input-shaping machines (CoreXY / modern fast bedslingers) get a
 # tighter tolerance and higher default speed than open-loop bedslingers.
-# Curated records override all of these where a hand-tuned value exists.
+# A printer's own catalog record overrides all of these.
 _DERIVED_SPEED_WITH_IS_MM_S = 250
 _DERIVED_SPEED_DEFAULT_MM_S = 150
 _DERIVED_TOLERANCE_WITH_IS_MM = 0.15
@@ -2710,10 +2072,9 @@ def _design_profile_from_intel(
     entry, for printers without a hand-curated ``printer_profiles.json``
     record.  Fields the spec sheet doesn't carry (tolerance, layer-height
     ladder) use standard 0.4mm-nozzle FDM defaults; max speed is read from
-    the curated speed table when present, else estimated from input-shaping.
+    the row's own ``max_speed_mm_s`` when it states one, else estimated from
+    input shaping.
     """
-    from kiln.printer_intelligence import _SPEED_CAPABILITIES
-
     bv = raw.get("build_volume_mm") or [0, 0, 0]
     if isinstance(bv, dict):
         build = {"x": int(bv.get("x", 0)), "y": int(bv.get("y", 0)), "z": int(bv.get("z", 0))}
@@ -2721,9 +2082,9 @@ def _design_profile_from_intel(
         build = {"x": int(bv[0]), "y": int(bv[1]), "z": int(bv[2])} if len(bv) >= 3 else {"x": 0, "y": 0, "z": 0}
 
     has_is = bool(raw.get("has_input_shaping"))
-    caps = _SPEED_CAPABILITIES.get(printer_id)
+    stated = raw.get("max_speed_mm_s")
     max_speed = (
-        int(caps["max_speed"]) if caps and caps.get("max_speed")
+        int(stated) if isinstance(stated, (int, float)) and not isinstance(stated, bool) and stated > 0
         else (_DERIVED_SPEED_WITH_IS_MM_S if has_is else _DERIVED_SPEED_DEFAULT_MM_S)
     )
     materials = sorted({str(m).lower() for m in (raw.get("materials") or {})})
@@ -2748,7 +2109,7 @@ def _design_profile_from_intel(
 def _is_full_design_row(data: Any) -> bool:
     """A bundled row a profile can be built from -- one that states its
     envelope (the generic row; a fixture's rows).  A roster row (id and
-    name) never is: its profile is the catalogue record's."""
+    name) never is: its profile is the catalog record's."""
     return isinstance(data, dict) and isinstance(data.get("build_volume_mm"), dict)
 
 
@@ -2761,7 +2122,7 @@ def _profile_from_design_row(
     resolved_from: str = "curated",
 ) -> PrinterDesignProfile:
     """One capability profile from a design row: a bundled full row, or a
-    catalogue record's ``design`` block (the same keys, the printer's own
+    catalog record's ``design`` block (the same keys, the printer's own
     ``display_name`` and ``manufacturer`` riding along)."""
     return PrinterDesignProfile(
         printer_id=printer_id,
@@ -2802,7 +2163,7 @@ def _all_design_profiles(*, resolve_roster: bool | None = None) -> dict[str, Pri
 
     Three sources, in rising precedence: a profile DERIVED from each spec
     sheet this process holds (``printer_intelligence``'s full rows -- the
-    generic row, a fixture's, every record fetched); the catalogue records'
+    generic row, a fixture's, every record fetched); the catalog records'
     own ``design`` blocks, with the kiln-pro ``agent_notes`` overlay the
     bundled roster row carries for that id merged on; and the bundled FULL
     rows (the generic ``default`` row, a fixture's).  Every other roster
@@ -2811,7 +2172,7 @@ def _all_design_profiles(*, resolve_roster: bool | None = None) -> dict[str, Pri
 
     *resolve_roster* says whether to FETCH the record of every roster
     printer not yet held.  Left ``None`` it is decided by where the records
-    are: with kiln-pro's catalogue on this computer each is a dict read
+    are: with kiln-pro's catalog on this computer each is a dict read
     away and the whole roster is resolved; on an install whose records are
     served, a listing never asks the servers for every printer on the roster
     -- that is the harvest the per-printer wire exists to prevent -- and a
@@ -2831,12 +2192,12 @@ def _all_design_profiles(*, resolve_roster: bool | None = None) -> dict[str, Pri
 
     bundled = _get_kb().printers
     if resolve_roster is None:
-        resolve_roster = _pi.catalogue_here()
+        resolve_roster = _pi.catalog_here()
     if resolve_roster:
         for pid in bundled:
             if pid != "default" and not _is_full_design_row(bundled[pid]):
-                _pi.catalogue_block(pid, "design", exact=True)
-    for pid, block in _pi.held_catalogue_blocks("design").items():
+                _pi.catalog_block(pid, "design", exact=True)
+    for pid, block in _pi.held_catalog_blocks("design").items():
         overlay_notes = bundled.get(pid, {}).get("agent_notes") if isinstance(bundled.get(pid), dict) else None
         profiles[pid] = _profile_from_design_row(pid, block, agent_notes=list(overlay_notes or []))
 
@@ -2855,7 +2216,7 @@ def _all_design_profiles(*, resolve_roster: bool | None = None) -> dict[str, Pri
 def get_printer_design_profile(printer_id: str) -> PrinterDesignProfile | None:
     """Get design capabilities for a specific printer.
 
-    Covers every supported printer: the printer's own catalogue record
+    Covers every supported printer: the printer's own catalog record
     (fetched once through the bridge and held), a bundled full row, or a
     profile derived from a spec sheet this process holds.  A roster printer
     whose record this install cannot get is answered with the generic floor
@@ -2868,7 +2229,7 @@ def get_printer_design_profile(printer_id: str) -> PrinterDesignProfile | None:
     if not key:
         return None
     if key != "default" and not _is_full_design_row(_get_kb().printers.get(key)):
-        _pi.catalogue_block(key, "design", exact=True)  # one printer: fetch it
+        _pi.catalog_block(key, "design", exact=True)  # one printer: fetch it
     return _all_design_profiles(resolve_roster=False).get(key)
 
 
@@ -2968,27 +2329,15 @@ def find_public_design_templates(use_case: str) -> list[dict[str, Any]]:
 #       named parameters and renders to a printable STL through
 #       ``generate_from_template``.
 #
-# Discovery read only the first file, so the parametric library was
-# unreachable from every search door: ``find_design_templates`` could not
-# return one, and its own docstring examples ("enclosure", "gear train",
-# "battery cover") each resolved to a PATTERN id that
-# ``generate_from_template`` rejects with NOT_FOUND.  Both libraries earn
-# their place — they answer different questions — but a caller has to be
-# able to tell them apart, so the merged search below labels every result
-# with whether it can be generated and what to call next.
-#
-# The pattern library's public projection is deliberately narrow (see
-# ``_build_design_template``: the orientation LABEL is public, the reason
-# for it is not).  Nothing here widens it — the parametric library is a
-# second source alongside it, never a new view onto it.
+# The merged search below reads both libraries and labels every result
+# with whether it can be generated and what to call next.  It does not
+# widen the pattern library's public projection (``_build_design_template``).
 
 _GENERATABLE_TEMPLATES_PATH = (
     Path(__file__).parent / "data" / "design_templates.json"
 )
 
-# Words that carry no signal in a use-case query.  Without this, "a case
-# for my pi" scores every template that happens to say "for" in its
-# description.
+# Words that carry no signal in a use-case query.
 _TEMPLATE_STOPWORDS = frozenset({
     "a", "an", "and", "any", "are", "as", "at", "be", "by", "can", "for",
     "from", "get", "has", "have", "i", "in", "is", "it", "its", "make",
@@ -3018,10 +2367,7 @@ def _generatable_template_summary(
 ) -> dict[str, Any]:
     """Project one parametric template to its discovery summary.
 
-    Parameters are summarised by NAME, UNIT and DEFAULT rather than
-    omitted, because the whole reason to reach for this library is that
-    the user brought their own dimensions — an agent that cannot see
-    which dimensions a template accepts cannot offer it.
+    Parameters are summarized by NAME, UNIT and DEFAULT.
     """
     params = data.get("parameters") or {}
     return {
@@ -3075,14 +2421,8 @@ def _query_terms(query: str) -> list[str]:
 
 
 def _matches_word(term: str, words: frozenset[str]) -> bool:
-    """True when a query term hits one of ``words`` at a word boundary.
-
-    Plain substring matching looked fine and was not: "bin" matched the
-    CATEGORY "plumbing", and "gear train" ranked drain_strainer level
-    with gear_spur because "strainer" contains "train".  Matching whole
-    words with a shared-prefix allowance keeps the stems that matter
-    ("bin"/"bins", "bracket"/"brackets") and drops the accidents.
-    """
+    """True when a query term hits one of ``words`` as a whole word, allowing
+    a shared prefix so plurals such as "bins" still match."""
     for word in words:
         if word == term or word.startswith(term):
             return True
@@ -3099,12 +2439,7 @@ def _words(*parts: str) -> frozenset[str]:
 
 
 def _score_generatable(summary: dict[str, Any], terms: list[str]) -> int:
-    """Score one parametric template against the query terms.
-
-    Weighted by where the term landed: an id or display-name hit means
-    the user named the part, a category hit means they named its job,
-    and a description hit is the weakest evidence of the three.
-    """
+    """Score one parametric template against the query terms; higher means a better match."""
     ident = _words(summary["template_id"], str(summary["display_name"]))
     category = _words(str(summary["category"]))
     description = _words(str(summary["description"]))
@@ -3128,7 +2463,7 @@ def score_generatable_design_templates(
 ) -> list[tuple[float, dict[str, Any]]]:
     """Score every matching parametric template, best match first.
 
-    Returns ``(score, summary)`` pairs with the score normalised to
+    Returns ``(score, summary)`` pairs with the score normalized to
     (0, 1].  The one scorer behind every template-search surface —
     ``find_design_templates``, ``search_design_templates``, and the
     approach recommender all rank with this, so a template findable on
@@ -3216,16 +2551,14 @@ def _build_design_template(template_id: str, data: dict[str, Any]) -> DesignTemp
         caution=(
             ""
             if (reason or guidance)
-            else unestablished_caution(
+            else _design_notes_caution(
                 "design_templates",
                 "The print orientation for this pattern is named here, but "
                 "not why it matters, what dimensions the pattern needs, or "
                 "how it usually fails. Treat the label as a starting point "
                 "rather than a checked design, and print a test piece before "
                 "committing to it.",
-                curated_entry_exists=curated_entry_exists(
-                    "design_templates", template_id
-                ),
+                template_id,
             )
         ),
     )
@@ -3331,7 +2664,7 @@ def _requirement_caution(
     stated = data.get("caution", "")
     if stated or guidance:
         return stated
-    return unestablished_caution(
+    return _design_notes_caution(
         "functional_requirements",
         "Only the starting rules for this requirement are given here: which "
         "materials to use or avoid and the minimum settings. Why they apply, "
@@ -3339,10 +2672,76 @@ def _requirement_caution(
         "the part were not established here. Treat them as a starting point "
         "rather than a clearance, and test the part for this use before you "
         "depend on it.",
-        curated_entry_exists=curated_entry_exists(
-            "functional_requirements", req_id
-        ),
+        req_id,
     )
+
+
+#: Where an answer made on this computer, after Kiln's servers missed the
+#: call, says why the design notes are not in it (:func:`with_design_notes_note`).
+DESIGN_NOTES_KEY = "guidance_note"
+
+#: The running call's memo key for the miss behind a design note left out.
+_DESIGN_NOTES_LEFT_OUT = "design_notes_left_out"
+
+#: :func:`kiln.served_answer.sentence`'s parts for that note.  The same notes
+#: come from Kiln's servers for any signed-in account.
+_DESIGN_NOTES_ON_THE_LINE = (
+    "Kiln's design notes for each pattern and requirement come from Kiln's "
+    "servers, free with any Kiln account"
+)
+_DESIGN_NOTES_CANNOT = "get them"
+_DESIGN_NOTES_WONT = "gives only the starting rules kept on this computer"
+
+
+def _design_notes_caution(overlay_kind: str, what_is_unknown: str, entity_id: str) -> str:
+    """The caution for a pattern or requirement whose notes were not read.
+
+    In a call Kiln's servers did not answer (:func:`kiln.served_public.missed_here`),
+    the notes are what any signed-in account is given there, so the caution
+    names no plan: it is said alone, and the miss is kept on the call for the
+    answer to say once (:func:`with_design_notes_note`).  Any other call
+    words it through :func:`unestablished_caution`.
+    """
+    from kiln import served_public
+
+    miss = served_public.missed_here()
+    if miss is None:
+        return unestablished_caution(
+            overlay_kind,
+            what_is_unknown,
+            curated_entry_exists=curated_entry_exists(overlay_kind, entity_id),
+        )
+    from kiln.tool_context import call_memo
+
+    memo = call_memo()
+    if memo is not None:
+        memo[_DESIGN_NOTES_LEFT_OUT] = miss
+    return what_is_unknown
+
+
+def with_design_notes_note(result: Any) -> Any:
+    """*result* with one sentence under :data:`DESIGN_NOTES_KEY` saying why
+    the design notes are not in it, and the miss behind it (``why``,
+    ``why_code``, ``why_detail``), when this call left one out
+    (:func:`_design_notes_caution`).  Otherwise *result* unchanged."""
+    from kiln.tool_context import call_memo
+
+    memo = call_memo()
+    miss = memo.get(_DESIGN_NOTES_LEFT_OUT) if memo is not None else None
+    if miss is None or not isinstance(result, dict) or result.get("success") is False:
+        return result
+    from kiln.served_answer import fields, sentence
+
+    result[DESIGN_NOTES_KEY] = sentence(
+        miss,
+        feature="servers",
+        on_the_line=_DESIGN_NOTES_ON_THE_LINE,
+        cannot=_DESIGN_NOTES_CANNOT,
+        wont=_DESIGN_NOTES_WONT,
+        then="ask again",
+    )
+    result.update(fields(miss))
+    return result
 
 
 def get_design_constraints(
@@ -3350,6 +2749,9 @@ def get_design_constraints(
     *,
     material: str | None = None,
     printer_model: str | None = None,
+    material_limits: bool = True,
+    nozzle_mm: float | None = None,
+    layer_height_mm: float | None = None,
 ) -> DesignBrief:
     """Decompose functional requirements into a complete design-requirements analysis.
 
@@ -3364,6 +2766,16 @@ def get_design_constraints(
         summer heat"``).
     :param material: Optional material override (skip recommendation).
     :param printer_model: Optional printer model for capability lookup.
+    :param material_limits: Whether the combined rules carry the
+        recommended plastic's design limits (``material_*``).  A caller that
+        shows none of them leaves them out, so the plastic's limits are not
+        read for it.
+    :param nozzle_mm: The nozzle the part is printed with, when known: the
+        walls and pins the limits give follow it.  Unset, the reference
+        nozzle.
+    :param layer_height_mm: The layer height the part is printed at, when
+        known: the overhang and the finest thread follow it.  Unset, the
+        figures as stated.
     """
     # 1. Match functional requirements
     constraints = match_requirements(requirements_text)
@@ -3375,8 +2787,17 @@ def get_design_constraints(
 
     # 2. Recommend material (unless overridden)
     recommendation: MaterialRecommendation | None = None
+    material_basic: dict[str, Any] | None = None
+    # The limits of a named plastic the catalog cannot place, read through
+    # the one helper every check reads (which says once when Kiln's design
+    # limits cannot place it either).
+    unplaced_limits = None
     if material:
         profile = get_material_profile(material)
+        if profile is None and material_limits:
+            from kiln.material_limits import limits_for
+
+            unplaced_limits = limits_for(material, nozzle_mm=nozzle_mm, layer_height_mm=layer_height_mm)
         if profile:
             warnings: list[str] = []
             if printer_profile:
@@ -3416,7 +2837,7 @@ def get_design_constraints(
             )
     else:
         if printer_profile:
-            recommendation = recommend_material_for_design(
+            recommendation, miss = material_pick_for_design(
                 requirements_text,
                 printer_has_enclosure=printer_profile.has_enclosure,
                 printer_has_direct_drive=printer_profile.has_direct_drive,
@@ -3424,13 +2845,21 @@ def get_design_constraints(
                 supported_materials=printer_profile.supported_materials,
             )
         else:
-            recommendation = recommend_material_for_design(requirements_text)
+            recommendation, miss = material_pick_for_design(requirements_text)
+        if recommendation is None:
+            # No pick came: the analysis names the plastics this printer can
+            # melt and says why, as the material door does.
+            material_basic = basic_material_answer(
+                requirements_text,
+                printer_profile.max_hotend_temp_c if printer_profile else None,
+                miss,
+            )
 
     # The nozzle advisory belongs to the ASK, not to the recommender: a
     # caller who names their own material skips that path entirely, and
     # "make me a cereal bowl in PETG" is exactly the request that most
     # needs it.  Guarded, so the recommender's own copy is not repeated.
-    if _any_keyword((requirements_text or "").lower(), _FOOD_KEYWORDS):
+    if recommendation is not None and _any_keyword((requirements_text or "").lower(), _FOOD_KEYWORDS):
         from kiln.material_safety import food_contact_nozzle_advisory
 
         _advisory = food_contact_nozzle_advisory()
@@ -3466,10 +2895,24 @@ def get_design_constraints(
     # Add material-specific guidance
     if recommendation and recommendation.material:
         combined_guidance.extend(recommendation.material.agent_guidance)
-        # Merge material design limits
+        # Merge material design limits: the curated keys a profile carries,
+        # then the plastic's limits from the one helper every check reads.
+        from kiln.material_limits import limits_for
+
         for key, value in recommendation.material.design_limits.items():
             limit_key = f"material_{key}"
             combined_rules[limit_key] = value
+        if material_limits:
+            plastic = limits_for(
+                recommendation.material.material_id, nozzle_mm=nozzle_mm, layer_height_mm=layer_height_mm,
+            )
+            for key, value in plastic.design_limits().items():
+                combined_rules[f"material_{key}"] = value
+    elif unplaced_limits is not None and unplaced_limits.known:
+        # Kiln's design limits placed a name the catalog could not: the
+        # plastic's own limits, as for a recommended one.
+        for key, value in unplaced_limits.design_limits().items():
+            combined_rules[f"material_{key}"] = value
 
     if printer_profile:
         combined_guidance.extend(printer_profile.agent_notes)
@@ -3495,6 +2938,7 @@ def get_design_constraints(
         applicable_patterns=patterns,
         combined_guidance=combined_guidance,
         combined_rules=combined_rules,
+        material_basic=material_basic,
     )
 
 
@@ -3546,17 +2990,65 @@ def troubleshoot_print_issue(
         key=lambda i: severity_order.get(i.get("severity", "minor"), 2),
     )
 
+    # No plan holds these fixes back: every signed-in account is given them by
+    # Kiln's servers, so a missing table is never answered with an upgrade.
+    hint, fixes_note, fixes_why = "", "", {}
+    if not _engineering_overlay_loaded("material_troubleshooting") and not _kiln_pro_in_process():
+        fixes_note, fixes_why = _fixes_not_on_this_computer()
+
     return TroubleshootingResult(
         material=material_key,
         matched_issues=issues,
         storage_requirements=data.get("storage_requirements"),
         break_in_tips=data.get("break_in_tips", []),
-        upgrade_hint=(
-            ""
-            if _engineering_overlay_loaded("material_troubleshooting")
-            else _upgrade_hint("material_troubleshooting")
-        ),
+        upgrade_hint=hint,
+        fixes_note=fixes_note,
+        fixes_why=fixes_why,
     )
+
+
+#: What a troubleshooting answer made on an install without kiln-pro says
+#: about the fixes it does not carry, in :func:`kiln.served_answer.sentence`'s
+#: parts.  The same answer comes from Kiln's servers for any signed-in account.
+_FIXES_ON_THE_LINE = (
+    "Kiln's step-by-step fixes for this print problem come from Kiln's servers, "
+    "free with any Kiln account"
+)
+_FIXES_CANNOT = "get them"
+_FIXES_WONT = "gives only the advice kept on this computer"
+#: Said when no served ask was made for this answer (the engine called
+#: directly, not through Kiln's tools), so no cause can be named.
+_FIXES_NOT_ASKED = (
+    f"{_FIXES_ON_THE_LINE}. This answer {_FIXES_WONT}; "
+    "ask through Kiln's troubleshooting tools while signed in to get them."
+)
+
+
+def _kiln_pro_in_process() -> bool:
+    """Whether kiln-pro is loaded in this process (Kiln's servers), where a
+    troubleshooting answer is always made here."""
+    return sys.modules.get("kiln_pro") is not None
+
+
+def _fixes_not_on_this_computer() -> tuple[str, dict[str, Any]]:
+    """``(note, miss fields)`` for an answer made here instead of on Kiln's
+    servers: the served ask's miss, worded once, when this call is the one
+    the servers did not answer (:func:`kiln.served_public.here_after`)."""
+    from kiln import served_public
+    from kiln.served_answer import fields, sentence
+
+    miss = served_public.missed_here()
+    if miss is None:
+        return _FIXES_NOT_ASKED, {}
+    note = sentence(
+        miss,
+        feature="servers",
+        on_the_line=_FIXES_ON_THE_LINE,
+        cannot=_FIXES_CANNOT,
+        wont=_FIXES_WONT,
+        then="ask again",
+    )
+    return note, fields(miss)
 
 
 def list_troubleshooting_materials() -> list[str]:
@@ -3583,18 +3075,15 @@ def check_printer_material_compatibility(
     from kiln import printer_intelligence as _pi
 
     kb = _get_kb()
-    # The spelling is resolved against the ROSTER first, never against the
-    # rows this process happens to hold: on a server answering many people,
-    # what one asked earlier must not change what "voron" means to the next.
-    # Spelling first ("Creality K1C", "creality_k1c", "K1-C" → k1c), then a
-    # prefix match, then the generic profile — and the report SAYS which,
-    # because a K1C answered from ``default`` was told ASA needs an
-    # enclosure it already has, and nothing marking the answer as generic.
+    # The spelling is resolved against the ROSTER, never against rows this
+    # process happens to hold: spelling first ("creality_k1c", "K1-C" → k1c),
+    # then a prefix match, then the generic profile, and the report says
+    # which, so an answer from the generic profile is marked as generic.
     resolved = _compat_roster_key(printer_id)
     if resolved is None:
-        # Off the roster: the catalogue may still know the exact spelling.
+        # Off the roster: the catalog may still know the exact spelling.
         spelling = (printer_id or "").lower().replace("-", "_").strip()
-        if spelling and spelling != "default" and _pi.catalogue_block(spelling, "compat", exact=True):
+        if spelling and spelling != "default" and _pi.catalog_block(spelling, "compat", exact=True):
             resolved = (spelling, "exact")
     compat_data = None
     printer_key = ""
@@ -3602,12 +3091,12 @@ def check_printer_material_compatibility(
     if resolved is not None:
         printer_key, resolved_from = resolved
         if printer_key != "default":
-            # The printer's own row is its catalogue record: fetch it once
+            # The printer's own row is its catalog record: fetch it once
             # (kiln-pro here, else Kiln's servers, kept on this computer for
             # a week).  No record in hand, or a record with no verdicts in it
             # -- signed out, offline, an older server -- and the generic row
             # answers.
-            _pi.catalogue_block(printer_key, "compat", exact=True)
+            _pi.catalog_block(printer_key, "compat", exact=True)
         compat_data = kb.printer_compatibility.get(printer_key)
     if compat_data is None:
         compat_data = kb.printer_compatibility.get("default")
@@ -3672,7 +3161,7 @@ def compat_floor_reason(printer_id: str) -> dict[str, str] | None:
     """For a printer on the roster that a compatibility check answered from
     the generic floor, what to tell the person, said once per answer:
     ``{"roster_id", "line"}`` plus ``"why_generic"`` (the served cause, see
-    :func:`kiln._pro_catalogue_bridge.why_unanswered`) and ``"why_code"``
+    :func:`kiln._pro_catalog_bridge.why_unanswered`) and ``"why_code"``
     when the printer's record could not be had.  ``None`` for a printer the roster does not
     list -- that one gets the "no profile" sentence instead.
     """
@@ -3682,7 +3171,7 @@ def compat_floor_reason(printer_id: str) -> dict[str, str] | None:
     roster_id = resolved[0]
     floor = "This answer comes from the generic floor, not from this printer"
     try:
-        from kiln import _pro_catalogue_bridge as _bridge
+        from kiln import _pro_catalog_bridge as _bridge
 
         cause = _bridge.why_unanswered(roster_id)
         miss = _bridge.last_miss(roster_id)
@@ -3713,141 +3202,43 @@ def compat_floor_reason(printer_id: str) -> dict[str, str] | None:
     return {"roster_id": roster_id, "line": line, "why_generic": cause, "why_code": str(getattr(miss, "code", "") or "")}
 
 
-# ---------------------------------------------------------------------------
-# Public API — Post-Processing
-# ---------------------------------------------------------------------------
-
-#: Technique names the post-processing table used before it described each
-#: finish by its chemistry and form instead of a retail product, mapped to the
-#: name the table uses now.  An agent, a saved note or an older client holding
-#: one of these still reaches the technique.  Keys are casefolded.
-#: An older technique name may carry a product in brackets ("Epoxy Coating
-#: (<product>)", "Dyeing with <product>") or lack a form word ("Flexible
-#: Paint" for "Flexible Rubber Paint").  An agent or saved note may still
-#: hold such a spelling, so a lookup matches on the technique's CORE -- the
-#: name with any bracketed tail, any "with ..." tail and the form word
-#: "rubber" removed -- rather than on a table of old names, which would keep
-#: the products in this file.
-_TECHNIQUE_TAIL = re.compile(r"\s*\(.*\)\s*$|\s+with\s+.*$", re.IGNORECASE)
-_TECHNIQUE_FORM_WORDS = re.compile(r"\brubber\b", re.IGNORECASE)
+#: What a compatibility answer made on an install without kiln-pro says about
+#: the printer's notes it does not carry, in :func:`kiln.served_answer.sentence`'s
+#: parts.  The same answer comes from Kiln's servers for any signed-in account.
+_COMPAT_NOTES_ON_THE_LINE = (
+    "Kiln's notes on how this printer handles each plastic come from Kiln's servers, "
+    "free with any Kiln account"
+)
+_COMPAT_NOTES_WONT = "gives the verdict without them"
+#: Said when no served ask was made for this answer, so no cause can be named.
+_COMPAT_NOTES_NOT_ASKED = (
+    f"{_COMPAT_NOTES_ON_THE_LINE}. This answer {_COMPAT_NOTES_WONT}; "
+    "ask through Kiln's printer tools while signed in to get them."
+)
 
 
-def technique_core(name: str) -> str:
-    """The comparable core of technique *name*: brackets, a ``with ...``
-    tail and the form word dropped, whitespace folded, casefolded."""
-    core = _TECHNIQUE_TAIL.sub("", str(name or "").strip())
-    core = _TECHNIQUE_FORM_WORDS.sub(" ", core)
-    return " ".join(core.split()).casefold()
-
-
-def find_post_processing_technique(
-    techniques: list[Any], name: str
-) -> dict[str, Any] | None:
-    """The technique in *techniques* called *name* (any case; an old
-    spelling that carried a product or a form word too).  An exact name
-    wins; otherwise the one technique with the same core."""
-    wanted = str(name or "").strip().casefold()
-    if not wanted:
-        return None
-    rows = [t for t in techniques if isinstance(t, dict)]
-    for technique in rows:
-        if str(technique.get("name", "")).strip().casefold() == wanted:
-            return technique
-    core = technique_core(name)
-    matches = [t for t in rows if technique_core(t.get("name", "")) == core]
-    return matches[0] if len(matches) == 1 else None
-
-
-def get_post_processing(material_id: str) -> PostProcessingGuide | None:
-    """Get post-processing techniques for a material.
-
-    :param material_id: Material key (e.g. ``"pla"``, ``"abs"``).
-    """
-    kb = _get_kb()
-    material_key = material_id.lower()
-    data = kb.post_processing.get(material_key)
-    if data is None:
-        return None
-
-    return PostProcessingGuide(
-        material=material_key,
-        techniques=data.get("techniques", []),
-        paintability=data.get("paintability"),
-        strengthening=data.get("strengthening", []),
-        upgrade_hint=(
-            ""
-            if _engineering_overlay_loaded("post_processing")
-            else _upgrade_hint("post_processing")
-        ),
+def compat_notes_note(report: PrinterCompatibilityReport) -> dict[str, Any]:
+    """``{"notes_note": ..., "why": ...}`` for a compatibility answer that
+    carries this printer's own verdict without its notes, made on an install
+    without kiln-pro; ``{}`` otherwise.  An answer from the generic floor
+    already says why in its own note (:func:`compat_floor_reason`)."""
+    if getattr(report, "resolved_from", "default") == "default":
+        return {}
+    bare = any(
+        isinstance(entry, dict) and entry.get("status") != "unknown" and not entry.get("notes")
+        for entry in (getattr(report, "materials", None) or {}).values()
     )
+    if not bare:
+        return {}
+    from kiln import served_public
 
-
-def _technique_safety_note(guide: PostProcessingGuide, method: str) -> str:
-    """The safety note of the technique a strengthening *method* names, or ``""``.
-
-    "IPA Vapor Smoothing (Structural)" is the "IPA Vapor Smoothing" technique,
-    so a tip that recommends it carries that technique's fire warning.
-    """
-    wanted = technique_core(method)
-    if not wanted:
-        return ""
-    for technique in guide.techniques:
-        if not isinstance(technique, dict):
-            continue
-        if technique_core(technique.get("name", "")) == wanted:
-            return str(technique.get("safety_notes") or "").strip()
-    return ""
-
-
-def get_public_post_processing(material_id: str) -> PostProcessingGuide | None:
-    """Get the public post-processing floor without optional enrichment.
-
-    Each technique keeps its ``safety_notes``: the fire, fume and dust
-    warnings are the floor, so an offline or signed-out install still says
-    them.
-    """
-    raw = json.loads(
-        (_DATA_DIR / "post_processing.json").read_text(encoding="utf-8")
+    note, why = served_public.why_made_here(
+        _COMPAT_NOTES_ON_THE_LINE,
+        cannot="get them",
+        wont=_COMPAT_NOTES_WONT,
+        not_asked=_COMPAT_NOTES_NOT_ASKED,
     )
-    material_key = material_id.lower()
-    data = raw.get(material_key)
-    if not isinstance(data, dict):
-        return None
-
-    techniques = [
-        {
-            key: item[key]
-            for key in ("name", "difficulty", "tools_needed", "safety_notes")
-            if key in item
-        }
-        for item in (data.get("techniques") or [])
-        if isinstance(item, dict)
-    ]
-    paintability = data.get("paintability")
-    if isinstance(paintability, dict):
-        paintability = {
-            key: paintability[key]
-            for key in ("primer_needed", "paint_types")
-            if key in paintability
-        }
-    strengthening = [
-        {
-            key: item[key]
-            for key in ("method", "applicable", "strength_gain_pct")
-            if key in item
-        }
-        if isinstance(item, dict)
-        else {"method": str(item), "applicable": None}
-        for item in (data.get("strengthening") or [])
-    ]
-
-    return PostProcessingGuide(
-        material=material_key,
-        techniques=techniques,
-        paintability=paintability,
-        strengthening=strengthening,
-        upgrade_hint=_upgrade_hint("post_processing"),
-    )
+    return {"notes_note": note, **why} if note else {}
 
 
 # ---------------------------------------------------------------------------
@@ -3861,115 +3252,165 @@ def check_multi_material_compatibility(
 ) -> MultiMaterialReport:
     """Check if two materials can be co-printed in a dual-extrusion setup.
 
-    Looks up the co-print compatibility matrix and support pair data.
-    Returns compatibility status, interface adhesion rating, and
-    dissolution info if applicable.
+    Kiln's pairing verdict (kiln-pro, https://kiln3d.com) gives the
+    compatibility, the interface adhesion, the soluble-support record when
+    one of the two dissolves away from the other, and the curated notes and
+    general rules for the pair; it is asked for through
+    :mod:`kiln._pro_material_pairing_bridge`.  The answer says whether those
+    notes were read for this caller, and the caution follows what it says.  When it does not come (offline, signed
+    out, no answer, refused) the report is a basic answer made here from the
+    nozzle temperature ranges alone (:func:`_basic_pairing_report`), and says
+    so.
 
     :param material_a: First material (e.g. ``"pla"``).
     :param material_b: Second material (e.g. ``"tpu"``).
+    :raises ValueError: when a name is not text or is longer than
+        :data:`kiln._pro_material_pairing_bridge.MAX_MATERIAL_CHARS`; the
+        message repeats nothing that was sent.
     """
-    kb = _get_kb()
-    a = material_a.lower()
-    b = material_b.lower()
-    mm = kb.multi_material
+    from kiln import _pro_material_pairing_bridge as pairing
 
-    co_compat = mm.get("co_print_compatibility", {})
-    support_pairs = mm.get("support_pairs", [])
-    rules = mm.get("general_rules", [])
+    problem = pairing.name_problem(material_a, material_b)
+    if problem is not None:
+        raise ValueError(problem)
+    answer, miss = pairing.co_print(material_a, material_b)
+    if answer is None:
+        return _with_nozzle_lines(_basic_pairing_report(material_a, material_b, miss))
 
-    # Check co-print compatibility (try both directions)
-    pair_data: dict[str, Any] | None = None
-    if a in co_compat and b in co_compat[a]:
-        pair_data = co_compat[a][b]
-    elif b in co_compat and a in co_compat[b]:
-        pair_data = co_compat[b][a]
-
-    # Check support pair data
-    support_match: dict[str, Any] | None = None
-    for sp in support_pairs:
-        model = sp.get("model_material", "").lower()
-        support = sp.get("support_material", "").lower()
-        if (a == model and b == support) or (b == model and a == support):
-            support_match = sp
-            break
+    a = answer["material_a"]
+    b = answer["material_b"]
+    notes = answer["notes"]
+    rules = list(answer["general_rules"])
+    # Whether the curated notes and rules were read for this caller, when the
+    # answer says so; otherwise this computer is asked.
+    notes_read = answer.get("notes_read")
+    notes_read = notes_read if isinstance(notes_read, bool) else None
 
     def _verdict_caution() -> str:
         """A verdict with no notes: yes/no, and nothing about what actually
-        goes wrong at the interface or how to work around it."""
+        goes wrong at the interface or how to work around it.  The notes are
+        the pair's only written reasons, so a pair without them has none
+        written, and the caution says so."""
         return unestablished_caution(
             "multi_material_pairing",
             "The verdict is here, but not the reasoning behind it — what "
             "goes wrong at the interface, and what to do about temperatures "
             "and purging if you try the pair anyway. Run a small test piece "
             "before committing to a long print.",
+            curated_entry_exists=False,
+            table_read=notes_read,
         )
 
-    if pair_data:
-        notes = pair_data.get("notes", "")
-        return MultiMaterialReport(
-            material_a=a,
-            material_b=b,
-            compatible=pair_data.get("compatible", False),
-            interface_adhesion=pair_data.get("interface_adhesion", "unknown"),
-            notes=notes,
-            support_pair=support_match,
-            general_rules=rules,
-            caution="" if notes else _verdict_caution(),
-        )
+    compatible = answer["compatible"]
+    if answer["found"] == "none":
+        # No data covers the pair, and the answer's note says so.  One
+        # material in both places bonds to itself, said the way the basic
+        # answer says it: that line is the notes and ``compatible`` is
+        # ``None``, never a no beside it.  Otherwise the caution says
+        # whether the general rules came with the answer.
+        from kiln.catalog_keys import same_material_spelling
+        from kiln.material_safety import basic_pair_finding
 
-    # No explicit data — use support pair if available
-    if support_match:
-        adhesion = support_match.get("interface_adhesion", "unknown")
-        notes = support_match.get("notes", "")
-        return MultiMaterialReport(
-            material_a=a,
-            material_b=b,
-            compatible=adhesion not in ("none", "poor"),
-            interface_adhesion=adhesion,
-            notes=notes,
-            support_pair=support_match,
-            general_rules=rules,
-            caution="" if notes else _verdict_caution(),
-        )
+        if same_material_spelling(a, b):
+            notes = basic_pair_finding(a, b)[0]
+            compatible = None
+            caution = ""
+        elif rules:
+            caution = unestablished_caution(
+                "multi_material_pairing",
+                "Nothing here covers this pair; reason it out from the general "
+                "rules below, and treat it as untested rather than fine — a "
+                "test piece is the only thing that will tell you.",
+                curated_entry_exists=False,
+                table_read=notes_read,
+            )
+        else:
+            caution = unestablished_caution(
+                "multi_material_pairing",
+                "Nothing here covers this pair, and the general polymer rules "
+                "that would let you reason it out are not available either. "
+                "Treat it as untested rather than fine — a test piece is the "
+                "only thing that will tell you.",
+                curated_entry_exists=False,
+                table_read=notes_read,
+            )
+    else:
+        caution = "" if notes else _verdict_caution()
+    return _with_nozzle_lines(MultiMaterialReport(
+        material_a=a,
+        material_b=b,
+        compatible=compatible,
+        interface_adhesion=answer["interface_adhesion"],
+        notes=notes,
+        support_pair=answer["support_pair"],
+        general_rules=rules,
+        caution=caution,
+    ))
 
-    # No data at all.  Only send the caller to the general rules when there
-    # ARE any: that list is empty on the public floor, so the old wording
-    # pointed at something that could never have anything in it.
-    no_data_note = f"No compatibility data for {a} + {b}."
-    if rules:
-        no_data_note += " Check general rules."
+
+def _with_nozzle_lines(report: MultiMaterialReport) -> MultiMaterialReport:
+    """*report* with the hardened-nozzle line for each filled filament it
+    names (:func:`kiln.material_safety.is_abrasive_filament`), read from the
+    names alone so a served and a basic answer say it the same way."""
+    from kiln.catalog_keys import material_label
+    from kiln.material_safety import hardened_nozzle_line, is_abrasive_filament
+
+    labels = dict.fromkeys(material_label(m) for m in (report.material_a, report.material_b))
+    report.hardware_warnings = [hardened_nozzle_line(label) for label in labels if label and is_abrasive_filament(label)]
+    return report
+
+
+def _basic_pairing_report(material_a: str, material_b: str, miss: Any) -> MultiMaterialReport:
+    """The pairing answer this computer can give alone.
+
+    Built only from the nozzle table: two ranges that do not overlap mean the
+    two materials can't share one nozzle temperature; ranges that do overlap
+    say nothing about how well the two stick together or how much to purge
+    between them; two spellings of one material share its temperature and
+    bond to themselves.  It never says the pair is compatible, carries no adhesion
+    grade, support record or general rule, and its ``caution`` is the one
+    sentence saying why Kiln's verdict is missing and how to get it.
+    """
+    from kiln.catalog_keys import same_material_spelling
+    from kiln.material_safety import basic_pair_finding
+    from kiln.served_answer import Miss, fields, free_account_note, sentence
+
+    if not isinstance(miss, Miss):
+        miss = Miss("unanswered", detail="no pairing verdict")
+    a = str(material_a or "").lower()
+    b = str(material_b or "").lower()
+    notes, judged, label_a, label_b = basic_pair_finding(a, b)
+    same = same_material_spelling(a, b)
+    if same:
+        wont = "answered only that one material pairs with itself"
+    elif judged:
+        wont = "answered from the nozzle temperatures alone"
+    else:
+        wont = "has judged nothing about this pair"
+    caution = sentence(
+        miss,
+        feature="pairing check",
+        on_the_line=(
+            "Kiln's pairing verdict says whether two materials can share one print "
+            "and how well they bond"
+        ),
+        cannot=f"give its pairing verdict for {label_a} and {label_b}",
+        wont=wont,
+        safe_remedy="" if same else "run a small test piece before a long print",
+        then="ask again" + free_account_note(miss),
+    )
     return MultiMaterialReport(
         material_a=a,
         material_b=b,
-        compatible=False,
+        compatible=None,
         interface_adhesion="unknown",
-        notes=no_data_note,
+        notes=notes,
         support_pair=None,
-        general_rules=rules,
-        caution=unestablished_caution(
-            "multi_material_pairing",
-            "Nothing here covers this pair, and the general polymer rules "
-            "that would let you reason it out are not available either. "
-            "Treat it as untested rather than fine — a test piece is the "
-            "only thing that will tell you.",
-        ),
+        general_rules=[],
+        caution=caution,
+        basic=True,
+        **fields(miss),
     )
-
-
-def get_support_material_options(model_material: str) -> list[dict[str, Any]]:
-    """Get all viable soluble support material options for a model material.
-
-    :param model_material: The model material (e.g. ``"pla"``, ``"abs"``).
-    """
-    kb = _get_kb()
-    model_key = model_material.lower()
-    support_pairs = kb.multi_material.get("support_pairs", [])
-
-    results = []
-    for sp in support_pairs:
-        if sp.get("model_material", "").lower() == model_key:
-            results.append(sp)
-    return results
 
 
 # ---------------------------------------------------------------------------
@@ -3988,7 +3429,9 @@ def get_print_diagnostic(
     This is the primary tool for agents diagnosing print problems.  It
     pulls from troubleshooting data, printer compatibility, storage
     requirements, and post-processing tips to give a comprehensive
-    answer in one call.
+    answer in one call.  The strengthening tips are Kiln's finishing
+    guide's (:mod:`kiln._pro_finishing_bridge`); when it cannot be had,
+    ``post_processing_tips`` holds one line saying why instead.
 
     :param material_id: Material being printed (e.g. ``"petg"``).
     :param symptom: What's going wrong (e.g. ``"stringing"``, ``"warping"``).
@@ -4008,20 +3451,14 @@ def get_print_diagnostic(
             mat_key = material_id.lower()
             compat = compat_report.materials.get(mat_key)
 
-    # Post-processing quick tips
-    pp_tips: list[str] = []
-    pp_guide = get_post_processing(material_id)
-    if pp_guide and pp_guide.strengthening:
-        for s in pp_guide.strengthening:
-            if s.get("applicable"):
-                tip = (
-                    f"{s.get('method', 'Unknown')}: ~{s.get('strength_gain_pct', 0)}% "
-                    f"strength gain. {s.get('tradeoffs', '')}"
-                )
-                safety = _technique_safety_note(pp_guide, str(s.get("method", "")))
-                if safety:
-                    tip = f"{tip.rstrip()} Safety: {safety}"
-                pp_tips.append(tip)
+    # Strengthening tips, each with the safety note of the technique it
+    # names, from Kiln's finishing guide; when they cannot be had, one line
+    # says why instead (never an empty list that reads as "none apply").
+    from kiln import _pro_finishing_bridge as finishing
+
+    pp_tips, tips_miss = finishing.tips(material_id)
+    if pp_tips is None:
+        pp_tips = [finishing.tips_line(tips_miss, material_id)]
 
     # Build combined guidance
     combined: list[str] = []
@@ -4040,9 +3477,12 @@ def get_print_diagnostic(
         )
     if ts_result.storage_requirements:
         sr = ts_result.storage_requirements
-        if sr.get("humidity_sensitive"):
+        # Said for every plastic with a drying temperature, quick to take up
+        # water or not: it is a temperature the spool dries at without softening.
+        if sr.get("humidity_sensitive") or sr.get("drying_temp_c") is not None:
+            method = str(sr.get("storage_method") or "sealed container").rstrip(". ")
             combined.append(
-                f"Storage: {sr.get('storage_method', 'sealed container')}. "
+                f"Storage: {method}. "
                 f"Max humidity {sr.get('max_humidity_pct', 'N/A')}%. "
                 f"Dry at {sr.get('drying_temp_c', 'N/A')}C for "
                 f"{sr.get('drying_time_hours', 'N/A')} hours if wet."
@@ -4057,37 +3497,14 @@ def get_print_diagnostic(
         storage_requirements=ts_result.storage_requirements,
         post_processing_tips=pp_tips,
         combined_guidance=combined,
+        fixes_note=ts_result.fixes_note,
+        fixes_why=dict(ts_result.fixes_why),
     )
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
-
-
-def _extract_temperatures_c(text: str) -> list[float]:
-    """Extract explicit Celsius temperatures from text."""
-    matches = re.findall(r"(-?\d+(?:\.\d+)?)\s*(?:°\s*)?c\b", text.lower())
-    return [float(m) for m in matches]
-
-
-def _accumulate_rating_outcome(
-    *,
-    category: str,
-    rating: str,
-    has_fail: bool,
-    has_warning: bool,
-    warnings: list[str],
-) -> tuple[bool, bool]:
-    """Track pass/conditional/fail status for environment categories."""
-    rating_score = _RATING_ORDER.get(rating.lower(), 2)
-    if rating_score <= 1:
-        warnings.append(f"{category} rating is '{rating}', which is not suitable.")
-        return True, True
-    if rating_score <= 3:
-        warnings.append(f"{category} rating is '{rating}'; use with caution.")
-        return has_fail, True
-    return has_fail, has_warning
 
 
 def _find_templates_from_text(text: str) -> list[DesignTemplate]:

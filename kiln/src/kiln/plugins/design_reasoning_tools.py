@@ -14,6 +14,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kiln import outside_service_menu
+from kiln import plain_words as _plain_words
+from kiln.assumed_bed import REPLY_KEY, plate_for_door, printer_fields
 from kiln.tool_annotations import creates, destructive, read_only
 
 _logger = logging.getLogger(__name__)
@@ -58,7 +61,7 @@ def _resolve_tool_build_volume(
 
 class _DesignReasoningToolsPlugin:
     """Structural analysis, design reinforcement, plate arrangement, and
-    template optimisation tools.
+    template optimization tools.
 
     Tools:
         - analyze_structural_risks
@@ -84,7 +87,7 @@ class _DesignReasoningToolsPlugin:
 
     @property
     def description(self) -> str:
-        return "Structural analysis, design reinforcement, plate arrangement, and template optimisation tools"
+        return "Structural analysis, design reinforcement, plate arrangement, and template optimization tools"
 
     def register(self, mcp: Any) -> None:  # noqa: C901, PLR0915
         """Register design reasoning tools with the MCP server."""
@@ -116,7 +119,7 @@ class _DesignReasoningToolsPlugin:
             can reason about *where* problems are, not just *that* they exist.
 
             A file smaller than anything a printer makes (a scene exported
-            in metres) is answered with ``units_question`` and no risk: the
+            in meters) is answered with ``units_question`` and no risk: the
             counts are ``None`` until its size is settled.
 
             :param file_path: Path to the STL file.
@@ -153,9 +156,9 @@ class _DesignReasoningToolsPlugin:
                     **({"units_question": plan.units_question} if plan.units_question else {}),
                 }
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="INVALID_ARGS")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
             except Exception as exc:
-                return _srv._error_dict(f"Structural analysis failed: {exc}")
+                return _srv._error_dict(f"Kiln couldn't analyze the structure: {_plain_words.said(exc)}.")
 
         # ------------------------------------------------------------------
         # recommend_design_reinforcements
@@ -202,9 +205,9 @@ class _DesignReasoningToolsPlugin:
                     **({"units_question": plan.units_question} if plan.units_question else {}),
                 }
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="INVALID_ARGS")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
             except Exception as exc:
-                return _srv._error_dict(f"Reinforcement analysis failed: {exc}")
+                return _srv._error_dict(f"Kiln couldn't work out the reinforcement: {_plain_words.said(exc)}.")
 
         # ------------------------------------------------------------------
         # assess_load_bearing
@@ -242,9 +245,9 @@ class _DesignReasoningToolsPlugin:
                     "scope_note": SHAPE_ONLY_NOTE,
                 }
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="INVALID_ARGS")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
             except Exception as exc:
-                return _srv._error_dict(f"Load analysis failed: {exc}")
+                return _srv._error_dict(f"Kiln couldn't analyze the load: {_plain_words.said(exc)}.")
 
         # ------------------------------------------------------------------
         # design_improvement_plan
@@ -296,9 +299,9 @@ class _DesignReasoningToolsPlugin:
                     **plan.to_dict(),
                 }
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="INVALID_ARGS")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
             except Exception as exc:
-                return _srv._error_dict(f"Improvement plan failed: {exc}")
+                return _srv._error_dict(f"Kiln couldn't make the improvement plan: {_plain_words.said(exc)}.")
 
         # ------------------------------------------------------------------
         # apply_design_reinforcements
@@ -410,9 +413,9 @@ class _DesignReasoningToolsPlugin:
                 except ImportError:
                     return response
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="INVALID_ARGS")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
             except Exception as exc:
-                return _srv._error_dict(f"Reinforcement application failed: {exc}")
+                return _srv._error_dict(f"Kiln couldn't add the reinforcement: {_plain_words.said(exc)}.")
 
         # ------------------------------------------------------------------
         # infer_print_settings
@@ -421,39 +424,34 @@ class _DesignReasoningToolsPlugin:
         @mcp.tool(annotations=read_only("Infer print settings"))
         def infer_print_settings(
             file_path: str,
-            material: str = "PLA",
+            material: str = "",
         ) -> dict:
             """Infer optimal slicer settings from structural analysis.
 
-            Bridges the gap between **design analysis** and **print success**.
-            Analyzes the mesh for structural risks, then recommends concrete
-            slicer parameters (perimeters, infill, supports, brim, layer height)
-            tuned to compensate for the design's weaknesses.
-
-            **Examples of what it catches:**
-
-            - Thin neck detected → increase perimeters to 4+
-            - Cantilever overhangs → enable tree supports
-            - High center of gravity → add brim for bed adhesion
-            - Stress concentrations → switch to gyroid infill at 50%+
-            - Sharp corners → fine layer height for detail
-
-            Material-specific: defaults vary by PLA/PETG/ABS/Nylon/TPU/ASA/PC.
+            Returns concrete slicer settings (perimeters, infill, supports,
+            brim, layer height) adjusted for the structural risks found in the
+            mesh, each with the reason it was changed.  Defaults vary by
+            material.
 
             :param file_path: Path to the STL file.
             :param material: Filament type (PLA, PETG, ABS, Nylon, TPU, ASA, PC).
+                Name it: called without one, Kiln asks which and works nothing out.
             :returns: Dict with perimeters, infill, supports, brim, layer height,
                       orientation, special notes, and confidence level.
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             try:
                 from kiln.design_reasoning import infer_print_settings as _infer
 
                 result = _infer(file_path, material=material)
                 return {"success": True, **result.to_dict()}
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="INVALID_ARGS")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
             except Exception as exc:
-                return _srv._error_dict(f"Print settings inference failed: {exc}")
+                return _srv._error_dict(f"Kiln couldn't work out the print settings: {_plain_words.said(exc)}.")
 
         # ------------------------------------------------------------------
         # design_advisor
@@ -560,6 +558,18 @@ class _DesignReasoningToolsPlugin:
                     "Have the AI write OpenSCAD code, then compile it locally."
                 )
                 confidence = "high"
+            elif not outside_service_menu.key_attached():
+                # No outside 3D service is attached, so none is suggested:
+                # the keyless make is the whole answer.
+                approach = "openscad"
+                approach_reason = (
+                    "Write the OpenSCAD for this shape and compile it locally. "
+                    "Sculpted shapes take more care: build them from blended "
+                    "primitives and check the preview from every side."
+                    if is_organic
+                    else "Write OpenSCAD for the design, then compile it locally."
+                )
+                confidence = "medium" if is_organic else "low"
             elif is_organic:
                 approach = "meshy"
                 approach_reason = (
@@ -593,10 +603,13 @@ class _DesignReasoningToolsPlugin:
             try:
                 from kiln.design_intelligence import get_design_constraints
 
+                # The advisor shows the brief's own rules, never the
+                # plastic's design limits, so it does not read them.
                 brief = get_design_constraints(
                     prompt,
                     material=material or None,
                     printer_model=printer_model or None,
+                    material_limits=False,
                 )
                 if brief.recommended_material:
                     mat = brief.recommended_material
@@ -631,7 +644,7 @@ class _DesignReasoningToolsPlugin:
                 recommendations["suggested_workflow"] = [
                     "1. Write OpenSCAD code for the design",
                     "2. validate_openscad_code(code) \u2014 check for errors",
-                    "3. generate_model(code, provider='openscad') \u2014 compile",
+                    "3. compile_scad(scad_code) \u2014 compile",
                     "4. analyze_mesh_geometry(file) \u2014 verify printability",
                     "5. optimize_print_orientation(file) \u2014 if needed",
                     "6. estimate_print_time(file) \u2014 check time/filament",
@@ -658,8 +671,8 @@ class _DesignReasoningToolsPlugin:
         @mcp.tool(annotations=read_only("Arrange parts on a plate"))
         def arrange_parts_on_plate(
             file_paths: str,
-            plate_width_mm: float = 256.0,
-            plate_depth_mm: float = 256.0,
+            plate_width_mm: float | None = None,
+            plate_depth_mm: float | None = None,
             spacing_mm: float = 5.0,
             copies: str = "",
             printer_id: str = "",
@@ -673,8 +686,11 @@ class _DesignReasoningToolsPlugin:
             Supports printing multiple copies of parts via the copies parameter.
 
             :param file_paths: JSON array of file paths, e.g. ``["/tmp/a.stl", "/tmp/b.stl"]``.
-            :param plate_width_mm: Build plate width in mm (default 256).
-            :param plate_depth_mm: Build plate depth in mm (default 256).
+            :param plate_width_mm: Build plate width in mm.  Used when no
+                printer is on record for this person, or when smaller than
+                that printer's bed.  With neither, a 256 mm plate is used
+                and ``bed_used`` says nobody chose it.
+            :param plate_depth_mm: Build plate depth in mm (as the width).
             :param spacing_mm: Minimum gap between parts in mm (default 5).
             :param copies: Optional JSON dict of filename->count, e.g. ``{"part.stl": 3}``.
             :param printer_id: Optional supported printer model id, or the
@@ -693,11 +709,10 @@ class _DesignReasoningToolsPlugin:
 
                 parsed_paths = _json.loads(file_paths)
                 parsed_copies = _json.loads(copies) if copies else None
-                resolved_model_id = None
-                resolved_volume = _resolve_tool_build_volume(printer_id)
-                if resolved_volume:
-                    resolved_model_id, build_volume = resolved_volume
-                    plate_width_mm, plate_depth_mm = build_volume[0], build_volume[1]
+                bed, plate_width_mm, plate_depth_mm, _plate_printer = plate_for_door(
+                    printer_id or None, plate_width_mm, plate_depth_mm,
+                    instead="omit printer_id and pass explicit bed/plate dimensions",
+                )
 
                 result = arrange_on_plate(
                     parsed_paths,
@@ -707,15 +722,14 @@ class _DesignReasoningToolsPlugin:
                     copies=parsed_copies,
                 )
                 response = {"success": True, **result.to_dict()}
-                if resolved_model_id:
-                    response["bed_size_source"] = "printer_intelligence"
-                    response["bed_size_model_id"] = resolved_model_id
-                    response["bed_dims_mm"] = [plate_width_mm, plate_depth_mm]
+                if (fields := printer_fields(bed)) and bed.within is None:
+                    response.update(fields, bed_dims_mm=[plate_width_mm, plate_depth_mm])
+                response[REPLY_KEY] = bed.to_dict()
                 return response
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="INVALID_ARGS")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
             except Exception as exc:
-                return _srv._error_dict(f"Plate arrangement failed: {exc}")
+                return _srv._error_dict(f"Kiln couldn't arrange the plate: {_plain_words.said(exc)}.")
 
         # ------------------------------------------------------------------
         # auto_arrange_parts_on_plate
@@ -724,8 +738,8 @@ class _DesignReasoningToolsPlugin:
         @mcp.tool(annotations=read_only("Auto-arrange parts on a plate"))
         def auto_arrange_parts_on_plate(
             part_specs: list[dict],
-            plate_width: float = 256.0,
-            plate_depth: float = 256.0,
+            plate_width: float | None = None,
+            plate_depth: float | None = None,
             gap_mm: float = 5.0,
             printer_id: str = "",
         ) -> dict:
@@ -738,7 +752,7 @@ class _DesignReasoningToolsPlugin:
 
             Returns a list of positioned part specs ready to pass directly to
             ``compose_multicolor_3mf`` — pass the SAME ``printer_id`` to that
-            call: the composer re-centres a group it judges off ITS plate
+            call: the composer re-centers a group it judges off ITS plate
             (256mm by default), so composing a layout packed for a different
             bed without the printer undoes this placement.
 
@@ -748,9 +762,9 @@ class _DesignReasoningToolsPlugin:
             Example -- two coasters, each with a body + QR layer::
 
                 positioned = auto_arrange_parts_on_plate(part_specs=[
-                    {"stl_path": "/tmp/c1_body.stl", "extruder": 1, "group": 0, "material": "PLA Grey"},
+                    {"stl_path": "/tmp/c1_body.stl", "extruder": 1, "group": 0, "material": "PLA Gray"},
                     {"stl_path": "/tmp/c1_qr.stl",   "extruder": 2, "group": 0, "material": "PLA Black"},
-                    {"stl_path": "/tmp/c2_body.stl",  "extruder": 1, "group": 1, "material": "PLA Grey"},
+                    {"stl_path": "/tmp/c2_body.stl",  "extruder": 1, "group": 1, "material": "PLA Gray"},
                     {"stl_path": "/tmp/c2_qr.stl",    "extruder": 2, "group": 1, "material": "PLA Black"},
                 ], plate_width=256, plate_depth=256, gap_mm=5)
                 # -> each part now has "x", "y" set; pass to compose_multicolor_3mf
@@ -767,12 +781,11 @@ class _DesignReasoningToolsPlugin:
                     * ``material`` (str, optional) -- filament label (also triggers
                       compatibility checks when passed to compose_multicolor_3mf)
 
-                plate_width: Print plate X dimension in mm (default 256);
-                    replaced by the printer's own plate when ``printer_id``
-                    is given.
-                plate_depth: Print plate Y dimension in mm (default 256);
-                    replaced by the printer's own plate when ``printer_id``
-                    is given.
+                plate_width: Print plate X dimension in mm.  Used when no
+                    printer is on record for this person, or when smaller
+                    than that printer's bed; with neither, a 256 mm plate
+                    is used and ``bed_used`` says nobody chose it.
+                plate_depth: Print plate Y dimension in mm (as the width).
                 gap_mm: Minimum spacing between groups in mm.
                 printer_id: Optional printer: a supported model id, or the
                     name of a printer set up in Kiln.  When provided, its
@@ -790,14 +803,13 @@ class _DesignReasoningToolsPlugin:
             try:
                 from kiln.multicolor_3mf import auto_arrange_parts as _arrange
             except ImportError as exc:
-                return {"success": False, "error": f"multicolor_3mf module unavailable: {exc}"}
+                return {"success": False, "error": f"Kiln's multi-color file builder didn't load: {_plain_words.said(exc)}.", **_plain_words.detail_field(exc)}
 
             try:
-                resolved_model_id = None
-                resolved_volume = _resolve_tool_build_volume(printer_id)
-                if resolved_volume:
-                    resolved_model_id, build_volume = resolved_volume
-                    plate_width, plate_depth = build_volume[0], build_volume[1]
+                bed, plate_width, plate_depth, plate_printer = plate_for_door(
+                    printer_id or None, plate_width, plate_depth,
+                    instead="omit printer_id and pass explicit bed/plate dimensions",
+                )
                 arranged = _arrange(
                     part_specs,
                     plate_width=plate_width,
@@ -805,7 +817,7 @@ class _DesignReasoningToolsPlugin:
                     gap_mm=gap_mm,
                 )
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="INVALID_ARGS")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
 
             groups_seen: set = set()
             for spec in part_specs:
@@ -834,7 +846,7 @@ class _DesignReasoningToolsPlugin:
             from kiln.multicolor_3mf import placed_bbox, plate_bed
             from kiln.printers.bed_fit import plate_fit
 
-            bed_w, bed_d, bed_h, bed_words = plate_bed(plate_width, plate_depth, resolved_model_id)
+            bed_w, bed_d, bed_h, bed_words = plate_bed(plate_width, plate_depth, plate_printer)
             fit = plate_fit(placed_bbox(arranged), (bed_w, bed_d, bed_h), bed=bed_words)
             if fit["fits"] is False:
                 message = (
@@ -845,7 +857,7 @@ class _DesignReasoningToolsPlugin:
                 message = (
                     f"Arranged {len(arranged)} parts ({group_count} groups) "
                     f"on a {plate_width}\u00d7{plate_depth}mm plate with {gap_mm}mm gap. "
-                    f"Pass 'parts' directly to compose_multicolor_3mf()."
+                    f"Pass 'parts' directly to `compose_multicolor_3mf`."
                 )
             response = {
                 "success": True,
@@ -853,12 +865,11 @@ class _DesignReasoningToolsPlugin:
                 "group_count": group_count,
                 "fits_bed": fit["fits"],
                 "bed_fit": fit,
-                "message": message,
+                "message": f"{message} {bed.sentence()}",
+                REPLY_KEY: bed.to_dict(),
             }
-            if resolved_model_id:
-                response["bed_size_source"] = "printer_intelligence"
-                response["bed_size_model_id"] = resolved_model_id
-                response["bed_dims_mm"] = [plate_width, plate_depth]
+            if (fields := printer_fields(bed)) and bed.within is None:
+                response.update(fields, bed_dims_mm=[plate_width, plate_depth])
             return response
 
         # ------------------------------------------------------------------
@@ -922,9 +933,9 @@ class _DesignReasoningToolsPlugin:
                 except ImportError:
                     return response
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="INVALID_ARGS")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
             except Exception as exc:
-                return _srv._error_dict(f"Template optimization failed: {exc}")
+                return _srv._error_dict(f"Kiln couldn't tune the template: {_plain_words.said(exc)}.")
 
         # ------------------------------------------------------------------
         # solve_template_constraints
@@ -960,7 +971,7 @@ class _DesignReasoningToolsPlugin:
                     _json.loads(constraints) if isinstance(constraints, str) else constraints
                 )
             except _json.JSONDecodeError:
-                return _srv._error_dict("constraints must be valid JSON.", code="INVALID_ARGS")
+                return _srv._error_dict("Kiln couldn't read `constraints`: check its brackets and quotes.", code="INVALID_ARGS")
 
             try:
                 from kiln.design_reasoning import solve_constraints
@@ -968,7 +979,7 @@ class _DesignReasoningToolsPlugin:
                 result = solve_constraints(template_id, constraint_dict)
                 return {"success": True, **result.to_dict()}
             except Exception as exc:
-                return _srv._error_dict(f"Constraint solving failed: {exc}")
+                return _srv._error_dict(f"Kiln couldn't solve the constraints: {_plain_words.said(exc)}.")
 
         # ------------------------------------------------------------------
         # iterate_design
@@ -1016,12 +1027,17 @@ class _DesignReasoningToolsPlugin:
             best_result: dict[str, Any] | None = None
             best_score = -1
 
+            from kiln.front_door import provider_or_handoff
+
             try:
-                gen = _srv._get_generation_provider(provider)
+                gen, handoff = provider_or_handoff(provider, prompt)
             except Exception as exc:
-                return _srv._error_dict(f"Provider error: {exc}", code="PROVIDER_ERROR")
+                return _srv._error_dict(f"The model generator ran into a problem: {_plain_words.said(exc)}.", code="PROVIDER_ERROR")
+            if handoff is not None:
+                return handoff
 
             current_prompt = prompt
+            material_basic: dict[str, Any] | None = None
 
             # Pre-enrich with design intelligence (skip for OpenSCAD raw code)
             if provider != "openscad":
@@ -1034,6 +1050,7 @@ class _DesignReasoningToolsPlugin:
                         max_length=limit,
                     )
                     current_prompt = enriched.improved_prompt
+                    material_basic = enriched.material_basic
                 except Exception:
                     pass
 
@@ -1045,7 +1062,7 @@ class _DesignReasoningToolsPlugin:
                     job = gen.generate(current_prompt, format="stl")
                 except Exception as exc:
                     iteration["status"] = "generation_failed"
-                    iteration["error"] = str(exc)
+                    iteration["error"] = _plain_words.sentence(exc)
                     iterations.append(iteration)
                     continue
 
@@ -1117,20 +1134,16 @@ class _DesignReasoningToolsPlugin:
 
                 except Exception as exc:
                     iteration["status"] = "analysis_failed"
-                    iteration["error"] = str(exc)
+                    iteration["error"] = _plain_words.sentence(exc)
 
                 iterations.append(iteration)
 
             if best_result is None:
-                return _srv._error_dict("All iterations failed.", code="ITERATION_EXHAUSTED")
+                return _srv._error_dict("None of the attempts worked.", code="ITERATION_EXHAUSTED")
 
-            # B11 brief passthrough: if the caller supplied a saved-goal id
-            # AND the winning iteration produced a mesh, write the
-            # ``design_brief:<id>`` intent sidecar next to the best file so
-            # downstream audit honor + failure_history + compare-versions
-            # all light up against the saved goal.  Best-effort — kiln-pro
-            # not installed silently skips, same pattern as the audit's
-            # honor-gate hook in original_design.py.
+            # When the caller named a saved goal and the best round produced a mesh,
+            # write the ``design_brief:<id>`` sidecar beside it.  Skipped when that
+            # fails.
             _attach_brief_to_iteration_result(goal_id, best_result)
 
             # The quick mesh check that picked the best round stays in the
@@ -1143,6 +1156,9 @@ class _DesignReasoningToolsPlugin:
                 "brief_id": goal_id or None,
                 **best_result,
             }
+            if material_basic is not None:
+                # No material was picked for the part the prompt describes.
+                response["material_basic"] = material_basic
             # The best round is still a make: a piece left in the air is
             # said on it like on every other make door.
             from kiln.fusion_check import attach_fusion_report
@@ -1171,7 +1187,7 @@ class _DesignReasoningToolsPlugin:
         def optimize_print_orientation(
             file_path: str,
             output_path: str = "",
-            material: str = "pla",
+            material: str = "",
             printer_id: str = "",
         ) -> dict:
             """Auto-rotate a mesh to minimize overhangs and maximize bed contact.
@@ -1187,7 +1203,9 @@ class _DesignReasoningToolsPlugin:
 
             :param file_path: Path to the STL file.
             :param output_path: Output path.  Defaults to overwriting the input.
-            :param material: Material the verdict is judged for (default ``"pla"``).
+            :param material: Material the verdict is judged for.  Left empty,
+                no plastic is assumed: the verdict is checked with general figures, no
+                one plastic's, and ``no_plastic_named`` says so.
             :param printer_id: Optional printer the verdict is judged for.
             :returns: Dict with rotation angles, overhang stats, the
                 printability verdict, and new dimensions.
@@ -1196,14 +1214,16 @@ class _DesignReasoningToolsPlugin:
                 return err
             try:
                 from kiln.generation.validation import optimize_orientation
+                from kiln.named_plastic import judged_for_any_plastic, say_when_unnamed
 
-                result = optimize_orientation(
-                    file_path,
-                    output_path=output_path or None,
-                    material=material or "pla",
-                    printer_id=printer_id or None,
-                )
-                response = {"success": True, **result}
+                with judged_for_any_plastic(material) as plastic:
+                    result = optimize_orientation(
+                        file_path,
+                        output_path=output_path or None,
+                        material=plastic,
+                        printer_id=printer_id or None,
+                    )
+                response = say_when_unnamed(material, {"success": True, **result})
                 try:
                     from kiln_pro.plugins.git_render_tools import (
                         attach_inspect_bundle,
@@ -1216,7 +1236,7 @@ class _DesignReasoningToolsPlugin:
                     return response
             except Exception as exc:
                 return _srv._error_dict(
-                    f"Orientation optimization failed: {exc}", code="ORIENT_ERROR"
+                    f"Kiln couldn't find the best orientation: {_plain_words.said(exc)}.", code="ORIENT_ERROR"
                 )
 
         # ------------------------------------------------------------------
@@ -1232,7 +1252,7 @@ class _DesignReasoningToolsPlugin:
             bed_y_mm: float = 0.0,
             bed_z_mm: float = 0.0,
             printer_id: str = "",
-            material: str = "pla",
+            material: str = "",
         ) -> dict:
             """Single-call print readiness check with optional auto-repair.
 
@@ -1243,16 +1263,20 @@ class _DesignReasoningToolsPlugin:
             Kiln's verdict lets the part print, the same verdict the print
             pipeline refuses on.  ``verdict`` is ``ready_to_print``,
             ``printable_with_supports``, ``check_before_printing`` (the
-            verdict asks for a check; it still prints, with a warning),
+            verdict asks for a check; ``can_print`` is false, and a print of
+            it still starts on the person's yes, the check said in the
+            approval),
             ``wont_print`` (sound, but it won't print as it is) or
             ``needs_fixes`` (a mesh fault, named in ``issues``).
             ``validate_and_prepare`` runs the full pre-print pipeline.
 
             ``bed_check`` says which bed the part was held to: ``printer_id``'s,
-            else the three bed dimensions, else this install's printer.  With
-            none of those ``bed_check.checked`` is false and no bed size is
-            assumed: relay ``bed_check.note``, and never say the part fits a
-            bed that was not checked.
+            else the person's own printer, else the three bed dimensions,
+            which count only when no printer is on record.  With none of
+            those ``bed_check.checked`` is false and no bed size is assumed:
+            relay ``bed_check.note``, and never say the part fits a bed that
+            was not checked.  ``bed_used.note`` says which bed was used and
+            where it came from; relay it.
 
             With ``auto_fix=True``, automatically repairs degenerate triangles,
             closes holes, and removes floating regions.
@@ -1261,7 +1285,10 @@ class _DesignReasoningToolsPlugin:
             :param auto_fix: Attempt automatic repairs (default False).
             :param output_path: Where to write the fixed file.
             :param bed_x_mm: Build plate X dimension in mm.  Give all three
-                bed dimensions, or none (0).
+                bed dimensions, or none (0).  Used only when no printer is
+                on record for this person; with one on record the part is
+                checked against that printer's bed and this size is only
+                mentioned.
             :param bed_y_mm: Build plate Y dimension in mm.
             :param bed_z_mm: Build plate Z dimension in mm.
             :param printer_id: Optional supported printer model id, or the
@@ -1280,35 +1307,43 @@ class _DesignReasoningToolsPlugin:
                 stated = (bed_x_mm, bed_y_mm, bed_z_mm)
                 if any(v < 0 for v in stated) or (any(stated) and not all(stated)):
                     return _srv._error_dict(
-                        "Give all three bed dimensions in mm (bed_x_mm, bed_y_mm, bed_z_mm), or none of them.",
+                        "Give all three bed dimensions in mm (`bed_x_mm`, `bed_y_mm`, `bed_z_mm`), or none of them.",
                         code="INVALID_ARGS",
                     )
                 printer_bed_mm = stated if all(stated) else None
 
-                resolved_model_id = None
-                resolved_volume = _resolve_tool_build_volume(printer_id)
-                if resolved_volume:
-                    resolved_model_id, build_volume = resolved_volume
-                    bed_x_mm, bed_y_mm, bed_z_mm = build_volume
-                    printer_bed_mm = build_volume
+                # A named printer Kiln has no bed for is refused by name
+                # here; the bed itself is chosen in can_print_now.
+                from kiln.assumed_bed import NAMED_MODEL, PRINTER, assumed_bed
 
-                response = {
-                    "success": True,
-                    **can_print_now(
-                        file_path,
-                        auto_fix=auto_fix,
-                        output_path=output_path or None,
-                        printer_bed_mm=printer_bed_mm,
-                        printer_id=resolved_model_id,
-                        material=material or "pla",
-                    ),
-                }
-                if resolved_model_id and isinstance(response.get("bed_check"), dict):
-                    response["bed_check"]["source"] = "printer"
-                if resolved_model_id:
+                bed = assumed_bed(printer_id or None, stated=printer_bed_mm)
+                if printer_id and bed.source not in (PRINTER, NAMED_MODEL) and bed.no_bed_for is None:
+                    _resolve_tool_build_volume(printer_id)
+                resolved_model_id = None
+                if printer_id and bed.source in (PRINTER, NAMED_MODEL):
+                    from kiln.printers.bed_fit import resolve_build_volume
+
+                    resolved = resolve_build_volume(printer_id)
+                    resolved_model_id = resolved[0] if resolved else None
+
+                from kiln.named_plastic import judged_for_any_plastic, say_when_unnamed
+
+                with judged_for_any_plastic(material) as plastic:
+                    response = say_when_unnamed(material, {
+                        "success": True,
+                        **can_print_now(
+                            file_path,
+                            auto_fix=auto_fix,
+                            output_path=output_path or None,
+                            printer_bed_mm=printer_bed_mm,
+                            printer_id=printer_id or None,
+                            material=plastic,
+                        ),
+                    })
+                if resolved_model_id and bed.volume is not None:
                     response["bed_size_source"] = "printer_intelligence"
                     response["bed_size_model_id"] = resolved_model_id
-                    response["bed_dims_mm"] = [bed_x_mm, bed_y_mm, bed_z_mm]
+                    response["bed_dims_mm"] = list(bed.volume)
                 try:
                     from kiln_pro.plugins.git_render_tools import (
                         attach_inspect_bundle,
@@ -1320,9 +1355,9 @@ class _DesignReasoningToolsPlugin:
                 except ImportError:
                     return response
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="INVALID_ARGS")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
             except Exception as exc:
-                return _srv._error_dict(f"Print readiness check failed: {exc}")
+                return _srv._error_dict(f"Kiln couldn't check whether it's ready to print: {_plain_words.said(exc)}.")
 
         # ------------------------------------------------------------------
         # estimate_support_material
@@ -1339,9 +1374,7 @@ class _DesignReasoningToolsPlugin:
                 file (.step, .stp), which is converted automatically.
             :returns: Dict with support volume (mm\u00b3), weight (g), and overhang stats.
             """
-            # STEP in, mesh out — the one shared door, never a per-tool
-            # branch, so the CAD format engineering customers actually send
-            # works here instead of failing several layers down.
+            # STEP in, mesh out, through the shared door.
             from kiln.step_import import resolve_mesh_input
 
             file_path, _conversion, _refusal = resolve_mesh_input(file_path)
@@ -1362,7 +1395,7 @@ class _DesignReasoningToolsPlugin:
                 return {"success": True, **result, "message": message}
             except Exception as exc:
                 return _srv._error_dict(
-                    f"Support estimation failed: {exc}", code="SUPPORT_ERROR"
+                    f"Kiln couldn't estimate the supports: {_plain_words.said(exc)}.", code="SUPPORT_ERROR"
                 )
 
         _logger.debug("Registered design reasoning tools")

@@ -1,13 +1,8 @@
 """A same-bed retry on a printer that was power-cycled: home AROUND the part.
 
 The same-bed gate refuses a retry whose machine does not report x, y and z
-homed right now (``SAME_BED_RETRY_NOT_HOMED``).  That refusal is correct
-for a machine Kiln knows nothing about, and wrong for one where Kiln
-already knows exactly what is on the plate and how tall it is: the plate
-record names the failed part's footprint and height, and homing around it
-is a motion, not a guess.
-
-This is the decision that turns that one refusal into a homing:
+homed right now (``SAME_BED_RETRY_NOT_HOMED``).  It homes around the part
+instead when all of these hold:
 
   (1) the retry was refused ONLY because the machine is not homed;
   (2) the plate record says ``occupied``, with a footprint AND a height;
@@ -19,8 +14,8 @@ This is the decision that turns that one refusal into a homing:
       the plate-aware gate -- never around it;
   (6) the firmware, asked again, reports x, y and z homed.
 
-Anything missing is a refusal that names itself.  Bambu is refused at (4)
-on two vendor-cited facts and does not reach the machine.
+Anything missing is a refusal that names itself.  Bambu is refused and the
+plan does not reach the machine.
 """
 
 from __future__ import annotations
@@ -192,9 +187,8 @@ def _occupy(a: Any, *, footprint: list[float] | None = PART_FOOTPRINT,
     )
 
 
-# The plan kiln-pro's planner returns for this plate: lift clear of the
-# part, home X and Y at that height, cross to the probe point (outside the
-# part), and let the firmware find Z there.
+# A stand-in for the plan kiln-pro's planner returns for this plate; it must
+# pass the clearance check below.
 GOOD_PLAN = [
     {
         "label": "lift clear of the part",

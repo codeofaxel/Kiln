@@ -41,24 +41,16 @@ from kiln.gcode import (
 
 logger = logging.getLogger(__name__)
 
-# Bambu Studio writes its whole settings block at the TOP, and it runs to
-# about line 560 (measured on its files for the A1 mini, P1P, P1S, P2S, X1C,
-# X1E and H2S) — printer model at 371, nozzle size at 312.  A 200- or
-# 300-line window read the material and missed the rest.
+# The number of lines read from the top of a G-code file, where slicers
+# write their settings block.
 _MAX_HEADER_LINES: int = 1000
-# PrusaSlicer writes its totals (estimated printing time, filament used) at
-# the END of the file — a header-only scan answered "unknown" for time and
-# filament on every PrusaSlicer gcode, which is Kiln's primary slicer.
-# 1000, not a mirror of the header window: PrusaSlicer appends its whole
-# config dump (~350+ lines) AFTER the totals, so a small tail window reads
-# only config and misses the numbers it exists to find.  OrcaSlicer's
-# totals and settings start about 745 lines (21 KB) from the end.
+# The number of lines read from the end of a G-code file, where some
+# slicers write their totals (estimated time, filament used) and settings.
 _MAX_FOOTER_LINES: int = 1000
 _FOOTER_BYTES: int = 64 * 1024
 #: The most of a file's top that is read, however few line breaks it has.
-#: Bambu Studio's 560-line settings block is about 45 KB.  A budget in
-#: bytes, not only lines, is what keeps one enormous line — or a package
-#: member that unpacks to gigabytes — from being read whole.
+#: A budget in bytes, not only lines, keeps one enormous line, or a package
+#: member that unpacks to gigabytes, from being read whole.
 _HEADER_BYTES: int = 1024 * 1024
 
 
@@ -117,9 +109,8 @@ def _read_window(fh: BinaryIO, size: int, *, tail: bool) -> list[str]:
 def read_head_and_tail(file_path: str) -> list[str]:
     """:func:`head_and_tail` of a file on disk, reading only its two ends.
 
-    The tail is taken from the final 64 KB, which holds the last
-    :data:`_MAX_FOOTER_LINES` lines of every slicer's output measured
-    (OrcaSlicer's totals and settings run to about 21 KB).
+    The tail is taken from the final 64 KB, enough to hold the last
+    :data:`_MAX_FOOTER_LINES` lines.
 
     :raises OSError: when the file cannot be read.
     """
@@ -134,6 +125,51 @@ def sliced_gcode_member(zf: zipfile.ZipFile) -> str | None:
     names = [n for n in zf.namelist() if n.lower().endswith(".gcode")]
     plates = sorted(n for n in names if n.startswith("Metadata/plate_"))
     return (plates or names or [None])[0]
+
+
+#: A plate's G-code in a sliced 3MF, spelled exactly as the printer asks
+#: for it (``Metadata/plate_2.gcode``): case as written, no leading zero.
+_PLATE_GCODE = re.compile(r"^Metadata/plate_([1-9]\d*)\.gcode$")
+
+#: Any member that could be taken for a plate's G-code: another case, a
+#: leading slash or zero.
+_PLATE_GCODE_LOOSE = re.compile(r"^/?metadata/plate_0*(\d+)\.gcode$", re.I)
+
+
+def plate_gcode_members(zf: zipfile.ZipFile) -> list[tuple[int, str]]:
+    """Every plate's G-code a sliced 3MF carries, as ``(plate number,
+    member)`` in plate order, by the exact name the printer asks for.  A
+    plate that two members could answer to is left out
+    (:func:`plate_member_ambiguous`)."""
+    names = zf.namelist()
+    plates = sorted((int(m.group(1)), n) for n in names if (m := _PLATE_GCODE.match(n)))
+    return [(number, name) for number, name in plates if not plate_member_ambiguous(zf, number)]
+
+
+def plate_member_ambiguous(zf: zipfile.ZipFile, plate_number: int) -> bool:
+    """Whether more than one member of the archive could be taken for plate
+    *plate_number*'s G-code (``Metadata/plate_2.gcode`` beside
+    ``metadata/Plate_02.gcode``): which one prints cannot be told."""
+    found = 0
+    for name in zf.namelist():
+        m = _PLATE_GCODE_LOOSE.match(name)
+        if m is not None and int(m.group(1)) == plate_number:
+            found += 1
+    return found > 1
+
+
+def plate_gcode_member(zf: zipfile.ZipFile, plate_number: int | None) -> str | None:
+    """The G-code a sliced 3MF prints for plate *plate_number*, or ``None``.
+
+    The member is the one the printer asks for, by its exact name.  With no
+    plate named, the archive's only plate; ``None`` when it holds several
+    (which one is printed is not known), when it lacks the plate named or
+    two members could answer to it, or when it holds no G-code.  Never
+    another plate's, never all."""
+    plates = plate_gcode_members(zf)
+    if plate_number is None:
+        return plates[0][1] if len(plates) == 1 else None
+    return next((name for number, name in plates if number == plate_number), None)
 
 
 #: How a member may be compressed for Kiln to unpack it.  Stored and
@@ -258,13 +294,13 @@ _RE_S_PARAM = re.compile(r"[Ss]\s*(\d+\.?\d*)")
 
 
 # ---------------------------------------------------------------------------
-# Material normalisation
+# Material normalization
 # ---------------------------------------------------------------------------
 
 
 def _normalize_material(raw: str) -> str:
-    """Normalise a material name: uppercase, stripped, common aliases unified."""
-    normalised = raw.strip().upper()
+    """Normalize a material name: uppercase, stripped, common aliases unified."""
+    normalized = raw.strip().upper()
     # Unify common aliases
     _ALIASES: dict[str, str] = {
         "POLYLACTIC ACID": "PLA",
@@ -272,7 +308,7 @@ def _normalize_material(raw: str) -> str:
         "ACRYLONITRILE BUTADIENE STYRENE": "ABS",
         "THERMOPLASTIC POLYURETHANE": "TPU",
     }
-    return _ALIASES.get(normalised, normalised)
+    return _ALIASES.get(normalized, normalized)
 
 
 # ---------------------------------------------------------------------------

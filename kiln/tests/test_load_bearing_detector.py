@@ -1,18 +1,13 @@
-"""Tests for the free-tier load-bearing detector.
+"""Tests for the free-tier load-bearing detector: which briefs trip it,
+which decoys do not, and the upgrade note it attaches.
 
-Validates the trip rules from RESEARCH_normie_vocabulary.md §3:
-- Single high-confidence noun fires on its own
-- Single explicit "load-bearing" / "structural" adjective fires
-- Mass >= 22 N (≈ 5 lb) fires
-- Engineering material name shifts the prior
-- Decoy patterns (phone stand, drink coaster, decorative) don't trip
-
-The detector is open-source (lives in public Kiln) — these tests are
-public.  The engineering math the upgrade nudge points to ships in
-kiln-pro and is tested separately there.
+The detector is open-source, so these tests are public; the engineering
+math the note points to ships in kiln-pro and is tested there.
 """
 
 from __future__ import annotations
+
+import re
 
 import pytest
 
@@ -48,6 +43,21 @@ class TestExtractLoadInNewtons:
     def test_picks_largest_load(self):
         # When multiple loads mentioned, take the worst-case
         assert extract_load_in_newtons("holds 1 lb usually but up to 10 lb") == pytest.approx(44.48, rel=0.01)
+
+    @pytest.mark.parametrize("text", ["9" * 10_000, "1." + "9" * 10_000, "shelf " + "9" * 10_000 + " N"])
+    def test_a_long_run_of_digits_is_read_in_one_pass(self, text):
+        """Reading a number never re-reads the digits before it: 10,000 digits
+        take a fraction of a second, and the numbers read are the same."""
+        import time
+
+        start = time.perf_counter()
+        extract_load_in_newtons(text)
+        assert time.perf_counter() - start < 1.0
+        detect_load_bearing(text)
+        assert time.perf_counter() - start < 2.0
+        assert extract_load_in_newtons("x12.5 lbs") == pytest.approx(55.6, rel=0.01)
+        assert extract_load_in_newtons("v1.5kg and .5 kg") == pytest.approx(49.05, rel=0.01)  # ".5" reads 5
+        assert extract_load_in_newtons("1234567 N") == 1234567.0
 
 
 class TestDetectLoadBearingTrips:
@@ -117,12 +127,11 @@ class TestDetectLoadBearingDoesNotTrip:
         assert v.is_load_bearing is False
 
     def test_decorative_bracket_does_not_trip(self):
-        # "bracket" alone trips, but "decorative bracket" gets a -20 decoy
-        # downgrade.  Net: 50 - 20 = 30 — below 50 threshold.
+        # "bracket" alone trips, but "decorative bracket" stays below the
+        # trip threshold.
         v = detect_load_bearing("decorative bracket for the wall")
-        # NOTE: "wall" alone doesn't trip (needs "wall mount"); "bracket"
-        # +50 minus "decorative" -10 decoy minus "decorative bracket"
-        # -20 decoy = +20 — should NOT trip.
+        # NOTE: "wall" alone doesn't trip (needs "wall mount"); a
+        # decorative bracket should NOT trip.
         assert v.is_load_bearing is False, f"score was {v.trip_score}, reasons: {v.trip_reasons}"
 
     def test_lithophane_does_not_trip(self):
@@ -135,8 +144,8 @@ class TestDetectLoadBearingDoesNotTrip:
 
     def test_light_ornament_does_not_trip(self):
         v = detect_load_bearing("small christmas ornament 50 grams")
-        # Even with a numeric mention, 0.5 N is way below threshold;
-        # ornament adds -15 decoy
+        # Even with a numeric mention, a tiny stated load on an ornament
+        # should not trip.
         assert v.is_load_bearing is False
 
     def test_empty_brief_does_not_trip(self):
@@ -156,29 +165,34 @@ class TestUpgradeRecommendation:
         assert v.upgrade_recommendation["code"] == "LOAD_BEARING_DETECTED"
         assert v.upgrade_recommendation["engineering_grade"] == "heuristic"
         assert "kiln3d.com/pricing" in v.upgrade_recommendation["pro_upgrade"]["upgrade_url"]
-        # User sees what the heuristic doesn't account for
-        assert "fatigue" in v.upgrade_recommendation["warning"].lower()
-        assert "creep" in v.upgrade_recommendation["warning"].lower()
+        # User sees what the quick check doesn't allow for, in plain words
+        assert "load left on it" in v.upgrade_recommendation["warning"]
 
     def test_no_trip_no_upgrade_recommendation(self):
         v = detect_load_bearing("a phone stand")
         assert v.is_load_bearing is False
         assert v.upgrade_recommendation == {}
 
-    def test_upgrade_recommendation_lists_features(self):
-        v = detect_load_bearing("structural drone arm")
-        items = v.upgrade_recommendation["pro_upgrade"]["what_youd_get"]
-        assert isinstance(items, list)
-        assert len(items) >= 5
-        # Concrete, not vague
-        text = " ".join(items).lower()
-        assert "iso 286" in text or "iso286" in text
-        assert "fos" in text or "factor of safety" in text
-        assert "fatigue" in text
+    @pytest.mark.usefixtures("free_caller")
+    def test_the_offer_says_what_it_gives_for_this_part_never_how(self):
+        """The offer names what the full check gives for this part, a load it
+        can be trusted with and its fits checked on the person's own printer,
+        and names the plan once, with one link.  No number, formula or list
+        of steps: those are how the answer is reached, not what it is."""
+        rec = detect_load_bearing("structural drone arm").upgrade_recommendation
+        items = rec["pro_upgrade"]["what_youd_get"]
+        assert isinstance(items, list) and items
+        for item in items:
+            assert not re.search(r"[\d(=+/]", item), item
+        warning = rec["warning"]
+        assert warning.count("kiln3d.com") == 1
+        assert not re.search(r"\d", warning.replace("kiln3d.com", "")), warning
+        said = " ".join([warning, *items]).lower()
+        assert "load" in said and "your own printer" in said
 
 
 class TestConfidenceLevels:
-    """Confidence buckets — high (>=100), medium (>=70), low (>=50)."""
+    """Confidence buckets — high, medium, low."""
 
     def test_single_keyword_low_confidence(self):
         v = detect_load_bearing("a hook")

@@ -465,7 +465,7 @@ class TestSigninPollRidesOutOutages:
 
 class TestHttpPostUnavailable:
     """``_http_post`` names the retriable failures with one exception type and
-    keeps every other caller's behaviour: it is still a ClickException."""
+    keeps every other caller's behavior: it is still a ClickException."""
 
     def test_connection_error_is_api_unavailable(self, monkeypatch):
         import click
@@ -479,7 +479,8 @@ class TestHttpPostUnavailable:
         with pytest.raises(auth_commands._ApiUnavailable) as exc:
             auth_commands._http_post("/api/auth/device/poll", {})
         assert isinstance(exc.value, click.ClickException)
-        assert "is the server up" in str(exc.value)
+        assert "Kiln couldn't reach its servers" in str(exc.value)
+        assert isinstance(exc.value.__cause__, requests.exceptions.ConnectionError)
 
     def test_timeout_is_api_unavailable(self, monkeypatch):
         import requests
@@ -521,7 +522,8 @@ class TestHttpPostUnavailable:
         monkeypatch.setattr(requests, "post", boom)
         with pytest.raises(auth_commands._ApiUnavailable) as exc:
             auth_commands._http_post("/api/auth/device/poll", {})
-        assert "ChunkedEncodingError" in str(exc.value)
+        assert "dropped before Kiln got an answer" in str(exc.value)
+        assert isinstance(exc.value.__cause__, requests.exceptions.ChunkedEncodingError)
 
 
 # =====================================================================
@@ -1105,7 +1107,7 @@ class TestResolveClientName:
         )
         assert auth_commands._resolve_client_name("Foo") == "Foo"
 
-    def test_explicit_empty_string_is_honoured(
+    def test_explicit_empty_string_is_honored(
         self, monkeypatch, clear_client_env,
     ):
         """``--client ""`` means 'I don't want a label' — no prompt,

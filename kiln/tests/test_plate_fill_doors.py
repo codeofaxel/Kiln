@@ -13,12 +13,12 @@ that reach it (``multi_copy_print(fill=True)`` and ``kiln slice --fill``):
   refuse with the COUNT, naming the kiln-pro feature once.  No verdict
   refuses, fail closed; a no-room verdict refuses in its own sentence;
 * a CLEAR or unrecorded plate is the free floor and never fails closed:
-  the engine's places when it gives them, else a centred grid bounded by
+  the engine's places when it gives them, else a centered grid bounded by
   the bed and by any count the verdict gave;
 * one copy is the one-part path; a 3MF is not filled.
 
 The mutation pin (``TestTheEnginesPlacesAreUsed``): the engine's corners
-are odd millimetres ([13, 17], [47, 17], [13, 61]) that a centred grid on
+are odd millimeters ([13, 17], [47, 17], [13, 61]) that a centered grid on
 this 240 mm bed can never produce (a grid of three 20 mm cubes starts at
 x = 80, y = 110), so a hook that ignored ``at_mm`` and gridded instead fails
 there.  Run against such a mutation: both engine-position tests fail, and
@@ -206,7 +206,7 @@ def _refusal(step) -> dict:
 
 
 class TestTheEnginesPlacesAreUsed:
-    """MUTATION PIN: the corners are odd millimetres a centred grid on this
+    """MUTATION PIN: the corners are odd millimeters a centered grid on this
     bed can never produce, so a hook that grids instead of using ``at_mm``
     fails here (see the module docstring for the run that showed it)."""
 
@@ -318,7 +318,7 @@ class TestAClearPlateIsTheFreeFloor:
         assert step.success is True, step.message
         boxes = _copy_boxes(spy.call_args.args[0])
         assert len(boxes) == 5
-        # A centred grid on the 240 mm bed: 5 x 20 mm + 4 x 10 mm = 140 mm wide.
+        # A centered grid on the 240 mm bed: 5 x 20 mm + 4 x 10 mm = 140 mm wide.
         assert boxes[0][:2] == (50.0, 110.0) and boxes[-1][2:] == (190.0, 130.0)
         assert step.data["copies"] == {"wanted": 5, "placed": 5, "basis": "grid"}
 

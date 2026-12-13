@@ -1,29 +1,18 @@
 """Tests for the shared OpenSCAD runner and its startup-crash retry.
 
-Two things are pinned here, and the second matters as much as the first:
+Two things are pinned here:
 
 1. The retry fires for the upstream startup crash and stays out of the way
-   of everything else — above all, a real error in a user's SCAD, which
-   must be reported the first time and not buried under two silent reruns.
-2. Every OpenSCAD invocation in the package actually goes through the
-   runner.  A shared helper nobody calls is the same bug with extra steps,
-   and the only thing standing between this codebase and a nineteenth
-   hand-rolled ``subprocess.run`` is a test that counts them.
+   of everything else — above all, a real error in a user's SCAD, which is
+   reported the first time.
+2. Every OpenSCAD invocation in the package goes through the runner.
 
-A note on how the crash is simulated, because the obvious way is wrong.
+The platform contract and the policy are pinned separately:
 
-Having a child really die of SIGSEGV is the most faithful test and it is
-not worth what it costs: macOS files a diagnostic report and throws a
-"Python quit unexpectedly" dialog for every genuine crash signal, so one
-run of this file buried the developer's screen in popups.  The platform
-contract and the policy are therefore pinned separately:
-
-- one real child, killed with SIGTERM, pins the only platform fact the
-  runner depends on — that a signal death reaches Python as a NEGATIVE
-  return code.  SIGTERM is not a crash signal, so macOS stays quiet;
+- one real child, killed with SIGTERM, pins that a signal death reaches
+  Python as a NEGATIVE return code;
 - the retry policy is driven through a fake :func:`subprocess.run` that
-  returns chosen return codes and counts launches.  That is the layer the
-  runner's decisions live at, and no process has to die to exercise it.
+  returns chosen return codes and counts launches.
 """
 
 from __future__ import annotations
@@ -180,7 +169,7 @@ class TestStartupCrashRetries:
         assert fake.launches == 1
 
     def test_retry_is_logged_not_silent(self, fake_run, caplog):
-        """An invisible retry is an invisible bug — it must reach the log."""
+        """A retry is written to the log."""
         fake_run(FakeOpenSCAD([_SEGV]))
         with caplog.at_level(logging.WARNING, logger="kiln.openscad_runner"):
             run_openscad(CMD, timeout=30, attempts=2)
@@ -359,12 +348,9 @@ class TestRunnerContract:
 
 #: Every module in the package that launches an OpenSCAD binary.
 #:
-#: Each is required to hold ZERO direct ``subprocess`` launches: as of
-#: this test's writing every subprocess call in each of these modules is
-#: an OpenSCAD launch, so the rule can be "none at all" rather than a
-#: guess about which argv is which.  Adding a non-OpenSCAD subprocess
-#: call to one of these will fail this test — at which point tighten the
-#: check, don't delete it.
+#: Each is required to hold ZERO direct ``subprocess`` launches: every
+#: subprocess call in each of these modules is an OpenSCAD launch.  A
+#: non-OpenSCAD subprocess call added to one of these fails this test.
 _OPENSCAD_MODULES = (
     "decoration_helpers.py",
     "design_reasoning.py",
@@ -518,34 +504,61 @@ class TestEveryDoorRoutesThroughTheRunner:
         )
 
 
-class TestLocaleHypothesisNotShipped:
-    """Guards a claim, not a behaviour.
+class _EnvSpy:
+    """Stands in for :func:`subprocess.run`; keeps the environment of each launch."""
 
-    Pinning ``LC_ALL=C`` for the child is the obvious-sounding fix for a
-    locale race, and the attempt to test it failed rather than the idea:
-    400 launches per arm, zero crashes on both sides, on a probe whose
-    warm code-signature cache probably shut the race window entirely.
-    If someone later ships it, it should arrive with evidence and a
-    deliberate deletion of this test, not by drive-by.
-    """
+    def __init__(self, returncodes=(0,)):
+        self._returncodes = list(returncodes)
+        self.envs: list[dict[str, str]] = []
 
-    def test_runner_does_not_override_child_locale(self, fake_run, monkeypatch):
-        captured = {}
+    def __call__(self, argv, **kwargs):
+        self.envs.append(dict(kwargs["env"]))
+        code = self._returncodes[min(len(self.envs) - 1, len(self._returncodes) - 1)]
+        return subprocess.CompletedProcess(list(argv), code, "", "")
 
-        def spy(argv, **kwargs):
-            captured.update(kwargs)
-            return subprocess.CompletedProcess(argv, 0, "", "")
 
-        fake_run(spy)
-        monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
+class TestOpenSCADLocale:
+    """The locale OpenSCAD is handed: ``C`` on macOS, the caller's elsewhere."""
+
+    def test_macos_launch_runs_in_the_c_locale(self, fake_run, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        for name in ("LC_ALL", "LANG", "LC_NUMERIC", "LC_MONETARY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("LC_CTYPE", "C.UTF-8")
+        spy = fake_run(_EnvSpy())
         run_openscad(CMD, timeout=30)
+        [env] = spy.envs
+        assert env["LC_ALL"] == "C"
 
-        env = captured.get("env")
-        assert env is None or env.get("LC_ALL") == "en_US.UTF-8", (
-            "The runner is overriding the child locale. That was measured "
-            "and not demonstrated to help — see the module docstring."
-        )
+    def test_macos_launch_overrides_the_callers_locale(self, fake_run, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
+        monkeypatch.setenv("LANG", "de_DE.UTF-8")
+        spy = fake_run(_EnvSpy())
+        run_openscad(CMD, timeout=30)
+        assert spy.envs[0]["LC_ALL"] == "C"
         assert os.environ["LC_ALL"] == "en_US.UTF-8"
+
+    def test_every_retry_runs_in_the_c_locale(self, fake_run, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.delenv("LC_ALL", raising=False)
+        spy = fake_run(_EnvSpy([_SEGV, _SEGV, 0]))
+        run_openscad(CMD, timeout=30)
+        assert [env["LC_ALL"] for env in spy.envs] == ["C", "C", "C"]
+
+    def test_other_platforms_keep_the_callers_locale(self, fake_run, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
+        spy = fake_run(_EnvSpy())
+        run_openscad(CMD, timeout=30)
+        assert spy.envs[0]["LC_ALL"] == "en_US.UTF-8"
+
+    def test_other_platforms_add_no_locale(self, fake_run, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.delenv("LC_ALL", raising=False)
+        spy = fake_run(_EnvSpy())
+        run_openscad(CMD, timeout=30)
+        assert "LC_ALL" not in spy.envs[0]
 
 
 # ---------------------------------------------------------------------------
@@ -613,9 +626,8 @@ class TestImportsOnWindowsShapedSignalModule:
 # A mesh the fast engine leaves open is rebuilt with the exact one
 # ---------------------------------------------------------------------------
 
-#: A slab, a step on it, and a ledge rotated into place along the step's top.
-#: OpenSCAD 2026.04.26's Manifold backend writes it as three open pieces with
-#: 42 faces; CGAL writes one closed solid with 28.  Fails at ac3e1cc0.
+#: A slab, a step on it, and a ledge rotated into place along the step's top:
+#: a model the runner must return as one closed solid.
 _LEDGE_ON_A_STEP = """\
 cube([30, 15, 1.2]);
 translate([0, 0, 1.2]) cube([30, 1, 0.6]);
@@ -719,9 +731,8 @@ class TestOpenFastCompilesAreClosedByTheExactEngine:
         assert out.read_text() == _OPEN_STL
 
     def test_a_mesh_past_what_the_exact_engine_can_rebuild_is_left_as_it_is(self, monkeypatch, tmp_path):
-        """Past the limit the exact engine runs out of time and memory (a
-        280,000-triangle relief coaster: 60 s and 3.7 GB, then the fast file
-        stood), so it is not started; neither is the closure check."""
+        """Past the limit the exact engine is not started; neither is the
+        closure check."""
         out = tmp_path / "out.stl"
         fake = _EngineFake(out, [_OPEN_STL, _CLOSED_STL])
         monkeypatch.setattr("kiln.openscad_runner.run_program.run", fake)
@@ -994,3 +1005,253 @@ class TestASharedBedPlaneCompilesClosed:
         assert len(mesh.faces) > 100_000
         assert mesh.is_watertight
         assert len(mesh.split(only_watertight=False)) == 1
+
+
+# ---------------------------------------------------------------------------
+# A fast file that stays although it is open is said, with what to do
+# ---------------------------------------------------------------------------
+
+def _touching_boxes() -> bytes:
+    """Two closed boxes that share a whole face, written as two pieces: the
+    shape OpenSCAD's fast engine writes for blocks that meet face to face."""
+    import numpy as np
+
+    return _binary_stl(np.vstack([_box().triangles, _box(at=(20.0, 0.0, 0.0)).triangles]))
+
+
+@pytest.fixture
+def _cannot_join(monkeypatch):
+    """Pieces that touch which cannot be joined here, so the exact engine is asked."""
+    monkeypatch.setattr("kiln.openscad_runner._joined_touching_pieces", lambda path: False, raising=False)
+
+
+class _ExactEngineFails:
+    """The fast engine writes *fast*; the exact engine exits 1 and writes nothing."""
+
+    def __init__(self, path: Path, fast: bytes | str) -> None:
+        self.path, self.fast, self.argvs = path, fast, []
+
+    def __call__(self, argv, **kwargs):
+        self.argvs.append(list(argv))
+        if len(self.argvs) == 1:
+            if isinstance(self.fast, bytes):
+                self.path.write_bytes(self.fast)
+            else:
+                self.path.write_text(self.fast)
+            return subprocess.CompletedProcess(list(argv), 0, "", "")
+        return subprocess.CompletedProcess(list(argv), 1, "", "ERROR: CGAL error in CGAL_Nef_polyhedron3()\n")
+
+
+class TestAFastFileThatStaysIsSaid:
+    """When the fast engine's file stays although it is open, the run says
+    so on its result, ``fast_engine_kept``: what the file is, why the exact
+    engine's file did not replace it, and what to do."""
+
+    @staticmethod
+    def _run(monkeypatch, tmp_path, outputs, **kwargs):
+        out = tmp_path / "out.stl"
+        monkeypatch.setattr("kiln.openscad_runner.run_program.run", _EngineFake(out, outputs))
+        return run_openscad(_fast(out), output_path=str(out), **kwargs), out
+
+    def test_pieces_kept_apart_past_the_exact_engines_time_are_said(self, monkeypatch, tmp_path, _cannot_join):
+        pytest.importorskip("trimesh")
+        fast = _touching_boxes()
+        result, out = self._run(monkeypatch, tmp_path, [fast, subprocess.TimeoutExpired("openscad", 60)],
+                                timeout=600)
+        said = result.fast_engine_kept
+        assert said.startswith("Made with OpenSCAD's fast engine, which keeps pieces of a model that only "
+                               "touch as separate pieces: OpenSCAD's exact engine did not finish within 60 seconds.")
+        assert "A slicer prints pieces that touch as one solid, but a count of pieces can read them apart." in said
+        assert "make it again when the computer is less busy, or set a lower `$fn`" in said
+        assert "lets the fast engine join them itself" in said
+        assert "—" not in said
+        assert out.read_bytes() == fast, "the fast file is still the one kept"
+
+    def test_an_open_surface_kept_past_the_exact_engines_time_is_said(self, monkeypatch, tmp_path):
+        result, _out = self._run(monkeypatch, tmp_path, [_OPEN_STL, subprocess.TimeoutExpired("openscad", 20)],
+                                 timeout=20)
+        said = result.fast_engine_kept
+        assert said.startswith("Made with OpenSCAD's fast engine, which left this model's surface not fully "
+                               "closed: OpenSCAD's exact engine did not finish within 20 seconds.")
+        assert "`$fn`" in said
+        assert "slicer" not in said and "overlap" not in said.lower()
+
+    def test_an_exact_engine_that_cannot_build_it_is_said(self, monkeypatch, tmp_path, _cannot_join):
+        pytest.importorskip("trimesh")
+        out = tmp_path / "out.stl"
+        fake = _ExactEngineFails(out, _touching_boxes())
+        monkeypatch.setattr("kiln.openscad_runner.run_program.run", fake)
+        result = run_openscad(_fast(out), output_path=str(out))
+        assert result.returncode == 0 and len(fake.argvs) == 2
+        said = result.fast_engine_kept
+        assert ": OpenSCAD's exact engine could not build this model." in said
+        assert "less busy" not in said and "`$fn`" not in said, "trying again does not help a failed build"
+        assert "lets the fast engine join them itself" in said
+
+    def test_an_exact_engine_that_leaves_it_open_too_is_said(self, monkeypatch, tmp_path):
+        result, _out = self._run(monkeypatch, tmp_path, [_OPEN_STL.replace("solid t", "solid fast", 1), _OPEN_STL])
+        assert ": OpenSCAD's exact engine did not close it either." in result.fast_engine_kept
+
+    def test_an_exact_engine_that_changes_the_part_is_said(self, monkeypatch, tmp_path):
+        plain, _carved, opened = TestTheExactEngineMustKeepThePart._parts()
+        stl = TestTheExactEngineMustKeepThePart._stl
+        result, out = self._run(monkeypatch, tmp_path, [stl(opened), stl(plain)])
+        assert out.read_text() == stl(opened)
+        assert "closed it but lost or added part of the model, so its file was not used" in result.fast_engine_kept
+
+    def test_nothing_is_said_when_the_file_is_closed(self, monkeypatch, tmp_path):
+        closed, _out = self._run(monkeypatch, tmp_path, [_CLOSED_STL])
+        assert getattr(closed, "fast_engine_kept", None) is None
+        rebuilt, _out = self._run(monkeypatch, tmp_path, [_OPEN_STL, _CLOSED_STL])
+        assert getattr(rebuilt, "fast_engine_kept", None) is None
+
+
+class _Engines:
+    """OpenSCAD stood in at the launch seam: ``--version`` answers, the fast
+    compile writes *fast*, the exact engine runs out of time."""
+
+    def __init__(self, fast: bytes) -> None:
+        self.fast = fast
+
+    def __call__(self, argv, **kwargs):
+        argv = list(argv)
+        if "--version" in argv:
+            return subprocess.CompletedProcess(argv, 0, "", "OpenSCAD version 2026.04.26\n")
+        if "--backend=cgal" in argv:
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout") or 60)
+        Path(argv[argv.index("-o") + 1]).write_bytes(self.fast)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+@pytest.fixture
+def _openscad_found():
+    from kiln.generation.openscad import OpenSCADProvider
+
+    try:
+        OpenSCADProvider()._require_binary()
+    except Exception:  # noqa: BLE001 -- no binary, no make door to walk
+        pytest.skip("OpenSCAD required: the make door looks the binary up before it compiles")
+
+
+class TestTheMakeDoorsSayIt:
+    """The sentence reaches what a person reads at the make doors: the job,
+    the compile helper, and the registered ``compile_scad`` tool."""
+
+    def test_the_job_and_the_build_carry_it(self, monkeypatch, tmp_path, _openscad_found, _cannot_join):
+        pytest.importorskip("trimesh")
+        from kiln.generation.openscad import OpenSCADProvider
+        from kiln.parametric import compile_scad_source
+
+        monkeypatch.setattr("kiln.openscad_runner.run_program.run", _Engines(_touching_boxes()))
+        job = OpenSCADProvider().generate("cube(1);", output_dir=str(tmp_path / "job"))
+        assert job.status.value == "succeeded"
+        assert job.fast_engine_kept.startswith("Made with OpenSCAD's fast engine")
+        assert job.notes[-1] == job.fast_engine_kept and job.to_dict()["fast_engine_kept"] == job.fast_engine_kept
+        build = compile_scad_source("cube(1);", output_path=str(tmp_path / "part.stl"))
+        assert build.fast_engine_kept == job.fast_engine_kept
+
+    def test_the_compile_scad_tool_says_it(self, monkeypatch, tmp_path, _openscad_found, _cannot_join):
+        pytest.importorskip("trimesh")
+        import asyncio
+
+        import kiln.server as srv
+
+        for name in [n for n in sys.modules if n == "kiln_pro" or n.startswith("kiln_pro.")]:
+            monkeypatch.setitem(sys.modules, name, None)
+        monkeypatch.setitem(sys.modules, "kiln_pro", None)
+        monkeypatch.setattr("kiln.openscad_runner.run_program.run", _Engines(_touching_boxes()))
+        out = asyncio.run(srv.mcp._tool_manager.call_tool(
+            "compile_scad", {"scad_code": "cube(1);"}, context=None, convert_result=False,
+        ))
+        out = next(x for x in out if isinstance(x, dict)) if isinstance(out, list) else out
+        assert out.get("success") is True, out
+        said = out["fast_engine_kept"]
+        assert said.startswith("Made with OpenSCAD's fast engine, which keeps pieces of a model that only touch")
+        assert said in out["message"] and said in out["warnings"]
+
+    def test_a_tweak_says_it(self, monkeypatch, tmp_path, _openscad_found, _cannot_join):
+        pytest.importorskip("trimesh")
+        from kiln.parametric import tweak_and_compile
+
+        monkeypatch.setattr("kiln.openscad_runner.run_program.run", _Engines(_touching_boxes()))
+        result = tweak_and_compile("w = 10;\ncube(w);\n", "w", 12, output_path=str(tmp_path / "part.stl"))
+        assert result["fast_engine_kept"].startswith("Made with OpenSCAD's fast engine")
+
+    def test_a_closed_make_says_nothing(self, monkeypatch, tmp_path, _openscad_found):
+        pytest.importorskip("trimesh")
+        from kiln.parametric import compile_scad_source, tweak_and_compile
+
+        monkeypatch.setattr("kiln.openscad_runner.run_program.run",
+                            _Engines(_binary_stl(_box().triangles)))
+        build = compile_scad_source("cube(1);", output_path=str(tmp_path / "part.stl"))
+        assert build.fast_engine_kept is None
+        tweaked = tweak_and_compile("w = 10;\ncube(w);\n", "w", 12, output_path=str(tmp_path / "t.stl"))
+        assert "fast_engine_kept" not in tweaked
+
+
+#: A rounded end and a block that meet face to face, each drawn in a rotated
+#: frame: a model the runner must return as one closed solid.
+_BLOCKS_THAT_TOUCH = """$fn = 64;
+module plate(y0, y1) { translate([0,y1,0]) rotate([90,0,0]) linear_extrude(y1 - y0) children(); }
+module band(x0, x1) { union() { translate([x0, 6]) circle(6); translate([x0, 0]) square([x1 - x0, 12]); } }
+plate(13.0, 15.0) band(22.0, 28.8);
+plate(10.7, 15.0) translate([28.8, 0]) square([8.4, 12]);
+"""
+
+
+class TestPiecesThatTouchAreJoined:
+    """A fast file whose only flaw is closed pieces that touch is joined into
+    one closed solid in place, with no second engine: the same source makes
+    the same file however busy the machine is."""
+
+    def test_pieces_that_touch_are_joined_with_no_second_engine(self, monkeypatch, tmp_path):
+        trimesh = pytest.importorskip("trimesh")
+        pytest.importorskip("manifold3d")
+        from kiln import mesh_closure
+
+        out = tmp_path / "out.stl"
+        fake = _EngineFake(out, [_touching_boxes()])
+        monkeypatch.setattr("kiln.openscad_runner.run_program.run", fake)
+
+        result = run_openscad(_fast(out), output_path=str(out))
+
+        assert result.returncode == 0
+        assert len(fake.argvs) == 1, "pieces that only touch need no exact engine"
+        assert mesh_closure.is_watertight(str(out)) is True
+        mesh = trimesh.load(out, force="mesh")
+        assert len(mesh.split(only_watertight=False)) == 1
+        assert float(mesh.volume) == pytest.approx(8000.0, abs=1e-3)
+        assert getattr(result, "fast_engine_kept", None) is None
+
+    def test_a_real_make_of_blocks_that_touch_is_one_closed_solid_however_busy(self, monkeypatch, tmp_path):
+        """The exact engine is given no time at all, the busiest machine there
+        is, and the part still comes out one closed solid."""
+        trimesh = pytest.importorskip("trimesh")
+        pytest.importorskip("manifold3d")
+        from kiln.emboss_generator import _find_openscad
+
+        try:
+            exe = _find_openscad()
+        except (FileNotFoundError, RuntimeError):
+            pytest.skip("OpenSCAD required for a real compile")
+        monkeypatch.setattr("kiln.openscad_runner.EXACT_ENGINE_TIMEOUT_S", 0.001)
+        launches: list[list[str]] = []
+        real = subprocess.run
+
+        def spy(argv, *args, **kwargs):
+            launches.append(list(argv))
+            return real(argv, *args, **kwargs)
+
+        monkeypatch.setattr("kiln.openscad_runner.run_program.run", spy)
+        scad = tmp_path / "blocks.scad"
+        scad.write_text(_BLOCKS_THAT_TOUCH)
+        out = tmp_path / "blocks.stl"
+        result = run_openscad([exe, "--export-format", "binstl", "-o", str(out), "--backend=manifold", str(scad)],
+                              timeout=120, output_path=str(out))
+
+        assert result.returncode == 0, result.stderr
+        mesh = trimesh.load(out, force="mesh")
+        assert mesh.is_watertight
+        assert len(mesh.split(only_watertight=False)) == 1
+        assert getattr(result, "fast_engine_kept", None) is None
+        assert not [argv for argv in launches if "--backend=cgal" in argv]

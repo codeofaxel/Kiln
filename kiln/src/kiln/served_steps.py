@@ -29,9 +29,9 @@ printer's heater checks with the last different reading this computer kept
 (for a served heat check: heater names and four numbers each, and the
 firmware version), the nozzle
 each printer holds as its own setting, or the spools each printer reports loaded
-and, for the colours the call asked about, whether each is loaded there, a
+and, for the colors the call asked about, whether each is loaded there, a
 spool the person recorded owning, or neither (only the matching spools, as
-recorded: brand, colour, material) -- with the time they were read.  Never an address, a serial number or a
+recorded: brand, color, material) -- with the time they were read.  Never an address, a serial number or a
 credential: a served tool needs to know WHAT the printer is and what it
 reads, and nothing here tells it where the printer is or how to reach it.
 
@@ -78,6 +78,7 @@ from pathlib import Path
 from typing import Any
 
 from kiln import callers_printers, run_program
+from kiln import plain_words as _plain_words
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +91,8 @@ MAX_ACT_STEPS = 24
 _SLICE_TIMEOUT_S = 300
 
 _NUMBER = r"\d+(?:\.\d+)?"
+#: A slicer value given as millimeters or as a share of another (``45%``).
+_NUMBER_OR_SHARE = rf"{_NUMBER}%?"
 #: Slicer flags a placement may carry, each with the shape its value must
 #: have (``None``: the flag takes no value).  Nothing that names a file, a
 #: script or an output place is here, so a step cannot make the slicer
@@ -100,6 +103,36 @@ _SLICE_FLAGS: dict[str, str | None] = {
     "--skirts": r"\d{1,2}",
     "--brim-type": r"no_brim",
     "--first-layer-height": _NUMBER,
+    "--use-relative-e-distances": None,
+    # The settings of the print a part is being added to, so what is laid
+    # on it matches what is under it.
+    "--layer-height": _NUMBER,
+    "--nozzle-diameter": _NUMBER,
+    "--filament-diameter": _NUMBER,
+    "--extrusion-multiplier": _NUMBER,
+    "--perimeters": r"\d{1,2}",
+    "--top-solid-layers": r"\d{1,2}",
+    "--bottom-solid-layers": r"\d{1,2}",
+    "--fill-density": r"\d{1,3}%",
+    "--fill-pattern": r"[a-z0-9]{3,20}",
+    "--support-material": None,
+    "--extrusion-width": _NUMBER_OR_SHARE,
+    "--perimeter-extrusion-width": _NUMBER_OR_SHARE,
+    "--external-perimeter-extrusion-width": _NUMBER_OR_SHARE,
+    "--infill-extrusion-width": _NUMBER_OR_SHARE,
+    "--solid-infill-extrusion-width": _NUMBER_OR_SHARE,
+    "--top-infill-extrusion-width": _NUMBER_OR_SHARE,
+    "--first-layer-extrusion-width": _NUMBER_OR_SHARE,
+    "--perimeter-speed": _NUMBER_OR_SHARE,
+    "--external-perimeter-speed": _NUMBER_OR_SHARE,
+    "--infill-speed": _NUMBER_OR_SHARE,
+    "--solid-infill-speed": _NUMBER_OR_SHARE,
+    "--top-solid-infill-speed": _NUMBER_OR_SHARE,
+    "--travel-speed": _NUMBER,
+    "--first-layer-speed": _NUMBER_OR_SHARE,
+    "--elefant-foot-compensation": _NUMBER,
+    "--raft-first-layer-expansion": _NUMBER,
+    "--disable-fan-first-layers": r"\d{1,2}",
 }
 
 
@@ -110,9 +143,16 @@ def _refusal(tool: str, code: str, message: str) -> dict[str, Any]:
     }
 
 
+def accepted_slice_flags() -> list[str]:
+    """Every slicer flag a served slice step may carry, in the order kept
+    here.  Sent with each served call, so the servers ask this install only
+    for a slice it will make."""
+    return list(_SLICE_FLAGS)
+
+
 def _checked_slicer_args(args: Any) -> list[str] | None:
     """*args* when every flag is an allowed one with a well-formed value."""
-    if not isinstance(args, list) or len(args) > 16:
+    if not isinstance(args, list) or len(args) > 80:
         return None
     out: list[str] = []
     i = 0
@@ -179,7 +219,7 @@ def _slice(tool: str, step: dict[str, Any]) -> tuple[str | None, dict[str, Any] 
     except (subprocess.TimeoutExpired, OSError) as exc:
         return None, _refusal(
             tool, "LOCAL_STEP_FAILED",
-            f"This computer's slicer could not slice the added part: {exc}",
+            f"This computer's slicer could not slice the added part: {_plain_words.said(exc)}",
         )
     if run.returncode != 0 or not out.is_file():
         said = ((run.stderr or "").strip() or (run.stdout or "").strip())[:300]
@@ -225,16 +265,14 @@ _FACTS_EXTRAS = frozenset({
 })
 #: Text that can locate a printer: an address, a URL, a host name.
 _NAMES_A_PLACE = re.compile(r"://|\bhost\b|\d{1,3}(?:\.\d{1,3}){3}|[a-z0-9-]+\.(?:local|lan|home)\b", re.IGNORECASE)
-#: How many colours a spool read may be asked about, and how long one may be.
-_MAX_SPOOL_COLOURS = 16
-_COLOUR_TEXT_LIMIT = 40
+#: How many colors a spool read may be asked about, and how long one may be.
+_MAX_SPOOL_COLORS = 16
+_COLOR_TEXT_LIMIT = 40
 #: What of a Klipper printer's configuration ever leaves this computer: the
-#: sections and settings the served power-loss check reads (whether the
-#: probe can re-find Z on a bare spot, and the bed's size), and nothing
-#: else.  A printer.cfg also holds the controller's serial port and CAN id,
-#: macro bodies that may run shell commands or carry tokens, and include
-#: paths; none of it is sent.  A probe or homing section is sent as present
-#: even when none of its settings here are set.
+#: sections and settings the served power-loss check reads, and nothing
+#: else.  The controller's serial port and CAN id, macro bodies and include
+#: paths are never sent.  A probe or homing section is sent as present even
+#: when none of its settings here are set.
 KLIPPER_CONFIG_FACTS: dict[str, tuple[str, ...]] = {
     "force_move": ("enable_force_move",),
     "probe": ("z_offset",),
@@ -276,10 +314,10 @@ def klipper_config_fact(config: Any) -> dict[str, Any] | None:
 
 
 #: What of an AMS report a served drying check is sent: per unit, which unit
-#: and its model (the firmware module name, "n3f/0", which says AMS 2 Pro and
-#: so the dryer's ceiling), its humidity and its dryer's state; per tray,
-#: which tray and what material it holds.  Never a spool's RFID tag, its
-#: colour or how much is left, and nothing the report adds beside these.
+#: and its model (the firmware module name), its humidity and its dryer's
+#: state; per tray, which tray and what material it holds.  Never a spool's
+#: RFID tag, its color or how much is left, and nothing the report adds
+#: beside these.
 _AMS_TEXT = {
     "name": re.compile(r"[A-Z0-9-]{1,8}"),
     "module_name": re.compile(r"[a-z0-9_]{1,16}/\d{1,3}"),
@@ -473,6 +511,19 @@ def _did_not_answer(exc: BaseException) -> str:
     )
 
 
+def _kit_size_fact(entry: dict[str, Any], fact: dict[str, Any]) -> None:
+    """The size a printer built in several sizes was recorded as here: three
+    numbers and the kind of source, never where it was read."""
+    bed = entry.get("kit_bed_mm")
+    try:
+        sides = [float(side) for side in bed] if isinstance(bed, list) else []
+    except (TypeError, ValueError):
+        return
+    if len(sides) == 3 and min(sides) > 0:
+        fact["kit_bed_mm"] = sides
+        fact["kit_bed_source"] = str(entry.get("kit_bed_source") or "")[:20]
+
+
 def _printer_facts(tool: str, step: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """The printers this install has, as plain facts; never how to reach one."""
     import concurrent.futures
@@ -511,6 +562,7 @@ def _printer_facts(tool: str, step: dict[str, Any]) -> tuple[dict[str, Any] | No
             "model": str(entry.get("printer_model") or ""),
             "is_default": str(name) == default,
         }
+        _kit_size_fact(entry, fact)
         if "nozzle" in want and str(name) == target:
             # The printer's own setting, read the way the nozzle check here
             # reads it (fresh only, one printer at a time); a size, nothing
@@ -701,27 +753,27 @@ def _nozzle_fact(name: str) -> dict[str, Any] | None:
 
 
 def _spool_question(step: dict[str, Any]) -> tuple[list[str], str | None]:
-    """The colours (and the print's material) a spool read is asked about,
-    as the call gave them, cut to what a colour can be; ``([], None)`` for
+    """The colors (and the print's material) a spool read is asked about,
+    as the call gave them, cut to what a color can be; ``([], None)`` for
     none, and the read then says only what is loaded."""
-    raw = step.get("colours")
+    raw = step.get("colours")  # spelling-ok: wire key
     if isinstance(raw, str):
         raw = raw.replace(";", ",").split(",")
-    colours: list[str] = []
+    colors: list[str] = []
     for value in raw if isinstance(raw, list) else []:
-        if isinstance(value, str) and value.strip() and len(value.strip()) <= _COLOUR_TEXT_LIMIT:
-            colours.append(value.strip())
-        if len(colours) >= _MAX_SPOOL_COLOURS:
+        if isinstance(value, str) and value.strip() and len(value.strip()) <= _COLOR_TEXT_LIMIT:
+            colors.append(value.strip())
+        if len(colors) >= _MAX_SPOOL_COLORS:
             break
     material = step.get("material")
-    material = material.strip() if isinstance(material, str) and 0 < len(material.strip()) <= _COLOUR_TEXT_LIMIT else None
-    return colours, material
+    material = material.strip() if isinstance(material, str) and 0 < len(material.strip()) <= _COLOR_TEXT_LIMIT else None
+    return colors, material
 
 
 def _spools_fact(server: Any, name: str, question: tuple[list[str], str | None]) -> dict[str, Any]:
-    """*name*'s loaded spools, read once, and -- for the colours asked --
+    """*name*'s loaded spools, read once, and -- for the colors asked --
     whether each is loaded there, owned, or neither, on that same reading."""
-    from kiln.colour_availability import colour_availability
+    from kiln.color_availability import color_availability
     from kiln.multi_material import ReadOnce, multi_material_status
     from kiln.printers.base import PrinterEngagementError
 
@@ -742,10 +794,10 @@ def _spools_fact(server: Any, name: str, question: tuple[list[str], str | None])
     )
     seen.pop("summary", None)
     out: dict[str, Any] = {"loaded_spools": seen}
-    colours, material = question
-    if colours:
-        out["colour_availability"] = colour_availability(
-            colours, printer_name=name, adapter=ReadOnce(adapter, reading), material=material,
+    colors, material = question
+    if colors:
+        out["colour_availability"] = color_availability(  # spelling-ok: wire key
+            colors, printer_name=name, adapter=ReadOnce(adapter, reading), material=material,
         )
     return out
 
@@ -760,7 +812,7 @@ def _read_fleet(
 ) -> None:
     """Fill ``klipper_config`` on every Klipper printer (when *configs*),
     ``nozzle_reading`` on every printer (when *nozzles*) and
-    ``loaded_spools`` (with ``colour_availability`` for the colours asked)
+    ``loaded_spools`` (with ``colour_availability`` for the colors asked)
     on every printer (when *spools*): every printer asked at once, each
     given the deadline.  A printer that does not answer, or cannot say, is
     said to, never guessed."""
@@ -949,13 +1001,24 @@ def _print_history(tool: str, step: dict[str, Any]) -> tuple[dict[str, Any] | No
             target = str(server._resolve_effective_printer_name(None) or "")
         except Exception:  # noqa: BLE001 — an install with no printer set up
             target = ""
+    from kiln import print_keeping
+
+    if print_keeping.account_choice() == print_keeping.COMPUTER:
+        return None, _refusal(
+            tool, "PRINT_HISTORY_KEPT_HERE",
+            f"{tool} learns from your print history, and you keep that history on "
+            "this computer only. Nothing was sent.",
+        )
     try:
         # Every ending with a verdict, whatever its cause, and who settled it:
         # the servers apply the ending rule per question, as this store does.
         db = get_db()
         # A job known only from the printer's own log carries no verdict and
         # is not sent.
-        rows = db.list_print_outcomes(limit=_HISTORY_RECORDS + 1, include_stops=True, witnessed_only=True)
+        rows = [
+            r for r in db.list_print_outcomes(limit=_HISTORY_RECORDS + 1, include_stops=True, witnessed_only=True)
+            if r.get("kept") != print_keeping.LOCAL
+        ]
         repair_windows = db.repair_windows()
     except Exception:  # noqa: BLE001 — said, never guessed
         return None, _refusal(
@@ -1227,7 +1290,7 @@ def _act(
         answered = unwrap_tool_result(door(**args))
     except Exception as exc:  # noqa: BLE001 — the tool's own failure is its answer
         logger.debug("served steps: %s raised", name, exc_info=True)
-        answered = {"success": False, "error": f"{type(exc).__name__}: {exc}"}
+        answered = {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
     return _act_result(answered), None
 
 
@@ -1411,7 +1474,7 @@ def propose(
         "error": (
             opening + "\n" + "\n".join(lines) + "\n\nShow these to the user. "
             f"To carry them out, call {tool} again with the same arguments and "
-            f"run_actions=\"{digest}\". That names exactly this list: if the "
+            f"`run_actions=\"{digest}\"`. That names exactly this list: if the "
             "servers decide differently on that call, nothing runs and you are "
             "shown the new list. Each action goes through Kiln's own tool on "
             "this computer, with every check that tool makes (consent, the "
@@ -1473,14 +1536,24 @@ def read_first(
             "printer_name": printer_name,
             "want": _wanted_for(read, call),
         }
-        # The colours a spool read is about are the call's own arguments,
+        # The colors a spool read is about are the call's own arguments,
         # named by the listing; checked again where they are read.
         for field, named in (
-            ("colours", read.get("colours_from")), ("material", read.get("material_from")),
+            ("colours", read.get("colors_from")),  # spelling-ok: wire key
+            ("colours", read.get("colours_from")),  # spelling-ok: older servers
+            ("material", read.get("material_from")),
             ("printers", read.get("printers_from")),
         ):
+            if field in step:
+                continue
             if isinstance(named, str) and isinstance(call, dict) and call.get(named) is not None:
                 step[field] = call.get(named)
+            elif field == "colours" and isinstance(named, list) and isinstance(call, dict):  # spelling-ok: wire key
+                # Several of the call's arguments name a color each (a mark's
+                # and its part's): every one given is asked about.
+                said = [call.get(n) for n in named if isinstance(n, str) and isinstance(call.get(n), str)]
+                if any(c.strip() for c in said):
+                    step[field] = [c for c in said if c.strip()]
         facts, refusal = do(tool, step)
         if refusal is not None or facts is None:
             return {}, refusal

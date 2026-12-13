@@ -7,6 +7,7 @@ HTTP responses so the test suite runs without a real Moonraker instance.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 from unittest import mock
 
@@ -31,6 +32,11 @@ from kiln.printers.moonraker import (
     _merge_status_into,
     _safe_get,
 )
+
+
+def _unmarked(script: str | None) -> str | None:
+    """*script* as written, without the comment that names each send."""
+    return re.sub(r"\n; kiln [0-9a-f]{8}$", "", script) if isinstance(script, str) else script
 
 # ---------------------------------------------------------------------------
 # Fixtures & helpers
@@ -206,29 +212,31 @@ class TestHTTPLayer:
         adapter = _adapter()
         resp = _mock_response(status_code=404, text="Not Found", ok=False)
         with mock.patch.object(adapter._session, "request", return_value=resp):
-            with pytest.raises(PrinterError, match="HTTP 404"):
+            with pytest.raises(PrinterError, match="doesn't have what Kiln asked for") as caught:
                 adapter._get_json("/printer/info")
+        assert "HTTP 404" in caught.value.detail
 
     def test_retryable_http_error_exhausts_retries(self) -> None:
         adapter = _adapter(retries=2)
         resp = _mock_response(status_code=503, text="Unavailable", ok=False)
         with mock.patch.object(adapter._session, "request", return_value=resp):
             with mock.patch("kiln.printers.moonraker.time.sleep"):
-                with pytest.raises(PrinterError, match="HTTP 503"):
+                with pytest.raises(PrinterError, match="isn't answering right now") as caught:
                     adapter._get_json("/printer/info")
+        assert "HTTP 503" in caught.value.detail
 
     def test_timeout_raises_printer_error(self) -> None:
         adapter = _adapter()
         with mock.patch.object(
             adapter._session, "request", side_effect=Timeout("timed out")
-        ), pytest.raises(PrinterError, match="timed out"):
+        ), pytest.raises(PrinterError, match="took longer than"):
             adapter._get_json("/printer/info")
 
     def test_connection_error_raises_printer_error(self) -> None:
         adapter = _adapter()
         with mock.patch.object(
             adapter._session, "request", side_effect=ReqConnectionError("refused")
-        ), pytest.raises(PrinterError, match="Could not connect"):
+        ), pytest.raises(PrinterError, match="couldn't reach Moonraker"):
             adapter._get_json("/printer/info")
 
     def test_invalid_json_raises_printer_error(self) -> None:
@@ -236,7 +244,7 @@ class TestHTTPLayer:
         resp = _mock_response(status_code=200)
         resp.json.side_effect = ValueError("bad json")
         with mock.patch.object(adapter._session, "request", return_value=resp):
-            with pytest.raises(PrinterError, match="Invalid JSON"):
+            with pytest.raises(PrinterError, match="reply Kiln couldn't read"):
                 adapter._get_json("/printer/info")
 
     def test_post_delegates_to_request(self) -> None:
@@ -263,7 +271,7 @@ class TestHTTPLayer:
             adapter._session,
             "request",
             side_effect=requests.exceptions.InvalidURL("bad url"),
-        ), pytest.raises(PrinterError, match="Request error"):
+        ), pytest.raises(PrinterError, match="couldn't reach Moonraker"):
             adapter._get_json("/printer/info")
 
 
@@ -437,7 +445,7 @@ class TestGetState:
         adapter = _adapter()
         resp = _mock_response(status_code=401, text="Unauthorized", ok=False)
         with mock.patch.object(adapter._session, "request", return_value=resp):
-            with pytest.raises(PrinterError, match="HTTP 401"):
+            with pytest.raises(PrinterError, match="didn't accept the API key"):
                 adapter.get_state()
 
     def test_non_string_klippy_state_handled(self) -> None:
@@ -716,33 +724,43 @@ class TestUploadFile:
 # ---------------------------------------------------------------------------
 
 class TestStartPrint:
+    """A start by name: the printer holds the file, so the print gate reads
+    it back before the start is sent (the fake serves it as Moonraker does)."""
+
+    @staticmethod
+    def _printer_holding(name: str) -> tuple[MoonrakerAdapter, Any]:
+        from tests.test_moonraker_hands_its_file_back import HOMED, FakeMoonraker
+
+        adapter = _adapter()
+        adapter.set_safety_profile("voron_2")
+        fake = FakeMoonraker(api_key=None)
+        fake.hold(name, HOMED)
+        adapter._session.mount("http://", fake)
+        return adapter, fake
 
     def test_start_print(self) -> None:
-        adapter = _adapter()
-        resp = _mock_response(json_data={"result": {}})
+        adapter, fake = self._printer_holding("test.gcode")
 
         with mock.patch("kiln.heater_check_readings.note_print_started"), \
-                mock.patch("kiln.print_evidence.note_start_firmware"), \
-                mock.patch.object(adapter._session, "request", return_value=resp) as mock_req:
+                mock.patch("kiln.print_evidence.note_start_firmware"):
             result = adapter.start_print("test.gcode")
 
         assert isinstance(result, PrintResult)
         assert result.success is True
         assert "test.gcode" in result.message
 
-        # Verify the filename was passed as a query param.  (A start also
+        # The filename went as the start's query param.  (A start also
         # reads the heater checks and asks the firmware version, each on a
         # thread of its own, stubbed here.)
-        call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"filename": "test.gcode"}
+        assert fake.started == ["test.gcode"]
 
     def test_start_print_failure(self) -> None:
-        adapter = _adapter()
-        resp = _mock_response(status_code=400, text="No file", ok=False)
+        adapter, fake = self._printer_holding("refused.gcode")
+        fake.start_refusal = (400, b"No file")
 
-        with mock.patch.object(adapter._session, "request", return_value=resp):
-            with pytest.raises(PrinterError, match="HTTP 400"):
-                adapter.start_print("missing.gcode")
+        with pytest.raises(PrinterError, match="didn't complete the request") as caught:
+            adapter.start_print("refused.gcode")
+        assert "HTTP 400" in caught.value.detail
 
 
 # ---------------------------------------------------------------------------
@@ -846,7 +864,7 @@ class TestSetToolTemp:
         assert ok.ok and not ok.confirmed
         # Verify M104 G-code was sent.
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "M104 S210"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "M104 S210"
 
     def test_turn_off_tool(self) -> None:
         adapter = _adapter()
@@ -857,7 +875,7 @@ class TestSetToolTemp:
 
         assert ok.ok and not ok.confirmed
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "M104 S0"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "M104 S0"
 
     def test_set_tool_temp_error(self) -> None:
         adapter = _adapter()
@@ -884,7 +902,7 @@ class TestSetBedTemp:
 
         assert ok.ok and not ok.confirmed
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "M140 S60"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "M140 S60"
 
     def test_turn_off_bed(self) -> None:
         adapter = _adapter()
@@ -895,7 +913,7 @@ class TestSetBedTemp:
 
         assert ok.ok and not ok.confirmed
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "M140 S0"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "M140 S0"
 
 
 # ---------------------------------------------------------------------------
@@ -914,7 +932,7 @@ class TestSetFan:
 
         assert ok.ok and not ok.confirmed
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "M106 S255"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "M106 S255"
 
     def test_zero_sends_m107(self) -> None:
         adapter = _adapter()
@@ -924,7 +942,7 @@ class TestSetFan:
             adapter.set_fan("part", 0)
 
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "M107"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "M107"
 
     def test_aliases_accepted(self) -> None:
         adapter = _adapter()
@@ -964,7 +982,7 @@ class TestSendGcode:
             adapter._send_gcode("G28")
 
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "G28"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "G28"
 
     def test_multi_line_script(self) -> None:
         adapter = _adapter()
@@ -974,7 +992,7 @@ class TestSendGcode:
             adapter._send_gcode("G28\nG1 X10 Y10 Z10 F300")
 
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "G28\nG1 X10 Y10 Z10 F300"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "G28\nG1 X10 Y10 Z10 F300"
 
 
 # ---------------------------------------------------------------------------
@@ -992,7 +1010,7 @@ class TestSendGcodePublic:
 
         assert ok.ok and not ok.confirmed
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "G28"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "G28"
 
     def test_multiple_commands_joined(self) -> None:
         adapter = _adapter()
@@ -1003,7 +1021,7 @@ class TestSendGcodePublic:
 
         assert ok.ok and not ok.confirmed
         call_kwargs = mock_req.call_args
-        assert call_kwargs.kwargs.get("params") == {"script": "G28\nG1 X10 Y10 F300\nM104 S200"}
+        assert _unmarked(call_kwargs.kwargs["params"]["script"]) == "G28\nG1 X10 Y10 F300\nM104 S200"
 
     def test_error_raises(self) -> None:
         adapter = _adapter()
@@ -1054,7 +1072,7 @@ class TestDeleteFile:
 
 
 # ---------------------------------------------------------------------------
-# PrinterState serialisation
+# PrinterState serialization
 # ---------------------------------------------------------------------------
 
 class TestPrinterStateSerialization:
@@ -1184,13 +1202,9 @@ def _frame(status: dict[str, Any]) -> str:
 
 
 class TestPushCacheMerge:
-    """Klipper's subscriptions send only fields whose value CHANGED.
-
-    Measured against a live Klipper instance during a print: 116 of 117 frames
-    carried ``print_stats`` holding only ``total_duration`` -- ``state`` changed
-    once, at the start.  A flat ``dict.update`` drops it and the printer reads
-    as idle mid-print.
-    """
+    """Klipper's subscriptions send only fields whose value CHANGED, so each
+    push is merged into the cached objects; a print_stats update without
+    ``state`` keeps the last known state."""
 
     def test_merge_keeps_fields_absent_from_the_delta(self):
         cache: dict[str, Any] = {}
@@ -1238,7 +1252,7 @@ class TestPushCacheMerge:
         assert cached["extruder"]["target"] == 210.0
 
     def test_get_state_reports_printing_from_the_push_cache(self):
-        """The user-visible bug: idle reported while the printer prints."""
+        """A printer that is printing is never reported idle."""
         adapter = _adapter()
         mon = _monitor()
         mon._on_message(

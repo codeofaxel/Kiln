@@ -377,7 +377,7 @@ class EventBus:
         data: dict[str, Any] | None,
         source: str,
     ) -> Event:
-        """Normalise the flexible publish signature into an :class:`Event`.
+        """Normalize the flexible publish signature into an :class:`Event`.
 
         Attaches the ambient :data:`current_actor_context` to events that
         don't carry an ``actor`` of their own.  Explicit

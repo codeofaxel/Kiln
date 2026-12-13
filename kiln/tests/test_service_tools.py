@@ -72,7 +72,7 @@ class TestCreatePrintServiceOrder:
         mock_create.return_value = quote
 
         result = service_tools["create_print_service_order"](
-            model_path="/tmp/model.stl",
+            model_path="/tmp/model.stl", material="PLA",
         )
 
         assert result["success"] is True

@@ -124,7 +124,7 @@ class TestPrintStatusLite:
     @patch("kiln.server._reported_printer_name", return_value="garage")
     @patch("kiln.server._get_adapter")
     def test_the_printer_label_survives_the_lite_trim(self, mock_get_adapter, _name):
-        """Merged behaviour: `printer_name` says which machine a reading
+        """Merged behavior: `printer_name` says which machine a reading
         describes. It has to be on BOTH detail levels — a label is what
         makes a reading attributable, and lite is the level being polled
         every few seconds."""

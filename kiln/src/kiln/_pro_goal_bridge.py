@@ -34,6 +34,15 @@ a folder.  Its goal is noted beside the file the same way.  This ask waits a
 few seconds at most, and a signed-out install is told once per session what
 signing in adds.
 
+A design version saved on this computer that names a goal, or whose
+design's earlier version did, joins it the same way (:func:`join_saved`):
+the copy the design's history keeps is sent, and what plays a model with
+separate parts is kept beside that copy.  A save that names no goal sends
+nothing.
+
+A model whose motion note is already bound to its bytes is not sent to have
+it worked out again, and its note is never written over.
+
 A miss (offline, signed out, no answer, refused) is said once in the reply:
 the make stands as asked, it was not added to the goal, and it was not
 compared with the goal's picture -- never read as joined or as matching.
@@ -67,6 +76,18 @@ SAFETY_NOTES_KEY = "safety_notes"
 OWNER_NOTES_KEY = "owner_safety_notes"
 #: The one question the goal is waiting on the person to answer.
 QUESTION_KEY = "open_question"
+#: Said in ``made_with`` by a design version saved on this computer, so the
+#: goal's answer is worded for a version.  A join without it is a make.
+JOINS_AS_KEY = "joins_as"
+SAVED_VERSION = "saved_version"
+#: Said in ``made_with`` by a saved version that names its sliced file: how
+#: tall it prints and, when this computer's record of that slice kept any,
+#: the person's own speed ranges.  Numbers and the record's words only.
+SLICE_KEY = "slice"
+#: The goal's one sentence about the speed ranges it keeps, carried as sent.
+REMEMBERED_SPEEDS_KEY = "remembered_speeds"
+#: A sliced file read for its height: G-code text, never an archive.
+_GCODE_SUFFIXES = (".gcode", ".gco", ".g")
 #: Where a make's envelope keeps its file, when the door did not hand it.
 _MESH_KEYS = ("local_path", "stl_path", "output_path", "path", "best_result_path", "produced_file")
 
@@ -99,13 +120,13 @@ def _fingerprint(mesh: str) -> str:
 
 def _made_with(
     envelope: dict[str, Any], mesh: str, *, asked: str = "", fingerprint: bool = False,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """What the goal is told about the model: the name it is kept under
     here, the version it already is (a design version, a job), and where it
     came from, read from the note Kiln left beside it.  *asked* is what the
     person asked a generator for, sent only when the model opens a goal.
     With *fingerprint* the model's sha256 goes in place of the model."""
-    out: dict[str, str] = {"file_name": os.path.basename(mesh)}
+    out: dict[str, Any] = {"file_name": os.path.basename(mesh)}
     if fingerprint:
         sha = _fingerprint(mesh)
         if sha:
@@ -141,6 +162,7 @@ def join(
     *,
     asked_by_user: bool = True,
     send_file: bool = True,
+    saved: bool = False,
 ) -> None:
     """Join the make in *envelope* to goal *brief_id* on Kiln's servers, in place.
 
@@ -148,7 +170,11 @@ def join(
     goal Kiln noted beside the file on its own is not their ask.  With
     *send_file* false the model stays on this computer and only its
     fingerprint goes (a goal Kiln opened on its own holds no pictures to
-    compare it with).
+    compare it with).  *saved* is a design version saved on this computer
+    rather than a make: the ask says so (:data:`JOINS_AS_KEY`), so the goal
+    words its answer for a version, and the version's own slice goes with it
+    (:data:`SLICE_KEY`); a miss is worded for the version, and a signed-out
+    miss is said once per session with what signing in adds.
 
     Sets ``envelope["saved_goal"]`` -- what the servers recorded, or why
     nothing was -- and, when the goal holds a picture, the comparison under
@@ -167,23 +193,28 @@ def join(
         }
         return
     send_file, motion, tell = _for_motion(mesh, send_file)
-    answer, miss = _ask(brief_id, mesh, _made_with(envelope, mesh, fingerprint=not send_file), asked_by_user,
-                        send_file=send_file, motion=motion)
+    made_with = _made_with(envelope, mesh, fingerprint=not send_file)
+    if saved:
+        made_with[JOINS_AS_KEY] = SAVED_VERSION
+        sliced = _saved_slice(envelope)
+        if sliced:
+            made_with[SLICE_KEY] = sliced
+    answer, miss = _ask(brief_id, mesh, made_with, asked_by_user, send_file=send_file, motion=motion)
     if miss is not None:
-        _say_miss(brief_id, envelope, miss)
+        _say_miss(brief_id, envelope, miss, saved=saved)
         return
     if answer.get("code") == "NOT_FOUND":
         envelope[SAVED_GOAL_KEY] = {
             **goal_keys(brief_id),
             "joined": False,
-            "note": GOAL_NOTES["not_in_account"].format(brief_id=brief_id),
+            "note": GOAL_NOTES["version_not_in_account" if saved else "not_in_account"].format(brief_id=brief_id),
         }
         return
     block = answer.get(SAVED_GOAL_KEY)
     if not isinstance(block, dict) or not isinstance(block.get("note"), str):
         from kiln.served_answer import Miss
 
-        _say_miss(brief_id, envelope, Miss("unanswered", detail="no goal in the answer"))
+        _say_miss(brief_id, envelope, Miss("unanswered", detail="no goal in the answer"), saved=saved)
         return
     envelope[SAVED_GOAL_KEY] = {
         k: block[k]
@@ -203,6 +234,50 @@ def join(
         held = envelope.get(REFERENCE_KEY)
         if not isinstance(held, dict) or held.get("status") == _not_compared_status():
             envelope[REFERENCE_KEY] = compared
+
+
+def _saved_slice(envelope: dict[str, Any]) -> dict[str, Any] | None:
+    """The saved version's own slice, as this computer states it: how tall
+    the G-code the save named prints (``top_mm``), and the speed ranges the
+    version's kept record holds (``speed_by_height``, Kiln's record of that
+    slice, never a caller's).  ``None`` when the save named no sliced file
+    and keeps no ranges.  Never raises."""
+    try:
+        from kiln import tool_context
+        from kiln.speed_by_height import RECORD_KEY, kept_form, read_gcode
+
+        block: dict[str, Any] = {}
+        gcode = tool_context.current_tool_arguments().get("gcode_path")
+        if isinstance(gcode, str) and gcode.lower().endswith(_GCODE_SUFFIXES) and os.path.isfile(gcode):
+            try:
+                layers = read_gcode(gcode).layers
+            except Exception:  # noqa: BLE001 -- an unreadable file states no height
+                layers = []
+            if layers:
+                block["top_mm"] = float(layers[-1].z)
+        version = envelope.get("version")
+        provenance = version.get("provenance") if isinstance(version, dict) else None
+        wish = kept_form(provenance.get(RECORD_KEY)) if isinstance(provenance, dict) else None
+        if wish:
+            block["speed_by_height"] = wish
+        return block or None
+    except Exception:  # noqa: BLE001 -- the join goes without it
+        logger.debug("saved slice not read", exc_info=True)
+        return None
+
+
+def join_saved(envelope: dict[str, Any], brief_id: str, kept_path: str) -> None:
+    """Join a design version saved on this computer to goal *brief_id* in
+    the person's Kiln account, in place: :func:`join`, for the copy at
+    *kept_path* that the design's history keeps.
+
+    The goal is the one the save named or its design's earlier version
+    named.  A save that names no goal, or has no model file, sends nothing
+    and adds nothing to *envelope*.  Never raises.
+    """
+    if not brief_id or not kept_path or not os.path.isfile(kept_path):
+        return
+    join(brief_id, envelope, kept_path, saved=True)
 
 
 #: The most a statement of how a part moves may weigh to be sent with a make.
@@ -243,11 +318,11 @@ def _for_motion(mesh: str, send_file: bool) -> tuple[bool, Any, str]:
     goal: whether the file goes to Kiln's servers after all, the ``motion``
     that rides with it, and which once-only line the reply carries
     (``"sent"``, ``"off"``, or ``""``).  A make that states how it moves sends
-    its statement instead (:func:`_ask`), and a model in one piece changes
-    nothing."""
+    its statement instead (:func:`_ask`); a model that already plays here
+    (:func:`_plays_here`) and a model in one piece change nothing."""
     from kiln import import_motion
 
-    if _stated_motion() is not None or not import_motion.has_separate_parts(mesh):
+    if _stated_motion() is not None or _plays_here(mesh) or not import_motion.has_separate_parts(mesh):
         return send_file, None, ""
     if send_file:
         # The file goes anyway, as the person's own ask: nothing to tell.
@@ -255,6 +330,24 @@ def _for_motion(mesh: str, send_file: bool) -> tuple[bool, Any, str]:
     if import_motion.sending():
         return True, _WORK_IT_OUT, "sent"
     return False, None, "off"
+
+
+def _plays_here(mesh: str) -> bool:
+    """Whether a note bound to *mesh*'s own bytes plays beside it on a stage,
+    as the notes' own readers give it: a mechanism that plays, or a joint
+    that does.  A note whose block does not play is not one.  Never raises:
+    a note that cannot be read is no note."""
+    from kiln import joint_stage, mechanism_stage
+
+    try:
+        mechanism = mechanism_stage.block_for(mesh)
+        if isinstance(mechanism, dict) and mechanism.get("playable"):
+            return True
+        joints = joint_stage.stage_block(mesh)
+        return isinstance(joints, dict) and any(
+            isinstance(joint, dict) and joint.get("playable") for joint in joints.get("joints") or ())
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _tell(envelope: dict[str, Any], tell: str) -> None:
@@ -288,15 +381,26 @@ def _keep_motion_note(mesh: str, note: dict[str, Any]) -> bool:
 def _carry_motion(answer: dict[str, Any], envelope: dict[str, Any], mesh: str) -> None:
     """Put what the servers found about the stated motion into the make's
     reply, and keep what plays it beside the file on this computer, so the
-    stage here plays it.  The reply carries the sentences only."""
+    stage here plays it.  The reply carries the sentences only.  A file that
+    already played here before the ask keeps its note, and nothing is said,
+    unless the make stated how it moves."""
     said = answer.get(MOTION_KEY)
     if not isinstance(said, dict) or MOTION_KEY in envelope:
+        return
+    if _stated_motion() is None and _plays_here(mesh):
         return
     shown = {k: said[k] for k in ("plays", "says", "detail", "still_checking", "worked_out", "guess", "upgrade")
              if k in said}
     note = said.get("note")
     if shown.get("plays") is True:
         kept = isinstance(note, dict) and _keep_motion_note(mesh, note)
+        if kept and isinstance(said.get("pieces"), dict):
+            # Which of its parts print as one piece, kept beside the file as
+            # a composed assembly's is: the stage reads it to know whether
+            # the design comes apart.
+            from kiln import assembly_stage
+
+            assembly_stage.keep_block(mesh, said["pieces"])
         shown["on_this_computer"] = kept
         # Only what was kept here is still being read here.
         shown.pop("still_checking", None)
@@ -305,10 +409,23 @@ def _carry_motion(answer: dict[str, Any], envelope: dict[str, Any], mesh: str) -
 
 
 def _carry_notes(answer: dict[str, Any], envelope: dict[str, Any]) -> None:
-    """Put the goal's safety notes, the person's own notes and the open
-    question into the make's reply, as the servers sent them: each list
-    under its own key, sentences added once each, and a question only
-    where the reply holds none."""
+    """Put the goal's safety notes, the person's own notes, the open
+    question, the goal's sentence about the speed ranges it keeps
+    (:data:`REMEMBERED_SPEEDS_KEY`) and the closing line for a person with no
+    printer (:data:`kiln.tiers_and_terms.MAIL_OFFER_KEY`) into the make's
+    reply, as the servers sent them: each list under its own key, sentences
+    added once each, and a question, sentence or line only where the reply
+    holds none."""
+    from kiln.tiers_and_terms import MAIL_OFFER_KEY
+
+    offer = answer.get(MAIL_OFFER_KEY)
+    if (
+        isinstance(offer, dict)
+        and isinstance(offer.get("say"), str)
+        and offer["say"]
+        and MAIL_OFFER_KEY not in envelope
+    ):
+        envelope[MAIL_OFFER_KEY] = {k: v for k, v in offer.items() if isinstance(v, str)}
     for key in (SAFETY_NOTES_KEY, OWNER_NOTES_KEY):
         notes = answer.get(key)
         if isinstance(notes, list):
@@ -325,6 +442,9 @@ def _carry_notes(answer: dict[str, Any], envelope: dict[str, Any]) -> None:
         and QUESTION_KEY not in envelope
     ):
         envelope[QUESTION_KEY] = dict(question)
+    remembered = answer.get(REMEMBERED_SPEEDS_KEY)
+    if isinstance(remembered, str) and remembered and REMEMBERED_SPEEDS_KEY not in envelope:
+        envelope[REMEMBERED_SPEEDS_KEY] = remembered
 
 
 def open_for(envelope: dict[str, Any], mesh_path: str | None = None) -> None:
@@ -486,7 +606,7 @@ def _not_compared_status() -> str:
 
 
 def _ask(
-    brief_id: str, mesh: str, made_with: dict[str, str], asked_by_user: bool, *, send_file: bool = True,
+    brief_id: str, mesh: str, made_with: dict[str, Any], asked_by_user: bool, *, send_file: bool = True,
     timeout: float = CONSULT_TIMEOUT_S, motion: Any = None,
 ) -> tuple[dict[str, Any], Any]:
     """``(answer, None)`` from the servers, or ``({}, miss)``.  An empty
@@ -541,23 +661,41 @@ def _ask(
     return served_makes.arrive(WIRE_TOOL, answer), None
 
 
-def _say_miss(brief_id: str, envelope: dict[str, Any], miss: Any) -> None:
-    """The make stands; the goal and the picture were not reached: said once."""
-    from kiln import served_answer
+#: How a miss names what did not reach the goal, what stands, and what to
+#: do once the cause is fixed: for a make, and for a version saved here.
+_MISS_WORDS = {
+    False: ("this make", "The make is here as asked", "make it again with the same goal"),
+    True: ("this version", "The version is saved on this computer as asked", "save it again with the same goal"),
+}
+
+
+def _say_miss(brief_id: str, envelope: dict[str, Any], miss: Any, *, saved: bool = False) -> None:
+    """The make (or the version *saved* here) stands; the goal and the
+    picture were not reached: said once.  For a saved version, signed out is
+    said the first time this session, with what signing in adds, and after
+    that nothing is added."""
+    from kiln import served_answer, served_public
     from kiln.front_door import SAVED_GOAL_KEY, goal_keys
     from kiln.reference_compare import NOT_COMPARED, REFERENCE_KEY
 
+    signed_out = saved and miss.cause == "signed_out"
+    if signed_out:
+        from kiln.make_words import SIGNED_OUT_SAID
+
+        if not served_public.first_this_session(SIGNED_OUT_SAID):
+            return
+    what, stands, again = _MISS_WORDS[saved]
     said = served_answer.sentence(
         miss,
         feature="servers",
         on_the_line=f"Saved goal {brief_id} lives in your Kiln account",
-        cannot="add this make to it",
+        cannot=f"add {what} to it",
         wont="did not add it to the goal or compare it with any picture kept there",
         safe_remedy=(
-            "The make is here as asked; if the person gave you a picture, look at "
+            f"{stands}; if the person gave you a picture, look at "
             "it beside the result and say how they differ"
         ),
-        then="make it again with the same goal",
+        then=again,
     )
     envelope[SAVED_GOAL_KEY] = {
         **goal_keys(brief_id),
@@ -565,6 +703,10 @@ def _say_miss(brief_id: str, envelope: dict[str, Any], miss: Any) -> None:
         "note": said,
         **served_answer.fields(miss),
     }
+    if signed_out:
+        from kiln.tiers_and_terms import signin_hint_fields
+
+        envelope[SAVED_GOAL_KEY].update(signin_hint_fields())
     held = envelope.get(REFERENCE_KEY)
     if not isinstance(held, dict) or held.get("status") == NOT_COMPARED:
         envelope[REFERENCE_KEY] = {
@@ -582,5 +724,6 @@ __all__ = [
     "SAFETY_NOTES_KEY",
     "WIRE_TOOL",
     "join",
+    "join_saved",
     "open_for",
 ]

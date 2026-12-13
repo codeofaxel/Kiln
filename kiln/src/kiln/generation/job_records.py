@@ -59,6 +59,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from kiln.generation.base import GenerationError, GenerationJob, GenerationStatus
+from kiln.plain_words import listed as _listed
 
 logger = logging.getLogger(__name__)
 
@@ -183,12 +184,12 @@ def check_update(changes: dict[str, Any]) -> None:
     :data:`MADE_FROM_KEYS`.  Every store calls it."""
     unknown = set(changes) - UPDATABLE
     if unknown:
-        raise ValueError(f"a job record cannot change {sorted(unknown)}")
+        raise ValueError(f"a job record cannot change {_listed(sorted(unknown), last='and')}")
     made_from = changes.get("made_from")
     if made_from is not None and (
         not isinstance(made_from, dict) or set(made_from) - MADE_FROM_KEYS
     ):
-        raise ValueError(f"made_from may name only {sorted(MADE_FROM_KEYS)}")
+        raise ValueError(f"made_from may name only {_listed(sorted(MADE_FROM_KEYS), last='and')}")
 
 
 class MemoryJobRecords:

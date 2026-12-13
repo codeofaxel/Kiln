@@ -135,7 +135,7 @@ class TestTheRecordLookup:
     def _record_beside(monkeypatch, lookup):
         """kiln-pro installed beside Kiln, its record door answering with
         *lookup* -- which hands back a recorded nozzle or ``None``, and never
-        a catalogue default: that door reads the record and nothing else."""
+        a catalog default: that door reads the record and nothing else."""
         import sys
         import types
 
@@ -154,7 +154,7 @@ class TestTheRecordLookup:
         import types
 
         self._record_beside(monkeypatch, lambda pid: types.SimpleNamespace(diameter_mm=0.6))
-        assert bridge.consult_recorded_nozzle("shop_a1") == {"diameter_mm": 0.6, "answered": True}
+        assert bridge.consult_recorded_nozzle("shop_a1") == {"diameter_mm": 0.6, "material": None, "answered": True, "positions": None}
 
     def test_with_kiln_pro_beside_it_the_record_is_asked_every_time(self, monkeypatch):
         # A nozzle recorded a moment ago must be the next check's answer,
@@ -170,10 +170,10 @@ class TestTheRecordLookup:
 
     def test_no_record_is_no_answer(self, monkeypatch):
         self._record_beside(monkeypatch, lambda pid: None)
-        assert bridge.consult_recorded_nozzle("shop_a1") == {"diameter_mm": None, "answered": True}
+        assert bridge.consult_recorded_nozzle("shop_a1") == {"diameter_mm": None, "material": None, "answered": True, "positions": None}
 
     def test_the_record_is_asked_for_and_nothing_else(self, monkeypatch):
-        """The lookup that also fetched a catalogue default is not called:
+        """The lookup that also fetched a catalog default is not called:
         a default is nobody's record, and fetching one reads printer data a
         tool that only resolves a nozzle never asked to read."""
         import types
@@ -181,7 +181,7 @@ class TestTheRecordLookup:
         self._record_beside(monkeypatch, lambda pid: types.SimpleNamespace(diameter_mm=0.6))
 
         def summary(_pid):
-            raise AssertionError("the summary lookup fetches a catalogue default")
+            raise AssertionError("the summary lookup fetches a catalog default")
 
         monkeypatch.setattr(bridge, "consult_nozzle_summary", summary)
         assert bridge.consult_recorded_nozzle("shop_a1")["diameter_mm"] == 0.6
@@ -191,7 +191,7 @@ class TestTheRecordLookup:
             raise RuntimeError("store unreadable")
 
         self._record_beside(monkeypatch, broken)
-        assert bridge.consult_recorded_nozzle("shop_a1") == {"diameter_mm": None, "answered": True}
+        assert bridge.consult_recorded_nozzle("shop_a1") == {"diameter_mm": None, "material": None, "answered": True, "positions": None}
 
     def test_without_kiln_pro_the_served_door_is_asked(self, monkeypatch):
         asked: list[str] = []
@@ -202,7 +202,7 @@ class TestTheRecordLookup:
 
         monkeypatch.setattr(bridge, "available", lambda: False)
         monkeypatch.setattr("kiln.server._pro_api_call", served)
-        assert bridge.consult_recorded_nozzle("shop_a1") == {"diameter_mm": 0.6, "answered": True}
+        assert bridge.consult_recorded_nozzle("shop_a1") == {"diameter_mm": 0.6, "material": None, "answered": True, "positions": None}
         # Remembered: a check asked again a moment later does not ask again.
         assert bridge.consult_recorded_nozzle("shop_a1")["diameter_mm"] == 0.6
         assert asked == ["get_nozzle_state"]
@@ -217,7 +217,7 @@ class TestTheRecordLookup:
 
         monkeypatch.setattr(bridge, "available", lambda: False)
         monkeypatch.setattr("kiln.server._pro_api_call", served)
-        assert bridge.consult_recorded_nozzle("shop_a1") == {"diameter_mm": None, "answered": False}
+        assert bridge.consult_recorded_nozzle("shop_a1") == {"diameter_mm": None, "material": None, "answered": False, "positions": None}
 
     def test_a_refusal_is_not_an_answer(self, monkeypatch):
         monkeypatch.setattr(bridge, "available", lambda: False)
@@ -410,7 +410,7 @@ class TestTheOnlyRecordLookup:
         ])
         assert bridge.consult_only_recorded_nozzle()["printer_id"] is None
 
-    def test_a_catalogue_default_is_not_counted(self, monkeypatch):
+    def test_a_catalog_default_is_not_counted(self, monkeypatch):
         self._served(monkeypatch, [
             {"printer_id": "a", "diameter_mm": 0.6, "trusted_for_verdicts": True},
             {"printer_id": "b", "diameter_mm": 0.4, "trusted_for_verdicts": False},
@@ -545,10 +545,10 @@ class TestTheEstimatesFollowTheNozzle:
     def test_a_mesh_estimate(self, block, monkeypatch, tool, weight):
         _registered(monkeypatch)
         _only_record(monkeypatch, None, None)
-        stock = _call(tool, file_path=block)
-        told = _call(tool, file_path=block, nozzle_mm=0.6)
+        stock = _call(tool, file_path=block, material="PLA")
+        told = _call(tool, file_path=block, material="PLA", nozzle_mm=0.6)
         _only_record(monkeypatch, "bambu_a1", 0.6)
-        wide = _call(tool, file_path=block)
+        wide = _call(tool, file_path=block, material="PLA")
 
         assert stock["nozzle"]["source"] == "default" and stock["nozzle"]["diameter_mm"] == 0.4
         assert told["nozzle"]["source"] == "stated"

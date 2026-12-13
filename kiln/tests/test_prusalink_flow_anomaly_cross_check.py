@@ -109,14 +109,12 @@ class TestClassifyFlowAnomaly:
         assert _classify_flow_anomaly("STOPPED") is None
 
     def test_attention_without_message_returns_none(self):
-        # Generic ATTENTION (door open, user-pause prompt) is too
-        # ambiguous to attribute to flow — must have a filament hint.
+        # Generic ATTENTION with no filament hint returns None.
         assert _classify_flow_anomaly("ATTENTION") is None
         assert _classify_flow_anomaly("ATTENTION", "") is None
 
     def test_error_without_filament_hint_returns_none(self):
-        # ERROR is broader than ATTENTION and we deliberately do NOT
-        # fire on it without explicit filament wording.
+        # ERROR without filament wording returns None.
         assert _classify_flow_anomaly("ERROR") is None
         assert _classify_flow_anomaly("ERROR", "Thermal runaway protection") is None
 
@@ -142,30 +140,25 @@ class TestClassifyFlowAnomaly:
         assert result == ("filament_jam", "high")
 
     def test_mmu_error_classifies_as_jam_high(self):
-        # MMU3 error states are virtually always filament-path.
+        # An MMU3 error state is classified as a high-confidence jam.
         result = _classify_flow_anomaly("ATTENTION", "MMU error: filament not in finda")
         assert result == ("filament_jam", "high")
 
     def test_attention_blocked_extruder_classifies_as_under_extrusion(self):
-        # Generic extruder warning without explicit jam/runout wording
-        # falls into the medium under_extrusion bucket.
+        # A generic extruder warning classifies as under_extrusion, medium.
         result = _classify_flow_anomaly("ATTENTION", "Extruder fault")
         assert result == ("under_extrusion", "medium")
 
     def test_attention_feeding_abnormal_classifies_as_under_extrusion(self):
         result = _classify_flow_anomaly("ATTENTION", "Filament feeding abnormal")
-        # "filament" in message → jam-suppressor check fails (no jam
-        # word), but "feeding" / "filament" hint → under_extrusion.
-        # Note: "filament" is in hints, but no jam-word, so under_extrusion.
-        # (The presence of "filament" alone is the under_extrusion path.)
+        # A filament message with no jam word classifies as under_extrusion.
         assert result is not None
         event_type, severity = result
         assert event_type == "under_extrusion"
         assert severity == "medium"
 
     def test_error_with_filament_classifies_as_under_extrusion(self):
-        # ERROR + filament word → medium under_extrusion (not high jam
-        # unless the message also mentions runout/jam/no-filament/MMU).
+        # ERROR + filament word → medium under_extrusion.
         result = _classify_flow_anomaly("ERROR", "Filament path fault")
         assert result == ("under_extrusion", "medium")
 
@@ -175,8 +168,8 @@ class TestClassifyFlowAnomaly:
         assert result == ("filament_jam", "high")
 
     def test_attention_bed_leveling_suppressed(self):
-        # ATTENTION during a calibration flow can mention "filament" in
-        # an unrelated prompt — bed-leveling suppressor wins.
+        # ATTENTION during a calibration flow returns None, filament word
+        # or not.
         result = _classify_flow_anomaly(
             "ATTENTION",
             "Bed leveling: insert filament when prompted",

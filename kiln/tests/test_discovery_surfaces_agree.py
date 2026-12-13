@@ -1,19 +1,11 @@
 """Every tool the connect preamble teaches is findable mid-session.
 
 Kiln teaches agents its capabilities through three hand-written surfaces:
+the connect-time instructions (``kiln.server._build_instructions``),
+``get_started()`` and ``get_skill_manifest()``; the latter two are
+callable any time.
 
-1. the connect-time instructions (``kiln.server._build_instructions``) —
-   read once by the client, then effectively lost to a long session;
-2. ``get_started()`` — callable any time;
-3. ``get_skill_manifest()`` — callable any time.
-
-They are three copies of the same knowledge, each free to drift.  The
-measured failure: ``restart_server`` was taught ONLY in the preamble, so a
-mid-session agent could not rediscover it — you cannot ToolSearch a name
-you do not know exists — and users were told to quit and reopen their
-client app while the tool built for exactly that sat unused.
-
-The invariant here is mechanical so there is no second hand-list to rot:
+The invariant is mechanical so there is no second hand-list to rot:
 whatever the preamble names as a tool, the callable surfaces must also
 name.  Adding a tool to the preamble without adding it to a callable
 surface turns this red.
@@ -80,13 +72,10 @@ def test_every_preamble_tool_is_discoverable_mid_session():
 
 @pytest.mark.parametrize("tool", ["restart_server", "trim_serve_processes"])
 def test_the_session_maintenance_tools_are_in_both_callable_surfaces(tool):
-    """The named regression, pinned tighter than the general invariant.
+    """The session-health tools, pinned tighter than the general invariant.
 
-    These are the tools that keep the session itself healthy.  They are
-    useful precisely mid-session — after a code change, after noticing
-    leftover processes — which is when the preamble is long gone, so
-    'in at least one surface' is not enough for them: both callable
-    surfaces carry them.
+    These tools are used mid-session (after a code change, after noticing
+    leftover processes), so both callable surfaces carry them.
     """
     from kiln.plugins.utility_tools import _UtilityToolsPlugin
     from kiln.skill_manifest import SkillManifest

@@ -32,9 +32,11 @@ from typing import Any
 
 from kiln.slicer_profiles import (
     ORCA_PLATE_TYPES,
+    TEMPERATURE_KEYS,
     UnsafeSettingError,
     ensure_layer_e_reset,
     judged_numbers,
+    nozzle_positions,
     refuse_unsafe_settings,
     speed_mm_s,
 )
@@ -44,6 +46,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "PRIME_TOWER_WIDTH_MM",
     "OrcaPresets",
+    "PresetExtrasError",
     "SpellingConflict",
     "drawn_brim_type",
     "in_prusaslicer_spelling",
@@ -81,6 +84,8 @@ _MACHINE_GCODE: dict[str, str] = {
     "start_gcode": "machine_start_gcode",
     "end_gcode": "machine_end_gcode",
     "layer_gcode": "layer_change_gcode",
+    # The printer's own pause, run where a person placed a pause in their file.
+    "pause_print_gcode": "machine_pause_gcode",
 }
 
 # Machine limits: the same names on both sides except that PrusaSlicer's
@@ -108,12 +113,8 @@ _MACHINE_LIMITS: dict[str, str] = {
 }
 
 # PrusaSlicer acceleration key -> (Orca key, the PrusaSlicer key a zero falls
-# back to).  The fallbacks are PrusaSlicer's own documented rules: an outer
-# wall with no acceleration of its own uses the perimeters', solid infill
-# uses infill's, the top surface uses solid infill's, and every other role
-# uses the default.  Orca's own per-role defaults differ (inner walls and
-# travel at 10000, outer walls at 500), so an unstated role is written out
-# with PrusaSlicer's answer rather than left for Orca to fill.
+# back to), following PrusaSlicer's documented fallbacks.  An unstated role
+# is written out with the acceleration PrusaSlicer would use for it.
 _PROCESS_ACCELERATION: dict[str, tuple[str, str]] = {
     "perimeter_acceleration": ("inner_wall_acceleration", "default_acceleration"),
     "external_perimeter_acceleration": ("outer_wall_acceleration", "perimeter_acceleration"),
@@ -123,6 +124,14 @@ _PROCESS_ACCELERATION: dict[str, tuple[str, str]] = {
     "first_layer_acceleration": ("initial_layer_acceleration", "default_acceleration"),
     "bridge_acceleration": ("bridge_acceleration", "default_acceleration"),
     "travel_acceleration": ("travel_acceleration", "default_acceleration"),
+}
+
+# Accelerations that only some slicers of the family read, written for all
+# of them, with the PrusaSlicer key each falls back to.
+_FAMILY_ACCELERATION: dict[str, tuple[str, str]] = {
+    "travel_short_distance_acceleration": ("travel_short_distance_acceleration", "travel_acceleration"),
+    "first_layer_travel_acceleration": ("initial_layer_travel_acceleration", "travel_acceleration"),
+    "wipe_tower_acceleration": ("prime_tower_acceleration", "default_acceleration"),
 }
 
 # The machine limits Orca clamps a role's acceleration to (same name on both
@@ -221,10 +230,7 @@ _FILAMENT_PER_EXTRUDER: dict[str, str] = {
     "max_fan_speed": "fan_max_speed",
     "bridge_fan_speed": "overhang_fan_speed",
     "disable_fan_first_layers": "close_fan_the_first_x_layers",
-    # Nearest equivalent, not a measured 1:1.  PrusaSlicer's fan_always_on
-    # keeps the fan running below the slow-down threshold; Orca's
-    # reduce_fan_stop_start_freq keeps it running rather than cycling it.
-    # Same intent — "don't let the fan stop" — different mechanism.
+    # Nearest equivalent: both keep the fan from stopping.
     "fan_always_on": "reduce_fan_stop_start_freq",
     # Flow and pressure advance, as a caller states them.  PrusaSlicer's
     # extrusion multiplier is Orca's flow ratio, the same number with the
@@ -257,6 +263,8 @@ _NATIVE_HOME: dict[str, tuple[str, str]] = {
     # Orca's process-level flow ratio and its own spelling of the retraction
     # a filament carries.
     "print_flow_ratio": ("process", _NATIVE_SCALAR),
+    # The first layer's infill, which Orca states apart from its walls.
+    "initial_layer_infill_speed": ("process", _NATIVE_SCALAR),
     "filament_retraction_length": ("filament", _NATIVE_LIST),
 }
 
@@ -370,9 +378,7 @@ def in_prusaslicer_spelling(settings: Mapping[str, str]) -> dict[str, str]:
 
 
 # Orca types its build plates and keeps a temperature per plate, where
-# PrusaSlicer has one bed.  Every plate gets the profile's bed temperature, so
-# the print is correct whichever plate the user has selected rather than
-# correct only on the one Kiln happened to guess.
+# PrusaSlicer has one bed (:func:`plate_temperatures`).
 _PLATE_TYPES = ORCA_PLATE_TYPES
 
 # The only two infill patterns the slicers spell differently.  Everything else
@@ -424,8 +430,8 @@ _LINE_WIDTH_KEYS = (
     "support_line_width",
 )
 
-#: Prime (wipe) tower geometry for multicolor slices — the measured
-#: working values: a 30 mm tower with 30 mm³ prime volume and a 3 mm brim.
+#: Prime (wipe) tower geometry for multicolor slices: a 30 mm tower with
+#: 30 mm³ prime volume and a 3 mm brim.
 PRIME_TOWER_WIDTH_MM = 30.0
 PRIME_VOLUME_MM3 = 30.0
 _PRIME_TOWER_BRIM_MM = 3.0
@@ -523,7 +529,7 @@ def _acceleration(settings: dict[str, str], key: str) -> float:
             value = 0.0
         if value > 0 or key == "default_acceleration":
             return max(value, 0.0)
-        key = _PROCESS_ACCELERATION.get(key, ("", "default_acceleration"))[1]
+        key = (_PROCESS_ACCELERATION.get(key) or _FAMILY_ACCELERATION.get(key) or ("", "default_acceleration"))[1]
     return 0.0
 
 
@@ -613,6 +619,136 @@ def _extruding_relative(settings: dict[str, str]) -> dict[str, str]:
     return relative
 
 
+#: The three presets a nozzle record's ``preset_extras`` may add to.
+_EXTRAS_PRESETS: tuple[str, ...] = ("machine", "process", "filament")
+
+
+class PresetExtrasError(UnsafeSettingError):
+    """A nozzle record whose ``preset_extras`` are not the shape this
+    writer lays over a preset, refused before any preset is written."""
+
+
+def _preset_extras(nozzles: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """The ``preset_extras`` of *nozzles*, by preset, checked.
+
+    Each of ``machine`` / ``process`` / ``filament`` is a mapping of setting
+    name to a string or a list of strings.  A name is held to the rules
+    every other setting is (:func:`refuse_unsafe_settings`: the shape of a
+    name, never a program to run), and may not command a heater: a
+    temperature is stated in the settings, where it is checked against the
+    printer.  Anything else raises :class:`PresetExtrasError` or the
+    setting rule's own error.
+    """
+    raw = (nozzles or {}).get("preset_extras")
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise PresetExtrasError("The printer's nozzle record has preset extras Kiln cannot read, so nothing was sliced.")
+    extras: dict[str, dict[str, Any]] = {}
+    for preset, body in raw.items():
+        if preset not in _EXTRAS_PRESETS or not isinstance(body, Mapping):
+            raise PresetExtrasError(
+                f"The printer's nozzle record has preset extras for {str(preset)!r}, which is not a "
+                "preset Kiln writes, so nothing was sliced."
+            )
+        # Names only: an extra's value is written as JSON, where a G-code
+        # value keeps its real line breaks.
+        refuse_unsafe_settings(dict.fromkeys(body, ""))
+        for key, value in body.items():
+            if key in TEMPERATURE_KEYS or (prusa_key_for(key) or key) in TEMPERATURE_KEYS:
+                raise PresetExtrasError(
+                    f"The printer's nozzle record sets the temperature {key!r} outside the settings "
+                    "Kiln checks against the printer, so nothing was sliced."
+                )
+            listed = isinstance(value, list) and all(isinstance(item, str) for item in value)
+            if not (isinstance(value, str) or listed):
+                raise PresetExtrasError(
+                    f"The printer's nozzle record gives {key!r} a value that is neither text nor a "
+                    "list of text, so nothing was sliced."
+                )
+        extras[preset] = {key: (list(value) if isinstance(value, list) else value) for key, value in body.items()}
+    return extras
+
+
+def _for_nozzle_positions(machine: dict[str, Any], positions: int) -> None:
+    """Widen, in place, each per-extruder value of *machine* that holds one
+    entry to *positions* entries of it."""
+    for key in _MACHINE_PER_EXTRUDER.values():
+        value = machine.get(key)
+        if isinstance(value, list) and len(value) == 1:
+            machine[key] = value * positions
+
+
+#: The machine setting Kiln writes its own per-layer step into: its
+#: ``layer_gcode``, as this family spells it.
+_PER_LAYER = _MACHINE_GCODE["layer_gcode"]
+
+
+def _routines(routines: Mapping[str, str] | None, machine: Mapping[str, Any]) -> dict[str, str]:
+    """*routines* checked for the machine preset *machine*: each name a
+    routine's (``*_gcode``) and held to the rule every setting name is
+    (:func:`refuse_unsafe_settings`), each value text.  A routine's value
+    keeps its real line breaks: it is written as JSON.
+
+    A per-layer routine runs after Kiln's own per-layer step, never in its
+    place: its value is the step *machine* states, then the routine.  Every
+    other routine takes the place of the preset's own.
+    """
+    if not routines:
+        return {}
+    refuse_unsafe_settings(dict.fromkeys(routines, ""))
+    for key, value in routines.items():
+        if not str(key).endswith("_gcode") or not isinstance(value, str):
+            raise PresetExtrasError(
+                f"The printer's routine {key!r} is not a routine Kiln writes into a preset, so nothing was sliced."
+            )
+    out = dict(routines)
+    own = str(machine.get(_PER_LAYER) or "").rstrip("\n")
+    theirs = out.get(_PER_LAYER)
+    if theirs is not None and own.strip() and not theirs.startswith(own):
+        out[_PER_LAYER] = f"{own}\n{theirs}"
+    return out
+
+
+def plate_temperatures(
+    settings: Mapping[str, Any], maker: Any = None, *, maker_values: bool = False,
+) -> dict[str, list[str]]:
+    """The filament preset's bed temperature for each build plate, by setting
+    name (``cool_plate_temp``, ``cool_plate_temp_initial_layer``, ...).
+
+    The one place Kiln decides them.  Every plate of :data:`ORCA_PLATE_TYPES`
+    gets the settings' ``bed_temperature`` and ``first_layer_bed_temperature``.
+    *maker* is the maker's own facts for this filament on this printer
+    (:class:`kiln.maker_slicer.MakerFilament`): a plate it says the filament
+    must not be printed on keeps the maker's 0 on both of its settings,
+    whichever plate it is, so no usable temperature is written there and the
+    slicer's own check of the chosen plate still has the maker's mark.
+    With *maker_values*, a plate the maker states a temperature for gets
+    the maker's, and Kiln's one value stays only where the maker states
+    none: the slice whose whole file the maker's slicer writes.
+    """
+    out: dict[str, list[str]] = {}
+    bed = settings.get("bed_temperature")
+    bed_first = settings.get("first_layer_bed_temperature", bed)
+    for plate in _PLATE_TYPES:
+        if bed is not None:
+            out[f"{plate}_temp"] = _as_list(str(bed))
+        if bed_first is not None:
+            out[f"{plate}_temp_initial_layer"] = _as_list(str(bed_first))
+    if maker_values:
+        for plate, (theirs, theirs_first) in (getattr(maker, "plates", None) or {}).items():
+            if plate not in _PLATE_TYPES:
+                continue
+            if theirs:
+                out[f"{plate}_temp"] = [f"{theirs:g}"]
+            if theirs_first:
+                out[f"{plate}_temp_initial_layer"] = [f"{theirs_first:g}"]
+    for plate in getattr(maker, "unsupported", ()) or ():
+        out[f"{plate}_temp"] = ["0"]
+        out[f"{plate}_temp_initial_layer"] = ["0"]
+    return out
+
+
 def settings_to_orca_presets(
     settings: dict[str, str],
     *,
@@ -620,6 +756,12 @@ def settings_to_orca_presets(
     filament_colors: Sequence[str] | None = None,
     wipe_tower_xy: tuple[float, float] | None = None,
     wipe_tower_width_mm: float | None = None,
+    nozzles: Mapping[str, Any] | None = None,
+    routines: Mapping[str, str] | None = None,
+    makers: Sequence[Any] | None = None,
+    bed_type_name: str | None = None,
+    maker_plate_values: bool = False,
+    machine_facts: Mapping[str, Any] | None = None,
 ) -> OrcaPresets:
     """Translate Kiln's flat PrusaSlicer settings into Orca presets.
 
@@ -635,15 +777,38 @@ def settings_to_orca_presets(
             plus the prime-tower and line-width process keys the painted
             path needs — see the multicolor block comment above.  ``None``
             or a single entry emits the classic single filament.
-        wipe_tower_xy: Prime tower corner position in bed coordinates,
-            required in practice for multicolor (Orca's default placement
-            can land off the plate and fail the slice).  Ignored for
+        wipe_tower_xy: Prime tower corner position in bed coordinates;
+            multicolor slices place it explicitly.  Ignored for
             single-filament.
         wipe_tower_width_mm: The tower's width along X when the placement
             chose one; :data:`PRIME_TOWER_WIDTH_MM` otherwise.
+        nozzles: The printer's nozzle record
+            (:func:`kiln.slicer_profiles.nozzles_of`).  One sliced for two
+            or more nozzle positions widens the machine's per-extruder
+            values to that many entries and lays the record's served preset
+            extras over the presets, the filament's onto every filament
+            preset.  ``None``, or a record sliced for one position, leaves
+            the presets exactly as they are without it.
+        routines: The printer's own routines, by machine setting name, as
+            its maker's slicer holds them (:mod:`kiln.maker_slicer`): the
+            last word on the machine preset's routines, except that a
+            per-layer routine runs after Kiln's own per-layer step.  Each
+            name is held to the rule every setting name is.
+        makers: The maker's own facts for each filament slot's filament
+            (:class:`kiln.maker_slicer.MakerFilament` or ``None``), in slot
+            order; the first is the single filament's.  Each slot's plate
+            temperatures follow them (:func:`plate_temperatures`).
+        bed_type_name: The plate the print is for, as this slicer is told it
+            (:data:`kiln.maker_slicer.PLATE_SETTING_NAMES`); written as the
+            process preset's ``curr_bed_type``.  ``None`` leaves the
+            slicer's own default plate.
 
     Returns:
         An :class:`OrcaPresets` with the preset bodies filled in.
+
+    Raises:
+        UnsafeSettingError: A setting, or a preset extra, this writer
+            refuses to serialize.
     """
     # The same refusal as the .ini writer (kiln.slicer_profiles), at this
     # writer: a key or value carrying a line break is never serialized.
@@ -657,8 +822,8 @@ def settings_to_orca_presets(
     machine: dict[str, Any] = {
         "type": "machine",
         "name": machine_name,
-        # "system", not "User" — measured: with "User" every process is
-        # rejected as incompatible regardless of its contents.
+        # Written as "system" so Orca accepts the generated process and
+        # filament presets as compatible with this machine.
         "from": "system",
         "instantiation": "true",
         "printer_technology": "FFF",
@@ -675,9 +840,8 @@ def settings_to_orca_presets(
         if src in settings:
             machine[dst] = _unescape_gcode(str(settings[src]))
 
-    # PrusaSlicer defaults absolute-E when the key is absent; Orca defaults
-    # relative.  State it either way so the two slicers cannot disagree about
-    # a profile that never mentioned it.
+    # Stated either way, so both slicers read a profile that never
+    # mentioned it alike.
     machine.setdefault("use_relative_e_distances", str(settings.get("use_relative_e_distances", "0")))
 
     if "bed_shape" in settings:
@@ -687,8 +851,7 @@ def settings_to_orca_presets(
             machine["printable_area"] = corners
 
     # Limits the settings state are translated, and they reach the
-    # G-code only when the settings say so -- PrusaSlicer's default.  Stated
-    # either way, because Orca's own default writes its generic ones.
+    # G-code only when the settings say so; stated either way.
     for src, dst in _MACHINE_LIMITS.items():
         if src in settings:
             machine[dst] = [p.strip() for p in str(settings[src]).split(",") if p.strip()]
@@ -734,22 +897,29 @@ def settings_to_orca_presets(
             raw = f"{round(resolved, 2):g}"
         if raw:
             process[dst] = raw
+    # The first layer's infill: PrusaSlicer prints it at first_layer_infill_speed,
+    # where 0 or unstated means the first-layer speed.  The Orca family states
+    # it apart from the first layer's walls, with a default of its own, so the
+    # same speed is handed over.
+    first_infill = speed_mm_s(settings, "first_layer_infill_speed") or speed_mm_s(settings, "first_layer_speed")
+    if first_infill:
+        process["initial_layer_infill_speed"] = f"{round(first_infill, 2):g}"
 
-    # "0" when the settings state no acceleration, which is
-    # PrusaSlicer's own default and leaves the printer's acceleration alone.
-    # Once a default is stated, every role is written out, so none of them
-    # falls through to Orca's per-role numbers.
+    # Every role is written out, stated or not: the stated value, else its
+    # fallback, down to the default; "0" throughout when no default is
+    # stated, and the printer keeps its own.
     default_accel = _acceleration(settings, "default_acceleration")
     process["default_acceleration"] = f"{default_accel:g}"
+    role_accels = {
+        src: _acceleration(settings, src) if default_accel else 0.0
+        for src in (*_PROCESS_ACCELERATION, *_FAMILY_ACCELERATION)
+    }
+    for src, (dst, _fallback) in (*_PROCESS_ACCELERATION.items(), *_FAMILY_ACCELERATION.items()):
+        process[dst] = f"{role_accels[src]:g}"
     if default_accel:
-        role_accels = {src: _acceleration(settings, src) for src in _PROCESS_ACCELERATION}
-        for src, (dst, _fallback) in _PROCESS_ACCELERATION.items():
-            process[dst] = f"{role_accels[src]:g}"
-        # Orca clamps every M204 to its machine limits even when it does not
-        # emit them -- measured: 5500 and 8000 came out as 1500, its default,
-        # where PrusaSlicer wrote them as asked.  A limit the settings do not
-        # state is set to the highest acceleration they ask for, so the clamp
-        # changes nothing; the printer's firmware stays the real ceiling.
+        # A machine limit the settings do not state is set to the highest
+        # acceleration they ask for, so every stated acceleration reaches
+        # the G-code as asked; the printer's firmware stays the real ceiling.
         ceiling = f"{max(default_accel, *role_accels.values()):g}"
         for key in _ACCELERATION_CLAMP_LIMITS:
             if key not in settings:
@@ -779,14 +949,9 @@ def settings_to_orca_presets(
         width = f"{nozzle * _LINE_WIDTH_NOZZLE_FACTOR:.2f}"
         for key in _LINE_WIDTH_KEYS:
             process.setdefault(key, width)
-        # Prime tower — enabled ONLY together with a placement (finding
-        # 3).  Both halves measured: with a placement the slice is clean;
-        # enabled without one, Orca's default spot can sit off the plate
-        # and fail the whole slice; and omitted entirely the file still
-        # slices with every color intact (3 tools, 232 changes), just
-        # purging into the object rather than a tower.  So a caller that
-        # cannot say where the tower goes gets the colors it asked for
-        # instead of an error about an area it never chose.
+        # Prime tower: enabled only together with a placement.  A caller
+        # that states no placement gets no tower, and every color still
+        # prints, purged into the object.
         if wipe_tower_xy is not None:
             process["enable_prime_tower"] = "1"
             process["prime_tower_width"] = f"{wipe_tower_width_mm or PRIME_TOWER_WIDTH_MM:g}"
@@ -820,18 +985,11 @@ def settings_to_orca_presets(
     if "pressure_advance" in settings and "enable_pressure_advance" not in settings:
         filament["enable_pressure_advance"] = ["1"]
 
-    # Stated outright, exactly like use_relative_e_distances above and for
-    # the same reason: omitted, this key means "unlimited" to PrusaSlicer
-    # and "about 2 mm³/s" to Orca, which throttles the print to a tenth of
-    # the profile's speeds.  A profile that names a limit gets that limit;
-    # one that says nothing gets 0, which is what PrusaSlicer has always
-    # done with these same profiles — so the two slicers agree instead of
-    # silently disagreeing, and no material figure is invented here.
-    #
-    # PrusaSlicer also takes a print-level ceiling -- the hotend's, which
-    # kiln.slicer_profiles._ensure_flow_ceiling states -- and uses the lower
-    # of the two.  Orca has only the filament's, so it carries that lower
-    # value.
+    # Stated outright, like use_relative_e_distances above: a profile that
+    # names a limit gets that limit, and one that says nothing gets 0 (no
+    # limit), so both slicers slice it alike.  The value carried is the
+    # lower of the filament's limit and the hotend's print-level ceiling
+    # (kiln.slicer_profiles._ensure_flow_ceiling).
     limits = [
         value
         for key in (_FILAMENT_MAX_VOLUMETRIC_SPEED, "max_volumetric_speed")
@@ -839,13 +997,25 @@ def settings_to_orca_presets(
     ]
     filament[_FILAMENT_MAX_VOLUMETRIC_SPEED] = [f"{min(limits):g}" if limits else "0"]
 
-    bed = settings.get("bed_temperature")
-    bed_first = settings.get("first_layer_bed_temperature", bed)
-    for plate in _PLATE_TYPES:
-        if bed is not None:
-            filament[f"{plate}_temp"] = _as_list(bed)
-        if bed_first is not None:
-            filament[f"{plate}_temp_initial_layer"] = _as_list(bed_first)
+    slot_makers = list(makers or ())
+    filament.update(
+        plate_temperatures(settings, slot_makers[0] if slot_makers else None, maker_values=maker_plate_values)
+    )
+    # The settings the maker's routines read about the filament, wherever the
+    # settings above state none of their own.
+    from_maker: set[str] = set()
+    if maker_plate_values and slot_makers:
+        for key, value in (getattr(slot_makers[0], "facts", None) or {}).items():
+            if key in filament:
+                continue
+            if key in settings:
+                # The slice's own, in the shape the maker's preset keeps it.
+                filament[key] = _as_list(str(settings[key])) if isinstance(value, list) else str(settings[key])
+            else:
+                filament[key] = value
+                from_maker.add(key)
+    if bed_type_name:
+        process["curr_bed_type"] = bed_type_name
 
     # --- keys stated in Orca's own spelling (_NATIVE_HOME) --------------
     # Last, so a caller's native spelling wins over the translated one.  A
@@ -867,18 +1037,43 @@ def settings_to_orca_presets(
         else:
             bodies[preset][key] = text
 
+    # --- more than one nozzle position ----------------------------------
+    # After everything above, so a served extra is the last word on its key.
+    positions = nozzle_positions(nozzles)
+    served_filament: set[str] = set()
+    if positions >= 2:
+        extras = _preset_extras(nozzles)
+        _for_nozzle_positions(machine, positions)
+        for preset in _EXTRAS_PRESETS:
+            bodies[preset].update(extras.get(preset, {}))
+        served_filament = set(extras.get("filament", {}))
+    machine.update(_routines(routines, machine))
+    # The maker's own settings of the printer, for a file its slicer writes
+    # whole; a setting the caller states by that name is the caller's.
+    if machine_facts:
+        refuse_unsafe_settings(dict.fromkeys(machine_facts, ""))
+        machine.update({key: value for key, value in machine_facts.items() if key not in settings})
+
     if not multicolor:
         return OrcaPresets(machine=machine, process=process, filament=filament)
 
-    # One preset per slot, identical but for identity and color.  Every
-    # per-filament vector stays one item long WITHIN each file — Orca
-    # sums the slots across the loaded files and cross-checks the vector
-    # lengths, so each file must also state filament_is_support.
+    # One preset per slot, identical but for identity, color, and any
+    # filament value the settings state once per slot (_per_slot_filament).
+    # Every per-filament vector stays one item long within each file, and
+    # each file states filament_is_support.
+    own = _per_slot_filament(settings, len(filament_colors), keep=served_filament)
     filaments: list[dict[str, Any]] = []
     for i, color in enumerate(filament_colors, start=1):
         slot = dict(filament)
+        slot.update(own[i - 1])
+        if len(slot_makers) >= 2:
+            maker = slot_makers[i - 1] if i <= len(slot_makers) else None
+            for_slot = plate_temperatures(settings, maker, maker_values=maker_plate_values)
+            slot.update({k: v for k, v in for_slot.items() if k not in served_filament})
+            theirs = getattr(maker, "facts", None) or {}
+            slot.update({k: v for k, v in theirs.items() if k in from_maker})
         slot["name"] = f"{name}_filament_{i}"
-        slot["filament_colour"] = [str(color)]
+        slot["filament_colour"] = [str(color)]  # spelling-ok: slicer key
         slot["filament_is_support"] = ["0"]
         filaments.append(slot)
     return OrcaPresets(
@@ -889,6 +1084,26 @@ def settings_to_orca_presets(
     )
 
 
+def _per_slot_filament(settings: Mapping[str, Any], slots: int, *, keep: set[str]) -> list[dict[str, list[str]]]:
+    """Per filament slot, the filament preset values it carries of its own:
+    each filament setting (its ``filament_type`` and the
+    :data:`_FILAMENT_PER_EXTRUDER` keys) whose value states exactly one entry
+    per slot, PrusaSlicer's per-extruder vector (``220,250``,
+    ``PLA;PLA-CF``).  A value with any other count is the same in every slot,
+    and an Orca key in *keep* is left as it stands."""
+    own: list[dict[str, list[str]]] = [{} for _ in range(slots)]
+    pairs = [("filament_type", "filament_type"), *_FILAMENT_PER_EXTRUDER.items()]
+    for src, dst in pairs:
+        if src not in settings or dst in keep:
+            continue
+        pieces = [piece.strip() for piece in re.split(r"[,;]", str(settings[src]))]
+        if len(pieces) != slots or not all(pieces):
+            continue
+        for slot, piece in enumerate(pieces):
+            own[slot][dst] = [piece]
+    return own
+
+
 def write_orca_presets(
     settings: dict[str, str],
     out_dir: str,
@@ -897,6 +1112,12 @@ def write_orca_presets(
     filament_colors: Sequence[str] | None = None,
     wipe_tower_xy: tuple[float, float] | None = None,
     wipe_tower_width_mm: float | None = None,
+    nozzles: Mapping[str, Any] | None = None,
+    routines: Mapping[str, str] | None = None,
+    makers: Sequence[Any] | None = None,
+    bed_type_name: str | None = None,
+    maker_plate_values: bool = False,
+    machine_facts: Mapping[str, Any] | None = None,
 ) -> OrcaPresets:
     """Serialize *settings* to preset files in *out_dir*.
 
@@ -911,6 +1132,12 @@ def write_orca_presets(
         filament_colors=filament_colors,
         wipe_tower_xy=wipe_tower_xy,
         wipe_tower_width_mm=wipe_tower_width_mm,
+        nozzles=nozzles,
+        routines=routines,
+        makers=makers,
+        bed_type_name=bed_type_name,
+        maker_plate_values=maker_plate_values,
+        machine_facts=machine_facts,
     )
     os.makedirs(out_dir, mode=0o700, exist_ok=True)
 

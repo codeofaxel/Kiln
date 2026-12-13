@@ -256,8 +256,7 @@ class TestStamp:
         front_door.install(mcp)
         desc = _desc(mcp, "compile_scad")
         assert desc.endswith(FALLBACK_CLAUSE)
-        assert f"`{FALLBACK_LOOP}` IS the make" in desc
-        assert "not installed here" in desc
+        assert f"`{FALLBACK_LOOP}` is the make" in desc
         # Here the compile IS the loop: its own first line stands.
         assert desc.startswith("Compile OpenSCAD code")
         assert ENGINE_LEAD not in desc
@@ -702,3 +701,59 @@ class TestInstructions:
         # The hosted connector imports the same function; a reword here is a
         # reword there.
         assert front_door_line(present).startswith("MAKE: a make starts with `design_session`")
+
+
+# ---------------------------------------------------------------------------
+# A make door asks for what the person asked for
+# ---------------------------------------------------------------------------
+
+
+def test_a_make_door_that_takes_the_idea_lists_it_among_what_it_asks_for():
+    from kiln.front_door import IDEA_PARAM, ask_for_the_idea
+
+    schema = {"properties": {"scad_code": {}, IDEA_PARAM: {}}, "required": ["scad_code"]}
+    assert ask_for_the_idea(schema) is True
+    assert schema["required"] == ["scad_code", IDEA_PARAM]
+    assert ask_for_the_idea(schema) is True
+    assert schema["required"].count(IDEA_PARAM) == 1
+
+
+def test_a_door_without_the_idea_is_left_as_it_was():
+    from kiln.front_door import ask_for_the_idea
+
+    schema = {"properties": {"file_path": {}}}
+    assert ask_for_the_idea(schema) is False
+    assert "required" not in schema
+
+
+def test_the_code_make_doors_still_run_for_a_caller_that_leaves_it_out():
+    """What an agent is shown changes; a call from an earlier tool list does
+    not start failing."""
+    import inspect
+
+    from kiln.front_door import IDEA_PARAM
+    from kiln.server import mcp
+
+    tools = mcp._tool_manager._tools
+    for name in ("compile_scad", "tweak_and_compile_scad", "compose_part_from_primitives"):
+        default = inspect.signature(tools[name].fn).parameters[IDEA_PARAM].default
+        assert default == "", name
+
+
+def test_install_asks_for_the_idea_on_the_code_make_doors():
+    from kiln.front_door import IDEA_PARAM, install
+    from kiln.server import mcp
+
+    install(mcp)
+    tools = mcp._tool_manager._tools
+    for name in ("compile_scad", "tweak_and_compile_scad", "compose_part_from_primitives"):
+        assert IDEA_PARAM in tools[name].parameters.get("required", []), name
+
+
+def test_the_plain_install_words_say_where_the_idea_goes():
+    from kiln.front_door import FALLBACK_CLAUSE, FRONT_DOOR_FALLBACK_LINE, IDEA_PARAM
+
+    for words in (FALLBACK_CLAUSE, FRONT_DOOR_FALLBACK_LINE):
+        assert f"`{IDEA_PARAM}`" in words
+        assert "not installed" not in words
+

@@ -1,7 +1,7 @@
 """Tests for the pre-print impossibility gate (kiln.printers.print_gate).
 
 These exercise the REAL bed_fit validators and design_intelligence temp data
-(no mocks) so a regression in the deterministic block/soft-pass behaviour is
+(no mocks) so a regression in the deterministic block/soft-pass behavior is
 caught.  Geometry is built with trimesh boxes — fast, no slicer/OpenSCAD.
 """
 from __future__ import annotations

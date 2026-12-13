@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kiln import generic_limits
 from kiln.generation.validation import _SUPPORTED_MESH_FORMATS, _parse_mesh_file
 from kiln.printability import (
     _analyze_bed_adhesion,
@@ -68,15 +69,25 @@ class OrientationResult:
     #: How much the best pose's bed-contact percentage differs from the
     #: original's, in percent of it: floor arithmetic at every tier, below
     #: zero when Kiln Pro's ranking trades bed contact for something else.
-    #: Whether a turn is worth making is :func:`worth_turning`'s question.
+    #: Whether a turn is worth making is :func:`worth_turning`'s question,
+    #: and what it gains is :func:`describe_orientation_change`'s sentence,
+    #: so this stays in the process: it is not part of the result's dict,
+    #: and no reply carries a figure for the turn beside that sentence.
     improvement_percentage: float = 0.0
     #: The part as it sits, measured the way every candidate is, so what a
     #: turn changes can be said in its own units
     #: (:func:`describe_orientation_change`).
     original: OrientationCandidate | None = None
+    #: Why Kiln Pro's order, which the signed-in plan includes, did not arrive
+    #: (a :class:`kiln.served_answer.Miss`), or ``None``.  Not part of the
+    #: result's dict: the door that shows the result says it, once.
+    ranking_miss: Any = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        out = asdict(self)
+        out.pop("ranking_miss", None)
+        out.pop("improvement_percentage", None)
+        return out
 
 
 @dataclass
@@ -324,17 +335,18 @@ def _measure_orientation(
     }
 
 
-def _kiln_pro_ranking(poses: list[dict[str, float]]) -> Any:
-    """Kiln Pro's order of every pose measured, best first, asked once, or
-    ``None`` for the floor (see :mod:`kiln._pro_orientation_bridge`).  *poses*
-    are :func:`_measure_orientation`'s facts, the original pose first."""
+def _kiln_pro_ranking(poses: list[dict[str, float]]) -> tuple[Any, Any]:
+    """Kiln Pro's order of every pose measured, best first, asked once, and
+    why it did not arrive when the plan includes it: ``(ranking, miss)``,
+    ``(None, None)`` for the floor (see :mod:`kiln._pro_orientation_bridge`).
+    *poses* are :func:`_measure_orientation`'s facts, the original pose first."""
     from kiln import _pro_orientation_bridge
 
     try:
-        return _pro_orientation_bridge.rank(poses)
+        return _pro_orientation_bridge.rank_or_miss(poses)
     except Exception:  # noqa: BLE001 -- the bed-contact floor still answers
         logger.debug("Kiln Pro orientation ranking unavailable", exc_info=True)
-        return None
+        return None, None
 
 
 def _kiln_pro_ranking_note() -> str | None:
@@ -427,7 +439,7 @@ def find_optimal_orientation(
         measured.append(((rx, ry, rz), pose))
         facts.append(pose_facts)
 
-    ranking = _kiln_pro_ranking(facts)
+    ranking, ranking_miss = _kiln_pro_ranking(facts)
     # Every score shown is the floor's, at every tier: Kiln Pro's ranking
     # arrives as an order, never a score, in process on Kiln's servers and
     # served to a plain install alike.
@@ -440,11 +452,7 @@ def find_optimal_orientation(
         position = {pose - 1: rank for rank, pose in enumerate(ranking.order) if pose > 0}
         scored = [c for _, c in sorted(enumerate(scored), key=lambda pair: position[pair[0]])]
     else:
-        # Best score first; between equal scores, the lower part first.  A
-        # lower part is the steadier one, and on the bed-contact floor every
-        # flat face of a block scores the same, so without this a tall pillar
-        # kept its upright pose and the stability check had no lay-flat turn
-        # to offer.
+        # Best score first; between equal scores, the lower part first.
         scored.sort(key=lambda c: (c.score, -c.print_height_mm), reverse=True)
 
     best = scored[0]
@@ -458,6 +466,7 @@ def find_optimal_orientation(
         original_score=orig_score,
         improvement_percentage=round(improvement, 1),
         original=_candidate((0.0, 0.0, 0.0), orig),
+        ranking_miss=ranking_miss,
     )
 
 
@@ -628,7 +637,7 @@ def apply_orientation(
 def estimate_supports(
     file_path: str,
     *,
-    max_overhang_angle: float = 45.0,
+    max_overhang_angle: float = generic_limits.OVERHANG_UNSUPPORTED_DEG,
     plate_number: int | None = None,
 ) -> SupportEstimate:
     """Estimate support volume for a mesh in its current orientation.
@@ -641,8 +650,7 @@ def estimate_supports(
     :raises ValueError: If the file cannot be parsed.
     """
     # The report's own numbers and its verdict -- the one every door gives
-    # (kiln.printability.support_verdict) -- rather than a second pass over
-    # the raw faces that counted a bridged underside as needing supports.
+    # (kiln.printability.support_verdict).
     from kiln.printability import analyze_printability, support_verdict, verdict_block
 
     report = analyze_printability(
@@ -667,9 +675,8 @@ def check_stability(
 ) -> StabilityResult:
     """Analyze whether a model's current orientation is stable for printing.
 
-    Computes the height-to-base ratio (height divided by the square root of
-    the bed contact footprint area) to detect tall, narrow orientations that
-    are prone to wobble or topple mid-print.
+    Computes the part's height-to-base ratio to flag tall, narrow
+    orientations that are prone to wobble or topple mid-print.
 
     :param file_path: Path to an STL, OBJ, GLB, or 3MF file.
     :param max_height_to_base_ratio: Ratio at or above which the model is
@@ -698,8 +705,7 @@ def check_stability(
     center_of_gravity_z_mm = sum(zs) / len(zs) if zs else 0.0
 
     # ---- Base footprint area ----
-    # Sum the XY-projected area of triangles whose lowest vertex is within
-    # 0.5mm of the bed (Z=0).
+    # Area of the model's contact with the bed.
     bed_threshold = z_min + 0.5
     base_footprint_mm2 = 0.0
     for tri in triangles:
@@ -719,8 +725,6 @@ def check_stability(
         base_footprint_mm2 = 1e-6
 
     # ---- Height-to-base ratio ----
-    # sqrt converts area to a linear dimension for a fair comparison with
-    # height.
     height_to_base_ratio = height_mm / math.sqrt(base_footprint_mm2)
 
     # ---- Risk level ----
@@ -850,12 +854,8 @@ def _bed_mesh(file_path: str) -> tuple[list[tuple[tuple[float, ...], ...]], tupl
     return triangles, (x_min, y_min, x_max, y_max)
 
 
-#: The most triangles Kiln writes into one plate of copies.  Every copy is
-#: held in memory while the plate is written, so the plate's size, not the
-#: copy count, is what a machine can run out of: fifty copies of a
-#: million-triangle scan is fifty million triangles and tens of gigabytes.
-#: Two million is a 100 MB file, well past any plate of small parts and
-#: well inside an ordinary laptop.
+#: The most triangles Kiln writes into one plate of copies, counted across
+#: every copy on the plate.
 MAX_MERGED_TRIANGLES = 2_000_000
 
 
@@ -1056,7 +1056,7 @@ def duplicate_stl_at(
     """One merged STL with a copy of the part at each of *positions*.
 
     Each position is where that copy's footprint minimum corner (smallest
-    X, smallest Y) goes, in bed millimetres; the part stands on the bed
+    X, smallest Y) goes, in bed millimeters; the part stands on the bed
     (lowest Z at 0) and nothing else about it changes.  Nothing is checked
     against the bed or against the other copies: the positions are the
     caller's, already judged.
@@ -1159,11 +1159,18 @@ def _compose_3mf_transform(
 
     The 3x3 rotation is applied to the top-left 3x3 block and to the
     translation row, producing a new 4x3 transform.
+
+    A 3MF transform multiplies a point written as a ROW (``p' = p . M``),
+    and *rot* turns a point written as a column, so *rot* goes in
+    transposed, after the transform already there.  Pinned by
+    ``tests/test_auto_orient.py``: a 3MF and an STL of one part, turned
+    the same way, land the same way.
     """
     rot3 = existing[:3]  # 3x3 rotation part
     t = existing[3]      # translation row
 
-    new_rot = _mat_mul(rot, rot3)
+    rot_as_rows = [[rot[j][i] for j in range(3)] for i in range(3)]
+    new_rot = _mat_mul(rot3, rot_as_rows)
     # Rotate the translation vector too.
     new_t = _apply_rotation(tuple(t), rot)
 

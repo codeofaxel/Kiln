@@ -130,7 +130,7 @@ def test_vertical_walls_asks_for_the_curved_wall(mesh, image):
 def test_vertical_walls_degrades_to_the_flat_face_and_says_so(mesh, image, code):
     """A box, a photo, an emboss family, a public-only install: the wall
     cannot take the carve, so the preset lands flat rather than failing —
-    the old behaviour, minus the silence."""
+    the old behavior, minus the silence."""
     with patch(
         "kiln.server.decorate_surface",
         side_effect=[_refused(code, "because reasons"), _ok()],

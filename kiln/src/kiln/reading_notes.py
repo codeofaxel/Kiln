@@ -1,16 +1,10 @@
 """What reading a file showed about it, said once in the reply of the call.
 
-A file in the wrong unit is the commonest thing wrong with a real export: a
-scene exported in metres, the default of the programs that write most of
-them, reads as a part a thousandth of its size.  The judgement of what a size
-says about units is one function (:func:`kiln.generation.validation.unit_verdict`),
-but a door says it only if the door asks, and the doors that read a mesh
-number in the dozens.  Most of them reported a 0.088 mm bounding box and said
-nothing else.
-
-So the asking moved to the readers.  Kiln's mesh readers note the size of
-every file they read (:func:`note_size`); a size below anything a printer
-makes becomes the units sentence, kept on the running call
+Kiln's mesh readers note the size of every file they read
+(:func:`note_size`), so any reply that read a mesh carries the units
+sentence whichever door was asked.  What a size says about units is judged
+by :func:`kiln.generation.validation.unit_verdict`; a size below anything a
+printer makes becomes the units sentence, kept on the running call
 (:func:`kiln.tool_context.call_notes`).  The tool-dispatch chokepoint hands
 each reply to :func:`attach`, which adds the sentences the reply does not
 already say under ``units_question``, once each.  A door that states the units
@@ -26,6 +20,11 @@ The second thing a reader knows that its door may not say: a door that edits
 a mesh writes STL, so editing a GLB, OBJ, 3MF or STEP "in place" writes the
 result beside it as ``.stl`` (:func:`note_written`), and the reply says which
 file that is under ``written_as``.
+
+And a sentence any reader under a door needs the reply to carry, said once
+under the reader's own key (:func:`note_said`): the design limits say there
+which figures a check read when they were not the plastic's own
+(:data:`LIMITS_KEY`).
 """
 
 from __future__ import annotations
@@ -40,6 +39,10 @@ REPLY_KEY = "units_question"
 
 #: The reply key for where an edit of a non-STL file was written.
 WRITTEN_KEY = "written_as"
+
+#: The reply key for what the design limits say about the figures a call's
+#: checks read (:func:`note_said`).
+LIMITS_KEY = "limits_note"
 
 #: A format's name as a person knows it, by suffix.
 _FORMAT_NAMES = {
@@ -70,12 +73,18 @@ class _WrittenNote:
         fmt = _FORMAT_NAMES.get(suffix, suffix.lstrip(".").upper())
         kept = (
             "your STEP file is unchanged" if fmt == "STEP"
-            else f"{os.path.basename(self.requested)} is unchanged, and its colours and materials are not carried"
+            else f"{os.path.basename(self.requested)} is unchanged, and its colors and materials are not carried"
         )
         return (
             f"Written as STL to {self.written}, the format every slicer reads, rather than as "
             f"{fmt} over {os.path.basename(self.requested)}: {kept}."
         )
+
+
+@dataclass(frozen=True)
+class _SaidNote:
+    key: str
+    sentence: str
 
 
 def _collecting() -> list[Any] | None:
@@ -135,6 +144,18 @@ def note_written(requested: str, written: str) -> None:
         notes.append(_WrittenNote(str(requested), str(written)))
 
 
+def note_said(key: str, sentence: str) -> None:
+    """Note *sentence* for the reply of the running call, under *key*: said
+    once however many readers note it, and not at all when the reply already
+    says it.  Nothing is kept outside a tool call."""
+    notes = _collecting()
+    if notes is None or not sentence:
+        return
+    note = _SaidNote(str(key), str(sentence))
+    if note not in notes:
+        notes.append(note)
+
+
 def _texts(node: Any) -> list[str]:
     out: list[str] = []
     stack = [node]
@@ -165,4 +186,13 @@ def attach(reply: Any) -> Any:
     written = list(dict.fromkeys(n.sentence for n in notes if isinstance(n, _WrittenNote)))
     if written:
         added[WRITTEN_KEY] = "  ".join(written)
+    said = [n for n in notes if isinstance(n, _SaidNote)]
+    if said:
+        text = "\n".join(_texts(reply))
+        by_key: dict[str, list[str]] = {}
+        for note in said:
+            if note.sentence not in text and note.key not in reply:
+                by_key.setdefault(note.key, []).append(note.sentence)
+        for key, sentences in by_key.items():
+            added[key] = "  ".join(dict.fromkeys(sentences))
     return {**reply, **added} if added else reply

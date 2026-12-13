@@ -5,7 +5,7 @@ one.  This module answers "which plan is that?" for every gate in this
 package: it reads the plan saved with the sign-in
 (``~/.kiln/auth_tokens.json``) and keeps it current by asking the Kiln API
 (``GET /api/auth/whoami``), so a person who upgrades is on their new plan
-without signing in again and a plan that ended stops being honoured.
+without signing in again and a plan that ended stops being honored.
 
 ``kiln.licensing`` re-exports everything here, and that is the name gates
 import.  Nothing in this module decides what a plan includes beyond the
@@ -27,6 +27,13 @@ plan away, nor to grant one: the last answer the account gave holds for
 :data:`PAID_PLAN_OFFLINE_GRACE_S`, and after that a paid plan reads as Free
 until the account answers again.  A sign-in the server has refused grants
 no paid plan at all (``kiln.auth_session.session_rejected``).
+
+A paid plan counts only as Kiln's servers stated it
+---------------------------------------------------
+The servers sign the plan they tell this computer (``kiln.plan_proof``).  A
+paid plan whose proof does not verify, names another account, or has run
+out reads as Free; so does an answer from anything that cannot sign.  The
+proof's own window is the offline allowance for a proven plan.
 """
 
 from __future__ import annotations
@@ -37,6 +44,15 @@ import logging
 import threading
 import time
 from typing import Any
+
+from kiln.api_device import client_headers
+from kiln.plan_proof import (
+    PROOF_FIELD,
+    plan_is_proven,
+    proof_fields,
+    proof_present,
+    unproven_plan_still_honored,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +172,12 @@ def _saved_plan(stored: dict, now: float) -> LicenseTier:
     plan = _as_tier(stored.get("tier"))
     if plan is LicenseTier.FREE:
         return plan
+    # A paid plan counts while the proof saved beside it verifies; the proof
+    # carries its own window.  A proof that does not verify never counts.
+    if plan_is_proven(stored, plan.value, now):
+        return plan
+    if proof_present(stored) or not unproven_plan_still_honored(now):
+        return LicenseTier.FREE
     # A sign-in that carries no stamp cannot be timed, so it is asked about
     # (see ``get_tier``) but not expired: only a known age runs out.
     checked = _checked_at(stored)
@@ -183,10 +205,10 @@ def _ask_account() -> dict | None:
 
         resp = requests.get(
             f"{_api_base()}{_WHOAMI_ROUTE}",
-            headers={
+            headers=client_headers({
                 "Authorization": f"Bearer {session.token}",
                 "User-Agent": f"kiln/{__version__}",
-            },
+            }),
             timeout=_HTTP_TIMEOUT_S,
         )
         if resp.status_code != 200:
@@ -199,6 +221,11 @@ def _ask_account() -> dict | None:
         return None
     if not str(body.get("tier") or "").strip():
         return None
+    # The servers judge this install's version on the same answer; what they
+    # said is kept for the session's first result (kiln.update_nudge).
+    from kiln.version_check import note_server_verdict
+
+    note_server_verdict(body.get("update"))
     return body
 
 
@@ -240,7 +267,7 @@ def refresh_plan(*, min_interval_s: float = 0.0) -> LicenseTier:
     """
     global _last_ask_at, _last_ask_answered
 
-    from kiln.auth_session import _read_tokens, _write_tokens
+    from kiln.auth_session import _read_tokens, update_tokens
 
     now = time.time()
     with _lock:
@@ -257,21 +284,45 @@ def refresh_plan(*, min_interval_s: float = 0.0) -> LicenseTier:
         _last_ask_answered = answer is not None
         if answer is None:
             return _saved_plan(_read_tokens(), now)
+        answered: dict = {}
+
+        def _with_the_plan(stored: dict) -> dict | None:
+            # Applied to the file as it is on disk under the renewal lock, so
+            # a pair the session resolver renewed meanwhile is kept.
+            if not str(stored.get("access_token") or "").strip():
+                return None
+            stamp = int(time.time())
+            stored["tier"] = _as_tier(answer.get("tier")).value
+            stored["has_entitlement"] = bool(answer.get("has_entitlement"))
+            # The proof travels with the plan it proves; an answer with
+            # none leaves none behind.
+            stored.pop(PROOF_FIELD, None)
+            stored.update(proof_fields(answer))
+            if not str(stored.get("auth_uid") or "").strip() and answer.get("auth_uid"):
+                stored["auth_uid"] = str(answer["auth_uid"])
+            # The paid plan this account had and no longer does, as the
+            # account says it: a refusal tells its owner the thing was
+            # part of that plan, never sells it to them again.
+            ended = _ended_plan(answer)
+            if ended:
+                stored["lapsed_tier"] = ended
+            else:
+                stored.pop("lapsed_tier", None)
+            stored["plan_checked_at"] = stamp
+            # The stamp other readers of this file treat as "the plan
+            # was current as of".
+            stored["signed_in_at"] = stamp
+            answered.update(stored)
+            return stored
+
         try:
-            # Re-read: the session resolver may have rotated the tokens.
-            stored = _read_tokens()
-            if str(stored.get("access_token") or "").strip():
-                stamp = int(time.time())
-                stored["tier"] = _as_tier(answer.get("tier")).value
-                stored["has_entitlement"] = bool(answer.get("has_entitlement"))
-                stored["plan_checked_at"] = stamp
-                # The stamp other readers of this file treat as "the plan
-                # was current as of".
-                stored["signed_in_at"] = stamp
-                _write_tokens(stored)
+            stored = update_tokens(_with_the_plan)
         except Exception:  # noqa: BLE001 — unsaved is still answered
             logger.debug("account plan: could not save the answer", exc_info=True)
-        return _as_tier(answer.get("tier"))
+            stored = answered
+        # The plan is what the answer proves, read the way every later ask
+        # reads it: an answer that proves nothing raises nothing.
+        return _saved_plan(stored, time.time())
 
 
 def get_tier() -> LicenseTier:
@@ -290,10 +341,13 @@ def get_tier() -> LicenseTier:
             return LicenseTier.FREE
         plan = _saved_plan(stored, now)
         saved_tier = _as_tier(stored.get("tier"))
+        # A paid plan saved without a proof that verifies is asked about as
+        # soon as a Free one, so the account's proof arrives promptly.
         fresh_for = (
-            FREE_PLAN_FRESH_FOR_S
-            if saved_tier is LicenseTier.FREE
-            else PAID_PLAN_FRESH_FOR_S
+            PAID_PLAN_FRESH_FOR_S
+            if saved_tier is not LicenseTier.FREE
+            and plan_is_proven(stored, saved_tier.value, now)
+            else FREE_PLAN_FRESH_FOR_S
         )
         if now - _checked_at(stored) > fresh_for:
             return refresh_plan(min_interval_s=fresh_for)
@@ -312,23 +366,37 @@ def _covers(required: object) -> bool:
     return refresh_plan(min_interval_s=RECHECK_BEFORE_REFUSAL_MIN_INTERVAL_S) >= needed
 
 
+def _ended_plan(answer: dict) -> str:
+    """The paid plan the account's answer says it had and no longer does, or
+    ``""``: only for an account on Free now, and only a plan Kiln sells."""
+    ended = str(answer.get("lapsed_tier") or "").strip().lower()
+    if ended not in ("pro", "business", "enterprise"):
+        return ""
+    return ended if _as_tier(answer.get("tier")) is LicenseTier.FREE else ""
+
+
 def _refusal(subject: str, required: object) -> dict[str, Any]:
     """Why *subject* is refused, said for the state this machine is in.
 
-    Four states, four different things to tell a person:
+    Five states, five different things to tell a person:
 
     * signed out: a subscriber connects this machine; anyone else sees the
       plans (the sign-in fields are for the agent);
     * a sign-in the server refused: sign back in.  Never an upsell, since
       the account may well hold the plan;
     * a paid plan Kiln has not confirmed for too long: get online;
+    * signed in, on a plan that ended which included it: it was part of the
+      plan this account had, and renewing it brings it back.  Never an
+      upsell: they have seen the plans, and the plan was theirs;
     * signed in on a plan that does not include it: which account and plan
       Kiln sees, and where the plan that includes it is described.
     """
     from kiln.auth_session import _read_tokens, _rejected_verdict
     from kiln.tiers_and_terms import (
+        BILLING_PAGE_URL,
         paywall_fields,
         plan_does_not_include_message,
+        plan_ended_message,
         plan_unconfirmed_message,
         signin_hint_fields,
         tier_required_message,
@@ -363,6 +431,15 @@ def _refusal(subject: str, required: object) -> dict[str, Any]:
             "error": plan_unconfirmed_message(subject, saved.value),
             "code": "PLAN_UNCONFIRMED",
             "retryable": True,
+        }
+    ended = _as_tier(stored.get("lapsed_tier"))
+    if ended is not LicenseTier.FREE and ended >= _as_tier(required):
+        return {
+            "error": plan_ended_message(subject, ended.value),
+            "code": "TIER_REQUIRED",
+            "current_tier": saved.value,
+            "upgrade_url": BILLING_PAGE_URL,
+            **paywall_fields(needed),
         }
     return {
         "error": plan_does_not_include_message(

@@ -1,19 +1,10 @@
 """Supports are never kept off a piece that starts in mid-air.
 
-A slice that carries supports keeps them off the undersides the verdict
-measured as printing on their own, so a screw thread beside a shelf is not
-packed with support.  Undersides that start in mid-air just above the plate
-are an exception to that rule.
-
-An underside that holds a lowest point the first layer does not reach is
-left to the slicer whole.  A thread's flank, a lip and a socket's ceiling hold
-none, and are kept clear as before (``test_supports_leave_threads_alone.py``).
-
-The read itself can mislead.  A part with a piece that starts a
-layer up and nothing else to hold would read as "no supports" and be sliced
-without them -- a foot a fraction of a millimetre over the plate, or slivers
-left hanging where a hole cuts through a wall's edge.  A part that reads as
-needing none is looked at once more for a piece that starts on nothing.
+A slice that carries supports keeps them off undersides that print on their
+own, such as a screw thread beside a shelf, but a piece that starts above
+the plate keeps its supports, even on a part that otherwise needs none.
+Threads, lips and socket ceilings stay clear as before
+(``test_supports_leave_threads_alone.py``).
 """
 
 from __future__ import annotations
@@ -62,7 +53,7 @@ def test_the_tip_of_a_spike_that_hangs_over_the_plate_is_a_start() -> None:
 
 
 def test_a_level_underside_that_hangs_over_the_plate_is_one_start() -> None:
-    """A level patch has no corner below any of its corners: all of it starts."""
+    """A level patch over nothing counts as starting in mid-air, all of it."""
     tris = _corners(_box(3.0))
     starts = _faces_at_a_start_in_mid_air(tris, _FIRST_CUT)
     level = np.isclose(tris[:, :, 2], 3.0).all(axis=1)
@@ -76,7 +67,7 @@ def test_what_the_first_layer_reaches_is_no_start(bottom: float) -> None:
 
 
 def test_a_lip_that_hangs_from_a_wall_is_no_start() -> None:
-    """Every corner of the lip's underside has the wall's foot below it."""
+    """A lip that hangs from a wall does not start in mid-air."""
     profile = [(0.0, 0.0), (5.0, 0.0), (5.0, 10.0), (9.0, 14.0), (9.0, 16.0), (0.0, 16.0)]
     post = trimesh.creation.revolve(np.asarray(profile, dtype=float), sections=48)
     tris = _corners(post)
@@ -116,7 +107,7 @@ def test_supports_are_not_kept_off_a_ball_that_starts_a_layer_up(tmp_path: Path,
     kept_off = np.asarray(judge_supports(path, material="pla").support_kept_off_faces, dtype=int)
     assert not on_ball[kept_off].any()
 
-    # Without the rule the same reading keeps them off 220 of the ball's faces.
+    # With the rule, the ball's underside keeps its supports.
     monkeypatch.setattr(printability, "_faces_at_a_start_in_mid_air", lambda tris, _z: np.zeros(len(tris), dtype=bool))
     before = np.asarray(judge_supports(path, material="pla").support_kept_off_faces, dtype=int)
     assert on_ball[before].sum() > 100
@@ -160,7 +151,7 @@ def test_a_second_body_a_layer_over_the_plate_needs_supports_and_is_said_as_what
     said, path = _read(tmp_path, _second_body(0.3))
     assert said == "starts in mid-air at 0.3mm"
 
-    # Before, the plate band read it as resting on the plate.
+    # The read must not treat it as resting on the plate.
     monkeypatch.setattr(printability, "_starts_on_nothing", lambda *_a, **_k: ([], 0, 0.0))
     assert printability.support_verdict(judge_supports(path, material="pla")) is None
 
@@ -184,9 +175,7 @@ def test_what_a_mesh_draws_as_a_lowest_point_and_a_printer_never_meets_is_not_on
 
 
 def test_the_second_look_reads_the_same_a_few_corners_at_a_time(tmp_path: Path, monkeypatch) -> None:
-    """A cut can cross every triangle of a mesh, so a foot's corners are
-    tried against it a few at a time.  Taken one pair at a time the answers
-    are the ones above."""
+    """Checked a few corners at a time, the answers are the ones above."""
     monkeypatch.setattr(printability, "_MOST_PAIRS_AT_ONCE", 1)
     assert _read(tmp_path, _second_body(0.3))[0] == "starts in mid-air at 0.3mm"
     for others in ([((128.0, 123.0, 0.3), (138.0, 133.0, 10.3))], [((113.0, 123.0, 18.0), (123.0, 133.0, 30.0))],
@@ -201,8 +190,9 @@ def _many(piece: np.ndarray, side: int, pitch: float, at: float = 0.0) -> np.nda
 
 
 def test_a_mesh_of_tens_of_thousands_of_pieces_is_ranked_in_one_pass() -> None:
-    """A mesh can hold as many pieces as it has faces; the ranking stays fast
-    at that count, and the largest are still the ones looked at."""
+    """A mesh can hold as many pieces as it has faces; the check stays fast at
+    that count and gives the same answer.
+    """
     import time
 
     tris = _many(_corners(_block((0.0, 0.0, 0.3), (2.0, 2.0, 2.3))), 250, 3.0)
@@ -238,7 +228,7 @@ def test_a_wide_cut_under_a_many_cornered_foot_is_never_held_whole() -> None:
 
 
 def test_a_part_that_needs_supports_anyway_keeps_its_own_reason(tmp_path: Path) -> None:
-    """The second look is only for a part that reads as needing none."""
+    """A part that already needs supports keeps its own reason."""
     said, _path = _read(tmp_path, _second_body(0.3), ((128.0, 118.0, 17.0), (158.0, 138.0, 20.0)))
     assert said is not None and "mid-air" not in said
 
@@ -248,7 +238,8 @@ def _slicers() -> dict[str, str]:
 
     found = {}
     for name, path in (("PrusaSlicer", "/Applications/PrusaSlicer.app/Contents/MacOS/PrusaSlicer"),
-                       ("Bambu Studio", "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio")):
+                       ("Bambu Studio", "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio"),
+                       ("OrcaSlicer", "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer")):
         if Path(path).is_file():
             found[name] = path
     if "PrusaSlicer" not in found and shutil.which("prusa-slicer"):
@@ -283,10 +274,89 @@ def test_the_slice_holds_up_a_piece_that_starts_a_layer_over_the_plate(tmp_path:
 
     result = sliced("held")
 
-    assert result.supports.enabled and result.supports.note == "supports on: starts in mid-air at 0.3mm"
+    # With a gap over the support or without one, whichever the profile's
+    # first layer leaves room for.
+    assert result.supports.enabled and result.supports.note.startswith("supports on: starts in mid-air at 0.3mm")
     assert gcode_support_lines(result.output_path) > 0
 
     monkeypatch.setattr(printability, "_starts_on_nothing", lambda *_a, **_k: ([], 0, 0.0))
     before = sliced("as_it_was")
     assert not before.supports.enabled and gcode_support_lines(before.output_path) == 0
 
+
+def _support_ends(gcode: str) -> list[tuple[float, float, float]]:
+    """Where each support extrusion ends, (x, y, z), in a file from any driven slicer."""
+    import re
+
+    ends, x, y, z, last_e, relative, support = [], 0.0, 0.0, 0.0, 0.0, True, False
+    number = re.compile(r"([XYZE])(-?\d*\.?\d+)")
+    with open(gcode, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if line.startswith(";"):
+                label = re.match(r";\s*(?:TYPE|FEATURE)\s*:\s*(.*)", line)
+                if label:
+                    support = bool(re.match(r"support\b", label.group(1), re.I))
+                continue
+            if line.startswith("M82"):
+                relative = False
+            elif line.startswith("M83"):
+                relative = True
+            elif line.startswith("G92"):
+                last_e = float(dict(number.findall(line.split(";")[0])).get("E", last_e))
+            if not re.match(r"G[0-3][ \t]", line):
+                continue
+            words = dict(number.findall(line.split(";")[0]))
+            nx, ny, z = float(words.get("X", x)), float(words.get("Y", y)), float(words.get("Z", z))
+            pushed = 0.0
+            if "E" in words:
+                pushed = float(words["E"]) if relative else float(words["E"]) - last_e
+                last_e = last_e if relative else float(words["E"])
+            if support and pushed > 0 and (nx, ny) != (x, y):
+                ends.append((nx, ny, z))
+            x, y = nx, ny
+    return ends
+
+
+@pytest.mark.skipif(not _SLICERS, reason="no slicer installed: public CI has none")
+@pytest.mark.parametrize("slicer", list(_SLICERS) or ["none installed"])
+def test_a_piece_that_starts_right_over_the_first_layer_stands_on_a_pad_joined_to_it(
+    tmp_path: Path, monkeypatch, slicer: str,
+):
+    """A piece that starts just above the first layer gets supports under it
+    and nowhere else, and the answer says the two are joined.  A piece with
+    room under it keeps its gap.
+    """
+    from kiln import monitor_twin
+    from kiln.slicer import slice_file
+    from kiln.slicer_profiles import profile_with_overrides, resolve_slicer_profile
+    from kiln.slicer_supports import CONTACT_KEY
+
+    monkeypatch.setenv("KILN_HOME", str(tmp_path / "home"))
+    twin = tmp_path / "twin"
+    monkeypatch.setattr(monitor_twin, "_TWIN_DIR", twin)
+    monkeypatch.setattr(monitor_twin, "_SLICES_FILE", twin / "slices.json")
+    monkeypatch.setattr(monitor_twin, "_ACTIVE_FILE", twin / "active.json")
+    profile = profile_with_overrides(resolve_slicer_profile("bambu_a1"), {"first_layer_height": "0.25"}, stated=False)
+
+    def sliced(up: float, out: str):
+        _said, path = _read(tmp_path / out, _second_body(up))
+        return slice_file(path, output_dir=str(tmp_path / out / "sliced"), profile=profile,
+                          slicer_path=_SLICERS[slicer], timeout=600,
+                          extra_args=["--dont-arrange"] if slicer == "PrusaSlicer" else None)
+
+    (tmp_path / "low").mkdir()
+    low = sliced(0.3, "low")
+    assert low.supports.enabled, low.supports.note
+    assert low.supports.note == ("supports on: starts in mid-air at 0.3mm; that is too close to the plate for a "
+                                 "gap, so the support under it is joined to it")
+    assert low.supports.settings[CONTACT_KEY] == "0"
+    ends = _support_ends(low.output_path)
+    (x0, y0, _z0), (x1, y1, _z1) = _second_body(0.3)
+    assert len(ends) > 20, f"{len(ends)} support moves under the piece"
+    assert all(x0 - 3 <= x <= x1 + 3 and y0 - 3 <= y <= y1 + 3 for x, y, _z in ends), "support away from the piece"
+    assert max(z for _x, _y, z in ends) <= 0.3, "the pad is taller than the room under the piece"
+
+    (tmp_path / "room").mkdir()
+    room = sliced(0.6, "room")
+    assert room.supports.enabled and room.supports.note == "supports on: starts in mid-air at 0.6mm"
+    assert CONTACT_KEY not in room.supports.settings

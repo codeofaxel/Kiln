@@ -1,20 +1,12 @@
 """Painted 3MF bed placement, and legible off-bed slicing failures.
 
-A painted 3MF used to ship with an identity build transform even when its
-mesh spanned negative coordinates.  Slicers honour a 3MF's transforms
-literally — PrusaSlicer auto-centres loose STL geometry but not a 3MF —
-so on a corner-origin bed the whole object sat off the plate.  PrusaSlicer
-then printed "All objects are outside of the print volume." to STDERR and
-exited 0 without writing gcode, which Kiln surfaced as a generic "Slicer
-completed but output file was not created" built from the EMPTY stdout.
+Three test groups:
 
-Three fixes, three test groups:
-
-* ``compose_painted_3mf`` bakes a centring translation into the build
-  item transform whenever the mesh bbox misses the plate.
+* ``compose_painted_3mf`` places the build item on the plate whenever the
+  mesh bbox misses it.
 * ``slice_file`` refuses an off-bed 3MF BEFORE launching the slicer,
   naming the offending bbox and the profile's bed.
-* the no-output-file error now carries stderr, where the real reason was.
+* a no-output-file error carries the slicer's stderr.
 """
 
 from __future__ import annotations
@@ -38,7 +30,7 @@ from kiln.slicer import SlicerError, _bed_xy_bounds_from_profile, slice_file
 
 #: A tetra spanning x -30..-20, y -31..-21 — every vertex off a
 #: corner-origin bed, the shape of the original repro (threaded_jar
-#: template: jar centred at x=0, lid at x=65, bbox x -27.5..96.1).
+#: template: jar centered at x=0, lid at x=65, bbox x -27.5..96.1).
 _NEG_TETRA = [
     ((-30, -31, 0), (-20, -31, 0), (-25, -21, 0)),
     ((-30, -31, 0), (-25, -21, 0), (-25, -26, 8)),
@@ -93,8 +85,8 @@ def _off_bed_model_xml() -> str:
 
 
 #: A synthetic printer the session holds, with a 256 mm cube bed
-#: (tests/fixtures/printer_catalogue_test.json).  A real printer's bed is its
-#: catalogue record, which public CI does not hold.
+#: (tests/fixtures/printer_catalog_test.json).  A real printer's bed is its
+#: catalog record, which public CI does not hold.
 _PRINTER_256 = "kilntest_enclosed"
 
 
@@ -113,13 +105,13 @@ def _bambu_bed_ini(tmp_path: Path) -> str:
 
 
 class TestPaintedBedPlacement:
-    def test_negative_mesh_is_centred_on_default_plate(self, tmp_path):
+    def test_negative_mesh_is_centered_on_default_plate(self, tmp_path):
         result = compose_painted_3mf(
             _NEG_TETRA, _COLORS, output_path=str(tmp_path / "p.3mf")
         )
         assert result["success"], result
         tx, ty, tz = _item_translation(result["output_path"])
-        # bbox x -30..-20 (centre -25), y -31..-21 (centre -26) -> 128,128
+        # bbox x -30..-20 (center -25), y -31..-21 (center -26) -> 128,128
         assert tx == pytest.approx(128.0 - (-25.0))
         assert ty == pytest.approx(128.0 - (-26.0))
         assert tz == pytest.approx(0.0)
@@ -147,7 +139,7 @@ class TestPaintedBedPlacement:
         _tx, _ty, tz = _item_translation(result["output_path"])
         assert tz == pytest.approx(4.0)
 
-    def test_explicit_plate_dims_set_the_centre(self, tmp_path):
+    def test_explicit_plate_dims_set_the_center(self, tmp_path):
         result = compose_painted_3mf(
             _NEG_TETRA, _COLORS, output_path=str(tmp_path / "p.3mf"),
             plate_width=200.0, plate_depth=180.0,
@@ -174,7 +166,7 @@ class TestPaintedBedPlacement:
         )
         assert result["success"], result
         tx, _ty, _tz = _item_translation(result["output_path"])
-        assert tx == pytest.approx(153.0)  # default 256 plate centre
+        assert tx == pytest.approx(153.0)  # default 256 plate center
 
     def test_paint_channels_survive_the_placement(self, tmp_path):
         """The transform must not disturb the dual-channel paint encoding."""
@@ -201,7 +193,7 @@ class TestGeometryBbox:
         )
         bbox = compute_3mf_geometry_bbox(result["output_path"])
         assert bbox is not None
-        # Centred by the baked transform: on the plate, around (128, 128).
+        # Centered by the baked transform: on the plate, around (128, 128).
         assert bbox["x_min"] == pytest.approx(123.0)
         assert bbox["x_max"] == pytest.approx(133.0)
         assert bbox["y_min"] == pytest.approx(123.0)
@@ -301,7 +293,7 @@ class TestPreSliceBedGate:
 
     def test_oversize_3mf_gets_rescale_advice_not_translate(self, tmp_path):
         """A footprint larger than the bed can't be fixed by moving it —
-        the error must say rescale/split, not 'centre it'."""
+        the error must say rescale/split, not 'center it'."""
         big = _off_bed_model_xml().replace('x="-30"', 'x="-300"').replace(
             'x="-20"', 'x="300"'
         )
@@ -425,7 +417,7 @@ class TestMulticolorGroupPlacement:
             output_path=str(tmp_path / "mc.3mf"),
         )
         assert result["success"], result
-        # union bbox x -45..10 (centre -17.5), y -10..10 (centre 0)
+        # union bbox x -45..10 (center -17.5), y -10..10 (center 0)
         expect = (128.0 - (-17.5), 128.0 - 0.0, 0.0)
         translations = _item_translations(result["output_path"])
         assert len(translations) == 2
@@ -464,7 +456,7 @@ class TestMulticolorGroupPlacement:
 
 
 # ---------------------------------------------------------------------------
-# The regression, end to end against a real PrusaSlicer
+# End to end against a real PrusaSlicer
 # ---------------------------------------------------------------------------
 
 
@@ -479,10 +471,10 @@ def _real_prusaslicer() -> str | None:
 
 @pytest.mark.skipif(_real_prusaslicer() is None, reason="needs a real PrusaSlicer")
 def test_painted_negative_mesh_slices_end_to_end(tmp_path):
-    """The original repro: paint a mesh that is not centred on the bed,
-    export, slice with PrusaSlicer, and REQUIRE gcode.  Before the fix
-    this died as exit 0 / no output / "output file was not created"."""
-    # A 20mm cube centred on its own origin — every x/y in [-10, 10].
+    """Paint a mesh that is not centered on the bed, export, slice with
+    PrusaSlicer, and REQUIRE gcode.
+    """
+    # A 20mm cube centered on its own origin — every x/y in [-10, 10].
     s = 10.0
     v = [
         (-s, -s, 0), (s, -s, 0), (s, s, 0), (-s, s, 0),

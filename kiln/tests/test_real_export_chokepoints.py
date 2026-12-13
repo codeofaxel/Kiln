@@ -82,7 +82,7 @@ def _call(registry, tool: str, **args) -> dict:
 
 
 class TestTheReadersSayWhatTheyRead:
-    def test_a_metres_file_carries_the_units_question_once(self, registry, tmp_path):
+    def test_a_meters_file_carries_the_units_question_once(self, registry, tmp_path):
         staged = rx.stage("donut_m.stl", tmp_path / "in")
         reply = _call(registry, "mirror_mesh_model", file_path=str(staged),
                       output_path=str(tmp_path / "out.stl"))
@@ -91,7 +91,7 @@ class TestTheReadersSayWhatTheyRead:
         assert "donut_m.stl" in said and "meters" in said
         assert rx.all_text(reply).count("0.088mm") == 1
 
-    def test_a_millimetre_file_carries_none(self, registry, tmp_path):
+    def test_a_millimeter_file_carries_none(self, registry, tmp_path):
         staged = rx.stage("donut_mm.stl", tmp_path / "in")
         reply = _call(registry, "mirror_mesh_model", file_path=str(staged),
                       output_path=str(tmp_path / "out.stl"))

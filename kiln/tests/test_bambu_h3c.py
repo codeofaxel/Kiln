@@ -1,4 +1,4 @@
-"""The Bambu Lab H3C is catalogued, on every roster and by every identifier.
+"""The Bambu Lab H3C is cataloged, on every roster and by every identifier.
 
 The H3C is a nine-tool changer.  Kiln reaches it through the existing Bambu
 connection and sends and tracks single-material jobs; it does not route work
@@ -110,9 +110,9 @@ class TestTheH3csOwnSequences:
         for name in _MODEL_END_VALUES["bambu_h3c"]:
             assert not any(name in line for line in motion), name
 
-    def test_a_multi_colour_file_is_refused(self):
+    def test_a_multi_color_file_is_refused(self):
         """No purge point is on record for the H3C, so Kiln writes it no
-        colour change; the first-tool end values hold only while that is so."""
+        color change; the first-tool end values hold only while that is so."""
         from kiln.printers.bambu_3mf import _MODEL_END_VALUES, flush_station_for
 
         assert flush_station_for("bambu_h3c") is None

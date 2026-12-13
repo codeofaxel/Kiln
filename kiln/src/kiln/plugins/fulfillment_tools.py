@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from kiln import _pro_order_bridge as _served
+from kiln import plain_words as _plain_words
 from kiln.fulfillment_profiles import (
     delete_shipping_profile as _delete_shipping_profile,
 )
@@ -35,6 +36,9 @@ from kiln.fulfillment_profiles import (
     save_shipping_profile as _save_shipping_profile,
 )
 from kiln.fulfillment_profiles import (
+    shipping_reason_in_words as _shipping_reason_in_words,
+)
+from kiln.fulfillment_profiles import (
     validate_shipping_confirmation_token as _validate_shipping_confirmation_token,
 )
 from kiln.fulfillment_service import (
@@ -46,6 +50,7 @@ from kiln.fulfillment_service import (
     order_service,
 )
 from kiln.preview_gate import get_preview_gate
+from kiln.preview_gate import reason_in_words as _preview_reason_in_words
 from kiln.tool_annotations import creates, destructive, read_only
 
 _logger = logging.getLogger(__name__)
@@ -93,6 +98,47 @@ def _size_not_chosen(file_path: str) -> dict[str, Any] | None:
 
     extra = {k: refusal[k] for k in ("extents", "next_call") if k in refusal}
     return _srv._error_dict(refusal["message"], code=refusal["code"], extra=extra)
+
+
+def _model_on_kiln_servers(file_path: str) -> str:
+    """The ``artifact_token`` *file_path* names when it is a model still on
+    Kiln's servers (a served make's answer says to pass its token where a
+    tool takes a model's path), else ``""``.  A real file always wins."""
+    from kiln import served_makes
+
+    text = str(file_path or "").strip()
+    if not text or Path(text).expanduser().is_file():
+        return ""
+    return text if served_makes._TOKEN_SHAPE.match(text) and served_makes._known(text) else ""
+
+
+def _served_quote_of_token(
+    token: str, material_id: str, quantity: int, shipping_country: str,
+    jurisdiction: str = "", business_tax_id: str = "",
+) -> dict[str, Any]:
+    """A quote for a model that is on Kiln's servers, priced exactly as it
+    is.  The person previews this computer's look at it, and the order binds
+    to that look (``preview_file_path``)."""
+    from kiln import served_makes
+
+    look = served_makes.arrival_path(token) or ""
+    answer = _served.quote(
+        look, material_id, quantity, shipping_country,
+        jurisdiction=jurisdiction, business_tax_id=business_tax_id, source_artifact_token=token,
+    )
+    if not answer.ok:
+        return _served_miss("quote", answer)
+    reply: dict[str, Any] = {"success": True}
+    tell = answer.body.get("tell_the_person")
+    if isinstance(tell, list) and tell:
+        reply["tell_the_person"] = tell
+    reply["quote"] = _served.folded(answer.body, "quote")
+    reply["quote_token"] = str(answer.body.get("quote_token") or "")
+    if look:
+        # The file the person previews before the order, and the one the
+        # order's preview must name.
+        reply["preview_file_path"] = look
+    return reply
 
 
 def _said_about_the_model(reply: dict[str, Any], priced: PricedFile) -> dict[str, Any]:
@@ -164,9 +210,9 @@ def _served_quote(
             sent_file=priced.sent, as_sent=True,
         )
     except FileNotFoundError as exc:
-        return _srv._error_dict(f"Failed to get fulfillment quote: {exc}", code="FILE_NOT_FOUND")
+        return _srv._error_dict(f"Kiln couldn't get a print quote: {_plain_words.said(exc)}.", code="FILE_NOT_FOUND")
     except ValueError as exc:
-        return _srv._error_dict(str(exc), code="UNSUPPORTED_FILE_TYPE")
+        return _srv._error_dict(_plain_words.sentence(exc), code="UNSUPPORTED_FILE_TYPE")
     if not answer.ok:
         return _served_miss("quote", answer)
     reply: dict[str, Any] = {"success": True}
@@ -202,8 +248,8 @@ def _served_order_checks(*, quote_id: str, quote_token: str, preview_file_path: 
         )
     if quote_token and quote_token != remembered:
         return "", _srv._error_dict(
-            f"The quote_token handed in is not the one Kiln holds for quote {quote_id!r}, so the "
-            "order was not placed. Pass the token that quote returned, or quote_id alone.",
+            f"The `quote_token` handed in is not the one Kiln holds for quote {quote_id!r}, so the "
+            "order was not placed. Pass the token that quote returned, or `quote_id` alone.",
             code="QUOTE_TOKEN_MISMATCH",
         )
     if not preview_file_path or not _same_file(quoted_file, preview_file_path):
@@ -446,6 +492,17 @@ def _validate_preview_confirmation(
     )
 
 
+_MISSING_PREVIEW_WORDS = {
+    "missing_preview_token": "no `preview_token` was passed",
+    "missing_preview_file_path": "no `preview_file_path` was passed",
+}
+
+
+def _preview_problem(reason: str | None) -> str:
+    """A refusal from :func:`_validate_preview_confirmation` as a clause a person can read."""
+    return _MISSING_PREVIEW_WORDS.get(reason or "") or _preview_reason_in_words(reason)
+
+
 def _spend_local_approvals(
     *,
     preview_token: str,
@@ -568,12 +625,12 @@ class _FulfillmentToolsPlugin:
                 }
             except (FulfillmentError, RuntimeError) as exc:
                 return _srv._error_dict(
-                    f"Failed to list fulfillment materials: {exc}. Check fulfillment provider credentials or license."
+                    f"Kiln couldn't list the print service's materials: {_plain_words.said(exc)}. Check the print service's API key."
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in fulfillment_materials")
                 return _srv._error_dict(
-                    f"Unexpected error in fulfillment_materials: {exc}", code="INTERNAL_ERROR"
+                    f"Kiln couldn't list the print service's materials: {_plain_words.said(exc)}.", code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=creates("Get a manufacturing quote"))
@@ -589,7 +646,12 @@ class _FulfillmentToolsPlugin:
             """Get a manufacturing quote for a 3D model from Craftcloud.
 
             Args:
-                file_path: Absolute path to the model file (STL, 3MF, OBJ).
+                file_path: Absolute path to the model file (STL, 3MF, OBJ),
+                    or the ``artifact_token`` of a model still on Kiln's
+                    servers (a repair Kiln made, say).  A model on the
+                    servers is priced exactly as it is, nothing is uploaded,
+                    and the reply's ``preview_file_path`` is the look to show
+                    the person and to name in ``fulfillment_order``.
                 material_id: Material ID from ``fulfillment_materials``.
                 quantity: Number of copies to print (default 1).
                 shipping_country: ISO country code for shipping (default "US").
@@ -617,7 +679,7 @@ class _FulfillmentToolsPlugin:
             is made of, timing, what more copies would cost, and the print
             service's order terms with a link to them, already worded for
             the person. Pass every line on to them word for word, in order,
-            before they decide; do not summarise, shorten or drop any.
+            before they decide; do not summarize, shorten or drop any.
             ``quote.price_sheet`` holds the same numbers as data, and
             ``priced_size_mm`` the size of the model that was priced.
 
@@ -642,6 +704,17 @@ class _FulfillmentToolsPlugin:
             """
             import kiln.server as _srv
 
+            if token := _model_on_kiln_servers(file_path):
+                if order_service() is not None:
+                    return _srv._error_dict(
+                        "That model is on Kiln's servers, and this install quotes files on "
+                        "this computer. Keep it here first (`keep_design`), then quote the kept file.",
+                        code="MODEL_NOT_ON_THIS_COMPUTER",
+                    )
+                return _served_quote_of_token(
+                    token, material_id, quantity, shipping_country,
+                    jurisdiction=jurisdiction, business_tax_id=business_tax_id,
+                )
             if (refusal := _size_not_chosen(file_path)) is not None:
                 return refusal
             priced = file_to_price(file_path, keep_as_sent=keep_as_sent)
@@ -762,16 +835,16 @@ class _FulfillmentToolsPlugin:
                 return _said_about_the_model(reply, priced)
             except FileNotFoundError as exc:
                 return _srv._error_dict(
-                    f"Failed to get fulfillment quote: {exc}", code="FILE_NOT_FOUND"
+                    f"Kiln couldn't get a print quote: {_plain_words.said(exc)}.", code="FILE_NOT_FOUND"
                 )
             except (FulfillmentError, RuntimeError) as exc:
                 return _srv._error_dict(
-                    f"Failed to get fulfillment quote: {exc}. Check fulfillment provider credentials or license."
+                    f"Kiln couldn't get a print quote: {_plain_words.said(exc)}. Check the print service's API key."
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in fulfillment_quote")
                 return _srv._error_dict(
-                    f"Unexpected error in fulfillment_quote: {exc}", code="INTERNAL_ERROR"
+                    f"Kiln couldn't get a print quote: {_plain_words.said(exc)}.", code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=destructive("Save a shipping profile"))
@@ -801,9 +874,9 @@ class _FulfillmentToolsPlugin:
 
             if not consent_to_store:
                 return _srv._error_dict(
-                    "Shipping profiles store personal contact/address data. "
-                    "Only call this after the user explicitly asks Kiln to remember it, "
-                    "then pass consent_to_store=True.",
+                    "A shipping profile keeps a name and address on this computer, so Kiln "
+                    "saves one only when the person asks it to remember them. Once they have, "
+                    "pass `consent_to_store=True`.",
                     code="CONSENT_REQUIRED",
                 )
             try:
@@ -819,11 +892,11 @@ class _FulfillmentToolsPlugin:
                     "message": "Shipping profile saved locally with user-only file permissions.",
                 }
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="VALIDATION_ERROR")
+                return _srv._error_dict(_plain_words.sentence(exc), code="VALIDATION_ERROR")
             except Exception as exc:
                 _logger.exception("Unexpected error in save_shipping_profile")
                 return _srv._error_dict(
-                    f"Unexpected error in save_shipping_profile: {exc}",
+                    f"Kiln couldn't save the shipping profile: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -851,7 +924,7 @@ class _FulfillmentToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in list_shipping_profiles")
                 return _srv._error_dict(
-                    f"Unexpected error in list_shipping_profiles: {exc}",
+                    f"Kiln couldn't list the shipping profiles: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -878,11 +951,11 @@ class _FulfillmentToolsPlugin:
                     ),
                 }
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="VALIDATION_ERROR")
+                return _srv._error_dict(_plain_words.sentence(exc), code="VALIDATION_ERROR")
             except Exception as exc:
                 _logger.exception("Unexpected error in delete_shipping_profile")
                 return _srv._error_dict(
-                    f"Unexpected error in delete_shipping_profile: {exc}",
+                    f"Kiln couldn't delete the shipping profile: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -936,17 +1009,16 @@ class _FulfillmentToolsPlugin:
                     normalized_decision = _normalize_save_profile_decision(save_profile_decision)
                     if not normalized_decision:
                         return _srv._error_dict(
-                            "Before issuing a shipping confirmation token, ask the user "
-                            "whether Kiln should save this shipping contact/address as a "
-                            "local profile. Then pass save_profile_decision='save' or "
-                            "save_profile_decision='do_not_save'.",
+                            "First ask the person whether Kiln should save this name and "
+                            "address for next time. Then pass `save_profile_decision='save'` "
+                            "or `save_profile_decision='do_not_save'`.",
                             code="SAVE_PROFILE_DECISION_REQUIRED",
                         )
                     if normalized_decision == "save":
                         profile_name = save_profile_name.strip()
                         if not profile_name:
                             return _srv._error_dict(
-                                "Profile name is required when save_profile_decision='save'.",
+                                "Give the profile a name when `save_profile_decision='save'`.",
                                 code="PROFILE_NAME_REQUIRED",
                             )
                         saved_profile = _save_shipping_profile(
@@ -977,11 +1049,11 @@ class _FulfillmentToolsPlugin:
                 }
                 return result
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="VALIDATION_ERROR")
+                return _srv._error_dict(_plain_words.sentence(exc), code="VALIDATION_ERROR")
             except Exception as exc:
                 _logger.exception("Unexpected error in issue_shipping_confirmation_token")
                 return _srv._error_dict(
-                    f"Unexpected error in issue_shipping_confirmation_token: {exc}",
+                    f"Kiln couldn't confirm the shipping details: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -1093,7 +1165,7 @@ class _FulfillmentToolsPlugin:
                     shipping_profile_name,
                 )
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="VALIDATION_ERROR")
+                return _srv._error_dict(_plain_words.sentence(exc), code="VALIDATION_ERROR")
 
             preview_ok, preview_reason = _validate_preview_confirmation(
                 preview_token=preview_token,
@@ -1102,11 +1174,11 @@ class _FulfillmentToolsPlugin:
             )
             if not preview_ok:
                 return _srv._error_dict(
-                    "Fulfillment order requires a human-approved rendered preview. "
-                    "Show the user the preview for preview_file_path, call "
-                    "issue_preview_token(file_path=preview_file_path) after approval, "
-                    "then pass preview_token and preview_file_path to fulfillment_order. "
-                    f"Preview check failed: {preview_reason}.",
+                    "Kiln places an order only after a person has seen and approved "
+                    f"a preview of it, and {_preview_problem(preview_reason)}. Show the person "
+                    "the preview of `preview_file_path`; once they approve, call "
+                    "`issue_preview_token(file_path=preview_file_path)`, then pass `preview_token` "
+                    "and `preview_file_path` to `fulfillment_order`.",
                     code="PREVIEW_NOT_CONFIRMED",
                 )
 
@@ -1119,11 +1191,11 @@ class _FulfillmentToolsPlugin:
             )
             if not shipping_ok:
                 return _srv._error_dict(
-                    "Fulfillment order requires user-confirmed contact/shipping details. "
-                    "Show the user the normalized shipping_address and selected shipping "
-                    "option, call issue_shipping_confirmation_token after approval, then "
-                    "pass shipping_confirmation_token to fulfillment_order. "
-                    f"Shipping confirmation failed: {shipping_reason}.",
+                    "Kiln places an order only after the person has approved the shipping "
+                    f"details, and {_shipping_reason_in_words(shipping_reason)}. Show them the "
+                    "`shipping_address` and the shipping option chosen; once they approve, call "
+                    "`issue_shipping_confirmation_token`, then pass its token to `fulfillment_order` "
+                    "as `shipping_confirmation_token`.",
                     code="SHIPPING_NOT_CONFIRMED",
                 )
 
@@ -1193,7 +1265,7 @@ class _FulfillmentToolsPlugin:
                     )
                 except FulfillmentError as exc:
                     return _srv._error_dict(
-                        f"Quote validation failed: {exc}",
+                        f"Kiln couldn't check the quote: {_plain_words.said(exc)}.",
                         code=getattr(exc, "code", None) or "QUOTE_INVALID",
                     )
 
@@ -1205,8 +1277,8 @@ class _FulfillmentToolsPlugin:
                 )
                 if not preview_ok:
                     return _srv._error_dict(
-                        f"Preview confirmation is no longer valid: {preview_reason}. "
-                        "Render/show the preview again before placing the order.",
+                        f"Kiln didn't place the order: {_preview_problem(preview_reason)}. "
+                        "Show the person the preview again, then place the order.",
                         code="PREVIEW_NOT_CONFIRMED",
                     )
                 shipping_ok, shipping_reason = _validate_shipping_confirmation_token(
@@ -1218,8 +1290,8 @@ class _FulfillmentToolsPlugin:
                 )
                 if not shipping_ok:
                     return _srv._error_dict(
-                        f"Shipping confirmation is no longer valid: {shipping_reason}. "
-                        "Show the shipping details again before placing the order.",
+                        f"Kiln didn't place the order: {_shipping_reason_in_words(shipping_reason)}. "
+                        "Show the person the shipping details again, then place the order.",
                         code="SHIPPING_NOT_CONFIRMED",
                     )
 
@@ -1289,10 +1361,9 @@ class _FulfillmentToolsPlugin:
                                 pay_result = mgr.charge_fee(quote_id, fee_calc)
                             else:
                                 return _srv._error_dict(
-                                    "Cannot place order: no payment hold and no "
-                                    "quoted_price provided.  Re-run fulfillment_quote "
-                                    "to get pricing, then pass payment_hold_id or "
-                                    "quoted_price.",
+                                    "Kiln can't place the order: it has no payment hold and "
+                                    "no `quoted_price`. Run `fulfillment_quote` again for a "
+                                    "price, then pass `payment_hold_id` or `quoted_price`.",
                                     code="MISSING_PRICE",
                                 )
                         else:
@@ -1306,7 +1377,7 @@ class _FulfillmentToolsPlugin:
                                 )
                     except PaymentError as pe:
                         return _srv._error_dict(
-                            f"Payment failed: {pe}. Order was NOT placed. Please update your payment method and try again.",
+                            f"The payment didn't go through: {_plain_words.said(pe)}. The order was not placed. Update your payment method and try again.",
                             code="PAYMENT_ERROR",
                         )
 
@@ -1326,7 +1397,7 @@ class _FulfillmentToolsPlugin:
                         pay_result,
                         payment_hold_id,
                     )
-                    msg = f"Order placement failed: {exc}. "
+                    msg = f"Order placement failed: {_plain_words.said(exc)}. "
                     if refund_warning:
                         msg += refund_warning
                     else:
@@ -1435,7 +1506,7 @@ class _FulfillmentToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in fulfillment_order")
                 return _srv._error_dict(
-                    f"Unexpected error in fulfillment_order: {exc}", code="INTERNAL_ERROR"
+                    f"Kiln couldn't place the order: {_plain_words.said(exc)}.", code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=read_only("Order status"))
@@ -1496,12 +1567,12 @@ class _FulfillmentToolsPlugin:
                 return reply
             except (FulfillmentError, RuntimeError) as exc:
                 return _srv._error_dict(
-                    f"Failed to check order status: {exc}. Verify the order_id is correct."
+                    f"Kiln couldn't check the order status: {_plain_words.said(exc)}. Check that the `order_id` is right."
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in fulfillment_order_status")
                 return _srv._error_dict(
-                    f"Unexpected error in fulfillment_order_status: {exc}", code="INTERNAL_ERROR"
+                    f"Kiln couldn't check the order's status: {_plain_words.said(exc)}.", code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=destructive("Cancel a manufacturing order"))
@@ -1570,14 +1641,14 @@ class _FulfillmentToolsPlugin:
                 code = getattr(exc, "code", None)
                 if code in WORDED_CANCEL_REFUSALS:
                     # Already worded for the person, with what to do next.
-                    return _srv._error_dict(str(exc), code=code)
+                    return _srv._error_dict(_plain_words.sentence(exc), code=code)
                 return _srv._error_dict(
-                    f"Failed to cancel order: {exc}. The order may have already shipped."
+                    f"Kiln couldn't cancel the order: {_plain_words.said(exc)}. The order may have already shipped."
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in fulfillment_cancel")
                 return _srv._error_dict(
-                    f"Unexpected error in fulfillment_cancel: {exc}", code="INTERNAL_ERROR"
+                    f"Kiln couldn't cancel the order: {_plain_words.said(exc)}.", code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=read_only("Order alerts"))
@@ -1599,7 +1670,7 @@ class _FulfillmentToolsPlugin:
                 alerts = monitor.get_alerts()
                 return {"success": True, "alerts": alerts, "count": len(alerts)}
             except Exception as exc:
-                return _srv._error_dict(f"Failed to check fulfillment alerts: {exc}")
+                return _srv._error_dict(f"Kiln couldn't check the order alerts: {_plain_words.said(exc)}.")
 
         _logger.debug("Registered fulfillment tools")
 

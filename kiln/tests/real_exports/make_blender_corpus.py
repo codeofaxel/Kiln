@@ -6,7 +6,7 @@ Run with Blender itself (5.2.3 made the committed files):
         --python kiln/tests/real_exports/make_blender_corpus.py -- kiln/tests/real_exports
 
 It writes every Blender file in the corpus with the exporter's DEFAULT
-settings, except where a row says otherwise (the millimetre copies use
+settings, except where a row says otherwise (the millimeter copies use
 ``global_scale=1000``, which is how a Blender user exports for a slicer),
 and writes ``blender_truth.json`` beside them.  The truth is read from
 Blender's own evaluated meshes with bmesh: islands per object, edges that are
@@ -14,12 +14,12 @@ not manifold, the bounding box in the scene's units, and the materials
 assigned.  Nothing in it comes from Kiln.
 
 The object is a low-poly donut built the way the well-known beginner tutorial
-builds one: a torus at real size in metres, icing made from its top half and
+builds one: a torus at real size in meters, icing made from its top half and
 given thickness, and sprinkles that sit in the icing.  Four materials, so it
 fits a four-slot AMS.  The icing's inner face lies on the donut and the
 sprinkles push into the icing: the pieces TOUCH, as every multicolour model
 made in a modelling program does.  A second object, a knob, is a single
-closed part centred on the origin (Blender's default for a new object) and
+closed part centered on the origin (Blender's default for a new object) and
 the same knob moved to rest on the ground plane.
 """
 
@@ -40,7 +40,7 @@ os.makedirs(OUT, exist_ok=True)
 PARTS = os.path.join(OUT, "donut_parts_mm")
 os.makedirs(PARTS, exist_ok=True)
 
-#: One Blender unit is one metre in a factory-settings scene.
+#: One Blender unit is one meter in a factory-settings scene.
 M_TO_MM = 1000.0
 
 
@@ -75,7 +75,7 @@ def _build_donut() -> list:
     bmesh.ops.delete(bm, geom=[v for v in bm.verts if v.co.z < 0.0005], context="VERTS")
     bm.to_mesh(icing.data)
     bm.free()
-    # Thickness centred on the donut's surface, so the icing's inner half
+    # Thickness centered on the donut's surface, so the icing's inner half
     # sits inside the dough: the two pieces overlap, the way real icing does,
     # without sharing a single vertex.
     solid = icing.modifiers.new("Solidify", "SOLIDIFY")
@@ -213,15 +213,15 @@ def _select(objects) -> None:
 
 
 def _file_truth(measured: dict, *, scale_to_mm: float, unit: str, up: str,
-                export: str, touching: bool, carries_colour: bool) -> dict:
-    """What a file holds, in millimetres and in the print frame (Z up).
+                export: str, touching: bool, carries_color: bool) -> dict:
+    """What a file holds, in millimeters and in the print frame (Z up).
 
     ``size_mm`` is in the print frame; a Y-up file holds the same extents
     with its second and third axes swapped, so readers compare extents
     sorted.  ``rests_on_bed`` is whether the lowest point sits on the ground
     plane in the scene; a file that does not would be dropped onto the bed by
     every slicer.  ``colours`` is what the FILE carries: an STL holds no
-    colour at all, whatever the scene looked like.
+    color at all, whatever the scene looked like.
     """
     lo = [v * M_TO_MM for v in measured["min_m"]]
     hi = [v * M_TO_MM for v in measured["max_m"]]
@@ -244,8 +244,8 @@ def _file_truth(measured: dict, *, scale_to_mm: float, unit: str, up: str,
         "size_mm": [round(top - bottom, 3) for bottom, top in zip(lo, hi, strict=True)],
         "min_z_mm": round(lo[2], 3),
         "rests_on_bed": abs(lo[2]) < 1e-6,
-        "colours": len(measured["colours"]) if carries_colour else 0,
-        "colour_names": measured["colours"] if carries_colour else [],
+        "colours": len(measured["colours"]) if carries_color else 0,
+        "color_names": measured["colours"] if carries_color else [],
         "pieces_touch": touching,
     }
 
@@ -257,39 +257,39 @@ _reset()
 donut_objects = _build_donut()
 donut = _measure(donut_objects)
 _select(donut_objects)
-# Blender's defaults: one STL in metres, Z up.
+# Blender's defaults: one STL in meters, Z up.
 bpy.ops.wm.stl_export(filepath=os.path.join(OUT, "donut_m.stl"), export_selected_objects=True)
 truth["donut_m.stl"] = _file_truth(donut, scale_to_mm=M_TO_MM, unit="m", up="Z", touching=True,
-                                   carries_colour=False,
+                                   carries_color=False,
                                    export="File > Export > STL, default settings")
-# The same scene exported for a slicer: Scale 1000, so the file is millimetres.
+# The same scene exported for a slicer: Scale 1000, so the file is millimeters.
 bpy.ops.wm.stl_export(filepath=os.path.join(OUT, "donut_mm.stl"),
                       export_selected_objects=True, global_scale=M_TO_MM)
 truth["donut_mm.stl"] = _file_truth(donut, scale_to_mm=1.0, unit="mm", up="Z", touching=True,
-                                    carries_colour=False,
+                                    carries_color=False,
                                     export="File > Export > STL, Scale 1000")
-# One STL per object in millimetres: the pieces a multicolour print is made of.
+# One STL per object in millimeters: the pieces a multicolour print is made of.
 bpy.ops.wm.stl_export(filepath=os.path.join(PARTS, ""), export_selected_objects=True,
                       global_scale=M_TO_MM, use_batch=True)
 for obj in donut_objects:
     one = _measure([obj])
     truth[f"donut_parts_mm/{obj.name}.stl"] = _file_truth(
-        one, scale_to_mm=1.0, unit="mm", up="Z", touching=False, carries_colour=False,
+        one, scale_to_mm=1.0, unit="mm", up="Z", touching=False, carries_color=False,
         export="File > Export > STL, Scale 1000, Batch",
     )
-# OBJ with the exporter's defaults: metres, Y up, materials in a .mtl beside it.
+# OBJ with the exporter's defaults: meters, Y up, materials in a .mtl beside it.
 bpy.ops.wm.obj_export(filepath=os.path.join(OUT, "donut.obj"), export_selected_objects=True)
 truth["donut.obj"] = _file_truth(donut, scale_to_mm=M_TO_MM, unit="m", up="Y", touching=True,
-                                 carries_colour=True,
+                                 carries_color=True,
                                  export="File > Export > Wavefront (.obj), default settings")
-# glTF binary: metres (the format's own unit), Y up, vertices split wherever
+# glTF binary: meters (the format's own unit), Y up, vertices split wherever
 # a face's normal or UV changes.  Apply Modifiers is ticked -- the one setting
 # changed from the defaults, because without it the file holds the icing
 # before it was given thickness.
 bpy.ops.export_scene.gltf(filepath=os.path.join(OUT, "donut.glb"), export_format="GLB",
                           use_selection=True, export_apply=True)
 truth["donut.glb"] = _file_truth(donut, scale_to_mm=M_TO_MM, unit="m", up="Y", touching=True,
-                                 carries_colour=True,
+                                 carries_color=True,
                                  export="File > Export > glTF 2.0 (.glb), Apply Modifiers ticked")
 
 # --- the knob --------------------------------------------------------------
@@ -299,15 +299,15 @@ _select([knob])
 bpy.ops.wm.stl_export(filepath=os.path.join(OUT, "knob_below_bed_mm.stl"),
                       export_selected_objects=True, global_scale=M_TO_MM)
 truth["knob_below_bed_mm.stl"] = _file_truth(
-    _measure([knob]), scale_to_mm=1.0, unit="mm", up="Z", touching=False, carries_colour=False,
-    export="File > Export > STL, Scale 1000; the object where Blender adds it, centred on the origin",
+    _measure([knob]), scale_to_mm=1.0, unit="mm", up="Z", touching=False, carries_color=False,
+    export="File > Export > STL, Scale 1000; the object where Blender adds it, centered on the origin",
 )
 knob.location.z = 0.006  # half its height: now it rests on the ground plane
 bpy.context.view_layer.update()
 bpy.ops.wm.stl_export(filepath=os.path.join(OUT, "knob_on_bed_mm.stl"),
                       export_selected_objects=True, global_scale=M_TO_MM)
 truth["knob_on_bed_mm.stl"] = _file_truth(
-    _measure([knob]), scale_to_mm=1.0, unit="mm", up="Z", touching=False, carries_colour=False,
+    _measure([knob]), scale_to_mm=1.0, unit="mm", up="Z", touching=False, carries_color=False,
     export="File > Export > STL, Scale 1000; the same knob moved up to rest on the ground plane",
 )
 

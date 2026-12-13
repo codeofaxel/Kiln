@@ -55,8 +55,8 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -64,7 +64,7 @@ from kiln import run_program
 
 logger = logging.getLogger(__name__)
 
-#: Digits in a code.  Four is enough once guessing is bounded below.
+#: Digits in a code; guessing is bounded below.
 CODE_DIGITS = 4
 #: How long a shown code can be answered.
 CODE_TTL_S = 600.0
@@ -83,9 +83,13 @@ RESHOW_EVERY_S = 30.0
 _WORD_TO_CHOICE = {"2h": "next_two_hours", "today": "rest_of_today"}
 _EVERY_PRINTER_WORDS = {"all", "every", "everywhere", "fleet"}
 
-#: The one non-print door that shows a code: limits a person must confirm
-#: for a printer Kiln has no number for.  The banner names it as such.
+#: The non-print doors that show a code on this machine.  Limits a person
+#: must confirm for a printer Kiln has no number for:
 LIMITS_TOOL = "add_safety_profile"
+#: and a printer's owner saying what it is, against what its serial number
+#: says (:func:`kiln.printer_setup.set_printer_model`).  Each banner names
+#: its own question; a code shown for one never answers another.
+MODEL_TOOL = "set_printer_model"
 
 #: The doors that show a code for a yes Kiln's servers wait for: the tool,
 #: and what typing the code does, as the banner says it.
@@ -143,6 +147,9 @@ class Issued:
     ticket: str = ""
     #: The line beneath the subject, as the servers wrote it (a name).
     detail: str = ""
+    #: For a print: what the print itself is, as every door says it
+    #: (:func:`kiln.print_consent.what_the_print_is`), by row name.
+    rows: dict[str, str] = field(default_factory=dict)
 
     def live(self, now: float | None = None) -> bool:
         return (now if now is not None else time.time()) < self.expires_at
@@ -236,10 +243,24 @@ def banner_text(issued: Issued) -> tuple[str, str, str]:
             f"Temperature limits for {printer}",
             "Type the code in your chat to let Kiln hold this printer to the limits proposed.",
         )
+    if issued.tool == MODEL_TOOL:
+        return (
+            f"Kiln code {issued.code}",
+            _one_line(issued.subject),
+            "Only if that is true: type the code in your chat to record that you say so.",
+        )
+    # What the print itself is comes first, in the words the approval
+    # dialog and the terminal use, so it is read before the code is typed.
+    from kiln.print_consent import row_label
+
+    about = " ".join(
+        f"{row_label(name)}: {_one_line(said)}" for name, said in issued.rows.items() if _one_line(said)
+    )
     return (
         f"Kiln print code {issued.code}",
         f"{display_name(issued.file_name)} on {printer}",
-        "Type the code in your chat to print it. "
+        (f"{about} " if about else "")
+        + "Type the code in your chat to print it. "
         "Add 2h or today to keep printing without asking.",
     )
 
@@ -263,14 +284,11 @@ def _applescript_string(text: str) -> str:
 
 #: The name Windows files Kiln's pop-ups under.  Registered for the current
 #: user (no administrator, no prompt) with Kiln's name and icon, so a toast
-#: reads "Kiln" — not "Windows PowerShell", and not silently dropped, which
-#: is what an unregistered name gets on current Windows.
+#: reads "Kiln".
 _WINDOWS_APP_ID = "Kiln3D.Kiln"
 _PACKAGED_PNG = Path(__file__).parent / "data" / "notifier" / "Kiln.png"
-#: Windows draws the small icon beside the app name only from a real .ico
-#: with small entries (16/24/32/48 px).  A PNG at any size, a PNG-in-ICO,
-#: and a single 64 px .ico all fall back to the generic app glyph (measured
-#: on Windows 10 22H2), so the icon Kiln registers is this file.
+#: Windows draws the small icon beside the app name from a multi-size .ico
+#: (16/24/32/48 px), so the icon Kiln registers is this file.
 _PACKAGED_ICO = Path(__file__).parent / "data" / "notifier" / "Kiln.ico"
 #: Every character PowerShell reads as a single quote.  Inside a
 #: single-quoted string each is escaped by doubling it; missing one is a
@@ -316,14 +334,11 @@ def _windows_toast_script(issued: Issued) -> str:
     from xml.sax.saxutils import escape
 
     title, subtitle, message = banner_text(issued)
-    # A reminder: Windows keeps it on the screen, every word showing, until
-    # the person presses its button -- a plain toast slides away after a few
-    # seconds, and a click on it closes it with nothing to read.  The
-    # reminder scenario holds only when the toast has an
-    # action, so it carries one: a Dismiss the system handles itself.  No
-    # click opens anything: Kiln installs no program Windows could launch,
-    # and the code never travels by a command line or a file.  A toast that
-    # was closed is shown again when the agent asks again.
+    # A reminder: Windows keeps it on the screen, every word showing, until the
+    # person presses its button, a Dismiss the system handles itself.  No click
+    # opens anything: Kiln installs no program Windows could launch, and the
+    # code never travels by a command line or a file.  A toast that was closed
+    # is shown again when the agent asks again.
     toast = (
         '<toast scenario="reminder"><visual><binding template="ToastGeneric">'
         f"<text>{escape(title)}</text><text>{escape(subtitle)}</text><text>{escape(message)}</text>"
@@ -342,13 +357,10 @@ def _windows_toast_script(issued: Issued) -> str:
         "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]|Out-Null",
     ]
     if icon:
-        # Windows caches the icon it first resolved for this name.  When the
-        # registered icon changes (a PNG an older install registered, or a
-        # newer .ico), the cache is dropped only by clearing
-        # this name's notification history — removing and re-creating the
-        # registry key is not enough (measured on Windows 10 22H2).  Kiln's
-        # own toasts are print codes that expire in minutes, so clearing them
-        # once, on the icon's change, loses nothing worth keeping.
+        # Windows caches the icon it first resolved for this name, so when the
+        # registered icon changes Kiln clears this name's notification history
+        # once.  Kiln's own toasts are print codes that expire in minutes, so this
+        # loses nothing worth keeping.
         steps += [
             "$old=(Get-ItemProperty -Path $k -Name IconUri -ErrorAction SilentlyContinue).IconUri",
             f"New-ItemProperty -Path $k -Name IconUri -Value {_ps_literal(icon)} -PropertyType String -Force|Out-Null",
@@ -363,6 +375,14 @@ def _windows_toast_script(issued: Issued) -> str:
     # One line, ended: PowerShell reading a script from standard input runs
     # each line as it completes.
     return ";".join(steps) + "\n"
+
+
+def may_go_unseen() -> bool:
+    """Whether a banner this machine accepted can still go unseen without
+    Kiln being told: Windows takes a notification and may hold it back (Do
+    not disturb, or notifications turned off for Kiln), so a code sent there
+    is said as sent, never as seen."""
+    return sys.platform.startswith("win")
 
 
 def _show_command(issued: Issued) -> tuple[list[str], str | None] | None:
@@ -565,6 +585,7 @@ def _prune(now: float) -> None:
 def issue(
     *, tool: str, file_name: str, file_sha256: str, printer_name: str | None, host: str = "",
     printer_label: str = "", subject: str = "", ticket: str = "", detail: str = "", whole: bool = False,
+    rows: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Show a code for this print, or say why not.  The result NEVER
     carries the code.  Outcomes: ``shown`` (``again`` when it was already
@@ -574,7 +595,9 @@ def issue(
     still live for the same question takes the newest *ticket*, because the
     servers' request it answers is remade on every ask.  The words on the
     banner never change under a live code: the caller names a changed
-    question differently (*file_name*), which is a new code."""
+    question differently (*file_name*), which is a new code.  *rows* is
+    what a print itself is (:func:`kiln.print_consent.what_the_print_is`),
+    said on its banner."""
     if not screen_available():
         return {"outcome": UNAVAILABLE, "reason": "no_screen"}
     if tool in ACTION_TOOLS and not subject_fits(subject, detail, whole=whole):
@@ -612,6 +635,7 @@ def issue(
             issued_at=now, issued_mono=time.monotonic(), expires_at=now + CODE_TTL_S, shown_at=now,
             printer_label=str(printer_label or ""), subject=str(subject or ""), ticket=str(ticket or ""),
             detail=str(detail or ""),
+            rows={str(k): str(v) for k, v in (rows or {}).items() if isinstance(v, str) and v.strip()},
         )
         if not _show(issued):
             return {"outcome": UNAVAILABLE, "reason": "banner_failed"}
@@ -702,7 +726,7 @@ def answer(words: str, *, host: str = "") -> dict[str, Any]:
 def _door(tool: str | None) -> str:
     """Which door a code belongs to: the limits door, one action's, or a
     print's (every tool that starts one is the same door)."""
-    return tool if tool == LIMITS_TOOL or tool in ACTION_TOOLS else "print"
+    return tool if tool in (LIMITS_TOOL, MODEL_TOOL) or tool in ACTION_TOOLS else "print"
 
 
 def take_answer(file_name: str, printer_name: str | None, *, tool: str | None = None) -> Answered | None:

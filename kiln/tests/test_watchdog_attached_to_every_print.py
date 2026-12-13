@@ -1,20 +1,14 @@
 """Every print Kiln starts gets a print watchdog, and the watchdog leaves with it.
 
-Both halves were broken.
+Attaching: the watchdog attaches inside ``PrinterAdapter.start_print``, the
+template every start door passes through (the ``start_print`` tool, the
+scheduler, the pipelines, ``slice_and_print``, ``generate_and_print``,
+``start_monitored_print``, ``retry_print_with_fix`` and
+``download_and_upload``), and only when the printer accepted the job.
 
-Attaching: the watchdog was spawned by the ``start_print`` tool and by nothing
-else, while the scheduler, the pipelines, ``slice_and_print``,
-``generate_and_print``, ``start_monitored_print``, ``retry_print_with_fix`` and
-``download_and_upload`` all started prints with no watchdog behind them.  It
-now attaches inside ``PrinterAdapter.start_print``, the template every one of
-those doors passes through, and only when the printer accepted the job.
-
-Leaving: nothing retired a watchdog when its print finished -- no code in kiln
-publishes the PRINT_COMPLETED event the old teardown waited for -- so a
-watchdog outlived its print and kept polling the machine, ready to police the NEXT print on it, one started at the
-printer's own touchscreen included.  It is now retired on the ending edge,
-which both status doors announce: the polled ``get_state`` wrap, and Bambu's
-push callback, which writes the shared table first.
+Leaving: the watchdog is retired on the ending edge, which both status
+doors announce: the polled ``get_state`` wrap, and Bambu's push callback,
+which writes the shared table first.
 
 Only the test about the thread itself runs a watchdog thread.  Everywhere else
 ``PrintWatchdog.start`` is stood down, so a watchdog is ATTACHED (it sits in
@@ -563,11 +557,10 @@ def test_importing_the_server_attaches_nothing_until_a_printer_is_resolved(tmp_p
 
     assert pathlib.Path(lines["SERVER"]).resolve() == pathlib.Path(server.__file__).resolve()
     assert lines["AFTER_IMPORT"] == "0 0"
-    # One started hook (the watchdog) and two ended hooks: the watchdog's
-    # retire, and the plate record's "the part is still there" note, which
-    # is registered here too -- a no-op without the served record, a
-    # re-assertion with it.  Both attach at first use, never at import.
-    assert lines["AFTER_RESOLVE"] == "1 2"
+    # Two started hooks and three ended hooks: the watchdog's retire, the plate
+    # record's note, and the printer-lesson hook (off under a test run).  All
+    # attach at first use, never at import.
+    assert lines["AFTER_RESOLVE"] == "2 3"
 
 
 def test_a_printer_the_server_does_not_resolve_gets_no_watchdog():
@@ -700,14 +693,7 @@ def test_generate_and_print_attaches_a_watchdog_to_the_print_it_starts(
 
 
 def test_start_monitored_print_attaches_a_watchdog_to_the_print_it_starts(monkeypatch):
-    """Attached by the start itself, so it holds even when the door fails after it.
-
-    This door currently does: once the print has started it calls
-    ``FirstLayerMonitor.start``, which that class does not define, and reports
-    an internal error for a print that is running.  That is its own defect and
-    is deliberately not stubbed away here -- the running print has its
-    watchdog regardless, which is the point of attaching at the start.
-    """
+    """Attached by the start itself, so it holds even when the door fails after it."""
     from kiln.plugins import monitoring_tools
 
     workshop = _Bench()
@@ -735,7 +721,7 @@ def test_slice_and_print_attaches_a_watchdog_to_the_print_it_starts(
     monkeypatch.setattr(
         slicer_tools,
         "_apply_bed_fit_gate",
-        lambda path, printer_id, auto_center, material_id=None: (path, None, {}),
+        lambda path, printer_id, auto_center, material_id=None, bed=None: (path, None, {}),
     )
     monkeypatch.setattr(
         "kiln.slicer_profiles.start_gcode_override_from_printer",

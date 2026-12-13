@@ -1,10 +1,9 @@
 """The closure and hollow checks read from triangle arrays give trimesh's answers.
 
-``kiln.mesh_closure`` replaces two trimesh loads in the emboss compile (the
-runner's closure check and the hollow check) because a relief carve's million
-triangles made them the compile's largest memory step.  Each shape here is one
-that could split the two apart: merged and unmerged corners, pieces joined only
-along an edge, degenerate and lone triangles, inside-out shells, text STL.
+``kiln.mesh_closure`` answers the emboss compile's closure and hollow checks
+from triangle arrays.  Each shape here is one that could split the two
+apart: merged and unmerged corners, pieces joined only along an edge,
+degenerate and lone triangles, inside-out shells, text STL.
 """
 
 from __future__ import annotations
@@ -34,13 +33,13 @@ def _soup(triangles):
 
 
 def _trimesh_hollows(path):
-    """``_sealed_hollows`` as it read before: trimesh's split and volume."""
+    """``_sealed_hollows`` computed with trimesh's split and volume, as the reference."""
     mesh = trimesh.load(path, force="mesh")
     return sum(1 for piece in mesh.split(only_watertight=True) if piece.volume < -1e-6)
 
 
 def _trimesh_open(path):
-    """The runner's closure check as it read before."""
+    """The runner's closure check computed with trimesh, as the reference."""
     mesh = trimesh.load(path, force="mesh")
     return bool(len(mesh.faces) > 0 and not mesh.is_watertight)
 
@@ -61,7 +60,7 @@ def _shapes():
         dtype=float,
     )
     jitter = box.triangles.copy()
-    jitter[3, 0] += 3e-9  # merges with its neighbour at trimesh's 1e-8
+    jitter[3, 0] += 3e-9  # merges with its neighbor at trimesh's 1e-8
     return {
         "closed box": box,
         "box with a sealed hollow": trimesh.util.concatenate([box, _box((8, 8, 8), inside_out=True)]),
@@ -147,6 +146,42 @@ def test_the_sealed_cavity_check_runs_on_a_plain_install(tmp_path, monkeypatch):
     assert _sealed_hollows(path) == 1
 
 
+def _open_box(at=(40, 0, 0)):
+    box = _box((5, 5, 5), at)
+    box.update_faces(np.arange(len(box.faces)) > 1)
+    return box
+
+
+@pytest.mark.parametrize(
+    ("name", "write"),
+    [
+        ("an OBJ", lambda folder, mesh: _write_obj(folder, mesh)),
+        ("an STL with an open piece", lambda folder, mesh: _write(
+            folder, "open", trimesh.util.concatenate([mesh, _open_box()]))),
+    ],
+)
+def test_a_file_the_arrays_leave_aside_is_still_counted_on_a_plain_install(tmp_path, monkeypatch, name, write):
+    """A file the triangle arrays step aside from (not an STL, or a piece that
+    is not closed) is still read on a plain install: the check counts the
+    sealed hollow instead of standing aside, and an open piece is no hollow."""
+    from kiln.emboss_generator import _sealed_hollows
+
+    hollow = trimesh.util.concatenate([_box(), _box((8, 8, 8), inside_out=True)])
+    path = write(tmp_path, hollow)
+    (tmp_path / "closed").mkdir()
+    closed = write(tmp_path / "closed", _box())
+    _a_plain_install(monkeypatch)
+    assert mesh_closure.inside_out_pieces(path) is None, name
+    assert _sealed_hollows(path) == 1, name
+    assert _sealed_hollows(closed) == 0, name
+
+
+def _write_obj(folder, mesh):
+    path = folder / "shape.obj"
+    path.write_text(trimesh.exchange.obj.export_obj(mesh))
+    return str(path)
+
+
 @pytest.mark.parametrize("name", sorted(_shapes()))
 def test_the_pieces_are_the_ones_scipy_finds(tmp_path, name):
     """Where scipy is installed (the server, the dev extra), the numpy count
@@ -193,8 +228,7 @@ def test_a_mesh_that_is_not_an_stl_is_left_to_trimesh(tmp_path):
 
 
 def test_the_hollow_check_of_a_large_shell_costs_a_fraction_of_a_trimesh_load(tmp_path):
-    """A 100k-triangle shell with a sealed hollow: trimesh's split held 94 MB
-    to count it, the arrays about 30 MB.  A relief carve is ten times this."""
+    """A 100k-triangle shell with a sealed hollow: the arrays count it within the memory budget this test pins."""
     from kiln.emboss_generator import _sealed_hollows
 
     outer = trimesh.creation.icosphere(subdivisions=6, radius=30.0)

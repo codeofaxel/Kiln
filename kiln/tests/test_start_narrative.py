@@ -1,11 +1,7 @@
 """What a Bambu start and cancel look like, said on every door.
 
-On a Bambu A1 the head makes moves at the start that look like a crash --
-the filament cutter firing into its stop at the far right of the rail, a hot
-flush pushed off the left edge of the plate into the purge chute, a Z home by
-touch on the bare steel behind the plate -- and a person at the machine who
-has not been warned cuts the power.  All three are in the vendor's own start
-file.
+On some Bambu models the start sequence includes head moves that can look
+like a fault to a person who has not been warned, and they may cut the power.
 
 Public Kiln owns the MECHANISM these tests pin: one ``what_you_will_see``
 field beside the message on every start door (through the shared verdict) and
@@ -147,9 +143,8 @@ class TestTheStartField:
         assert "what_you_will_see" not in out
 
     def test_a_resume_3mf_start_carries_no_field(self, no_pro):
-        """A resume preamble is heat, lift, home and travel -- not the vendor's
-        load and calibration -- so the list would describe moves that file
-        never makes."""
+        """A resume 3MF does not run the vendor's start sequence, so its start
+        carries no start-narrative field."""
         out = _verdict_dict(_Adapter(name="bambu", model="bambu_a1"), vendor_start_block=False)
         assert out["success"] is True
         assert "what_you_will_see" not in out

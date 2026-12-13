@@ -158,8 +158,8 @@ class TestMeasure:
 
     def test_the_measurements_scale_with_the_part(self):
         """The slab on the bed is a share of the height, so a part written
-        in metres (0.02 across) is read as the same shape as one in
-        millimetres."""
+        in meters (0.02 across) is read as the same shape as one in
+        millimeters."""
         small = trimesh.creation.box(extents=(0.02, 0.03, 0.01))
         facts = arrival_pose.measure(small)["poses"][0]
         assert facts["contact_mm2"] == pytest.approx(0.0006)

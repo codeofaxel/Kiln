@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 from typing import Any
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlsplit
 
 import pytest
 import requests
 
 from kiln.printers.base import (
+    CameraStreamError,
     PrinterError,
     PrinterStatus,
 )
@@ -103,9 +105,9 @@ class TestRequestErrors:
                 a._request("POST", "/api/v1/files/usb/WHISTL~1.GCO")
 
         message = str(exc_info.value)
-        assert "HTTP 403" in message
-        assert "/api/v1/files/usb/WHISTL~1.GCO" in message
-        assert "8.3" in message
+        assert "HTTP 403" in exc_info.value.detail
+        assert "/api/v1/files/usb/WHISTL~1.GCO" in exc_info.value.detail
+        assert "short name" in message
 
 
 # ---------------------------------------------------------------------------
@@ -180,8 +182,8 @@ class TestGetState:
 
     def test_attention_during_a_job_is_paused_not_failed(self):
         """A Prusa showing a prompt mid-print (a filament change, a feed
-        problem) is waiting for a person.  Reading it as ERROR made the
-        watchers report a healthy print as failed."""
+        problem) is waiting for a person, so it is reported as waiting, not
+        as an error."""
         a = _adapter()
         resp = _mock_response(json_data={
             "printer": {"state": "ATTENTION"},
@@ -325,7 +327,7 @@ class TestListFiles:
         local_403.text = "Forbidden"
 
         with patch.object(a._session, "request", side_effect=[usb_404, local_403]):
-            with pytest.raises(PrinterError, match="Unable to list files from Prusa Link storage roots"):
+            with pytest.raises(PrinterError, match="Kiln couldn't list the files from Prusa Link storage roots"):
                 a.list_files()
 
     def test_list_files_empty(self):
@@ -383,25 +385,97 @@ class TestUploadFile:
 # ---------------------------------------------------------------------------
 
 
+def _complete_printer_file() -> bytes:
+    """A print file as one sits on an MK4 after a slicer sent it: its moves,
+    the previews the file list and the printer's screen draw, and the weight
+    the file list reads."""
+    import io
+    import tempfile
+    from pathlib import Path
+
+    from PIL import Image
+
+    from kiln.printers import gcode_complete
+
+    picture = io.BytesIO()
+    Image.new("RGB", (400, 300), (200, 60, 60)).save(picture, format="PNG")
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "part.gcode"
+        path.write_text("; on the printer\nG28\nG1 X10 Y10 Z0.2 F3000\nG1 X20 E1\n", encoding="utf-8")
+        gcode_complete.complete_gcode_for_printer(
+            str(path), "prusalink", printer_model="prusa_mk4", preview_png=picture.getvalue()
+        )
+        return path.read_bytes()
+
+
+_PRINTER_GCODE = _complete_printer_file()
+
+
+def _routed(routes: dict[tuple[str, str], Any]):
+    """A ``session.request`` stand-in that answers by method and path, as the
+    printer does; a path it was not given is answered 404."""
+
+    def request(method: str, url: str, **_kwargs: Any) -> MagicMock:
+        answer = routes.get((method, urlsplit(url).path))
+        if answer is None:
+            answer = _mock_response(status_code=404, ok=False)
+            answer.text = "Not Found"
+        return answer
+
+    return request
+
+
+def _file_record(name: str, download: str) -> MagicMock:
+    """A file's record as ``GET /api/v1/files/<storage>/<path>`` answers it."""
+    return _mock_response(json_data={
+        "name": name, "type": "PRINT_FILE", "size": len(_PRINTER_GCODE),
+        "m_timestamp": 1_700_000_000, "refs": {"download": download},
+    })
+
+
+def _file_bytes(data: bytes = _PRINTER_GCODE) -> MagicMock:
+    """The file itself, as the printer's download address sends it."""
+    resp = _mock_response(status_code=200)
+    resp.iter_content.side_effect = lambda **_kw: iter([data])
+    return resp
+
+
+def _paths(mock_request: MagicMock, method: str) -> list[str]:
+    return [urlsplit(c.args[1]).path for c in mock_request.call_args_list if c.args[0] == method]
+
+
+def _model_set_up() -> PrusaLinkAdapter:
+    """An adapter for a printer saved with its model, so the safety gate can
+    check the file read back against that printer's bed."""
+    a = _adapter()
+    a._printer_model = "prusa_mk4"
+    return a
+
+
 class TestPrintControl:
     def test_start_print(self):
-        a = _adapter()
+        a = _model_set_up()
         usb_list = _mock_response(json_data={
             "children": [
                 {"display_name": "benchy.gcode", "name": "BENCHY.GCO", "type": "PRINT_FILE", "size": 123},
             ],
         })
-        local_404 = _mock_response(status_code=404, ok=False)
-        local_404.text = "Not Found"
-        start_resp = _mock_response(status_code=204)
-        with patch.object(a._session, "request", side_effect=[usb_list, local_404, start_resp]) as mock_request:
+        routes = {
+            ("GET", "/api/v1/files/usb"): usb_list,
+            ("GET", "/api/v1/files/usb/BENCHY.GCO"): _file_record("BENCHY.GCO", "/usb/BENCHY.GCO"),
+            ("GET", "/usb/BENCHY.GCO"): _file_bytes(),
+            ("POST", "/api/v1/files/usb/BENCHY.GCO"): _mock_response(status_code=204),
+        }
+        with patch.object(a._session, "request", side_effect=_routed(routes)) as mock_request:
             result = a.start_print("benchy.gcode")
 
         assert result.success is True
-        assert "/api/v1/files/usb/BENCHY.GCO" in mock_request.call_args_list[2].args[1]
+        assert _paths(mock_request, "POST") == ["/api/v1/files/usb/BENCHY.GCO"]
+        # The safety gate read the printer's own copy before the start.
+        assert "/usb/BENCHY.GCO" in _paths(mock_request, "GET")
 
     def test_start_print_resolves_display_name_to_short_name(self):
-        a = _adapter()
+        a = _model_set_up()
         usb_list = _mock_response(json_data={
             "children": [
                 {
@@ -412,19 +486,21 @@ class TestPrintControl:
                 },
             ],
         })
-        local_404 = _mock_response(status_code=404, ok=False)
-        local_404.text = "Not Found"
-        start_resp = _mock_response(status_code=204)
-        with patch.object(a._session, "request", side_effect=[usb_list, local_404, start_resp]) as mock_request:
+        routes = {
+            ("GET", "/api/v1/files/usb"): usb_list,
+            ("GET", "/api/v1/files/usb/WHISTL~1.GCO"): _file_record("WHISTL~1.GCO", "/usb/WHISTL~1.GCO"),
+            ("GET", "/usb/WHISTL~1.GCO"): _file_bytes(),
+            ("POST", "/api/v1/files/usb/WHISTL~1.GCO"): _mock_response(status_code=204),
+        }
+        with patch.object(a._session, "request", side_effect=_routed(routes)) as mock_request:
             result = a.start_print("Whistle_200um_MINI_PLA_32m.gcode")
 
         assert result.success is True
-        assert "/api/v1/files/usb/WHISTL~1.GCO" in mock_request.call_args_list[2].args[1]
+        assert _paths(mock_request, "POST") == ["/api/v1/files/usb/WHISTL~1.GCO"]
+        assert "/usb/WHISTL~1.GCO" in _paths(mock_request, "GET")
 
     def test_start_print_falls_back_to_local_when_usb_forbidden(self):
-        a = _adapter()
-        usb_404 = _mock_response(status_code=404, ok=False)
-        usb_404.text = "Not Found"
+        a = _model_set_up()
         local_list = _mock_response(json_data={
             "children": [
                 {"display_name": "benchy.gcode", "name": "BENCHY.GCO", "type": "PRINT_FILE", "size": 100},
@@ -432,18 +508,24 @@ class TestPrintControl:
         })
         usb_403 = _mock_response(status_code=403, ok=False)
         usb_403.text = "Forbidden"
-        local_start = _mock_response(status_code=204)
+        raw = "/api/files/local/PrusaLink gcodes/BENCHY.GCO/raw"
+        routes = {
+            ("GET", "/api/v1/files/local"): local_list,
+            ("GET", "/api/v1/files/local/BENCHY.GCO"): _file_record("BENCHY.GCO", raw),
+            ("GET", raw.replace(" ", "%20")): _file_bytes(),
+            ("POST", "/api/v1/files/usb/BENCHY.GCO"): usb_403,
+            ("POST", "/api/v1/files/local/BENCHY.GCO"): _mock_response(status_code=204),
+        }
 
-        with patch.object(
-            a._session,
-            "request",
-            side_effect=[usb_404, local_list, usb_403, local_start],
-        ) as mock_request:
+        with patch.object(a._session, "request", side_effect=_routed(routes)) as mock_request:
             result = a.start_print("benchy.gcode")
 
         assert result.success is True
-        assert "/api/v1/files/usb/BENCHY.GCO" in mock_request.call_args_list[2].args[1]
-        assert "/api/v1/files/local/BENCHY.GCO" in mock_request.call_args_list[3].args[1]
+        assert _paths(mock_request, "POST") == [
+            "/api/v1/files/usb/BENCHY.GCO",
+            "/api/v1/files/local/BENCHY.GCO",
+        ]
+        assert raw.replace(" ", "%20") in _paths(mock_request, "GET")
 
     def test_cancel_print(self):
         a = _adapter()
@@ -554,22 +636,143 @@ class TestDeleteFile:
 # ---------------------------------------------------------------------------
 
 
+_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+
+#: PrusaLink's own answer to GET /api/v1/cameras on a Raspberry Pi (prusa/link/web/cameras.py).
+_LISTED = {"camera_list": [{"camera_id": "cam1", "config": {"name": "Pi camera"}, "connected": True}]}
+
+
+def _picture(content: bytes = _PNG, *, age_s: int = 5, interval_s: int = 31, status_code: int = 200) -> MagicMock:
+    """A /api/v1/cameras/snap answer stamped as PrusaLink stamps it: taken, taken plus the interval, sent."""
+    from email.utils import format_datetime
+    from datetime import datetime, timedelta, timezone
+
+    sent = datetime(2026, 12, 11, 12, 0, 0, tzinfo=timezone.utc)
+    taken = sent - timedelta(seconds=age_s)
+    resp = _mock_response(status_code=status_code, content=content)
+    resp.headers = {
+        "Last-Modified": format_datetime(taken, usegmt=True),
+        "Expires": format_datetime(taken + timedelta(seconds=interval_s), usegmt=True),
+        "Date": format_datetime(sent, usegmt=True),
+    }
+    return resp
+
+
+def _camera_routes(cameras: MagicMock, snap: MagicMock | Exception | None = None):
+    """A session that answers the camera list and the picture by path, and counts the pictures asked for."""
+    asked: list[str] = []
+
+    def request(method: str, url: str, **kwargs: Any) -> MagicMock:
+        path = urlsplit(url).path
+        asked.append(path)
+        if path == "/api/v1/cameras":
+            return cameras
+        if path == "/api/v1/cameras/snap":
+            if isinstance(snap, Exception):
+                raise snap
+            return snap
+        raise AssertionError(f"unexpected request {path}")
+
+    return request, asked
+
+
+class TestCamera:
+    """PrusaLink says it has a camera only when the printer lists a connected one."""
+
+    def test_a_listed_connected_camera_is_a_camera(self):
+        a = _adapter()
+        request, _ = _camera_routes(_mock_response(json_data=_LISTED))
+        with patch.object(a._session, "request", side_effect=request):
+            assert a.has_camera is True
+            assert a.snapshot_source == "printer"
+            assert a.capabilities.can_snapshot is True
+
+    def test_the_spec_s_bare_list_is_read_too(self):
+        a = _adapter()
+        cameras = _mock_response()
+        cameras.json.return_value = _LISTED["camera_list"]
+        request, _ = _camera_routes(cameras)
+        with patch.object(a._session, "request", side_effect=request):
+            assert a.has_camera is True
+
+    @pytest.mark.parametrize(
+        "cameras",
+        [
+            _mock_response(json_data={"camera_list": []}),
+            _mock_response(json_data={"camera_list": [{"camera_id": "cam1", "connected": False}]}),
+            _mock_response(status_code=404, ok=False),
+        ],
+        ids=["none listed", "listed, not connected", "printer firmware, no camera list"],
+    )
+    def test_no_connected_camera_is_no_camera(self, cameras):
+        a = _adapter()
+        request, asked = _camera_routes(cameras)
+        with patch.object(a._session, "request", side_effect=request):
+            assert a.has_camera is False
+            assert a.snapshot_source is None
+            assert a.get_snapshot() is None
+        assert "/api/v1/cameras/snap" not in asked
+
+    def test_an_unreadable_list_is_no_camera_never_a_fault(self):
+        a = _adapter()
+        with patch.object(a._session, "request", side_effect=requests.ConnectionError("down")):
+            assert a.has_camera is False
+
+    def test_the_answer_is_kept_for_a_minute(self):
+        a = _adapter()
+        request, asked = _camera_routes(_mock_response(json_data=_LISTED))
+        with patch.object(a._session, "request", side_effect=request):
+            assert a.has_camera and a.has_camera and a.has_camera
+        assert asked.count("/api/v1/cameras") == 1
+
+
 class TestSnapshot:
     def test_snapshot_success(self):
         a = _adapter()
-        resp = _mock_response(content=b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
-        with patch.object(a._session, "request", return_value=resp):
+        request, _ = _camera_routes(_mock_response(json_data=_LISTED), _picture())
+        with patch.object(a._session, "request", side_effect=request):
             data = a.get_snapshot()
 
-        assert data == b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+        assert data == _PNG
 
     def test_snapshot_no_camera(self):
         a = _adapter()
-        _mock_response(status_code=204, ok=False)
         with patch.object(a._session, "request", side_effect=Exception("no camera")):
             data = a.get_snapshot()
 
         assert data is None
+
+    def test_a_camera_with_no_picture_yet_says_so(self):
+        a = _adapter()
+        request, _ = _camera_routes(_mock_response(json_data=_LISTED), _picture(b"", status_code=204))
+        with patch.object(a._session, "request", side_effect=request):
+            with pytest.raises(CameraStreamError, match="hasn't taken a picture yet") as caught:
+                a.get_snapshot()
+        assert caught.value.code == "CAMERA_NO_CURRENT_PICTURE"
+
+    def test_an_old_picture_is_not_the_printer_now(self):
+        a = _adapter()
+        request, _ = _camera_routes(_mock_response(json_data=_LISTED), _picture(age_s=600, interval_s=31))
+        with patch.object(a._session, "request", side_effect=request):
+            with pytest.raises(CameraStreamError, match="10 minutes ago") as caught:
+                a.get_snapshot()
+        assert caught.value.code == "CAMERA_NO_CURRENT_PICTURE"
+
+    def test_a_picture_with_no_time_on_it_is_not_trusted(self):
+        a = _adapter()
+        picture = _picture()
+        picture.headers = {}
+        request, _ = _camera_routes(_mock_response(json_data=_LISTED), picture)
+        with patch.object(a._session, "request", side_effect=request):
+            with pytest.raises(CameraStreamError, match="didn't say when"):
+                a.get_snapshot()
+
+    def test_a_camera_gone_since_the_list_is_no_camera(self):
+        a = _adapter()
+        request, _ = _camera_routes(_mock_response(json_data=_LISTED), _mock_response(status_code=404, ok=False))
+        with patch.object(a._session, "request", side_effect=request):
+            assert a.get_snapshot() is None
+            assert a.has_camera is False
 
 
 # ---------------------------------------------------------------------------
@@ -594,7 +797,7 @@ class TestRetryLogic:
         resp = _mock_response(status_code=404, ok=False)
         resp.text = "Not Found"
         with patch.object(a._session, "request", return_value=resp):
-            with pytest.raises(PrinterError, match="HTTP 404"):
+            with pytest.raises(PrinterError, match="doesn't offer what Kiln asked for"):
                 a._get_json("/api/v1/nonexistent")
 
 
@@ -788,7 +991,7 @@ class TestBadApiKeyOnRaspberryPiPrusaLink:
             a._request("GET", "/api/v1/status")
 
         message = str(exc_info.value)
-        assert "Bad X-Api-Key" in message
+        assert "refused the API key" in message
         assert "API key" in message
         assert "web page" in message
         assert "permissions" not in message
@@ -803,8 +1006,8 @@ class TestBadApiKeyOnRaspberryPiPrusaLink:
             a._request("POST", "/api/v1/files/usb/WHISTL~1.GCO")
 
         message = str(exc_info.value)
-        assert "8.3" not in message
-        assert "Bad X-Api-Key" in message
+        assert "short name" not in message
+        assert "refused the API key" in message
 
     def test_list_files_does_not_fall_back_across_roots_on_a_bad_key(self):
         a = _adapter()
@@ -814,7 +1017,7 @@ class TestBadApiKeyOnRaspberryPiPrusaLink:
         ):
             a.list_files()
 
-        assert "Bad X-Api-Key" in str(exc_info.value)
+        assert "refused the API key" in str(exc_info.value)
         assert "storage roots" not in str(exc_info.value)
         assert req.call_count == 1, "a refused key is the same on every root; stop at the first"
 

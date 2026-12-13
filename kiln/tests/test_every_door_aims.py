@@ -1,30 +1,12 @@
 """Every door that starts a print aims the same way.
 
-``upload_file``, ``start_print`` and ``set_temperature`` learned to take a
-``printer_name``.  They are not the only way to reach a printer: seven
-sibling tools slice-and-print, generate-and-print, retry-with-fix,
-monitor-a-print, download-and-upload, print one plate object.  Five of
-them have accepted a ``printer_name`` for longer than the aimed verbs
-have existed — and each one resolved it, aimed its emergency latch, and
-then asked the DEFAULT printer two questions that decide whether the
-print is safe to start:
-
-  * ``preflight_check()`` with no name, so a tool aimed at the second
-    machine was cleared to print by the first machine being idle; and
-  * ``notify_print_started()`` on the heater watchdog, one process-wide
-    instance around the default adapter, which then believed itself busy
-    and stopped its idle tick from ever cooling a default printer left
-    sitting hot.
-
-Both were live, not hypothetical: no new parameter was needed to reach
-them, only a bench with two printers.
-
-The fix is a shared path rather than a guard per door — a guard per door
-is the same bug with more places to forget it.  ``_note_print_started``
-owns the ownership rule, and the pre-flight verdict follows the name the
-caller already passed.  The structural tests here are what stop the next
-tool from growing its own copy: they read the source, so a door added
-next year is covered without anyone remembering this file exists.
+Every tool that starts a print and takes a ``printer_name`` asks that named
+printer, not the default one, both questions that decide whether the print
+is safe to start: ``preflight_check()`` and the heater watchdog's
+``notify_print_started()``.  ``_note_print_started`` owns the ownership rule,
+and the pre-flight verdict follows the name the caller passed.  The
+structural tests here read the source, so a door added later is covered
+without anyone remembering this file exists.
 """
 
 from __future__ import annotations
@@ -76,11 +58,8 @@ def _params(fn) -> set[str]:
 def test_only_the_shared_helper_tells_the_heater_watchdog_a_print_started():
     """One owner for the ownership rule.
 
-    Every tool that started a print used to call this itself, and each
-    call was a separate chance to tell the default printer's watchdog
-    about a machine it does not watch.  A new start-side tool should get
-    the guard by calling ``_note_print_started``, not by remembering that
-    the guard exists.
+    Only ``_note_print_started`` tells the heater watchdog a print
+    started; a new start-side tool calls it.
     """
     # One exemption, named rather than silent: the PRINT_STARTED event-bus
     # handler gets an Event, not an adapter, so it has no machine to check.
@@ -254,10 +233,8 @@ def _ended_event(printer_name: str | None):
 def test_a_failure_on_one_machine_leaves_the_others_watchdog_alone(monkeypatch):
     """``kiln.print_recovery`` publishes PRINT_FAILED with a printer in it.
 
-    The handler used to drop the event and tear down the DEFAULT printer's
-    watchdog, so a failure on the second machine silently removed Layer 5
-    cover from a live print on the first — and left the failed machine's
-    own watchdog running.
+    The handler tears down only the named printer's watchdog, so a
+    failure on one machine leaves every other machine's watchdog in place.
     """
     garage, workshop = _two_printers(monkeypatch)
     stopped: list[str | None] = []
@@ -292,7 +269,7 @@ def test_a_failure_elsewhere_does_not_start_the_defaults_cooldown(monkeypatch):
     assert ended == ["ended"]
 
 
-def test_an_event_naming_nobody_keeps_the_old_behaviour(monkeypatch):
+def test_an_event_naming_nobody_keeps_the_old_behavior(monkeypatch):
     """An event with no printer in it is what every publisher sent before
     this handler could read one; it must still mean the default printer."""
     garage, workshop = _two_printers(monkeypatch)
@@ -439,37 +416,3 @@ def test_one_helper_owns_the_consent_rule():
                     if "preview" in seg.lower():
                         offenders.append(f"{path.name}::{fn.name}:{node.lineno}")
     assert offenders == [], f"preview gate validated outside the helper: {offenders}"
-
-
-# ---------------------------------------------------------------------------
-# A retry is gated on whether the object changed, not on whether it retried
-# ---------------------------------------------------------------------------
-
-
-def test_a_reprint_of_the_same_object_is_not_re_asked():
-    """Hotter nozzle, same shape: this is the print already approved."""
-    assert server._retry_changes_the_object({"temperature": "215"}, False) is False
-    assert server._retry_changes_the_object({}, False) is False
-    assert server._retry_changes_the_object(None, False) is False
-
-
-def test_a_repaired_mesh_is_a_different_object():
-    assert server._retry_changes_the_object({"temperature": "215"}, True) is True
-
-
-def test_an_override_we_do_not_recognise_counts_as_a_change():
-    """The allowlist is deliberately the safe way round.
-
-    Naming the geometry-changing keys means an incomplete list prints an
-    unapproved shape.  Naming the harmless ones means an incomplete list
-    asks one extra question.
-    """
-    assert server._retry_changes_the_object({"support_material": "1"}, False) is True
-    assert server._retry_changes_the_object({"a_key_from_2027": "x"}, False) is True
-
-
-def test_the_allowlist_holds_only_appearance_neutral_settings():
-    """Guard against someone adding a geometry key to the safe list."""
-    banned = ("support", "raft", "brim", "orient", "rotate", "scale", "layer_height")
-    for key in server._APPEARANCE_NEUTRAL_OVERRIDES:
-        assert not any(b in key for b in banned), f"{key} changes the object"

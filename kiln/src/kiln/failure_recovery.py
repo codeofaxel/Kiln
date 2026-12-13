@@ -349,7 +349,7 @@ def classify_failure(
         best_score = 0.1
         evidence.append("No strong signal — failure type unknown")
 
-    # Normalise confidence to 0.0 - 1.0
+    # Normalize confidence to 0.0 - 1.0
     confidence = min(best_score, 1.0)
 
     time_seconds = 0

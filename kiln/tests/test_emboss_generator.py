@@ -53,6 +53,13 @@ class TestGetDefaultDepth:
 
         assert get_default_depth("UnknownMaterial") == 0.8
 
+    def test_a_name_is_matched_whatever_its_case(self):
+        from kiln.emboss_generator import MATERIAL_DEPTHS, get_default_depth
+
+        for name, depth in MATERIAL_DEPTHS.items():
+            assert get_default_depth(name.lower()) == depth
+            assert get_default_depth(f" {name.upper()} ") == depth
+
 
 # ---------------------------------------------------------------------------
 # Tests: generate_emboss_scad
@@ -172,20 +179,8 @@ class TestGenerateEmbossScad:
 
 
 class TestHeightmapDebossProportionalCut:
-    """Pin: heightmap-deboss must produce a flat-topped, varying-bottom prism
-    so the cut depth is proportional to the heightmap value at every pixel,
-    not a step function that only cuts where hmap > ~0.92.
-
-    Pre-fix, _heightmap_content_block emitted a positive Z scale and
-    generate_emboss_scad translated to cz - depth_mm. The result was a
-    flat-bottomed, varying-top prism whose top only reached the face surface
-    when hmap >= depth/(depth+0.1) ≈ 0.92, producing sparse 1.2mm pinpoint
-    pits and zero cut elsewhere. Visible on any product with a recessed face
-    (jewelry tray, ashtray, divided tray) and on flat plates too.
-
-    Fix: flip Z scale negative AND translate to cz so the flat top sits at
-    the face surface and the varying bottom extends INTO the material by
-    (depth+0.1)*hmap, giving a proportional cut at every column.
+    """Pin: heightmap-deboss cuts to a depth proportional to the heightmap
+    value at every pixel, with the flat side of the cut at the face surface.
     """
 
     def _heightmap_content_info(self, tmp_path) -> dict:
@@ -217,9 +212,8 @@ class TestHeightmapDebossProportionalCut:
         assert ", -1.300000])" in scad_code, (
             f"Expected negative Z scale on surface(); got:\n{scad_code}"
         )
-        # Translate Z must equal cz, not cz - depth_mm. Pre-fix value 8.8
-        # would put the prism's flat side below the face surface, producing
-        # the step-function cut.
+        # Translate Z must equal cz so the flat side of the cut sits at the
+        # face surface.
         assert "10.000000])" in scad_code, (
             f"Expected translate Z = cz = 10.0; got:\n{scad_code}"
         )
@@ -230,7 +224,7 @@ class TestHeightmapDebossProportionalCut:
         assert "difference()" in scad_code
 
     def test_emboss_keeps_positive_z_scale(self, tmp_path):
-        """Emboss path was always correct; pin so the deboss fix doesn't regress it."""
+        """Pin: the emboss path keeps its own placement."""
         from kiln.emboss_generator import generate_emboss_scad
 
         result = generate_emboss_scad(
@@ -294,7 +288,7 @@ class TestOpenscadVersionYear:
 
 
 # ---------------------------------------------------------------------------
-# Tests: get_openscad_version — caching behaviour
+# Tests: get_openscad_version — caching behavior
 # ---------------------------------------------------------------------------
 
 class TestGetOpenscadVersionCaching:
@@ -310,7 +304,8 @@ class TestGetOpenscadVersionCaching:
             _mod._openscad_version_cache = None
 
             with patch.object(_mod, "_detect_openscad_version", return_value="2024.12.19") as mock_detect, \
-                 patch.object(_mod, "_find_openscad", return_value="/fake/openscad"):
+                 patch("kiln.openscad_setup._candidates", return_value=[__file__]), \
+                 patch("kiln.openscad_setup.os.access", return_value=True):
                 first = get_openscad_version()
                 second = get_openscad_version()
 
@@ -522,7 +517,7 @@ class TestFindOpenscadProbe:
         try:
             with patch.dict(os.environ, {"KILN_OPENSCAD_PATH": bad}), \
                  patch("kiln.emboss_generator.platform.system", return_value="Linux"), \
-                 patch("kiln.emboss_generator.shutil.which", return_value=good), \
+                 patch("kiln.openscad_setup._candidates", return_value=[good]), \
                  patch("kiln.emboss_generator.os.path.isfile", side_effect=lambda p: p in executable), \
                  patch("kiln.emboss_generator.os.access", side_effect=lambda p, _m: p in executable), \
                  patch("kiln.emboss_generator.subprocess.run", side_effect=fake_run):
@@ -554,7 +549,7 @@ class TestFindOpenscadProbe:
         try:
             with patch.dict(os.environ, {"KILN_OPENSCAD_PATH": bad}), \
                  patch("kiln.emboss_generator.platform.system", return_value="Linux"), \
-                 patch("kiln.emboss_generator.shutil.which", return_value=good), \
+                 patch("kiln.openscad_setup._candidates", return_value=[good]), \
                  patch("kiln.emboss_generator.os.path.isfile", side_effect=lambda p: p in executable), \
                  patch("kiln.emboss_generator.os.access", side_effect=lambda p, _m: p in executable), \
                  patch("kiln.emboss_generator.subprocess.run", side_effect=fake_run):
@@ -573,7 +568,7 @@ class TestFindOpenscadProbe:
         try:
             with patch.dict(os.environ, {"KILN_OPENSCAD_PATH": good}), \
                  patch("kiln.emboss_generator.platform.system", return_value="Linux"), \
-                 patch("kiln.emboss_generator.shutil.which", return_value=None), \
+                 patch("kiln.openscad_setup._candidates", return_value=[]), \
                  patch("kiln.emboss_generator.os.path.isfile", side_effect=lambda p: p == good), \
                  patch("kiln.emboss_generator.os.access", side_effect=lambda p, _m: p == good), \
                  patch(
@@ -618,7 +613,7 @@ class TestFindOpenscadProbe:
         try:
             with patch.dict(os.environ, {"KILN_OPENSCAD_PATH": env_path}), \
                  patch("kiln.emboss_generator.platform.system", return_value="Linux"), \
-                 patch("kiln.emboss_generator.shutil.which", return_value=path_path), \
+                 patch("kiln.openscad_setup._candidates", return_value=[path_path]), \
                  patch("kiln.emboss_generator.os.path.isfile", side_effect=lambda p: p in executable), \
                  patch("kiln.emboss_generator.os.access", side_effect=lambda p, _m: p in executable), \
                  patch("kiln.emboss_generator.subprocess.run", side_effect=fake_run), \
@@ -943,7 +938,7 @@ class TestOpenscadVersionWarning:
         from kiln.emboss_generator import _openscad_install_command
 
         with patch("kiln.emboss_generator.platform.system", return_value="Darwin"):
-            assert "openscad@snapshot" in _openscad_install_command()
+            assert "install-openscad" in _openscad_install_command()
         with patch("kiln.emboss_generator.platform.system", return_value="Linux"):
             assert "snap install openscad --edge" in _openscad_install_command()
         with patch("kiln.emboss_generator.platform.system", return_value="Windows"):
@@ -977,7 +972,7 @@ class TestOpenscadVersionWarning:
         assert w is not None
         assert w["version"] == "2021.01"
         assert w["status"] == "outdated"
-        assert "snapshot" in w["install_command"]
+        assert w["install_command"].endswith("install-openscad")
         # The message must NOT hardcode a year — a user on 2022/2023 (also < 2024)
         # must never be told they are on "2021".  The accurate version is its own field.
         assert "2021" not in w["message"]
@@ -1223,9 +1218,8 @@ class TestRimGuardOnRoundFaces:
 
 class TestCarveFollowsTheTiltedFace:
     def test_a_leaning_backrest_is_not_carved_as_upright(self):
-        """A phone stand's backrest leans 25 degrees; snapped to vertical,
-        the carve slab crossed the plate along one band and cut only the
-        logo stroke that happened to lie on it."""
+        """On a tilted face (a phone stand's backrest leaning 25 degrees) the
+        carve follows the face's own tilt, so the whole mark is cut."""
         import math
 
         from kiln.emboss_generator import _rotation_for_normal
@@ -1367,3 +1361,34 @@ class TestTheMarginIsNotAWarning:
 
     def test_a_named_width_the_margin_cuts_is_still_said(self, tmp_path):
         assert self._margin_warnings(tmp_path, absolute_size_mm=26.0)
+
+
+@pytest.mark.use_real_openscad_probe
+class TestAFailedOpenSCADCheckIsNotForever:
+    """One failed check is trusted for a minute, then made again, so one slow
+    check does not refuse every later make until a restart."""
+
+    def test_a_failed_check_is_made_again_after_a_minute(self, monkeypatch):
+        import kiln.emboss_generator as mod
+
+        answers = [subprocess.TimeoutExpired(["openscad", "--version"], 5),
+                   subprocess.CompletedProcess(["openscad"], 0, stdout="", stderr="OpenSCAD version 2024.12.19")]
+
+        def fake_run(cmd, **kwargs):
+            answer = answers.pop(0)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        clock = [1000.0]
+        monkeypatch.setattr(mod, "run_openscad", fake_run)
+        monkeypatch.setattr(mod.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(mod, "_openscad_probe_cache", {})
+        monkeypatch.setattr(mod, "_openscad_probe_failed_at", {}, raising=False)
+
+        assert mod._probe_openscad_runs("/x/openscad")[0] is False
+        clock[0] += 10
+        assert mod._probe_openscad_runs("/x/openscad")[0] is False  # still within the minute
+        assert len(answers) == 1, "a failure inside the minute is not checked again"
+        clock[0] += 60
+        assert mod._probe_openscad_runs("/x/openscad") == (True, None)

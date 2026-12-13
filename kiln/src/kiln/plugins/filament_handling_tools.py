@@ -96,7 +96,13 @@ def run_filament_op(
     """
     import kiln.server as _srv
     from kiln.hotend_safety import MOLTEN_FILAMENT_WARNING
-    from kiln.printers.base import FilamentHandlingUnsupported, PlateClearRequired, PrinterError
+    from kiln.printer_model_check import MISMATCH_CODE
+    from kiln.printers.base import (
+        FilamentHandlingUnsupported,
+        PlateClearRequired,
+        PrinterError,
+        PrinterModelDisagrees,
+    )
     from kiln.registry import PrinterNotFoundError
 
     verb = {
@@ -157,16 +163,7 @@ def run_filament_op(
         # The burn warning, at the one door every surface goes through — the
         # MCP tools and the CLI both land here, so neither can be forgotten.
         #
-        # Narrow on purpose. A purge IS the clog test: a person stands over
-        # the nozzle watching for a clean stream, so it always warns. A load
-        # or unload that SUCCEEDED was machine-driven and needs nothing; one
-        # that FAILED is the moment a human starts pulling at things, so that
-        # warns too. Warning on a clean spool change would be the noise that
-        # teaches people to skip the line.
-        #
-        # troubleshoot_printer names this tool as the next step in the very
-        # branch that fires its own warning — so without this, the warning
-        # stopped one call short of the moment it describes.
+        # A purge always warns; a load or unload warns only when it failed.
         warn = (action in ("purge", "wipe") or not result.success) and not kwargs.get("plan_only")
         outcome = _outcome(result)
         if not result.success:
@@ -204,9 +201,12 @@ def run_filament_op(
         # rides beside the sentence, never inside it -- the same fields
         # the homing door carries.
         why = getattr(exc, "why_fields", None)
+        from kiln import bench
+
         return _srv._error_dict(
             str(exc), code="UNSUPPORTED",
-            extra={"outcome": "failed", **(why if isinstance(why, dict) else {})},
+            extra={"outcome": "failed", **(why if isinstance(why, dict) else {}),
+                   **bench.offer_fields(adapter, [action], "motion_refusal")},
         )
     except PlateClearRequired as exc:
         # The plate record (or the plan's own "this presses the plate")
@@ -217,10 +217,12 @@ def run_filament_op(
             str(exc), code="PLATE_CLEAR_REQUIRED",
             extra={"outcome": "failed", "snapshot_path": exc.snapshot_path, "plate_clear_required": True},
         )
+    except PrinterModelDisagrees as exc:
+        return _srv._error_dict(str(exc), code=MISMATCH_CODE, extra={"outcome": "failed"})
     except (PrinterError, RuntimeError) as exc:
         # The gate refused (or the transport did) before anything moved.
         return _srv._error_dict(
-            f"Failed to {action} {what}: {exc}", extra={"outcome": "failed"}
+            f"Kiln couldn't {action} {what}: {exc}", extra={"outcome": "failed"}
         )
     except Exception as exc:
         _logger.exception("Unexpected error in %s", tool_name)
@@ -287,12 +289,9 @@ def load_filament(
       (``error_code`` / ``error_hint``).
 
     On Bambu Lab that check binds what Kiln sends, not what the routine
-    does: the firmware heats to its own flush temperature for a filament
-    change (250 °C observed on an A1 asked for 215, the ``M109 S250`` its
-    own start sequence sets) and drops to the requested target only when
-    the routine finishes.  The answer reports the temperature the firmware
-    actually used (``firmware_hotend_target_c``) beside the one Kiln
-    validated; the gate is not widened to match it.
+    does.  The answer reports the temperature the firmware actually used
+    (``firmware_hotend_target_c``) beside the one Kiln validated; the gate
+    is not widened to match it.
 
     Where the declared model's own purge position is served one plan at a time through Kiln's hosted service for a printer paired to your Kiln sign-in, free, and kept on your machine so it works offline, the head is parked over the purge chute
     before the routine runs, so its purge falls into the chute instead of

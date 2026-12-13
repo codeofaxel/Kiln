@@ -610,7 +610,7 @@ class TestLevel:
 
     def test_level_trigger(self, runner, mock_adapter, config_file):
         mock_mgr = MagicMock()
-        mock_mgr.trigger_level.return_value = {"message": "Bed leveling triggered"}
+        mock_mgr.trigger_level.return_value = {"success": True, "verdict": "leveled", "message": "Bed leveled."}
         p1, p2, p3 = _patch_adapter(mock_adapter, config_file)
         with p1, p2, p3, \
              patch("kiln.bed_leveling.BedLevelManager", return_value=mock_mgr), \
@@ -926,12 +926,9 @@ class TestOrderingWithoutTheOrderService:
         assert len(messages) == 1, messages
 
     @pytest.mark.parametrize("args", [
-        ["order", "countries", "--json"],
         ["order", "recommend", "functional", "--json"],
         ["order", "estimate", "FDM", "--volume", "10", "--json"],
         ["order", "timeline", "FDM", "--json"],
-        ["order", "validate-address", "--street", "1 Main St", "--city", "Austin",
-         "--state", "TX", "--postal-code", "78701", "--country", "US", "--json"],
     ], ids=lambda args: args[1])
     def test_the_order_commands_that_need_no_order_service_still_answer(self, runner, args):
         result = runner.invoke(cli, args)

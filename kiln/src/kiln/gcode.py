@@ -115,9 +115,6 @@ _DIALECT_ALLOWED: dict[GCodeDialect, set[str]] = {
 
 #: Lines a dialect's own slicer writes that are not a G/M/T command word and
 #: are passed through unjudged rather than refused as unrecognised text.
-#: Bambu Studio's machine start templates (A2L, H2C, P2S, X2D at 02.08)
-#: carry ``SYNC R0 T120`` (its time-estimate directive) and a banner line
-#: of ``=`` signs with no ``;`` in front of it; the firmware takes both.
 #: Every other dialect refuses a line it cannot read as a command.
 _DIALECT_PLAIN_LINES: dict[GCodeDialect, re.Pattern[str]] = {
     GCodeDialect.BAMBU: re.compile(r"^(?:SYNC\b.*|=+\s.*\s=+)$"),
@@ -187,8 +184,7 @@ _HEAT_COMMANDS: dict[str, str] = {
 #: The words a heat command states a target in: ``S`` (set), ``R`` (a
 #: target too: wait for it in either direction), and on M104/M109 ``B``
 #: (Marlin's autotemp ceiling, which the hotend may be driven up to).
-#: Every one on the line is judged, because a firmware takes the LAST of a
-#: repeated word and a check that read the first passed ``M104 S200 S330``.
+#: Every one on the line is judged, the last of a repeated word included.
 _HEAT_TARGET_WORDS: dict[str, str] = {"M104": "SRB", "M109": "SRB", "M143": "S", "M303": "S"}
 _HEAT_TARGET_WORDS_DEFAULT = "SR"
 
@@ -213,6 +209,71 @@ _PRINT_START_COMMANDS: dict[str, str] = {
     "M23": "Selecting a file to print (M23) is blocked -- use the start_print tool, which shows the print first",
     "M24": "Starting an SD print (M24) is blocked -- use start_print (shown and signed off first) or resume_print",
     "M32": "Starting a print from a file (M32) is blocked -- use the start_print tool, which shows the print first",
+}
+
+# Raw G-code that runs a file on the printer by its path.  A print file run
+# that way starts around the door that shows it, so only the printer's own
+# macros may be run: RepRapFirmware's system folder (where a name with no
+# folder is looked for), its macros folder and its filaments folder (whose
+# files the filament load and unload words run), read exactly or not at
+# all.  Writing or moving a file into any of them, or pointing the system
+# folder somewhere else, would make any file one.
+_MACRO_FOLDERS: tuple[str, ...] = ("/sys/", "/macros/", "/filaments/")
+#: The macro folders as a sentence names them.
+_MACRO_FOLDER_NAMES = (
+    ", ".join(f.rstrip("/") for f in _MACRO_FOLDERS[:-1]) + f" or {_MACRO_FOLDERS[-1].rstrip('/')}"
+)
+#: Files the firmware keeps in its system folder to start the print a power
+#: failure or a pause cut off again.  Run by path they restart that print.
+_RESUME_FILES: frozenset[str] = frozenset({"/sys/resurrect.g", "/sys/resurrect-prologue.g"})
+_RESUMES_A_PRINT = (
+    "Restarting an interrupted print from the printer's resume file is blocked -- it starts the print's "
+    "file again with nobody asked; resume a paused print with resume_print, or one a power failure "
+    "stopped from the printer's own screen"
+)
+_RUNS_A_FILE: dict[str, str] = {
+    "M98": (
+        "Running a file by path (M98) is blocked unless it names, in quotes, one of the printer's own "
+        f"macros in {_MACRO_FOLDER_NAMES} -- a print file starts through start_print, which shows the print first"
+    ),
+    "M471": (
+        "Moving a file (M471) is blocked unless it names, in quotes, a place outside the printer's "
+        f"{_MACRO_FOLDER_NAMES} folders -- a file there runs as a macro, which no one is shown first"
+    ),
+    "M505": (
+        "Changing the printer's system folder (M505) is blocked -- the files there run as macros, which "
+        "no one is shown first"
+    ),
+    # RepRapFirmware's and Marlin's own word for the same restart.
+    "M916": _RESUMES_A_PRINT.replace("from the printer's resume file", "after a power failure (M916)"),
+    "M1000": _RESUMES_A_PRINT.replace("from the printer's resume file", "after a power failure (M1000)"),
+}
+#: Words that write a file on the printer, and the folder a bare name lands in.
+_WRITES_A_FILE: dict[str, str] = {"M28": "/gcodes", "M559": "/sys", "M560": "/www"}
+#: Where each of those writes when no file is named.
+_WRITES_BY_DEFAULT: dict[str, str] = {"M559": "/sys/config.g", "M560": "/www/index.html"}
+#: Words that run the files of the filament named in ``S`` (load, unload, its
+#: settings) from the filaments folder.
+_FILAMENT_WORDS = frozenset({"M701", "M702", "M703"})
+_RUNS_A_FILAMENT_FILE = (
+    "{word} is blocked unless the filament it names (S) is one plain name in quotes -- no folder, no step up, "
+    "no expression -- because a name that reaches outside the printer's filaments folder runs a file no one "
+    "is shown first"
+)
+_MAKES_A_FOLDER = (
+    "Making a folder (M470) is blocked unless it names, in quotes, a place outside the printer's "
+    f"{_MACRO_FOLDER_NAMES} folders -- the files there run as macros, which no one is shown first"
+)
+_WRITES_INTO_A_MACRO_FOLDER = (
+    "Writing a file into the printer's " + _MACRO_FOLDER_NAMES + " folder ({word}) is blocked unless it names, "
+    "readably, a place outside them -- a file there runs as a macro, which no one is shown first"
+)
+#: Macro words, in a print file, that start another file on the printer.
+_MACRO_STARTS: dict[str, str] = {
+    "SDCARD_PRINT_FILE": (
+        "Starting a print from a file (SDCARD_PRINT_FILE) is blocked -- use the start_print tool, which "
+        "shows the print first"
+    ),
 }
 
 # Commands that are unconditionally blocked.
@@ -265,17 +326,13 @@ _MATERIAL_TEMPS: dict[str, tuple[float, float, float, float]] = {
 #: and an explicit plus.  No exponent form: nothing that emits G-code
 #: writes one, and an ``E`` after digits is the extruder word.  Every
 #: reader that pulls an axis value out of a line uses this ONE spelling
-#: (``axis_value`` / ``has_axis_word`` below) — a private
-#: ``E([-+]?\d+\.?\d*)`` silently drops three quarters of a plate's
-#: plastic, and a spelling stated twice drifts.
+#: (``axis_value`` / ``has_axis_word`` below).
 GCODE_NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)"
 
 #: A slicer's feature line in every spelling Kiln reads: ``;TYPE:Perimeter``
 #: (PrusaSlicer, SuperSlicer, OrcaSlicer, Cura) and ``; FEATURE: Outer wall``
 #: (Bambu Studio).  Group 1 is the label.  Every reader that asks what a
-#: stretch of G-code is uses this ONE spelling (:func:`feature_label`): a
-#: private ``;TYPE:`` answers every Bambu Studio slice with supports as
-#: carrying none.
+#: stretch of G-code is uses this ONE spelling (:func:`feature_label`).
 #: The capture is greedy because the caller strips the label after matching.
 #: A lazy capture followed by ``\s*$`` retries the end anchor at every
 #: character when a hostile line has a long run of internal whitespace.
@@ -291,9 +348,7 @@ PRINT_START_LINE = re.compile(
 
 #: A new layer, in both spellings the slicers Kiln drives write it:
 #: PrusaSlicer's ``;LAYER_CHANGE`` and Bambu Studio's / OrcaSlicer's
-#: ``; CHANGE_LAYER``.  One pattern for every reader: a wrapper counting
-#: PrusaSlicer's spelling alone tells a Bambu Studio slice it has no
-#: layers, and the printer is handed a file it cannot start.
+#: ``; CHANGE_LAYER``.  One pattern for every reader.
 LAYER_CHANGE_LINE = re.compile(r"^[ \t]*;[ \t]*(?:LAYER_CHANGE|CHANGE_LAYER)[ \t]*$", re.MULTILINE)
 
 #: The height a layer is laid at, as each family writes it beside its layer
@@ -385,10 +440,10 @@ def _strip_line_number(line: str) -> str:
 
 
 def _parse_command_word(line: str) -> str | None:
-    """Extract and normalise the command word from a G-code line.
+    """Extract and normalize the command word from a G-code line.
 
     Returns the command in upper-case canonical form (e.g. ``"G28"``,
-    ``"M104"``), or ``None`` if the line doesn't start with a recognised
+    ``"M104"``), or ``None`` if the line doesn't start with a recognized
     command pattern.
     """
     m = _CMD_RE.match(line)
@@ -396,7 +451,7 @@ def _parse_command_word(line: str) -> str | None:
         return None
     letter = m.group(1).upper()
     number = m.group(2)
-    # Normalise: strip leading zeros, drop trailing ".0" for integer commands.
+    # Normalize: strip leading zeros, drop trailing ".0" for integer commands.
     try:
         num_val = float(number)
         if num_val == int(num_val):
@@ -410,8 +465,9 @@ def _parse_command_word(line: str) -> str | None:
 
 #: Commands whose whole line, after the command word, is text a person
 #: wrote: a display message, or a file name on the card.  Nothing in it is
-#: run.  A command that takes its text in quotes is not here: only what is
-#: inside the quotes is text, and a command may follow them.
+#: run.  When that text is quoted, only what is inside the quotes is text,
+#: and a command may follow them; a command that always takes its text in
+#: quotes is not here.
 _TEXT_COMMANDS: frozenset[str] = frozenset({"M28", "M30", "M36", "M38", "M117"})
 
 #: A quoted run, opened and closed: text, never commands.  A quote left
@@ -425,15 +481,189 @@ def _later_commands(cmd: str, cleaned: str) -> list[str]:
     """Each command word on *cleaned* after its first, with what follows it
     up to the next: what a firmware that runs several commands a line would
     run after *cmd*.  None for a line that is text after its command word,
-    and nothing inside quotes is a command."""
-    if cmd in _TEXT_COMMANDS:
-        return []
+    and nothing inside quotes is a command.  A text command whose text is
+    quoted is text only inside the quotes."""
     text = _QUOTED_RE.sub(lambda quoted: " " * len(quoted.group()), cleaned)
     first = _CMD_RE.match(text)
     if first is None:
         return []
+    if cmd in _TEXT_COMMANDS and not cleaned[first.end():].lstrip().startswith('"'):
+        return []
     starts = [m.start() for m in _COMMAND_WORD_START_RE.finditer(text, first.end())]
     return [cleaned[a:b].strip() for a, b in itertools.pairwise([*starts, len(cleaned)])]
+
+
+def _closing_quote(text: str, opening: int) -> int | None:
+    """Where the quote opened at *opening* closes, ``""`` being one quote
+    inside it, or ``None`` when it never does."""
+    at = opening + 1
+    while (close := text.find('"', at)) != -1:
+        if text.startswith('""', close):
+            at = close + 2
+            continue
+        return close
+    return None
+
+
+def _quoted_params(cleaned: str, letter: str) -> list[str | None] | None:
+    """Each value the *letter* parameter takes on *cleaned* after its command
+    word, read the way RepRapFirmware reads parameters: every letter outside
+    quotes starts one, with or without a space before it, in either case.  A
+    quoted value is its text (``""`` read as one quote); an unquoted one is
+    ``None``.  ``None`` for the whole line when it cannot be read one way
+    only: braces (an expression) or a quote that never closes."""
+    first = _CMD_RE.match(cleaned)
+    at, values = (first.end() if first else 0), []
+    while at < len(cleaned):
+        char = cleaned[at]
+        if char in "{}":
+            return None
+        if char == '"':
+            close = _closing_quote(cleaned, at)
+            if close is None:
+                return None
+            at = close + 1
+            continue
+        at += 1
+        if not char.isalpha():
+            continue
+        while at < len(cleaned) and cleaned[at] in " \t":
+            at += 1
+        value = None
+        if cleaned.startswith('"', at):
+            close = _closing_quote(cleaned, at)
+            if close is None:
+                return None
+            value, at = cleaned[at + 1 : close].replace('""', '"'), close + 1
+        if char.upper() == letter:
+            values.append(value)
+    return values
+
+
+#: The card a RepRapFirmware path names, before its first ``/``.
+_DRIVE_RE = re.compile(r"(\d+):")
+
+
+def _card_path(value: str | None, folder: str | None) -> str | None:
+    """*value* as a lower-case absolute path on the printer's main card, a
+    bare name read inside *folder*, or ``None`` when it cannot be read as
+    one: an expression, another card, an unclosed quote, a step above the
+    card's top, a bare name with no folder to read it in, or a part the
+    card's file system reads as another name (one ending in a dot or a
+    space, or a short alias such as ``NAME~1``)."""
+    if not value or any(char in value for char in "{}\\") or any(ord(char) < 32 for char in value):
+        return None
+    text = value.strip()
+    if (drive := _DRIVE_RE.match(text)) is not None:
+        if drive.group(1) != "0" or not text[drive.end() :].startswith("/"):
+            return None
+        text = text[drive.end() :]
+    if not text.startswith("/"):
+        if folder is None:
+            return None
+        text = f"{folder}/{text}"
+    parts: list[str] = []
+    for part in text.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not parts:
+                return None
+            parts.pop()
+            continue
+        if part.endswith((".", " ")) or _SHORT_ALIAS_RE.search(part):
+            return None
+        parts.append(part)
+    return "/" + "/".join(parts).lower()
+
+
+#: A card's short alias for a long name (``FILAME~1``): another spelling of it.
+_SHORT_ALIAS_RE = re.compile(r"~\d")
+
+
+def _plain_name(value: str | None) -> bool:
+    """Whether *value* (a quoted parameter's text; ``None`` when unquoted) is
+    one plain name the card reads only as itself: no folder, no step up, no
+    expression, nothing the card reads as another name."""
+    if not value or ".." in value or value == "." or any(char in value for char in "/\\{}:"):
+        return False
+    if any(ord(char) < 32 for char in value) or value != value.strip():
+        return False
+    return not value.endswith((".", " ")) and _SHORT_ALIAS_RE.search(value) is None
+
+
+def _in_a_macro_folder(path: str | None) -> bool:
+    """Whether *path* (from :func:`_card_path`) is a macro folder or inside one."""
+    return path is not None and f"{path.rstrip('/')}/".startswith(_MACRO_FOLDERS)
+
+
+def _paths_named(cleaned: str, letter: str, folder: str | None) -> list[str | None] | None:
+    """The card paths the *letter* parameter names on *cleaned* (``None`` for
+    one that cannot be read as a path), or ``None`` when the line names none
+    or cannot be read one way only."""
+    values = _quoted_params(cleaned, letter)
+    if not values:
+        return None
+    return [None if value is None else _card_path(value, folder) for value in values]
+
+
+def _runs_a_file_unseen(cmd: str, cleaned: str) -> str | None:
+    """The refusal for a line that would run a file on the printer nobody
+    was shown, or ``None``.  Only a macro in :data:`_MACRO_FOLDERS`, named
+    in quotes, may be run by path, and never a resume file; nothing may be
+    moved there; the system folder stays put.  A word with a subcode
+    (``M24.1``) is judged as the word."""
+    word = cmd.split(".", 1)[0]
+    if word != cmd and word in _PRINT_START_COMMANDS:
+        return _PRINT_START_COMMANDS[word]
+    if word == "M98":
+        paths = _paths_named(cleaned, "P", "/sys")
+        if paths is not None and any(path in _RESUME_FILES for path in paths):
+            return _RESUMES_A_PRINT
+        unseen = paths is None or not all(_in_a_macro_folder(path) for path in paths)
+    elif word == "M471":
+        paths = _paths_named(cleaned, "T", None)
+        unseen = paths is None or any(path is None or _in_a_macro_folder(path) for path in paths)
+    elif word in _WRITES_A_FILE:
+        paths = _paths_written(word, cleaned)
+        if paths is None or any(path is None or _in_a_macro_folder(path) for path in paths):
+            return _WRITES_INTO_A_MACRO_FOLDER.format(word=word)
+        return None
+    elif word == "M470":
+        paths = _paths_named(cleaned, "P", None)
+        unseen = paths is None or any(path is None or _in_a_macro_folder(path) for path in paths)
+        return _MAKES_A_FOLDER if unseen else None
+    elif word in _FILAMENT_WORDS:
+        names = _quoted_params(cleaned, "S")
+        if names is None or len(names) > 1 or (names and not _plain_name(names[0])):
+            return _RUNS_A_FILAMENT_FILE.format(word=word)
+        return None
+    else:
+        unseen = word in _RUNS_A_FILE
+    return _RUNS_A_FILE[word] if unseen else None
+
+
+def _paths_written(word: str, cleaned: str) -> list[str | None] | None:
+    """The card paths a file-writing *word* on *cleaned* writes to (``None``
+    for one that cannot be read as a path), or ``None`` when the line cannot
+    be read one way only.  ``M28`` takes its name as the rest of the line,
+    quoted or not; the others take it as ``P``."""
+    folder = _WRITES_A_FILE[word]
+    if word == "M28":
+        first = _CMD_RE.match(cleaned)
+        rest = cleaned[first.end() if first else 0 :].strip()
+        if rest.startswith('"'):
+            close = _closing_quote(rest, 0)
+            if close is None:
+                return None
+            rest = rest[1:close].replace('""', '"')
+        return [_card_path(rest, folder)]
+    values = _quoted_params(cleaned, "P")
+    if values is None:
+        return None
+    if not values:
+        return [_WRITES_BY_DEFAULT[word]]
+    return [None if value is None else _card_path(value, folder) for value in values]
 
 
 def _extract_param(line: str, letter: str) -> float | None:
@@ -452,12 +682,39 @@ def _extract_param(line: str, letter: str) -> float | None:
     return None
 
 
-def _strip_comment(line: str) -> str:
-    """Remove inline comments (everything from ``;`` onward) and strip whitespace."""
-    idx = line.find(";")
-    if idx != -1:
-        line = line[:idx]
-    return line.strip()
+def _strip_comment(line: str) -> str | None:
+    """Remove an inline comment and strip whitespace.  A comment starts at
+    the first ``;`` outside a quoted string: inside ``"..."`` (``""`` being
+    one quote) a ``;`` is text, as RepRapFirmware reads it.  ``None`` when a
+    quote is still open where a ``;`` stands: the line cannot be read one
+    way only, and every check refuses it (:data:`UNREADABLE_QUOTE`)."""
+    semi = line.find(";")
+    if semi == -1:
+        return line.strip()
+    quote = line.find('"')
+    while quote != -1 and quote < semi:
+        close = _closing_quote(line, quote)
+        if close is None:
+            return None
+        semi = line.find(";", close + 1)
+        if semi == -1:
+            return line.strip()
+        quote = line.find('"', close + 1)
+    return line[:semi].strip()
+
+
+#: The refusal for a line :func:`_strip_comment` cannot read one way only.
+UNREADABLE_QUOTE = (
+    "Line refused: a quote is still open where a ';' stands, so where the comment starts cannot be "
+    "told: {line!r}. Close the quote, or leave the ';' out."
+)
+
+
+def _refuse_unreadable(raw_line: str, errors: list[str], blocked: list[str]) -> None:
+    """Record the refusal of a line whose comment cannot be told apart."""
+    line = raw_line.strip()
+    errors.append(UNREADABLE_QUOTE.format(line=line[:200]))
+    blocked.append(line)
 
 
 def _heat_targets(cmd: str, cleaned: str) -> list[tuple[str, float]] | None:
@@ -670,6 +927,10 @@ def _judge_macro_line(
     number (``EXTRUDER=extruder1``) names no heat."""
     if _MACRO_LINE_RE.match(cleaned) is None:
         return None
+    if (said := _MACRO_STARTS.get(cleaned.split(None, 1)[0].upper())) is not None:
+        errors.append(said)
+        blocked.append(cleaned)
+        return True
     params = _MACRO_PARAM_RE.findall(cleaned)
     if cleaned.split(None, 1)[0].upper() == "SET_HEATER_TEMPERATURE":
         named = dict((key.upper(), value) for key, value in params)
@@ -718,6 +979,7 @@ def _later_command_refused(
         if word is None:
             continue
         said = None if word in allowed else _BLOCKED_COMMANDS.get(word)
+        said = said or _runs_a_file_unseen(word, part)
         said = said or _DIALECT_BLOCKED.get(dialect, {}).get(word)
         verdict = rules.judge(word, part) if said is None and rules is not None else None
         if verdict is not None and verdict[0] == "refused":
@@ -786,6 +1048,9 @@ def _validate_single(
     if ceilings is None:
         ceilings = _GENERIC_CEILINGS
     cleaned = _strip_comment(raw_line)
+    if cleaned is None:
+        _refuse_unreadable(raw_line, errors, blocked)
+        return None
     if not cleaned:
         return None  # blank / comment-only line -- skip silently
     cleaned = _strip_line_number(cleaned)
@@ -816,6 +1081,12 @@ def _validate_single(
     # --- Blocked commands ------------------------------------------------
     if cmd in _BLOCKED_COMMANDS and cmd not in dialect_allows:
         errors.append(_BLOCKED_COMMANDS[cmd])
+        blocked.append(cleaned)
+        return None
+
+    # --- A file run by path that nobody was shown --------------------------
+    if (said := _runs_a_file_unseen(cmd, cleaned)) is not None:
+        errors.append(said)
         blocked.append(cleaned)
         return None
 
@@ -877,12 +1148,13 @@ def validate_gcode(
     dialect: GCodeDialect = GCodeDialect.GENERIC,
     *,
     ceilings: dict[str, tuple[float, str]] | None = None,
+    macros: bool = False,
 ) -> GCodeValidationResult:
     """Parse and validate G-code commands for safety.
 
     Accepts either a single string (with commands separated by newlines)
     or a list of individual command strings.  Each command is cleaned
-    (comments stripped, whitespace normalised) and checked against the
+    (comments stripped, whitespace normalized) and checked against the
     safety rules.
 
     Args:
@@ -892,9 +1164,11 @@ def validate_gcode(
         ceilings: The heat limits to judge against; the generic limits
             when omitted.  Commands Kiln is asked to send to a printer go
             through :func:`validate_commands`, which names the right ones.
+        macros: Also take a line that calls a firmware macro by name, judged
+            for the print it would start and the heat it asks for.
 
     Returns:
-        A :class:`GCodeValidationResult` summarising which commands are
+        A :class:`GCodeValidationResult` summarizing which commands are
         safe to send, which were blocked, and any warnings.
 
     Examples:
@@ -927,6 +1201,7 @@ def validate_gcode(
             result.errors,
             result.blocked_commands,
             dialect=dialect,
+            macros=macros,
             ceilings=ceilings,
         )
         if cleaned is not None:
@@ -960,6 +1235,8 @@ def validate_commands(
     commands: str | list[str],
     printer_id: str | None = None,
     dialect: GCodeDialect = GCodeDialect.GENERIC,
+    *,
+    macros: bool = False,
 ) -> GCodeValidationResult:
     """Judge G-code a person or an agent asks Kiln to SEND to a printer.
 
@@ -974,20 +1251,30 @@ def validate_commands(
     in hand.
     """
     if printer_id:
-        return validate_gcode_for_printer(commands, printer_id, dialect=dialect)
-    return validate_gcode(commands, dialect=dialect, ceilings=_unidentified_printer_ceilings())
+        return validate_gcode_for_printer(commands, printer_id, dialect=dialect, macros=macros)
+    return validate_gcode(commands, dialect=dialect, ceilings=_unidentified_printer_ceilings(), macros=macros)
 
 
 def _bed_for_bounds(profile: Any, printer_id: str | None) -> tuple[float, float, float] | None:
     """The bed the bounds check measures *printer_id* against when *profile*
     is the generic floor: the one every bed door reads (the record, else the
     roster's rated bed), or ``None`` to keep the profile's own.  A profile
-    of the printer's own already carries its bed."""
-    if getattr(profile, "id", None) != "default" or not printer_id:
+    of the printer's own already carries its bed, except a printer built in
+    several sizes: the size this one is, else the largest its maker builds,
+    so only a move outside every size is warned about."""
+    if not printer_id:
         return None
     try:
-        from kiln.printers.bed_fit import get_build_volume
+        from kiln.printers.bed_fit import catalog_printer_id, get_build_volume, kit_beds
+        from kiln.printers.kit_bed import bed_of
 
+        row = catalog_printer_id(printer_id)
+        sizes = kit_beds(row) if row else ()
+        if sizes:
+            kept = bed_of(printer_id, row)
+            return kept[0] if kept is not None else max(sizes)
+        if getattr(profile, "id", None) != "default":
+            return None
         return get_build_volume(printer_id)
     except Exception:  # noqa: BLE001 -- a warning helper never stops validation
         return None
@@ -1008,6 +1295,8 @@ def validate_gcode_for_printer(
     commands: str | list[str],
     printer_id: str,
     dialect: GCodeDialect = GCodeDialect.GENERIC,
+    *,
+    macros: bool = False,
 ) -> GCodeValidationResult:
     """Validate G-code using printer-specific safety limits.
 
@@ -1059,6 +1348,7 @@ def validate_gcode_for_printer(
             profile,
             dialect=dialect,
             build_volume=bed,
+            macros=macros,
             rules=rules,
         )
         if cleaned is not None:
@@ -1066,6 +1356,26 @@ def validate_gcode_for_printer(
 
     result.valid = len(result.errors) == 0
     return result
+
+
+
+def material_temp_range(material: str | None) -> tuple[float, float, float, float] | None:
+    """The ``(hotend_min, hotend_max, bed_min, bed_max)`` row for a material
+    name, or ``None`` when the table has no row for it.
+
+    Case and spelling are free, and a grade reads the row of the plastic it
+    is a grade of (:func:`kiln.cost_estimator.resolve_material`).
+    """
+    if not material or not str(material).strip():
+        return None
+    rows = {name.upper(): row for name, row in _MATERIAL_TEMPS.items()}
+    own = rows.get(str(material).strip().upper())
+    if own is not None:
+        return own
+    from kiln.cost_estimator import resolve_material
+
+    found = resolve_material(str(material))
+    return rows.get(found.name.upper()) if found is not None else None
 
 
 def validate_gcode_for_material(
@@ -1086,7 +1396,7 @@ def validate_gcode_for_material(
     """
     result = validate_gcode(commands, dialect=dialect)
 
-    mat_range = _MATERIAL_TEMPS.get(material)
+    mat_range = material_temp_range(material)
     if mat_range is None:
         result.warnings.append(f"Unknown material {material!r} -- skipping temperature validation.")
         return result
@@ -1193,6 +1503,9 @@ def _validate_single_with_profile(
     from kiln.safety_profiles import limit_provenance_suffix  # noqa: E402
 
     cleaned = _strip_comment(raw_line)
+    if cleaned is None:
+        _refuse_unreadable(raw_line, errors, blocked)
+        return None
     if not cleaned:
         return None
     cleaned = _strip_line_number(cleaned)
@@ -1225,6 +1538,12 @@ def _validate_single_with_profile(
     # --- Blocked commands (same regardless of printer) ---
     if cmd in _BLOCKED_COMMANDS and cmd not in dialect_allows:
         errors.append(_BLOCKED_COMMANDS[cmd])
+        blocked.append(cleaned)
+        return None
+
+    # --- A file run by path that nobody was shown --------------------------
+    if (said := _runs_a_file_unseen(cmd, cleaned)) is not None:
+        errors.append(said)
         blocked.append(cleaned)
         return None
 
@@ -1638,7 +1957,7 @@ def detect_printer_from_header(file_path: str) -> str | None:
 
 
 def _match_printer_name(raw_name: str) -> str | None:
-    """The catalogue row a slicer-embedded printer name spells, or ``None``.
+    """The catalog row a slicer-embedded printer name spells, or ``None``.
 
     The one name rule every door reads (:func:`kiln.printer_profile_ids.
     map_printer_hint_to_profile_id`): the row's id, a name it lists, a vendor
@@ -1741,9 +2060,6 @@ def scan_gcode_file(
 
     # Past the warning cap, further warnings land in a list cleared every
     # line: the cap bounds memory, never how much of the file is judged.
-    # (A cap that ended the scan would pass a file with fifty warnings
-    # early on -- a fast part on a slow hotend warns on nearly every
-    # move -- with every later heater target unread.)
     capped = False
     spill: list[str] = []
     with open(abs_path, errors="replace", encoding="utf-8") as fh:
@@ -1800,14 +2116,12 @@ def scan_gcode_file(
 # Filament: the moves, and the slicer's own totals
 # ---------------------------------------------------------------------------
 
-#: Bambu's start sequence selects ``T255`` and ``T1000`` around its purge
-#: and unload; they are not trays.  The slicer counts what is extruded
-#: under them against the filament already selected, and so does Kiln.
-#: A real tray index is below this.
+#: A tool index at or above this (``T255``, ``T1000``) is not a tray; what
+#: is extruded under it counts against the filament already selected.
 FIRST_PSEUDO_TOOL = 255
 
 #: The command word at the head of a line: ``G1`` in ``G1X10E.5`` and in
-#: ``G01 X10``.  A subcode (``G91.1``, the arc-centre mode) is a different
+#: ``G01 X10``.  A subcode (``G91.1``, the arc-center mode) is a different
 #: command and never changes how E is read.
 _COMMAND_WORD_RE = re.compile(r"([A-Za-z])\s*(\d+)(\.\d+)?")
 
@@ -1822,12 +2136,7 @@ def extruded_mm_per_tool(gcode: str | Iterable[str]) -> list[float]:
     Counted so it matches the slicer's own ``filament used`` total: a
     positive E delta on a move that also travels (an X, Y or Z word, or an
     arc) is plastic on the plate; an E-only line is a retract, an
-    unretract or a prime, and retract and unretract cancel by definition.
-    On 13 unmodified OrcaSlicer and Bambu Studio files it matched the
-    slicer's total exactly, extruder by extruder.  Counting the primes ran
-    11% over on a plate with 1,300 retractions; subtracting the retracts
-    ran 7% under there, and 46% under on a three-colour plate whose every
-    filament change unloads with long retracts.
+    unretract or a prime, and is not counted.
 
     Absolute E (``M82``/``G90``, the G-code default) is differenced and
     reset by ``G92``; relative E (``M83``/``G91``) is read as written, the
@@ -1886,6 +2195,100 @@ def extruded_mm_per_tool(gcode: str | Iterable[str]) -> list[float]:
     return out
 
 
+def tool_changes(gcode: str | Iterable[str]) -> tuple[int, int]:
+    """``(changes, tools)``: how many times the file changes tool, and how
+    many different tools it selects.
+
+    A ``T<n>`` command selects a tool; the first selection arms it, and each
+    later one naming a different tool is a change.  A pseudo-tool
+    (``T255``, ``T1000``) neither changes nor counts, as in
+    :func:`extruded_mm_per_tool`.  Never raises.
+    """
+    lines = gcode.splitlines() if isinstance(gcode, str) else gcode
+    tools: set[int] = set()
+    changes = 0
+    active: int | None = None
+    for raw in lines:
+        code = raw.split(";", 1)[0].strip()
+        head = _COMMAND_WORD_RE.match(code) if code else None
+        if head is None or head.group(3) or head.group(1).upper() != "T":
+            continue
+        number = int(head.group(2))
+        if number >= FIRST_PSEUDO_TOOL:
+            continue
+        tools.add(number)
+        if active is not None and number != active:
+            changes += 1
+        active = number
+    return changes, len(tools)
+
+
+#: The line a slicer writes after its start block to name the filament the
+#: print opens with, when it leaves the selecting of it to the start block.
+_OPENING_FILAMENT_NOTE_RE = re.compile(r"^;\s*VT(\d+)\b")
+
+
+def state_first_filament(gcode_path: str) -> int | None:
+    """Write the missing first ``T<n>`` into the file at *gcode_path*.
+
+    A file that changes filament and never selects the one it opens with
+    reads, to every count and every printer, as opening with the first tray.
+    Where the slicer named the opening filament in a note instead, this
+    writes the selection on the line after the note, so the file states it
+    as a command.  Returns the filament written, or ``None`` when the file
+    was left alone: it already selects a filament before it first extrudes,
+    it carries no such note, the note names the first tray, or it never
+    changes filament.  Never raises.
+    """
+    try:
+        with open(gcode_path, encoding="utf-8", errors="surrogateescape", newline="") as src:
+            lines = src.readlines()
+    except OSError:
+        return None
+    noted: int | None = None
+    note_at = -1
+    selects_later = False
+    extruded = False
+    for index, raw in enumerate(lines):
+        if not extruded and noted is None:
+            found = _OPENING_FILAMENT_NOTE_RE.match(raw)
+            if found and int(found.group(1)) < FIRST_PSEUDO_TOOL:
+                noted, note_at = int(found.group(1)), index
+                continue
+        code = raw.split(";", 1)[0].strip()
+        head = _COMMAND_WORD_RE.match(code) if code else None
+        if head is None or head.group(3):
+            continue
+        letter = head.group(1).upper()
+        number = int(head.group(2))
+        if letter == "T":
+            if number >= FIRST_PSEUDO_TOOL:
+                continue
+            if not extruded:
+                return None
+            selects_later = True
+            break
+        if (
+            not extruded
+            and f"{letter}{number}" in _EXTRUDING_MOVES
+            and has_axis_word(code, "XYZ")
+            and (axis_value(code, "E") or 0.0) > 0
+        ):
+            extruded = True
+    if not noted or not selects_later:
+        return None
+    ending = "\r\n" if lines[note_at].endswith("\r\n") else "\n"
+    lines.insert(note_at + 1, f"T{noted}{ending}")
+    tmp_path = f"{gcode_path}.first"
+    try:
+        with open(tmp_path, "w", encoding="utf-8", errors="surrogateescape", newline="") as dst:
+            dst.writelines(lines)
+        os.replace(tmp_path, gcode_path)
+    except OSError:
+        return None
+    return noted
+
+
 @dataclass(frozen=True)
 class SlicerFilamentTotals:
     """What a slicer wrote about the filament a file uses, per extruder.
@@ -1922,9 +2325,8 @@ class SlicerFilamentTotals:
 #: Bambu Studio ``; total filament length [mm] : 1227.58``, Cura
 #: ``;Filament used: 4.523m``, Slic3r ``; filament used = 1034.5mm
 #: (7.4cm3)`` and Simplify3D ``; Filament length: 4523.4 mm``.  Where the
-#: kind is ``None`` the unit written with the value decides it, millimetres
-#: when none is written.  A reader that keeps only the first value of a
-#: list loses a two-colour plate's second filament.
+#: kind is ``None`` the unit written with the value decides it, millimeters
+#: when none is written.  Every value of a list is kept.
 _FILAMENT_LINES: tuple[tuple[str | None, re.Pattern[str]], ...] = (
     ("mm", re.compile(r"^;[ \t]*filament used \[mm\][ \t]*=[ \t]*(?P<v>.+?)[ \t]*$", re.I | re.M)),
     ("mm", re.compile(r"^;[ \t]*total filament length \[mm\][ \t]*:[ \t]*(?P<v>.+?)[ \t]*$", re.I | re.M)),
@@ -1944,7 +2346,7 @@ def filament_values(text: str) -> tuple[list[float], str | None]:
     """The numbers of a slicer's comma-separated list, and their kind.
 
     Each piece is read from its head, so trailing text is left alone
-    (``1034.5mm (7.4cm3)`` is 1034.5 mm), and metres become millimetres.
+    (``1034.5mm (7.4cm3)`` is 1034.5 mm), and meters become millimeters.
     The kind is ``"mm"``, ``"g"`` or ``"cm3"`` when a unit is written and
     ``None`` when none is.  The list stops at the first piece that does
     not start with a number; pieces written in different kinds of unit
@@ -1979,8 +2381,8 @@ def slicer_filament_totals(text: str) -> SlicerFilamentTotals:
     and reads its numbers with :func:`filament_values`.  The first line of
     each kind wins.  Never raises.
     """
-    # Only a comment that names filament can carry a total.  Reading those
-    # alone spares an 8 MB plate a full search per spelling (278 ms -> 22).
+    # Only a comment that names filament can carry a total, so only those
+    # comments are searched.
     candidates = "\n".join(
         line
         for line in text.splitlines()
@@ -2121,6 +2523,63 @@ def slicer_nozzle_diameters(text: str) -> tuple[tuple[float, ...], ...]:
 
 
 # ---------------------------------------------------------------------------
+# The filament-to-nozzle map a file states
+# ---------------------------------------------------------------------------
+
+_FILAMENT_MAP_LINE = re.compile(r"^;\s*filament_map\s*=\s*(.+?)\s*$")
+_FILAMENT_MAP_MODE_LINE = re.compile(r"^;\s*filament_map_mode\s*=\s*(.+?)\s*$")
+
+
+def stated_filament_map(lines: Iterable[str]) -> tuple[list[int] | None, str | None]:
+    """``(map, mode)`` as the sliced file whose *lines* are given states it.
+
+    ``map`` lists, per filament in order, the nozzle (1 for the first) that
+    prints it, or is ``None`` when the file states none in whole numbers;
+    ``mode`` is who chose it, in the slicer's own word, or ``None``.  The
+    first statement of each counts.  Never raises.
+    """
+    stated: list[int] | None = None
+    mode: str | None = None
+    for line in lines:
+        if not line.startswith(";"):
+            continue
+        found = _FILAMENT_MAP_LINE.match(line)
+        if found:
+            if stated is None:
+                parts = [part.strip() for part in found.group(1).split(",")]
+                if parts and all(part.isdigit() for part in parts):
+                    stated = [int(part) for part in parts]
+            continue
+        found = _FILAMENT_MAP_MODE_LINE.match(line)
+        if found and mode is None:
+            mode = found.group(1)
+    return stated, mode
+
+
+_FILAMENT_MAP_STATEMENT = re.compile(r"^;\s*filament_map\s*=.*$", re.MULTILINE)
+
+
+def states_several_nozzles(text: str) -> bool:
+    """Whether the sliced file *text* puts a filament on a nozzle beyond
+    the first, by its own stated filament-to-nozzle map
+    (:func:`stated_filament_map`, read from its statement lines only)."""
+    stated, _mode = stated_filament_map(m.group(0) for m in _FILAMENT_MAP_STATEMENT.finditer(text))
+    return bool(stated) and max(stated) > 1
+
+
+def file_states_several_nozzles(path: str | None) -> bool:
+    """:func:`states_several_nozzles` for the sliced file at *path*, read
+    where a slicer writes its own figures
+    (:func:`kiln.file_metadata.sliced_gcode_lines`); ``False`` for a file
+    that cannot be read.  Never raises."""
+    if not path:
+        return False
+    from kiln.file_metadata import sliced_gcode_lines
+
+    return states_several_nozzles("\n".join(sliced_gcode_lines(path) or ()))
+
+
+# ---------------------------------------------------------------------------
 # The slicer's own print time and layer count
 # ---------------------------------------------------------------------------
 
@@ -2203,12 +2662,50 @@ def _comments_naming(text: str, *words: str) -> str:
     )
 
 
+#: The banner a file that carries a print on from a layer opens with
+#: (``; ... RESUME FROM LAYER`` then ``; target_layer: N``): a resume after a
+#: stop, or the rest of a print edited while it ran.
+_CONTINUES_FROM_LAYER = re.compile(r"^;[^\n]*\bRESUME FROM LAYER[ \t]*$|^;[ \t]*target_layer[ \t]*:", re.M)
+#: How far into a file that banner is looked for.
+_CONTINUES_WITHIN_CHARS = 2048
+
+
+def continues_a_print(text: str | Iterable[str]) -> bool:
+    """Whether *text* (a file's text or its lines) carries a print on from a
+    layer rather than printing from the first: such a file keeps the whole
+    print's time comments, which are never its own time.  Never raises."""
+    try:
+        if not isinstance(text, str):
+            head: list[str] = []
+            size = 0
+            for line in text:
+                head.append(line)
+                size += len(line) + 1
+                if size >= _CONTINUES_WITHIN_CHARS:
+                    break
+            text = "\n".join(head)
+        return bool(_CONTINUES_FROM_LAYER.search(text.lstrip()[:_CONTINUES_WITHIN_CHARS]))
+    except Exception:  # noqa: BLE001 -- unreadable text is an ordinary file
+        return False
+
+
+def states_print_time(line: str) -> bool:
+    """Whether *line* is a comment stating the print's time in one of the
+    spellings :func:`slicer_print_time` reads."""
+    stripped = line.strip()
+    return stripped.startswith(";") and any(p.search(stripped) for p in _PRINT_TIME_LINES)
+
+
 def slicer_print_time(text: str) -> SlicerPrintTime | None:
     """The whole print's time as the slicer wrote it into *text*, or ``None``.
 
     The one reader of a slicer's time estimate: every door that reports a
-    print time from a G-code file's own comments calls it.  Never raises.
+    print time from a G-code file's own comments calls it.  A file that
+    carries a print on from a layer (:func:`continues_a_print`) states no
+    time of its own: ``None``.  Never raises.
     """
+    if continues_a_print(text):
+        return None
     candidates = _comments_naming(text, "ime", "IME")
     for pattern in _PRINT_TIME_LINES:
         m = pattern.search(candidates)

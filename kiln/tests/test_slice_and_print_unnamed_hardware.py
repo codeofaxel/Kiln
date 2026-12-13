@@ -137,7 +137,7 @@ def test_none_with_a_pause_already_over_a_sealed_pocket_is_a_contradiction_not_a
 
 
 def test_none_with_a_pause_but_no_sealed_pocket_prints(slicer_tools, tmp_path, monkeypatch, pockets):
-    """A pause over pockets that open on a face contradicts nothing: a colour change, say."""
+    """A pause over pockets that open on a face contradicts nothing: a color change, say."""
     answer = _proposals(needs_pause=False, enclosed=False)
     answer["sealed_pockets"] = []
     answer["stops_in_file"] = [{"word": "M601", "before_layer": 12, "stops_this_printer": "stops"}]
@@ -148,8 +148,8 @@ def test_none_with_a_pause_but_no_sealed_pocket_prints(slicer_tools, tmp_path, m
     assert printer.uploads == [("out.gcode", SLICE)]
 
 
-def test_none_with_a_colour_change_over_a_sealed_pocket_prints(slicer_tools, tmp_path, monkeypatch, pockets):
-    """A filament change is a pause for colour, not for hardware: no contradiction."""
+def test_none_with_a_color_change_over_a_sealed_pocket_prints(slicer_tools, tmp_path, monkeypatch, pockets):
+    """A filament change is a pause for color, not for hardware: no contradiction."""
     answer = _proposals()
     answer["stops_in_file"] = [{"word": "M600", "before_layer": 29, "stops_this_printer": "stops",
                                 "purpose": "filament_change"}]

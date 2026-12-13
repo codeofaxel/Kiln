@@ -1,7 +1,7 @@
 """A resume is offered only where Kiln has reason to, and the plate question
 lands at the pre-flight, before anyone presses start.
 
-* The wire carries the printer's catalogue model word and the person's two
+* The wire carries the printer's catalog model word and the person's two
   answers about the resume beside the failure's facts, and never the
   printer's name.
 * A plan that arrives with ``not_offered`` keeps it, so the person hears
@@ -153,13 +153,10 @@ class TestThePreFlightAsksAboutThePlate:
 
 
 class TestLapFindings:
-    """The first cut judged the plate on its own: an occupied record failed
-    the pre-flight.  But every start door runs the pre-flight AFTER its own
-    plate gate, and that gate deliberately passes two starts onto an occupied
-    plate -- a resume of the paused job, and a file planned beside the part --
-    so the pre-flight inside the door refused exactly those starts.  Its tests
-    mocked the record and never ran a door; an independent review and the lap
-    both caught it."""
+    """Every start door runs the pre-flight after its own plate gate, which
+    passes a resume of the paused job and a file planned beside the part onto
+    an occupied plate; the pre-flight inside a door does not refuse those
+    starts."""
 
     def _occupied(self, monkeypatch):
         from kiln import plate_state

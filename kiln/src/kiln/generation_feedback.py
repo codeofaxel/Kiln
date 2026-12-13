@@ -90,11 +90,8 @@ _PROVIDER_PROMPT_LIMITS: dict[str, int] = {
     "openscad": 100_000,
 }
 
-# When this-printer outcome history has fewer than this many total
-# recorded prints, the prompt context resolver also consults community
-# aggregates to seed the gap.  Three is the point at which a median /
-# mode starts being statistically meaningful for a small bag of
-# categorical outcomes.
+# Below this many recorded prints on this printer, the prompt context
+# resolver also consults community aggregates.
 _LOCAL_SPARSE_THRESHOLD = 3
 
 
@@ -385,12 +382,18 @@ class ImprovedPrompt:
     iteration: int  # which retry attempt this is
     expected_improvements: list[str]
     sanity: SanityResult | None = None
+    #: When no material was picked for the part: the design analysis's basic
+    #: material block (``kiln.design_intelligence.material_basic_of``), so a
+    #: prompt with no material constraint says why.
+    material_basic: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["feedback_applied"] = [f.to_dict() for f in self.feedback_applied]
         if self.sanity is not None:
             data["sanity"] = self.sanity.to_dict()
+        if self.material_basic is None:
+            del data["material_basic"]
         return data
 
 
@@ -422,9 +425,7 @@ def _tokenize(text: str) -> list[str]:
 def _strip_suffix(improved: str) -> str:
     """Drop the appended ``Requirements:`` / ``Avoid:`` clauses.
 
-    Token-overlap is computed against the user-intent prefix only —
-    otherwise the appended constraints would always inflate the
-    intersection toward 100% and the check would never fire.
+    Token-overlap is computed against the user-intent prefix only.
     """
     cut = len(improved)
     for marker in (" Requirements:", " Avoid:"):
@@ -548,7 +549,7 @@ def check_prompt_sanity(
     :param min_token_overlap: Minimum fraction of original tokens that
         must appear in the improved prompt's intent prefix.  Defaults to
         0.70.
-    :returns: A :class:`SanityResult` summarising the verdict.
+    :returns: A :class:`SanityResult` summarizing the verdict.
     """
     failures: list[SanityFailure] = []
 
@@ -608,7 +609,7 @@ def check_prompt_sanity(
 
     # (c) Intent-preservation: ≥70% of original tokens must appear in the
     # improved prompt's prefix (excluding the appended Requirements /
-    # Avoid clauses, which would otherwise inflate the overlap to ~100%).
+    # Avoid clauses).
     original_tokens = _tokenize(original_prompt)
     intent_prefix_tokens = set(_tokenize(_strip_suffix(improved_prompt)))
     if original_tokens:
@@ -695,12 +696,9 @@ def analyze_for_feedback(
     report = _normalize_feedback_report(printability_report)
 
     # --- Printability checks ---
-    # Each detected issue synthesizes a constraint string that bakes in
-    # the ACTUAL measured geometry — "no overhangs greater than 65
-    # degrees (current max 72°)" is more actionable than the template
-    # "no overhangs greater than 45 degrees".  Constraints remain
-    # target-specific (the AI is told what to aim for) but also carry
-    # the delta from current state.
+    # Each detected issue gives a constraint string that carries the part's
+    # measured geometry beside the target ("no overhangs greater than 65
+    # degrees (current max 72°)").
     printability_issues: list[str] = []
     printability_constraints: list[str] = []
 
@@ -801,12 +799,9 @@ def analyze_for_feedback(
             )
 
     # --- Failure-mode based structural feedback ---
-    # When a failure_mode is accompanied by geometric context (dimensions,
-    # bed contact, overhang angles), we synthesize a richer constraint
-    # than the template — e.g., for warping on a large flat base, append
-    # the actual base dimensions so the next generation knows exactly
-    # what to chamfer down.  This upgrades mode→template to
-    # (mode, geometry) → specific-geometric constraint.
+    # A failure_mode with geometric context (dimensions, bed contact,
+    # overhang angles) gives a constraint that names the part's actual
+    # geometry, e.g. the base dimensions for warping on a large flat base.
     if failure_mode:
         struct_issues: list[str] = []
         struct_constraints: list[str] = []
@@ -1227,9 +1222,8 @@ def resolve_printer_generation_context(
     # name (e.g. offline tests, fresh install) we still want the downstream
     # outcome-history and community-intelligence blend to run, so we carry
     # on with ``adapter = None`` instead of bailing out.  Resolved through
-    # the shared door, which initialises the registry and falls back to
-    # config.yaml — the raw ``_registry`` global is ``None`` in a fresh
-    # process and made a configured printer look absent.
+    # the shared door, which initializes the registry and falls back to
+    # config.yaml.
     adapter: Any = None
     try:
         import kiln.server as _srv
@@ -1269,10 +1263,7 @@ def resolve_printer_generation_context(
             logger.debug("Could not resolve printer model", exc_info=True)
 
     # Auto-detect material from the multi-material unit (Bambu AMS, or any
-    # changer Kiln reads) through the one record every door reads.  This
-    # used to compare ``tray_now`` -- the printer's tray id -- with each
-    # tray's own slot (0-3), so a spool feeding from a second unit was
-    # never found and the first unit's answered.
+    # changer Kiln reads) through the one record every door reads.
     if not ctx.material and adapter is not None:
         try:
             from kiln.slicer_filament import loaded_filament_type
@@ -1284,20 +1275,9 @@ def resolve_printer_generation_context(
         except Exception:
             logger.debug("Could not auto-detect material from AMS", exc_info=True)
 
-    # Printer intelligence — common failure modes and notes.
-    # Three sources, in priority order:
-    #   1. LIVE outcome history for this specific printer instance (SQLite
-    #      ``print_outcomes`` table).  This is ground truth — what THIS
-    #      printer has actually failed with, most recent first.
-    #   2. STATIC knowledge base for the printer model (firmware quirks,
-    #      known-issue symptoms).  Fallback when live history is sparse.
-    #   3. COMMUNITY aggregate for the (printer_model, material) pair —
-    #      anonymous cross-user intelligence, only consulted when local
-    #      outcomes are too sparse to be statistically meaningful (< 3).
-    #
-    # Higher-priority failures are placed first so the downstream
-    # ``_FAILURE_MITIGATIONS`` loop (which takes the first 3) picks this
-    # printer's real problems before model-level hearsay or community wisdom.
+    # Printer intelligence: common failure modes and notes for this printer,
+    # drawn from its own outcome history, the model's knowledge base and
+    # community data, with this printer's own failures listed first.
     live_failures: list[str] = []
     live_outcome_count = 0
     if printer_name:
@@ -1373,6 +1353,23 @@ def resolve_printer_generation_context(
     return ctx
 
 
+def _whose_wall(wall: float, rules: dict[str, Any], limits: Any) -> str:
+    """What a prompt says after the wall it states, so a figure is never
+    passed off as more than it is: nothing for the brief's own rule or the
+    plastic's own wall, the static-safe minimum named as such, and the
+    general figure said to be general."""
+    from kiln.material_limits import WALL_RECOMMENDED
+
+    brief = rules.get("min_wall_thickness_mm")
+    if isinstance(brief, (int, float)) and float(brief) == wall:
+        return ""
+    if limits.static_safe_floor() and wall == limits.wall_floor_mm():
+        return " (this plastic's static-safe minimum)"
+    if limits.is_own(WALL_RECOMMENDED):
+        return ""
+    return " (the general figure for any plastic)"
+
+
 def enhance_prompt_with_design_intelligence(
     prompt: str,
     *,
@@ -1382,6 +1379,8 @@ def enhance_prompt_with_design_intelligence(
     max_length: int | None = None,
     printer_context: PrinterGenerationContext | None = None,
     anti_patterns: list[str] | None = None,
+    nozzle_mm: float | None = None,
+    layer_height_mm: float | None = None,
 ) -> ImprovedPrompt:
     """Enhance a generation prompt with design intelligence constraints.
 
@@ -1410,6 +1409,12 @@ def enhance_prompt_with_design_intelligence(
         omitted, anti-patterns are derived from
         ``printer_context.common_failures`` via
         :func:`kiln.failure_vocabulary.anti_pattern_for`.
+    :param nozzle_mm: The nozzle the part is printed with, when known: the
+        walls and pins the constraints state follow it.  Unset, the
+        reference nozzle.
+    :param layer_height_mm: The layer height the part is printed at, when
+        known: the overhang and the finest thread the constraints state
+        follow it.  Unset, the figures as stated.
     :returns: An :class:`ImprovedPrompt` with design constraints applied.
     """
     # Merge printer context into explicit parameters when available.
@@ -1424,12 +1429,15 @@ def enhance_prompt_with_design_intelligence(
         from kiln.design_intelligence import (
             get_design_constraints,
             get_printer_design_profile,
+            material_basic_of,
         )
 
         brief = get_design_constraints(
             prompt,
             material=material,
             printer_model=printer_model,
+            nozzle_mm=nozzle_mm,
+            layer_height_mm=layer_height_mm,
         )
         printer_profile = (
             get_printer_design_profile(printer_model)
@@ -1452,18 +1460,40 @@ def enhance_prompt_with_design_intelligence(
     rules = brief.combined_rules
     mat = brief.recommended_material
     mat_limits: dict[str, Any] = {}
-    if mat and mat.material and hasattr(mat.material, "design_limits"):
-        mat_limits = mat.material.design_limits or {}
+    from kiln.material_limits import limits_for
+
+    # The plastic the design checks read: the recommended one, else the one
+    # named, else none (the general figures, with nothing asked).
+    plastic_limits = limits_for(None, nozzle_mm=nozzle_mm, layer_height_mm=layer_height_mm)
+    if mat and mat.material:
+        # The curated keys a profile carries, then the plastic's limits from
+        # the one helper every check reads.
+        plastic_limits = limits_for(mat.material.material_id, nozzle_mm=nozzle_mm, layer_height_mm=layer_height_mm)
+        mat_limits = {
+            **(getattr(mat.material, "design_limits", None) or {}),
+            **plastic_limits.design_limits(),
+        }
+    elif material:
+        # A name the catalog cannot place: the plastic's own limits where
+        # Kiln's design limits place it (the brief read them already).
+        plastic_limits = limits_for(material, nozzle_mm=nozzle_mm, layer_height_mm=layer_height_mm)
+        if plastic_limits.known:
+            mat_limits = plastic_limits.design_limits()
 
     # -----------------------------------------------------------------
     # Core constraints (always included regardless of budget)
     # -----------------------------------------------------------------
     core_constraints: list[str] = []
 
-    # Wall thickness — prefer material-specific recommended value
-    rec_wall = mat_limits.get("recommended_wall_thickness_mm") or rules.get("min_wall_thickness_mm")
-    if rec_wall:
-        core_constraints.append(f"minimum wall thickness {rec_wall}mm")
+    # Wall thickness: the wall the design check will hold the part to, and
+    # whose figure it is when it is not the brief's or the plastic's own.
+    from kiln.design_validator import wall_held_to
+
+    held_wall = wall_held_to(rules, plastic_limits)
+    if held_wall:
+        core_constraints.append(
+            f"minimum wall thickness {float(held_wall)}mm{_whose_wall(float(held_wall), rules, plastic_limits)}"
+        )
 
     if rules.get("infill_min_pct"):
         core_constraints.append(f"solid infill, minimum {rules['infill_min_pct']}% density")
@@ -1485,7 +1515,9 @@ def enhance_prompt_with_design_intelligence(
         )
 
     # Material-specific overhang/bridge limits
-    overhang_limit = mat_limits.get("max_unsupported_overhang_deg", 50)
+    from kiln.generic_limits import OVERHANG_UNSUPPORTED_DEG
+
+    overhang_limit = mat_limits.get("max_unsupported_overhang_deg", OVERHANG_UNSUPPORTED_DEG)
     core_constraints.append(f"no overhangs greater than {overhang_limit} degrees")
 
     bridge_limit = mat_limits.get("max_bridge_length_mm")
@@ -1498,11 +1530,8 @@ def enhance_prompt_with_design_intelligence(
 
     # Pattern-specific constraints — include design rules, not just orientation
     for pattern in brief.applicable_patterns[:2]:
-        # Guard the value actually appended, not its sibling.  The reason
-        # comes from the kiln-pro overlay, so guarding on the public
-        # orientation LABEL pushed an empty string into the constraint list
-        # whenever the overlay was unavailable.  The label itself is public —
-        # state that rather than nothing.
+        # The reason when there is one, else the public orientation label;
+        # never an empty string.
         if pattern.print_orientation_reason:
             core_constraints.append(pattern.print_orientation_reason)
         elif pattern.print_orientation:
@@ -1652,6 +1681,7 @@ def enhance_prompt_with_design_intelligence(
             iteration=0,
             expected_improvements=[],
             sanity=check_prompt_sanity(prompt, prompt, budget=limit),
+            material_basic=material_basic_of(brief),
         )
 
     # Build the enhanced prompt — use more constraints when budget allows
@@ -1704,6 +1734,7 @@ def enhance_prompt_with_design_intelligence(
             f"and {len(anti_clauses)} anti-patterns applied",
         ],
         sanity=sanity,
+        material_basic=material_basic_of(brief),
     )
 
 
@@ -1805,11 +1836,31 @@ def build_parametric_generation_prompt(
         if material:
             mat_profile = get_material_profile(material)
             if mat_profile:
-                dl = mat_profile.design_limits or {}
+                # The curated keys a profile carries, then the plastic's
+                # limits from the one helper every check reads.
+                from kiln.material_limits import WALL_RECOMMENDED, limits_for
+
+                plastic_limits = limits_for(material)
+                dl = {**(mat_profile.design_limits or {}), **plastic_limits.design_limits()}
                 lines = [f"// Material: {mat_profile.display_name} \u2014 Design limits:"]
-                rec_wall = dl.get("recommended_wall_thickness_mm")
+                if plastic_limits.miss is not None or plastic_limits.allowance:
+                    lines.append("// (general figures: this plastic's own limits were not read for this prompt)")
+                    # Why, said once in the call's reply.
+                    from kiln.reading_notes import LIMITS_KEY, note_said
+
+                    for note in plastic_limits.notes():
+                        note_said(LIMITS_KEY, note)
+                elif plastic_limits.basic:
+                    lines.append("// (general figures: Kiln has no limits of this plastic's own)")
+                # One wall with the checks: the plastic's own, else the general one.
+                rec_wall = dl.get("recommended_wall_thickness_mm") or plastic_limits.value(WALL_RECOMMENDED)
                 if rec_wall:
                     lines.append(f"// - Recommended wall thickness: {rec_wall}mm")
+                # The plastic's own minimum wall, where it is above the
+                # recommended one: the checks hold the part to it.
+                floor = plastic_limits.wall_floor_mm()
+                if plastic_limits.static_safe_floor() and floor > float(rec_wall or 0.0):
+                    lines.append(f"// - Minimum wall thickness: {floor}mm (this plastic's static-safe minimum)")
                 overhang = dl.get("max_unsupported_overhang_deg")
                 if overhang:
                     lines.append(f"// - Max unsupported overhang: {overhang}\u00b0")
@@ -1850,6 +1901,7 @@ def build_parametric_generation_prompt(
             f"Parametric OpenSCAD prompt with {len(inner.constraints_added)} "
             "design constraints applied",
         ],
+        material_basic=inner.material_basic,
     )
 
 

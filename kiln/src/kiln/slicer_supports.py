@@ -1,48 +1,18 @@
 """Supports a slice decides for itself, at the chokepoint every door shares.
 
-A part whose printability report says ``needs_supports=True`` is sliced
-with supports by every door, and the estimate returned is of the supported
-file.  A decision that lives in one CLI flag reaches no other door.
+Decided inside :func:`kiln.slicer.slice_file`, so every door gives the
+same answer and the returned estimate is of the supported file.
 
-This module is that decision, made where the material identity is made
-(:mod:`kiln.slicer_filament`): inside :func:`kiln.slicer.slice_file`, so a
-slice cannot leave without it whichever door it entered by.
-
-The rule, in order:
-
-* a profile Kiln did not write is the caller's own, every value of which
-  they chose -- read, never changed;
-* a Kiln-written profile whose caller STATED ``support_material`` (a
-  ``reslice_with_overrides`` override, ``kiln slice --support-mode
-  minimal`` / ``off``) is theirs too;
+* a profile Kiln did not write, or a ``support_material`` the caller
+  stated, is the caller's and is never changed;
 * a slicer project keeps the support settings it saved
-  (:func:`kiln.project_plates.saved_supports`): it stands where its person
-  arranged it, and those are the supports it was arranged for.  Supports
-  the project left off stay off, and the answer says when the engine reads
-  the part the other way.  Where the project has them on, the faces the
-  engine measured as printing on their own are still kept clear, as on any
-  other slice and even when the engine reads the part as needing none:
-  that only takes supports away, so nothing it does can put one off the
-  bed;
-* otherwise the printability engine reads the part and gives the one
-  verdict every door gives (:func:`kiln.printability.support_verdict`);
-  when it says the part needs supports the slice gets them, under exactly
-  the faces that verdict counted as overhangs -- the slicer's threshold is
-  written from the same angle -- standing on the plate or the model, and
-  under bridges too; the faces it said print on their own (a screw
-  thread's flanks beside the shelf that needs supports) are painted as
-  support blockers in the file the slicer is handed (:func:`kept_off_input`),
-  because a slicer turned on for one overhang supports every slope it
-  finds and packs a thread's grooves; and the file the slicer wrote is read
-  back, so a slice that asked for supports and got none says so;
-* when the one reason is a piece that starts on nothing (a foot a layer
-  over the plate, a tooth hanging from the top of a hole), the supports
-  are asked for under that piece and nowhere else: its faces are painted
-  to be supported (:func:`asked_under_input`) and the slicer supports only
-  what is painted.  Where the file cannot be painted the slice keeps the
-  supports above, for the whole part;
+  (:func:`kiln.project_plates.saved_supports`), and the answer says when
+  the engine reads the part the other way;
+* otherwise the printability verdict
+  (:func:`kiln.printability.support_verdict`) decides, and the sliced file
+  is read back so the answer says what the file really carries;
 * a part the engine cannot read is sliced as it was, and the answer says
-  the check was not made rather than reading like a part that needs none.
+  the check was not made.
 
 Every result carries the answer (:class:`SliceSupports`, on
 ``SliceResult.supports``) so a door's reply says whether supports are in
@@ -61,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from kiln.gcode import feature_label
+from kiln.plain_words import said
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +40,32 @@ logger = logging.getLogger(__name__)
 #: the Orca dialect.
 SUPPORT_KEY = "support_material"
 
+#: The key that keeps supports standing on the plate alone, never the model.
+PLATE_ONLY_KEY = "support_material_buildplate_only"
+
 #: The suffix a witnessed decision's reason carries when the file has none.
 _PLACED_NONE = "; the slicer placed none"
+
+#: The key that chooses how supports are built, and the value whose supports
+#: stand off the model on their way down to the plate (PrusaSlicer's organic,
+#: the Orca family's tree: :mod:`kiln.slicer_orca` carries it across).
+STYLE_KEY = "support_material_style"
+STAND_OFF_STYLE = "organic"
+
+#: The key that sets the gap a slicer leaves between a support's top and
+#: the face it holds; ``0`` joins the two.
+CONTACT_KEY = "support_material_contact_distance"
+
+#: The key that sets the gap a slicer leaves between a support's foot and a
+#: face of the part under it (PrusaSlicer's; :mod:`kiln.slicer_orca` carries
+#: it into the Orca dialect).
+BOTTOM_CONTACT_KEY = "support_material_bottom_contact_distance"
+
+#: How far a support asked for from the plate alone keeps clear of every
+#: face of the part under it, in millimeters, written as the bottom gap.
+#: The reach the sliced file is read with for a support standing on a part
+#: (:data:`_ON_MM`) is the same value.
+PLATE_ONLY_CLEARANCE_MM = 1.0
 
 #: Who decided the answer.
 DECIDED_STATED = "stated"        # the caller's own key, left alone
@@ -104,6 +99,133 @@ class SliceSupports:
     #: How many faces of the file the slicer was handed are painted to be
     #: supported; above zero, the slice supports nothing else.  Never served.
     under_painted: int = field(default=0, repr=False)
+    #: Whether the support threshold was written from the plastic's own
+    #: overhang figure.  The reply then states the decision and not the
+    #: threshold, as the printability reply states its verdict and not the
+    #: angle; the profile carries it.  Never served.
+    own_angle: bool = field(default=False, repr=False)
+    #: The kept-off faces where the slicer has them, as triangles in the
+    #: bed's frame (:func:`placed_for_reading`).  Bookkeeping for
+    #: :func:`witnessed`; never served.
+    kept_clear: tuple = field(default=(), repr=False, compare=False)
+    #: How much support the sliced file carries under the kept-off faces
+    #: (:func:`_count_against`); ``None`` until a sliced file has been
+    #: read.  Never served: the sentence says it.
+    on_kept_off: int | None = field(default=None, repr=False)
+    #: Whether the slice was made with no gap over its supports, because
+    #: the piece they are for starts too low for one.  Never served: the
+    #: sentence says it.
+    joined: bool = field(default=False, repr=False)
+
+    @property
+    def placed_none(self) -> bool:
+        """Whether the sliced file was read and carries no support that
+        was asked for."""
+        return self.reason.endswith(_PLACED_NONE)
+
+    #: Whether the file's separate parts stand a clearance apart, printing
+    #: in place together (:attr:`kiln.printability.SupportJudgement.parts_apart`).
+    #: Never served: the sentence says it.
+    parts_apart: bool = field(default=False, repr=False)
+    #: The faces in the joints between parts that print in place apart, by
+    #: the same index as :attr:`kept_off` (:func:`faces_in_joints`): kept
+    #: clear of supports as those are.  Empty when the parts have none;
+    #: ``None`` when the joints were not read.  Bookkeeping; never served.
+    in_joints: tuple[int, ...] | None = field(default=None, repr=False)
+    #: Those faces as triangles, in the frame :attr:`placed_box` is in
+    #: (:func:`placed_for_reading`).  Bookkeeping for :func:`witnessed`.
+    joints_clear: tuple = field(default=(), repr=False, compare=False)
+    #: The part's box on the plate, ``(x0, y0, x1, y1)``, in the frame the
+    #: faces read back are in; the sliced file's own footprint of the part
+    #: says where the slicer put that frame.  ``None`` reads the faces where
+    #: they were placed.  Bookkeeping for :func:`witnessed`.
+    placed_box: tuple[float, float, float, float] | None = field(default=None, repr=False, compare=False)
+    #: How much support the sliced file carries under the faces in the
+    #: joints (:func:`_count_against`); ``None`` before a file is read or
+    #: when it cannot be read for it.  Never served: the sentence says it.
+    on_joints: int | None = field(default=None, repr=False)
+    #: Whether a sliced file was read for support in the joints.
+    joints_read: bool = field(default=False, repr=False)
+    #: The part's faces that face up or down, as an array of triangles in
+    #: the frame :attr:`placed_box` is in, with the part each belongs to
+    #: (:func:`_parts_for_reading`): what the sliced file is read against
+    #: for support standing on one part under another.  ``None`` when the
+    #: parts were not placed.  Bookkeeping for :func:`witnessed`.
+    parts_clear: Any = field(default=None, repr=False, compare=False)
+    #: How much support the sliced file stands on one part under another,
+    #: or on any part when the supports were asked for from the plate alone
+    #: (:func:`_on_one_part_under_another`); ``None`` before a file is read
+    #: or when it cannot be read for it.  Never served: the sentence says it.
+    on_parts: int | None = field(default=None, repr=False)
+    #: Whether a sliced file was read for support standing on one part
+    #: under another: a slice of parts printed in place apart, placed.
+    parts_read: bool = field(default=False, repr=False)
+
+    @property
+    def _plate_only(self) -> bool:
+        return self.settings.get(PLATE_ONLY_KEY) == "1"
+
+    @property
+    def _parts_clause(self) -> str:
+        """What the answer adds for parts that print in place apart: that
+        the supports were asked for from the plate alone, or what to do
+        about one that stands between two parts, and what the sliced file
+        shows in the joints between them."""
+        if not self.parts_apart:
+            return ""
+        if self._plate_only:
+            return f"; asked for from the plate only, as its parts print in place apart from each other{self._joints_clause}"
+        return (
+            "; its parts print in place apart from each other, so break out any support that stands on one "
+            f"part to hold up another{self._joints_clause}"
+        )
+
+    @property
+    def _joints_clause(self) -> str:
+        """What the sliced file shows between the parts: inside the joints,
+        and standing on one part under another.  Nothing is claimed before a
+        file is read, and none is said only when the file was read for both
+        and shows none."""
+        if self.in_joints is None:
+            return (
+                "; where its parts meet was not checked for supports, so look at the joints in the slicer "
+                "before printing"
+            )
+        if not self.joints_read:
+            return ""
+        if self.on_joints:
+            return (
+                "; the slicer still put some inside the joints between them, where it can join the parts, "
+                "so look at the joints in the slicer and clear them before printing"
+            )
+        if self.on_parts and self._plate_only:
+            return (
+                "; the slicer still put some on the parts themselves instead of the plate, where one can join "
+                "two of them, so look between the parts in the slicer and clear them before printing"
+            )
+        if self.on_parts:
+            return (
+                "; the slicer still put some standing on one part under another, where it joins the two, "
+                "so look between the parts in the slicer and clear them before printing"
+            )
+        if (self.in_joints and self.on_joints is None) or (self.parts_read and self.on_parts is None):
+            return (
+                "; whether any stands inside the joints between them could not be read from the sliced file, "
+                "so look at the joints in the slicer before printing"
+            )
+        if self.in_joints:
+            return ", and none stands inside the joints between them"
+        return ""
+
+    @property
+    def _kept_clear_clause(self) -> str:
+        """What the answer says of the faces kept clear: only what the
+        sliced file shows."""
+        if self.on_kept_off is None:
+            return "the slicer was asked to keep them off the parts that print on their own"
+        if self.on_kept_off:
+            return "the slicer still put some against parts that print on their own"
+        return "none on the parts that print on their own"
 
     @property
     def note(self) -> str:
@@ -122,24 +244,40 @@ class SliceSupports:
             if placed_none:
                 return f"supports asked for, {asked_for}, but the slicer placed none"
             if self.enabled and self.kept_off_painted:
-                return f"supports on, {self.reason}; none on the parts that print on their own"
+                return f"supports on, {self.reason}; {self._kept_clear_clause}"
             return f"{'supports on' if self.enabled else 'no supports'}, {self.reason}"
         if self.decided_by == DECIDED_NOT_CHECKED:
             return f"no supports; whether the part needs them was {self.reason}"
-        if placed_none:
+        if placed_none and self._plate_only:
             return f"the part needs supports but the slicer placed none: {asked_for}"
-        # Asked for under one piece alone, the faces that would have been
-        # kept clear carry no supports either: the sentence is the same one.
-        if self.enabled and (self.kept_off_painted or (self.under_painted and self.kept_off)):
-            return f"supports on: {self.reason}; none on the parts that print on their own"
+        if placed_none:
+            # Supports were on everywhere and the slicer found nothing it
+            # needed to hold up: its own read of each layer stands.
+            sag = ", though a bridge that long may sag a little" if "bridges=" in asked_for else ""
+            return f"supports were on and the slicer placed none: it prints these on its own{sag} ({asked_for})"
+        if self.enabled and self.joined:
+            return (f"supports on: {self.reason}; that is too close to the plate for a gap, "
+                    f"so the support under it is joined to it{self._parts_clause}")
+        if self.enabled and self.kept_off_painted and self.kept_off:
+            return f"supports on: {self.reason}; {self._kept_clear_clause}{self._parts_clause}"
+        # Asked for under one piece alone, the answer says what was asked:
+        # the support under that piece stands against the faces beside it.
+        if self.enabled and self.under_painted and self.kept_off:
+            return f"supports on: {self.reason}; asked for only under what starts in mid-air"
         if self.enabled:
-            return f"supports on: {self.reason}"
+            return f"supports on: {self.reason}{self._parts_clause}"
         return f"no supports: {self.reason}"
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
-        for bookkeeping in ("kept_off", "under", "under_painted"):
+        for bookkeeping in (
+            "kept_off", "under", "under_painted", "own_angle", "kept_clear", "on_kept_off", "joined", "parts_apart",
+            "in_joints", "joints_clear", "placed_box", "on_joints", "joints_read", "parts_clear", "on_parts",
+            "parts_read",
+        ):
             d.pop(bookkeeping)
+        if self.own_angle:
+            d["settings"] = {k: v for k, v in d["settings"].items() if k != "support_material_threshold"}
         d["note"] = self.note
         return d
 
@@ -147,27 +285,27 @@ class SliceSupports:
 def support_settings(overhang_threshold_deg: float, *, build_plate_only: bool = False) -> dict[str, str]:
     """The slicer keys that support every face Kiln counts as an overhang.
 
-    *overhang_threshold_deg* is Kiln's angle, from vertical
-    (:func:`kiln.printability.overhang_threshold_deg`); both slicers take
-    the slope from horizontal, so the threshold written is its complement.
-    A small face near the angle can still come back with nothing under it;
-    the file is read back after the slice (:func:`witnessed`), so that is
-    said rather than reported as supported.
+    *overhang_threshold_deg* is Kiln's angle from vertical
+    (:func:`kiln.printability.overhang_threshold_deg`), written as its
+    complement because both slicers measure from horizontal.  The file is
+    read back after the slice (:func:`witnessed`), so a face left
+    unsupported is said rather than reported as supported.
 
-    Supports stand on the model as well as the plate, and bridges are
-    supported too: a cap over its own base gets nothing from plate-only
-    supports, and PrusaSlicer's default leaves a bridge the verdict called
-    too long unsupported (both measured, both zero support lines).
     *build_plate_only* is the caller's explicit choice (``kiln slice
-    --support-mode minimal``), never the engine's.
+    --support-mode minimal``) or the engine's (:func:`_decide_supports`);
+    supports from the plate alone also keep :data:`PLATE_ONLY_CLEARANCE_MM`
+    clear of the part under them (:data:`BOTTOM_CONTACT_KEY`).
     """
     slope = max(1.0, min(89.0, 90.0 - float(overhang_threshold_deg)))
-    return {
+    settings = {
         SUPPORT_KEY: "1",
-        "support_material_buildplate_only": "1" if build_plate_only else "0",
+        PLATE_ONLY_KEY: "1" if build_plate_only else "0",
         "support_material_threshold": f"{slope:g}",
         "dont_support_bridges": "0",
     }
+    if build_plate_only:
+        settings[BOTTOM_CONTACT_KEY] = f"{PLATE_ONLY_CLEARANCE_MM:g}"
+    return settings
 
 
 #: A support feature as each slicer Kiln drives labels it: ``Support
@@ -202,12 +340,333 @@ def witnessed(decision: SliceSupports, gcode_path: str | None) -> SliceSupports:
     to support -- rather than reported as supported because the key was
     set.  Without this check both shapes come back "supports on" with
     zero support lines.
+
+    A slice with faces kept clear is read for support under those faces
+    too, and so is one whose parts meet in joints, under the faces in the
+    joints; one whose parts print in place apart is also read for support
+    standing on one part under another (:attr:`SliceSupports.parts_clear`).
+    The counts go on the answer, and the sentence says they carry none only
+    when the file shows none.  Faces placed in a frame with a box
+    (:attr:`SliceSupports.placed_box`) are read where the file's own
+    footprint of the part puts them; a file whose footprint is not that
+    box's size is not read for them.
     """
     if not decision.enabled or not gcode_path:
         return decision
-    if gcode_support_lines(gcode_path) > 0:
+    if gcode_support_lines(gcode_path) == 0:
+        return replace(decision, enabled=False, reason=decision.reason + _PLACED_NONE)
+    joints = bool(decision.in_joints)
+    parts = decision.parts_apart and decision.placed_box is not None
+    if not (decision.kept_clear or joints or parts):
         return decision
-    return replace(decision, enabled=False, reason=decision.reason + _PLACED_NONE)
+    shift: tuple[float, float] | None = (0.0, 0.0)
+    if decision.placed_box is not None:
+        shift = _shift_to_file(gcode_path, decision.placed_box)
+    sets = [decision.kept_clear, decision.joints_clear if joints else ()]
+    placed_parts = decision.parts_clear if parts else None
+    if shift is None:
+        counts: list[int | None] = [None, None, None]
+    else:
+        counts = _count_against(
+            gcode_path, [_moved(s, shift) for s in sets],
+            parts=None if placed_parts is None else _moved_parts(placed_parts, shift),
+            on_any=decision._plate_only,
+        )
+    seen = decision
+    if decision.kept_clear:
+        seen = replace(seen, on_kept_off=counts[0])
+    if joints:
+        seen = replace(seen, on_joints=counts[1] if decision.joints_clear else None, joints_read=True)
+    if parts:
+        seen = replace(
+            seen, on_parts=counts[2] if placed_parts is not None else None, parts_read=True, joints_read=True,
+        )
+    return seen
+
+
+#: How far the sliced file's footprint of the part may differ from the box
+#: the part was placed in, on each side, and still be the same part where
+#: it stands: half a line width of shrink is the toolpath's centerline, and
+#: a slicer's own first-layer squeeze is smaller than this.
+_FOOTPRINT_SLACK_MM = 1.5
+
+
+def _shift_to_file(gcode_path: str, box: tuple[float, float, float, float]) -> tuple[float, float] | None:
+    """The move from *box* (a part's footprint as Kiln placed it) to where
+    the sliced file prints the part, read from the file's own model lines;
+    ``None`` when the file names no part, or its footprint is not *box*'s
+    size (the slicer turned or scaled it)."""
+    try:
+        from kiln.slicer_geometry import parse_slicer_features
+
+        parsed = parse_slicer_features(gcode_path)
+    except (OSError, ValueError):
+        return None
+    return shift_to_footprint(parsed, box)
+
+
+def shift_to_footprint(parsed: Any, box: tuple[float, float, float, float]) -> tuple[float, float] | None:
+    """:func:`_shift_to_file` for a file already read
+    (:func:`kiln.slicer_geometry.parse_slicer_features`)."""
+    if not parsed.labelled or parsed.model_footprint is None:
+        return None
+    fx0, fy0, fx1, fy1 = parsed.model_footprint
+    bx0, by0, bx1, by1 = box
+    if abs((fx1 - fx0) - (bx1 - bx0)) > _FOOTPRINT_SLACK_MM or abs((fy1 - fy0) - (by1 - by0)) > _FOOTPRINT_SLACK_MM:
+        return None
+    return (fx0 + fx1 - bx0 - bx1) / 2.0, (fy0 + fy1 - by0 - by1) / 2.0
+
+
+def _moved(triangles: tuple, shift: tuple[float, float]) -> tuple:
+    """*triangles* moved by *shift* in X and Y."""
+    if not triangles or shift == (0.0, 0.0):
+        return triangles
+    dx, dy = shift
+    return tuple(tuple((x + dx, y + dy, z) for x, y, z in tri) for tri in triangles)
+
+
+#: How far under a kept-off face a support line counts as against it: the
+#: gap a slicer leaves under a face it supports, and a layer or two of the
+#: support's own top.
+_AGAINST_MM = 1.0
+#: The spacing a support line is sampled at, and the cell the faces are
+#: indexed by, in millimeters.
+_SAMPLE_MM = 0.25
+_CELL_MM = 1.0
+
+_MOVE = re.compile(r"G0*[0-3](?=[ \t])")
+_WORD = re.compile(r"([XYZE])(-?\d*\.?\d+)")
+
+
+def _faces_by_cell(triangles: tuple) -> dict[tuple[int, int], list[tuple[float, ...]]]:
+    """*triangles* as plane equations over their footprints, by the bed
+    cells each footprint touches.  A face standing on edge has no
+    footprint to be under and is left out."""
+    cells: dict[tuple[int, int], list[tuple[float, ...]]] = {}
+    for (ax, ay, az), (bx, by, bz), (cx, cy, cz) in triangles:
+        det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+        if abs(det) < 1e-9:
+            continue
+        face = (ax, ay, az, bx, by, bz, cx, cy, cz, det)
+        for i in range(int(min(ax, bx, cx) // _CELL_MM), int(max(ax, bx, cx) // _CELL_MM) + 1):
+            for j in range(int(min(ay, by, cy) // _CELL_MM), int(max(ay, by, cy) // _CELL_MM) + 1):
+                cells.setdefault((i, j), []).append(face)
+    return cells
+
+
+def _under_a_face(faces: list[tuple[float, ...]], x: float, y: float, z: float) -> bool:
+    """Whether the point sits under one of *faces*, within reach of it."""
+    for ax, ay, az, bx, by, bz, cx, cy, cz, det in faces:
+        u = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / det
+        v = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / det
+        if u < 0.0 or v < 0.0 or u + v > 1.0:
+            continue
+        if -0.05 <= u * az + v * bz + (1.0 - u - v) * cz - z <= _AGAINST_MM:
+            return True
+    return False
+
+
+def _count_against(
+    gcode_path: str, sets: list[tuple], *, parts: Any = None, on_any: bool = False,
+) -> list[int | None]:
+    """How much support the sliced file lays under each of *sets* (faces in
+    the bed's frame), in one pass over the file; every count ``None`` when
+    the file cannot be read.  With *parts* (:attr:`SliceSupports.parts_clear`,
+    in the bed's frame), one count more at the end: how much of it stands
+    on one part under another, or on any part with *on_any*
+    (:func:`_on_one_part_under_another`)."""
+    all_cells = [_faces_by_cell(triangles) for triangles in sets]
+    if not any(all_cells) and parts is None:
+        return [0 for _ in sets]
+    found: list[int | None] = [0 for _ in sets]
+    points: list[tuple[float, float, float]] | None = [] if parts is not None else None
+    x = y = z = last_e = 0.0
+    relative = True
+    support = False
+    try:
+        with open(gcode_path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith(";"):
+                    label = feature_label(line)
+                    if label is not None:
+                        support = bool(_SUPPORT_LABEL.match(label))
+                    continue
+                if line.startswith("M82"):
+                    relative = False
+                elif line.startswith("M83"):
+                    relative = True
+                elif line.startswith("G92"):
+                    words = dict(_WORD.findall(line.split(";")[0]))
+                    last_e = float(words.get("E", last_e))
+                if not _MOVE.match(line):
+                    continue
+                words = dict(_WORD.findall(line.split(";")[0]))
+                nx, ny, nz = float(words.get("X", x)), float(words.get("Y", y)), float(words.get("Z", z))
+                pushed = 0.0
+                if "E" in words:
+                    pushed = float(words["E"]) if relative else float(words["E"]) - last_e
+                    last_e = last_e if relative else float(words["E"])
+                if support and pushed > 0.0 and (nx, ny) != (x, y):
+                    steps = max(1, int(((nx - x) ** 2 + (ny - y) ** 2) ** 0.5 / _SAMPLE_MM))
+                    for step in range(steps + 1):
+                        px, py = x + (nx - x) * step / steps, y + (ny - y) * step / steps
+                        key = (int(px // _CELL_MM), int(py // _CELL_MM))
+                        for n, cells in enumerate(all_cells):
+                            faces = cells.get(key)
+                            if faces and _under_a_face(faces, px, py, nz):
+                                found[n] += 1
+                        if points is not None:
+                            points.append((px, py, nz))
+                x, y, z = nx, ny, nz
+    except (OSError, ValueError):
+        return [None for _ in sets] + ([] if parts is None else [None])
+    if points is None:
+        return found
+    return [*found, _on_one_part_under_another(points, parts, on_any=on_any)]
+
+
+#: How far above a part's top a support line counts as standing on it: the
+#: gap a slicer leaves over a face a support stands on, and a layer or two of
+#: the support's own foot, as :data:`_AGAINST_MM` reaches under a face.
+_ON_MM = PLATE_ONLY_CLEARANCE_MM
+#: The most (support point, face) pairs read at once for support standing on
+#: one part under another.
+_PARTS_PAIRS_PER_PASS = 400_000
+
+
+def _parts_for_reading(triangles: Any, move: tuple[float, float, float]) -> tuple[Any, Any] | None:
+    """The faces of *triangles* that face up or down, moved by *move*, and
+    the part (solid) each belongs to: ``(faces, part)``, arrays of shape
+    ``(F, 3, 3)`` and ``(F,)``.  ``None`` when the pieces cannot be read or
+    the file holds fewer than two parts."""
+    import numpy as np
+
+    from kiln.mesh_bodies import read_triangles
+
+    try:
+        tris = np.asarray(triangles, dtype=np.float64).reshape(-1, 3, 3)
+        reading = read_triangles(tris)
+    except (ValueError, MemoryError):
+        logger.debug("parts not read for support between them", exc_info=True)
+        return None
+    piece = np.asarray(reading.face_piece, dtype=np.int64)
+    solid_of = np.asarray(reading.solid_of or range(reading.piece_count), dtype=np.int64)
+    if len(tris) == 0 or piece.shape[0] != len(tris) or solid_of.size == 0 or not np.isfinite(tris).all():
+        return None
+    solid = np.where(piece >= 0, solid_of[np.clip(piece, 0, None)], -1)
+    if np.unique(solid[solid >= 0]).size < 2:
+        return None
+    up = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])[:, 2]
+    keep = (up != 0.0) & (solid >= 0)
+    return tris[keep] + np.asarray(move, dtype=np.float64), solid[keep]
+
+
+def _moved_parts(parts: tuple[Any, Any], shift: tuple[float, float]) -> tuple[Any, Any]:
+    """*parts* (:func:`_parts_for_reading`) moved by *shift* in X and Y."""
+    if shift == (0.0, 0.0):
+        return parts
+    import numpy as np
+
+    faces, part = parts
+    return faces + np.asarray((shift[0], shift[1], 0.0)), part
+
+
+def _on_one_part_under_another(
+    points: list[tuple[float, float, float]], parts: tuple[Any, Any], *, on_any: bool = False,
+) -> int | None:
+    """How many of *points* (support line samples, x, y and the line's top
+    z, in the bed's frame) stand on one part under another: the nearest face
+    straight below faces up, lies within :data:`_ON_MM`, and belongs to one
+    part, and the nearest face straight above belongs to another.  A support
+    standing so joins the two parts it is between.  *on_any* counts every
+    point standing on a part, whatever is above it: for supports asked for
+    from the plate alone, which stand on no part.  ``None`` when reading it
+    would take more than this reads."""
+    import numpy as np
+
+    faces, part = parts
+    if not points or len(faces) == 0:
+        return 0
+    pts = np.asarray(points, dtype=np.float64)
+    a, b, c = faces[:, 0], faces[:, 1], faces[:, 2]
+    up = np.cross(b - a, c - a)[:, 2] > 0.0
+    det = (b[:, 1] - c[:, 1]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 1] - c[:, 1])
+    flat = np.flatnonzero(np.abs(det) > 1e-12)
+    if flat.size == 0:
+        return 0
+    # The faces laid out by the bed cells their footprints touch.
+    lo = np.floor(faces[flat, :, :2].min(axis=1) / _CELL_MM).astype(np.int64)
+    span = np.floor(faces[flat, :, :2].max(axis=1) / _CELL_MM).astype(np.int64) - lo + 1
+    count = span.prod(axis=1)
+    total = int(count.sum())
+    if total > _JOINT_CELL_PAIRS_MAX:
+        return None
+    which = np.repeat(np.arange(flat.size), count)
+    step = np.arange(total) - np.repeat(np.cumsum(count) - count, count)
+    cell = lo[which] + np.stack([step // span[which, 1], step % span[which, 1]], axis=1)
+    p_cell = np.floor(pts[:, :2] / _CELL_MM).astype(np.int64)
+    origin = np.minimum(cell.min(axis=0), p_cell.min(axis=0))
+    width = int(max(cell[:, 1].max(), p_cell[:, 1].max()) - origin[1] + 1)
+    keys = (cell[:, 0] - origin[0]) * width + (cell[:, 1] - origin[1])
+    p_keys = (p_cell[:, 0] - origin[0]) * width + (p_cell[:, 1] - origin[1])
+    order = np.argsort(keys, kind="stable")
+    keys, by_key = keys[order], flat[which[order]]
+    # Only a point over the top of some part can stand on one.
+    todo = np.flatnonzero(np.isin(p_keys, keys[up[by_key]]))
+    if todo.size == 0:
+        return 0
+    first = np.searchsorted(keys, p_keys[todo], side="left")
+    many = np.searchsorted(keys, p_keys[todo], side="right") - first
+    below = (np.full(todo.size, -np.inf), np.full(todo.size, -1, dtype=np.int64))
+    above = (np.full(todo.size, np.inf), np.full(todo.size, -1, dtype=np.int64))
+    at = 0
+    while at < todo.size:
+        stop = at + 1
+        budget = int(many[at])
+        while stop < todo.size and budget + int(many[stop]) <= _PARTS_PAIRS_PER_PASS:
+            budget += int(many[stop])
+            stop += 1
+        chunk = np.arange(at, stop)
+        at = stop
+        local = np.repeat(chunk, many[chunk])
+        offset = np.arange(local.size) - np.repeat(np.cumsum(many[chunk]) - many[chunk], many[chunk])
+        face = by_key[first[local] + offset]
+        p = pts[todo[local]]
+        dx, dy = p[:, 0] - c[face, 0], p[:, 1] - c[face, 1]
+        u = ((b[face, 1] - c[face, 1]) * dx + (c[face, 0] - b[face, 0]) * dy) / det[face]
+        v = ((c[face, 1] - a[face, 1]) * dx + (a[face, 0] - c[face, 0]) * dy) / det[face]
+        inside = (u >= 0.0) & (v >= 0.0) & (u + v <= 1.0)
+        z_face = u * a[face, 2] + v * b[face, 2] + (1.0 - u - v) * c[face, 2]
+        gap = p[:, 2] - z_face
+        on = inside & up[face] & (gap >= -_LEVEL_MM) & (gap <= _ON_MM)
+        over = inside & ~up[face] & (gap <= _LEVEL_MM)
+        _keep_nearest(below, local[on], z_face[on], part[face[on]], highest=True)
+        _keep_nearest(above, local[over], z_face[over], part[face[over]], highest=False)
+    if on_any:
+        return int((below[1] >= 0).sum())
+    between = (below[1] >= 0) & (above[1] >= 0) & (below[1] != above[1])
+    return int(between.sum())
+
+
+#: How far a support line's top may sit below a face and still be level
+#: with it, in millimeters: rounding in the file's numbers, not a gap.
+_LEVEL_MM = 0.05
+
+
+def _keep_nearest(best: tuple[Any, Any], at: Any, z: Any, owner: Any, *, highest: bool) -> None:
+    """Keep in *best* (heights, parts by point) the face nearest each point
+    among *at* / *z* / *owner*: the highest below it, or the lowest above."""
+    import numpy as np
+
+    if at.size == 0:
+        return
+    order = np.lexsort((z if highest else -z, at))
+    at, z, owner = at[order], z[order], owner[order]
+    last = np.r_[np.flatnonzero(np.diff(at)), at.size - 1]
+    at, z, owner = at[last], z[last], owner[last]
+    better = z > best[0][at] if highest else z < best[0][at]
+    best[0][at[better]] = z[better]
+    best[1][at[better]] = owner[better]
 
 
 #: The inputs a slice can be handed with faces kept off supports: meshes
@@ -236,7 +695,7 @@ def kept_off_input(
     decision: SliceSupports,
     out_dir: str,
     *,
-    bed_centre: tuple[float, float] | None,
+    bed_center: tuple[float, float] | None,
 ) -> tuple[str, int] | None:
     """*input_path* as a 3MF with the faces *decision* keeps supports off
     painted as support blockers, ``(path, faces painted)``; ``None`` when
@@ -248,17 +707,21 @@ def kept_off_input(
     the caller's own part; a facet is painted when the verdict's mesh holds
     it among the kept-off faces.  The paint is written in both families'
     spellings, PrusaSlicer's ``slic3rpe:custom_supports`` and Bambu Studio's
-    and OrcaSlicer's ``paint_supports``, as the colour paint is
+    and OrcaSlicer's ``paint_supports``, as the color paint is
     (:func:`kiln.multicolor_3mf.painted_state_string`).
 
     A slicer arranges a loose mesh and takes a 3MF where it stands, so the
-    part is placed where the mesh would have gone: centred on
-    *bed_centre*, or where the file has it when that is ``None`` (the
+    part is placed where the mesh would have gone: centered on
+    *bed_center*, or where the file has it when that is ``None`` (the
     caller asked the slicer not to arrange), and on the plate either way.
+
+    The faces in the joints between parts that print in place apart
+    (:attr:`SliceSupports.in_joints`) are painted with them.
     """
-    if not (decision.enabled and decision.kept_off):
+    faces = tuple(sorted(set(decision.kept_off) | set(decision.in_joints or ())))
+    if not (decision.enabled and faces):
         return None
-    return _painted_input(input_path, decision.kept_off, _BLOCKER_STATE, out_dir, bed_centre=bed_centre, every=False)
+    return _painted_input(input_path, faces, _BLOCKER_STATE, out_dir, bed_center=bed_center, every=False)
 
 
 def asked_under_input(
@@ -266,7 +729,7 @@ def asked_under_input(
     decision: SliceSupports,
     out_dir: str,
     *,
-    bed_centre: tuple[float, float] | None,
+    bed_center: tuple[float, float] | None,
 ) -> tuple[str, int] | None:
     """*input_path* as a 3MF with the faces *decision* asks for supports
     under painted to be supported, ``(path, faces painted)``, for a slice
@@ -280,7 +743,64 @@ def asked_under_input(
     """
     if not (decision.enabled and decision.under):
         return None
-    return _painted_input(input_path, decision.under, _ENFORCER_STATE, out_dir, bed_centre=bed_centre, every=True)
+    return _painted_input(input_path, decision.under, _ENFORCER_STATE, out_dir, bed_center=bed_center, every=True)
+
+
+def placed_for_reading(
+    input_path: str, decision: SliceSupports, *, bed_center: tuple[float, float] | None,
+) -> SliceSupports:
+    """*decision* with the faces the sliced file is read against placed as
+    :func:`kept_off_input` places the part, for a slicer handed the painted
+    copy: the kept-off faces, the faces in the joints, the faces of parts
+    that print in place apart with the part each belongs to
+    (:attr:`SliceSupports.parts_clear`), and the part's box in the same
+    frame (:attr:`SliceSupports.placed_box`), so a slicer that moved the
+    part on the plate is still read where it printed it.
+    *decision* as it was when nothing was painted, since a slicer handed the
+    part loose may also turn it, or when the input is not one this reads.
+    """
+    suffix = Path(input_path).suffix.lower()
+    if not (decision.kept_off_painted or decision.under_painted):
+        return decision
+    if suffix not in _KEPT_OFF_INPUTS:
+        return decision
+    from kiln.printability import _parse_mesh, _prepare_parsed
+
+    try:
+        facets, vertices = _parse_mesh(input_path)
+        judged = _prepare_parsed(list(facets), vertices)[0]
+    except (OSError, ValueError):
+        return decision
+    if not judged:
+        return decision
+    tx = ty = tz = 0.0
+    if suffix != ".3mf":
+        tx, ty, tz = _placement({tuple(v) for tri in facets for v in tri}, bed_center)
+
+    def placed(faces: tuple[int, ...]) -> tuple:
+        return tuple(
+            tuple((x + tx, y + ty, z + tz) for x, y, z in judged[i]) for i in faces if 0 <= i < len(judged)
+        )
+
+    corners = [v for tri in judged for v in tri]
+    xs = [x for x, _y, _z in corners]
+    ys = [y for _x, y, _z in corners]
+    return replace(
+        decision,
+        kept_clear=placed(decision.kept_off) if decision.kept_off_painted else decision.kept_clear,
+        joints_clear=placed(decision.in_joints or ()),
+        placed_box=(min(xs) + tx, min(ys) + ty, max(xs) + tx, max(ys) + ty),
+        parts_clear=_parts_for_reading(judged, (tx, ty, tz)) if decision.parts_apart else None,
+    )
+
+
+def _placement(corners: Any, bed_center: tuple[float, float] | None) -> tuple[float, float, float]:
+    """The move that stands a mesh with these *corners* on the plate,
+    centered on *bed_center* (or where it is, with none)."""
+    xs, ys, zs = zip(*corners, strict=True)
+    tx = 0.0 if bed_center is None else bed_center[0] - (min(xs) + max(xs)) / 2.0
+    ty = 0.0 if bed_center is None else bed_center[1] - (min(ys) + max(ys)) / 2.0
+    return tx, ty, -min(zs)
 
 
 def _painted_input(
@@ -289,7 +809,7 @@ def _painted_input(
     state: int,
     out_dir: str,
     *,
-    bed_centre: tuple[float, float] | None,
+    bed_center: tuple[float, float] | None,
     every: bool,
 ) -> tuple[str, int] | None:
     """*input_path* as a 3MF with *faces* (indices into the triangles the
@@ -331,10 +851,7 @@ def _painted_input(
             rows.append(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>')
     if not painted or (every and len(found) < len(kept)):
         return None
-    xs, ys, zs = zip(*corner_ids, strict=True)
-    tx = 0.0 if bed_centre is None else bed_centre[0] - (min(xs) + max(xs)) / 2.0
-    ty = 0.0 if bed_centre is None else bed_centre[1] - (min(ys) + max(ys)) / 2.0
-    tz = -min(zs)
+    tx, ty, tz = _placement(corner_ids, bed_center)
     model = "".join([
         '<?xml version="1.0" encoding="UTF-8"?>\n',
         '<model unit="millimeter" xml:lang="en-US" ',
@@ -368,8 +885,9 @@ _MODEL_TAG = re.compile(r"<model\b[^>]*>")
 #: A core element written with a namespace prefix, or a triangle written as
 #: an open and a close tag: shapes this reader does not rewrite.
 _NOT_REWRITTEN = re.compile(r"<\w+:(?:model|object|mesh|triangles|triangle)\b|<triangle\b[^>]*[^/]>")
-#: Support paint already on a triangle, in either family's spelling.
-_OWN_SUPPORT_PAINT = re.compile(r"\b(?:slic3rpe:custom_supports|paint_supports)\s*=\s*[\"'][^\"']")
+#: Support paint already on a triangle, in either family's spelling and
+#: under whatever prefix the file binds PrusaSlicer's namespace to.
+_OWN_SUPPORT_PAINT = re.compile(r"(?<![\w.\-])(?:[A-Za-z_][\w.\-]*:)?(?:custom_supports|paint_supports)\s*=\s*[\"'][^\"']")
 
 
 def _kept_off_3mf(
@@ -380,7 +898,7 @@ def _kept_off_3mf(
     ``(path, triangles painted)``; ``None`` when none can be.
 
     The copy is the caller's own file: every member, every object, every
-    placement and every attribute as it was (colour paint included), with
+    placement and every attribute as it was (color paint included), with
     the two support attributes added to the triangles of the kept faces.  A
     triangle that already carries support paint is the person's own and is
     left as it is.  An object the build places more than once is painted
@@ -494,11 +1012,139 @@ _ROOT_RELS = (
 )
 
 
+#: Clearance used to decide whether a downward face lies inside a joint
+#: between parts that print in place.
+_JOINT_REACH_MM = 1.5
+#: How far over the plate a face may sit and still rest on it: a face there
+#: has nothing under it for a support to stand in.
+_ON_PLATE_MM = 0.01
+#: The most (triangle, cell) pairs the joint reading lays out; a part that
+#: needs more is not read for its joints, and the answer says so.
+_JOINT_CELL_PAIRS_MAX = 4_000_000
+#: The most (point, triangle) distances the joint reading measures at once.
+_JOINT_PAIRS_PER_PASS = 400_000
+
+
+def faces_in_joints(input_path: str, judged: Any) -> tuple[int, ...] | None:
+    """The faces in the joints between the parts of *input_path* that print
+    in place apart, by index into the triangles the verdict *judged* was
+    read from (the index :attr:`SliceSupports.kept_off` uses).
+
+    A face is in a joint when it faces down, does not rest on the plate,
+    and lies within :data:`_JOINT_REACH_MM` of another part at each corner,
+    the middle of each edge and its center: the relief at the foot of a pin
+    and its bore, the waist of a captive pin, the roof of a slot over the
+    part that slides in it.  A face the verdict says needs supports under it
+    is never one of them: it keeps its supports.  A support under any of the
+    rest stands in the gap between two parts that move, and can join them.
+
+    Empty when the parts meet in no such face; ``None`` when the file or its
+    parts cannot be read, or reading them would take more than this reads.
+    """
+    import numpy as np
+
+    from kiln.mesh_bodies import read_triangles
+    from kiln.printability import _parse_mesh, _prepare_parsed
+
+    try:
+        facets, vertices = _parse_mesh(input_path)
+        triangles, _vertices, _bbox, z_min = _prepare_parsed(list(facets), vertices)
+        tris = np.asarray(triangles, dtype=np.float64).reshape(-1, 3, 3)
+        reading = read_triangles(tris)
+    except (OSError, ValueError, MemoryError):
+        logger.debug("joints not read for %s", input_path, exc_info=True)
+        return None
+    if len(tris) == 0 or not np.isfinite(tris).all():
+        return None
+    piece = np.asarray(reading.face_piece, dtype=np.int64)
+    solid_of = np.asarray(reading.solid_of or range(reading.piece_count), dtype=np.int64)
+    if piece.shape[0] != len(tris) or solid_of.size == 0:
+        return None
+    solid = np.where(piece >= 0, solid_of[np.clip(piece, 0, None)], -1)
+    normals = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    candidate = (normals[:, 2] < 0) & ~(tris[:, :, 2] <= float(z_min) + _ON_PLATE_MM).all(axis=1) & (solid >= 0)
+    held = [
+        i for region in getattr(judged, "downward_regions", ()) or () if region.needs_supports
+        for i in region.triangle_indices if 0 <= i < len(tris)
+    ]
+    candidate[np.asarray(held, dtype=np.int64)] = False
+    faces = np.flatnonzero(candidate)
+    if faces.size == 0:
+        return ()
+    t = tris[faces]
+    points = np.concatenate([t, (t + t[:, [1, 2, 0]]) / 2.0, t.mean(axis=1, keepdims=True)], axis=1)
+    near = _near_another_part(points.reshape(-1, 3), np.repeat(solid[faces], points.shape[1]), tris, solid)
+    if near is None:
+        return None
+    return tuple(int(i) for i in faces[near.reshape(len(faces), -1).all(axis=1)])
+
+
+def _near_another_part(points: Any, owner: Any, tris: Any, solid: Any) -> Any:
+    """For each of *points* (rows of x, y, z), whether a triangle of *tris*
+    belonging to a part other than the point's *owner* lies within
+    :data:`_JOINT_REACH_MM` of it; ``None`` when that is more than this
+    reads.  The triangles are laid out by the cells their reach covers, so
+    each point is measured against the few that can reach it."""
+    import numpy as np
+    from trimesh.triangles import closest_point
+
+    reach = _JOINT_REACH_MM
+    cell = 2.0 * reach
+    lo = np.minimum(points.min(axis=0), tris.reshape(-1, 3).min(axis=0)) - reach
+    t_lo = np.floor((tris.min(axis=1) - reach - lo) / cell).astype(np.int64)
+    t_hi = np.floor((tris.max(axis=1) + reach - lo) / cell).astype(np.int64)
+    p_cell = np.floor((points - lo) / cell).astype(np.int64)
+    within = (t_hi >= p_cell.min(axis=0)).all(axis=1) & (t_lo <= p_cell.max(axis=0)).all(axis=1) & (solid >= 0)
+    kept = np.flatnonzero(within)
+    near = np.zeros(len(points), dtype=bool)
+    if kept.size == 0:
+        return near
+    span = t_hi[kept] - t_lo[kept] + 1
+    count = span.prod(axis=1)
+    total = int(count.sum())
+    if total > _JOINT_CELL_PAIRS_MAX:
+        return None
+    which = np.repeat(np.arange(kept.size), count)
+    step = np.arange(total) - np.repeat(np.cumsum(count) - count, count)
+    sy, sz = span[which, 1], span[which, 2]
+    cx = t_lo[kept[which], 0] + step // (sy * sz)
+    cy = t_lo[kept[which], 1] + (step // sz) % sy
+    cz = t_lo[kept[which], 2] + step % sz
+    dims = np.maximum(np.maximum(t_hi.max(axis=0), p_cell.max(axis=0)) + 1, 1)
+    keys = (cx * dims[1] + cy) * dims[2] + cz
+    order = np.argsort(keys, kind="stable")
+    keys, by_key = keys[order], kept[which[order]]
+    p_keys = (p_cell[:, 0] * dims[1] + p_cell[:, 1]) * dims[2] + p_cell[:, 2]
+    first = np.searchsorted(keys, p_keys, side="left")
+    many = np.searchsorted(keys, p_keys, side="right") - first
+    todo = np.flatnonzero(many > 0)
+    at = 0
+    while at < todo.size:
+        stop = at + 1
+        budget = int(many[todo[at]])
+        while stop < todo.size and budget + int(many[todo[stop]]) <= _JOINT_PAIRS_PER_PASS:
+            budget += int(many[todo[stop]])
+            stop += 1
+        chunk = todo[at:stop]
+        at = stop
+        point_of = np.repeat(chunk, many[chunk])
+        offset = np.arange(point_of.size) - np.repeat(np.cumsum(many[chunk]) - many[chunk], many[chunk])
+        tri_of = by_key[first[point_of] + offset]
+        other = solid[tri_of] != owner[point_of]
+        point_of, tri_of = point_of[other], tri_of[other]
+        if point_of.size == 0:
+            continue
+        gap = np.linalg.norm(closest_point(tris[tri_of], points[point_of]) - points[point_of], axis=1)
+        near[point_of[gap <= reach]] = True
+    return near
+
+
 def decide_supports(
     input_path: str,
     *,
     material: str | None = None,
     nozzle_diameter: float | None = None,
+    layer_height: float | None = None,
     on_anyway: bool = False,
 ) -> SliceSupports:
     """Read *input_path* and decide whether its slice gets Kiln's supports.
@@ -508,33 +1154,62 @@ def decide_supports(
     even for a part that needs none.
 
     *material* chooses the overhang and bridge thresholds (PLA bridges
-    farther than TPU); *nozzle_diameter* is the size the slice is for, so
-    the check and the slice judge the same part the same way.  Never
+    farther than TPU); *nozzle_diameter* and *layer_height* are the size and
+    layer the slice is for, so the check and the slice judge the same part
+    the same way.  Never
     raises: a part the engine cannot read is ``not_checked``, said.
 
     Nothing is kept between calls: one process serves every customer on
     the hosted server, and a reading takes 0.1 s on an ordinary part.
+    With no *material*, the plastic a check assumes
+    (:func:`kiln.material_limits.assuming`).
     """
-    from kiln.printability import judge_supports, support_verdict
+    from kiln.material_limits import assuming
+
+    with assuming(material) as plastic:
+        return _decide_supports(
+            input_path, plastic.lower(), nozzle_diameter=nozzle_diameter, layer_height=layer_height,
+            on_anyway=on_anyway,
+        )
+
+
+def _decide_supports(
+    input_path: str, plastic: str, *, nozzle_diameter: float | None, layer_height: float | None, on_anyway: bool,
+) -> SliceSupports:
+    """:func:`decide_supports` for one plastic, already read."""
+    from kiln.printability import judge_supports, material_overhangs, support_verdict
 
     try:
         judged = judge_supports(
-            input_path, material=(material or "pla").lower(), nozzle_diameter=nozzle_diameter,
+            input_path, material=plastic, nozzle_diameter=nozzle_diameter, layer_height=layer_height,
             **({"clear_with_none_held": True} if on_anyway else {}),
         )
     except Exception as exc:  # noqa: BLE001 -- the slice stands without supports, and says so
         logger.debug("Support check could not read %s: %s", input_path, exc)
         return SliceSupports(
             enabled=False, decided_by=DECIDED_NOT_CHECKED,
-            reason=f"not checked: {' '.join(str(exc).split())}",
+            reason=f"not checked: {' '.join(said(exc).split())}",
         )
     reason = support_verdict(judged)
     if reason:
+        # Parts that print in place apart get their supports from the plate
+        # alone wherever the plate reaches everything that needs one, so
+        # none stands on one part to hold up another, and none inside the
+        # joints between them.
+        parts_apart = bool(getattr(judged, "parts_apart", False))
+        from_plate = parts_apart and bool(getattr(judged, "plate_reaches_supports", False))
         return SliceSupports(
             enabled=True, decided_by=DECIDED_ANALYSIS, reason=reason,
-            settings=support_settings(judged.overhang_threshold_deg),
+            settings=support_settings(judged.overhang_threshold_deg, build_plate_only=from_plate),
+            parts_apart=parts_apart,
+            in_joints=faces_in_joints(input_path, judged) if parts_apart else (),
             kept_off=tuple(judged.support_kept_off_faces),
             under=tuple(getattr(judged, "support_under_faces", ())),
+            own_angle=bool(
+                material_overhangs(plastic, nozzle_mm=nozzle_diameter, layer_height_mm=layer_height)[
+                    "overhangs"
+                ]["material_limits_deg"]
+            ),
         )
     return SliceSupports(
         enabled=False, decided_by=DECIDED_ANALYSIS, reason="no overhang or bridge needs them",
@@ -553,7 +1228,7 @@ def ensure_profile_supports(
     """Return a profile path whose supports are DECIDED, and the decision.
 
     A caller's statement is read off the profile (:class:`ProfileOrigin`)
-    and honoured; otherwise :func:`decide_supports` reads the part and the
+    and honored; otherwise :func:`decide_supports` reads the part and the
     keys it chose are written through
     :func:`kiln.slicer_profiles.profile_with_overrides` -- the door every
     Kiln-written ``.ini`` passes through.  *stated* ``True`` records them as
@@ -576,7 +1251,7 @@ def ensure_profile_supports(
 
     if profile and not os.path.isfile(profile):
         return profile, SliceSupports(
-            enabled=False, decided_by=DECIDED_NOT_CHECKED, reason="not checked: the profile names no file",
+            enabled=False, decided_by=DECIDED_NOT_CHECKED, reason="not checked, because the profile file wasn't found",
         )
 
     settings: dict[str, str] = {}
@@ -588,30 +1263,44 @@ def ensure_profile_supports(
             logger.debug("Profile %s could not be read; handed on untouched", profile, exc_info=True)
             return profile, SliceSupports(
                 enabled=False, decided_by=DECIDED_NOT_CHECKED,
-                reason="not checked: the profile could not be read",
+                reason="not checked, because the profile file couldn't be read",
             )
 
     if profile and not origin.kiln:
         # The caller's own file: every value in it is theirs.
         return profile, SliceSupports(
             enabled=settings.get(SUPPORT_KEY, "0").strip() == "1",
-            decided_by=DECIDED_STATED, reason="the profile is the caller's own",
+            decided_by=DECIDED_STATED, reason="your own profile decides",
         )
     if SUPPORT_KEY in origin.stated:
         return profile, SliceSupports(
             enabled=settings.get(SUPPORT_KEY, "0").strip() == "1",
-            decided_by=DECIDED_STATED, reason="the caller stated support_material",
+            decided_by=DECIDED_STATED, reason="you set `support_material`",
         )
 
     nozzle = _first_number(settings.get("nozzle_diameter"))
     decision = decide_supports(
         input_path, material=material, nozzle_diameter=nozzle,
+        layer_height=_first_number(settings.get("layer_height")),
         **({"on_anyway": True} if project and project.get(SUPPORT_KEY) == "1" else {}),
     )
     if project and SUPPORT_KEY in project:
         decision = _as_the_project_saved(project, decision)
     # A key the caller stated beside support_material (their own threshold,
-    # plate-only) is theirs and stays; the engine writes the rest.
+    # plate-only) is theirs and stays; the engine writes the rest.  Where
+    # the supports stand is said from the value the slice carries.
+    if PLATE_ONLY_KEY in origin.stated and PLATE_ONLY_KEY in decision.settings:
+        decision = replace(
+            decision, settings={**decision.settings, PLATE_ONLY_KEY: settings.get(PLATE_ONLY_KEY, "0").strip()},
+        )
+    # The foot's clearance goes with supports from the plate alone, however
+    # that came to be: a support standing on the part keeps the slicer's own
+    # gap under it.
+    if decision.decided_by == DECIDED_ANALYSIS and SUPPORT_KEY in decision.settings:
+        own = {key: value for key, value in decision.settings.items() if key != BOTTOM_CONTACT_KEY}
+        if decision.settings.get(PLATE_ONLY_KEY) == "1":
+            own[BOTTOM_CONTACT_KEY] = f"{PLATE_ONLY_CLEARANCE_MM:g}"
+        decision = replace(decision, settings=own)
     to_write = {key: value for key, value in decision.settings.items() if key not in origin.stated}
     if not to_write:
         return profile, decision
@@ -629,10 +1318,9 @@ def _as_the_project_saved(project: dict[str, str], own: SliceSupports) -> SliceS
     Whether supports are on, and how, is the project's.  The engine's
     reading is said when it differs.  Where the project has them on, the
     faces the engine measured as printing on their own are kept clear of
-    them, whether the engine wants supports elsewhere or reads the part as
-    needing none at all: a slicer with supports on packs a thread's grooves
-    either way.  An underside that starts in mid-air is never among those
-    faces, so what the engine cannot vouch for is left to the slicer.
+    them, whether or not the engine wants supports elsewhere.  An underside
+    that starts in mid-air is never among those faces; it is left to the
+    slicer.
     """
     enabled = project[SUPPORT_KEY] == "1"
     reason = "as the project saved them"

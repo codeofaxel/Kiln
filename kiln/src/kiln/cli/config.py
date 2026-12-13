@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 # their leisure instead of hitting "unsupported printer type".  Every door
 # that reads a type from a user (env, config.yaml, the register_printer
 # tool) runs it through _normalize_printer_type; an alias that only some
-# doors honour is the same bug with extra steps.
+# doors honor is the same bug with extra steps.
 _LEGACY_PRINTER_TYPE_ALIASES = {
     "prusaconnect": "prusalink",
     # "serial" named the wire protocol; users and the README call the
@@ -321,47 +321,10 @@ def _write_config_file(path: Path, data: dict[str, Any]) -> None:
             path.chmod(0o600)
 
 
-def load_printer_config(
-    printer_name: str | None = None,
-    *,
-    config_path: Path | None = None,
-) -> dict[str, Any]:
-    """Resolve the configuration for a single printer.
-
-    Resolution order:
-        1. If ``KILN_PRINTER_HOST`` is set, build config from env vars
-           (ignores config file entirely).
-        2. Otherwise look up *printer_name* (or the active printer) in
-           the config file.
-
-    Returns a dict with at minimum ``type`` and ``host`` keys.
-
-    Raises :class:`ValueError` if no usable config is found.
-    """
-    # --- Env var fast path ------------------------------------------------
-    env_host = os.environ.get("KILN_PRINTER_HOST", "")
-    if env_host:
-        ptype = _normalize_printer_type(os.environ.get("KILN_PRINTER_TYPE", "octoprint"))
-        return {
-            "type": ptype,
-            "host": _normalize_host(env_host, ptype),
-            "api_key": os.environ.get("KILN_PRINTER_API_KEY", ""),
-            "access_code": os.environ.get("KILN_PRINTER_ACCESS_CODE", ""),
-            "serial": os.environ.get("KILN_PRINTER_SERIAL", ""),
-            "printer_model": os.environ.get("KILN_PRINTER_MODEL", ""),
-        }
-
-    # --- Config file path -------------------------------------------------
-    path = config_path or get_config_path()
-    raw = _read_config_file(path)
-    printers = raw.get("printers", {})
-    if not isinstance(printers, dict):
-        printers = {}
-
-    settings = raw.get("settings", {})
-    if not isinstance(settings, dict):
-        settings = {}
-
+def _resolve_printer_name(printer_name: str | None, raw: dict[str, Any], printers: dict[str, Any]) -> str:
+    """The saved printer *printer_name* names (or the active one), as
+    :func:`load_printer_config` resolves it.  Raises :class:`ValueError`
+    when none can be resolved."""
     # A mention of one saved printer ("my bambu", "the a1") names it, the
     # way the registry resolves a mention for every tool door, so the CLI's
     # ``--printer`` resolves the same printer the tools do.  Exact names win;
@@ -397,11 +360,77 @@ def load_printer_config(
             f"Run 'kiln printers' to list all, or 'kiln use <name>' to switch."
         )
 
+    return name
+
+
+def configured_printer_name(printer_name: str | None = None, *, config_path: Path | None = None) -> str | None:
+    """The name the printer :func:`load_printer_config` resolves for
+    *printer_name* is saved under, the same name the tools register it
+    under: ``"default"`` for a printer set by environment variables,
+    ``None`` when no saved printer can be resolved."""
+    if os.environ.get("KILN_PRINTER_HOST", ""):
+        return "default"
+    raw = _read_config_file(config_path or get_config_path())
+    printers = raw.get("printers", {})
+    if not isinstance(printers, dict):
+        return None
+    try:
+        return _resolve_printer_name(printer_name, raw, printers)
+    except ValueError:
+        return None
+
+
+def load_printer_config(
+    printer_name: str | None = None,
+    *,
+    config_path: Path | None = None,
+) -> dict[str, Any]:
+    """Resolve the configuration for a single printer.
+
+    Resolution order:
+        1. If ``KILN_PRINTER_HOST`` is set, build config from env vars
+           (ignores config file entirely).
+        2. Otherwise look up *printer_name* (or the active printer) in
+           the config file.
+
+    Returns a dict with at minimum ``type`` and ``host`` keys.  A printer
+    read from the config file also carries ``name``: the saved name the
+    lookup resolved to.
+
+    Raises :class:`ValueError` if no usable config is found.
+    """
+    # --- Env var fast path ------------------------------------------------
+    env_host = os.environ.get("KILN_PRINTER_HOST", "")
+    if env_host:
+        ptype = _normalize_printer_type(os.environ.get("KILN_PRINTER_TYPE", "octoprint"))
+        return {
+            "type": ptype,
+            "host": _normalize_host(env_host, ptype),
+            "api_key": os.environ.get("KILN_PRINTER_API_KEY", ""),
+            "access_code": os.environ.get("KILN_PRINTER_ACCESS_CODE", ""),
+            "serial": os.environ.get("KILN_PRINTER_SERIAL", ""),
+            "printer_model": os.environ.get("KILN_PRINTER_MODEL", ""),
+        }
+
+    # --- Config file path -------------------------------------------------
+    path = config_path or get_config_path()
+    raw = _read_config_file(path)
+    printers = raw.get("printers", {})
+    if not isinstance(printers, dict):
+        printers = {}
+
+    settings = raw.get("settings", {})
+    if not isinstance(settings, dict):
+        settings = {}
+
+    name = _resolve_printer_name(printer_name, raw, printers)
+
     cfg = dict(printers[name])
     cfg.setdefault("timeout", settings.get("timeout", 30))
     cfg.setdefault("retries", settings.get("retries", 3))
     cfg["type"] = _normalize_printer_type(str(cfg.get("type", "octoprint")))
     cfg["host"] = _normalize_host(str(cfg.get("host", "")), str(cfg.get("type", "octoprint")))
+    cfg["name"] = name
     return cfg
 
 
@@ -426,6 +455,11 @@ _IDENTITY_KEYS: tuple[str, ...] = (*_STATED_IDENTITY_KEYS, *_MACHINE_ID_KEYS)
 #: Keys that describe one user-supplied camera.  Replaced together: a new
 #: snapshot URL beside a kept stream URL could describe two cameras.
 _CAMERA_KEYS: tuple[str, ...] = ("camera_snapshot_url", "camera_stream_url")
+
+#: How a saved camera came to be kept, when Kiln found it and a person said
+#: yes (:mod:`kiln.camera_find`).  It describes that one camera, so a save
+#: that replaces the camera takes it away.
+CAMERA_KEPT_FIELD = "camera_kept"
 
 
 class PrinterNameTaken(ValueError):
@@ -818,6 +852,24 @@ def _printer_entry(
     return entry
 
 
+def _drop_statement_it_no_longer_fits(base: dict[str, Any], entry: dict[str, Any]) -> None:
+    """Take the owner's statement off *base* when *entry* rewrites its model or serial number to another.
+
+    A statement is about one model on one machine
+    (:data:`kiln.printer_model_check.STATEMENT_FIELD`); only the door that
+    proved a person said it writes one, so a rewrite never carries it over.
+    """
+    from kiln.printer_model_check import STATEMENT_FIELD
+
+    said = base.get(STATEMENT_FIELD)
+    if not isinstance(said, dict):
+        return
+    for key, stated in (("printer_model", said.get("model")), ("serial", said.get("serial"))):
+        if key in entry and str(entry[key]).strip().lower() != str(stated or "").strip().lower():
+            base.pop(STATEMENT_FIELD, None)
+            return
+
+
 def save_printer(
     name: str,
     printer_type: str,
@@ -921,7 +973,7 @@ def save_printer(
         match = _match_saved_printer(name, printers, existing, cleaned_host, identity)
         base = match.entry
         if any(key in entry for key in _CAMERA_KEYS):
-            for key in _CAMERA_KEYS:
+            for key in (*_CAMERA_KEYS, CAMERA_KEPT_FIELD):
                 base.pop(key, None)
         if printer_type == "usb" and baudrate is not None:
             base.pop("baudrate", None)
@@ -929,6 +981,7 @@ def save_printer(
             k for k in base if k not in entry and k not in ("type", "host", *_MACHINE_ID_KEYS)
         )
         outcome, previous_host, dropped = match.outcome, match.previous_host, match.dropped
+        _drop_statement_it_no_longer_fits(base, entry)
         entry = {**base, **entry}
 
     printers[name] = entry
@@ -956,24 +1009,119 @@ def save_printer(
     )
 
 
+def saved_cameras(*, config_path: Path | None = None) -> dict[str, tuple[str, ...]]:
+    """Each saved printer that has a camera of the person's, and that camera's addresses."""
+    raw = _read_config_file(config_path or get_config_path())
+    printers = raw.get("printers")
+    out: dict[str, tuple[str, ...]] = {}
+    for name, entry in (printers.items() if isinstance(printers, dict) else ()):
+        if not isinstance(entry, dict):
+            continue
+        urls = tuple(str(entry[key]) for key in _CAMERA_KEYS if entry.get(key))
+        if urls:
+            out[str(name)] = urls
+    return out
+
+
+def set_printer_camera(
+    name: str,
+    *,
+    stream_url: str,
+    kept: dict[str, Any],
+    config_path: Path | None = None,
+) -> Path:
+    """Save *stream_url* as the saved printer *name*'s camera, with how it came to be kept.
+
+    Replaces that entry's camera addresses and writes *kept* under
+    :data:`CAMERA_KEPT_FIELD`; nothing else in the entry changes.  Raises
+    :class:`ValueError` when no printer of that name is saved or the address
+    is not a camera address.  Returns the path to the config file.
+    """
+    from kiln.printers.base import validate_external_camera_url
+
+    cleaned = validate_external_camera_url(stream_url, what="camera_stream_url")
+    path = config_path or get_config_path()
+    raw = _read_config_file(path)
+    printers = raw.get("printers")
+    if not isinstance(printers, dict) or not isinstance(printers.get(name), dict):
+        raise ValueError(f"Printer {name!r} is not saved, so Kiln has nowhere to keep its camera.")
+    for key in _CAMERA_KEYS:
+        printers[name].pop(key, None)
+    printers[name]["camera_stream_url"] = cleaned
+    printers[name][CAMERA_KEPT_FIELD] = dict(kept)
+    _write_config_file(path, raw)
+    return path
+
+
 def set_printer_model(
     name: str,
     printer_model: str,
     *,
     config_path: Path | None = None,
+    statement: dict[str, Any] | None = None,
 ) -> Path:
-    """Record which catalogue model the saved printer *name* is.
+    """Record which catalog model the saved printer *name* is.
 
-    Changes that one field of that one entry.  Raises :class:`ValueError`
+    Changes that one field of that one entry, and its owner's statement
+    (:data:`kiln.printer_model_check.STATEMENT_FIELD`): written when
+    *statement* is given, taken away otherwise.  Raises :class:`ValueError`
     when no printer of that name is saved.  Returns the path to the config
     file.
     """
+    from kiln.printer_model_check import STATEMENT_FIELD
+
     path = config_path or get_config_path()
     raw = _read_config_file(path)
     printers = raw.get("printers")
     if not isinstance(printers, dict) or not isinstance(printers.get(name), dict):
         raise ValueError(f"Printer {name!r} not found.")
+    if printers[name].get("printer_model") != printer_model:
+        # A size recorded for the model it was is no fact about the one it is now.
+        for field in KIT_BED_FIELDS:
+            printers[name].pop(field, None)
     printers[name]["printer_model"] = printer_model
+    if statement is not None:
+        printers[name][STATEMENT_FIELD] = dict(statement)
+    else:
+        printers[name].pop(STATEMENT_FIELD, None)
+    _write_config_file(path, raw)
+    return path
+
+
+#: The fields a saved printer built in one of several sizes keeps its size
+#: in: the bed, the kind of source (kiln.safety_profiles.BED_SOURCE_KINDS)
+#: and where it was read or said.
+KIT_BED_FIELDS = ("kit_bed_mm", "kit_bed_source", "kit_bed_where")
+
+
+def set_printer_kit_bed(
+    name: str,
+    bed_mm: Any,
+    *,
+    source: str,
+    where: str = "",
+    config_path: Path | None = None,
+) -> Path:
+    """Record which of its maker's sizes the saved printer *name* is.
+
+    Changes only the :data:`KIT_BED_FIELDS` of that one entry.  Raises
+    :class:`ValueError` when no printer of that name is saved or the bed is
+    not three positive numbers.  Returns the path to the config file.
+    """
+    try:
+        bed = [float(side) for side in bed_mm]
+    except (TypeError, ValueError):
+        raise ValueError("bed_mm must be three positive numbers [x, y, z]") from None
+    if len(bed) != 3 or min(bed) <= 0:
+        raise ValueError("bed_mm must be three positive numbers [x, y, z]")
+    path = config_path or get_config_path()
+    raw = _read_config_file(path)
+    printers = raw.get("printers")
+    if not isinstance(printers, dict) or not isinstance(printers.get(name), dict):
+        raise ValueError(f"Printer {name!r} not found.")
+    printers[name]["kit_bed_mm"] = bed
+    printers[name]["kit_bed_source"] = str(source)
+    printers[name]["kit_bed_where"] = str(where or "").strip()[:200]
     _write_config_file(path, raw)
     return path
 

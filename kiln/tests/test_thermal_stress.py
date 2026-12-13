@@ -84,17 +84,9 @@ class TestThermalStress:
 
     def test_wide_base_narrow_tower_stress(self, tmp_path):
         """A wide base (80x80x5) with a narrow tower (5x5x40) on top should
-        show a high cross-section transition ratio at z=5.
-
-        The thermal-stress model proxies cross-section change by
-        comparing per-layer vertical-wall area between adjacent layers.
-        A wide base has high wall perimeter; the narrow tower above has
-        much less — the transition layer registers a large ratio.
-
-        Uniform-cross-section boxes (cubes, plates, towers) all read
-        max_ratio = 1.0 under the corrected model: no false-positive
-        "critical thermal stress" verdict on a plain print.
-        """
+        show a high cross-section transition ratio at z=5, while
+        uniform-cross-section boxes read max_ratio = 1.0 and are not graded
+        critical."""
         base_path = str(tmp_path / "base.stl")
         tower_path = str(tmp_path / "tower.stl")
         merged_path = str(tmp_path / "merged.stl")
@@ -104,15 +96,13 @@ class TestThermalStress:
 
         report = analyze_printability(merged_path, material="pla")
         assert report.thermal_stress is not None
-        # 80x80 base wall perimeter ~320 vs 5x5 tower ~20 = ratio ~16.
         assert report.thermal_stress.max_area_change_ratio > 5.0
 
     def test_material_affects_stress(self, tmp_path):
         """ABS should have higher thermal stress risk than PLA for same geometry.
 
-        Wall-vs-face fix means the comparison must run on geometry that
-        actually has cross-section change — a uniform plate now correctly
-        reads max_ratio=1.0 for any material.
+        The comparison runs on geometry with a cross-section change, since a
+        uniform plate reads max_ratio=1.0 for any material.
         """
         base_path = str(tmp_path / "base.stl")
         tower_path = str(tmp_path / "tower.stl")

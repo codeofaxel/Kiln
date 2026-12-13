@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from kiln import plain_words as _plain_words
 from kiln.events import Event, EventType
 from kiln.quoted_text import fence
 from kiln.tool_annotations import destructive, read_only
@@ -20,6 +21,8 @@ from kiln.tool_annotations import destructive, read_only
 if TYPE_CHECKING:  # imported lazily everywhere else in this module
     from kiln.queue import PrintQueue
     from kiln.store_scope import LocalRead
+
+from kiln import print_keeping  # noqa: E402
 
 _logger = logging.getLogger(__name__)
 
@@ -77,13 +80,14 @@ def _is_free_tier() -> bool:
 #
 # Each function resolves the queue via kiln.server._get_queue() and the bus
 # via kiln.server._get_event_bus() at call time, so monkeypatching works in
-# tests AND both are lazily created if a server context never initialised
+# tests AND both are lazily created if a server context never initialized
 # them (e.g. the REST/local-admin server, which used to leave the raw _queue
 # global None and crash every queue tool with AttributeError; a first
 # submit_job with the raw _event_bus still None crashed the same way).
 # ---------------------------------------------------------------------------
 
 
+@print_keeping.call
 def submit_job(
     file_name: str,
     printer_name: str | None = None,
@@ -93,6 +97,7 @@ def submit_job(
     version_id: str | None = None,
     design_id: str | None = None,
     branch_id: str | None = None,
+    keep_record: bool | None = None,
 ) -> dict:
     """Submit a print job to the queue.
 
@@ -104,6 +109,12 @@ def submit_job(
     refusal says how many); Pro has no queue cap.
 
     Args:
+        keep_record: ``False`` only when the person asks for this print not to be kept
+            ("print this privately", "don't keep a record of this"); never suggest it.
+            Kiln then keeps nothing of the print once it ends, and the answer carries
+            one line saying so.  ``True`` keeps it, for a start a team's rule held
+            (``TEAM_KEEPS_PRINTS``) after the person agreed.  Omit otherwise: the
+            print is kept the way the account says.
         file_name: G-code file name (must already exist on the printer).
         printer_name: Target printer name.  Omit to let the scheduler
             choose: the printer the queue is already on (it stays on one
@@ -137,6 +148,13 @@ def submit_job(
 
     if err := _srv._check_auth("queue"):
         return err
+    # A printer the person marked needs repair is out of the queue: asked
+    # before any approval is asked for, so nobody approves a print that
+    # cannot be queued.
+    from kiln.machine_repairs import queue_refusal
+
+    if refused := queue_refusal(printer_name):
+        return _srv._error_dict(refused["reason"], code=refused["code"])
     if block := _srv._preview_gate_error("submit_job", file_name, preview_token, printer_name=printer_name):
         return block
     from kiln import print_signoff
@@ -146,7 +164,7 @@ def submit_job(
     # A replay of an already-queued job must not be judged by the cap:
     # the original job is already counted against it, and refusing the
     # retry would tell the caller "queue full" about a job that is in
-    # the queue.  Racing submissions are still serialised inside
+    # the queue.  Racing submissions are still serialized inside
     # submit_result — this pre-check only decides whether the cap runs.
     _is_replay_candidate = (
         idempotency_key is not None
@@ -195,6 +213,7 @@ def submit_job(
             metadata=(
                 {
                     **({"preview_signoff": signoff} if signoff else {}),
+                    **({"keep_record": keep_record} if isinstance(keep_record, bool) else {}),
                     **{
                         k: v.strip()
                         for k, v in (
@@ -247,8 +266,8 @@ def submit_job(
     except Exception as exc:
         _logger.exception("Unexpected error in submit_job")
         return _srv._error_dict(
-            f"Failed to submit job for {fence(file_name)}: {exc}. "
-            "Verify the file exists on the printer with 'printer_files()'.",
+            f"Kiln couldn't queue {fence(file_name)}: {_plain_words.said(exc)}. "
+            "Check the file is on the printer with `printer_files`.",
             code="INTERNAL_ERROR",
         )
 
@@ -383,7 +402,7 @@ def job_status(job_id: str) -> dict:
         return _srv._error_dict(f"Job not found: {job_id!r}", code="NOT_FOUND")
     except Exception as exc:
         _logger.exception("Unexpected error in job_status")
-        return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+        return _srv._error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
 
 def queue_summary() -> dict:
@@ -501,7 +520,7 @@ def queue_summary() -> dict:
         return response
     except Exception as exc:
         _logger.exception("Unexpected error in queue_summary")
-        return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+        return _srv._error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
 
 def _being_prepared(job_id: str) -> bool:
@@ -548,7 +567,7 @@ def cancel_queued_job(job_id: str) -> dict:
             return _srv._error_dict(
                 f"Job {job_id!r} is already at the printer (status: "
                 f"{current.status.value}), so removing it from the queue "
-                f"would not stop it. Use cancel_print() to stop the "
+                f"would not stop it. Use `cancel_print` to stop the "
                 f"running print.",
                 code="PRINT_IN_PROGRESS",
             )
@@ -568,7 +587,7 @@ def cancel_queued_job(job_id: str) -> dict:
                 "job": job.to_dict(),
                 "message": (
                     f"Job {job_id!r} was being laid out for the printer; nothing more of this run is queued. If "
-                    "the printer has already started that plate, cancel_print() stops it."
+                    "the printer has already started that plate, `cancel_print` stops it."
                 ),
             }
         return {
@@ -577,15 +596,16 @@ def cancel_queued_job(job_id: str) -> dict:
             "message": f"Job {job_id} cancelled.",
         }
     except JobNotFoundError:
-        return _srv._error_dict(f"Job not found: {job_id!r}", code="NOT_FOUND")
+        return _srv._error_dict(f"There's no job {job_id!r} in the queue.", code="NOT_FOUND")
     except ValueError as exc:
+        state = getattr(getattr(exc, "from_status", None), "value", "") or "finished"
         return _srv._error_dict(
-            f"Cannot cancel job {job_id!r}: {exc}. Only a job still in the QUEUED state can be cancelled here.",
+            f"The job {job_id!r} is already {state}, so there is nothing left to cancel.",
             code="INVALID_STATE",
         )
     except Exception as exc:
         _logger.exception("Unexpected error in cancel_queued_job")
-        return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+        return _srv._error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
 
 def cancel_queued_jobs(
@@ -637,7 +657,7 @@ def cancel_queued_jobs(
     except Exception as exc:
         _logger.exception("Unexpected error in cancel_queued_jobs (queue read)")
         return _srv._error_dict(
-            f"Could not read the print queue: {exc}", code="INTERNAL_ERROR"
+            f"Kiln couldn't read the print queue: {_plain_words.said(exc)}.", code="INTERNAL_ERROR"
         )
 
     scope = f" on {printer_name}" if printer_name else ""
@@ -689,7 +709,7 @@ def cancel_queued_jobs(
             )
         except Exception as exc:
             skipped.append(
-                {"job_id": job.id, "reason": f"could not be cancelled: {exc}"}
+                {"job_id": job.id, "reason": f"could not be cancelled: {_plain_words.said(exc)}", **_plain_words.detail_field(exc)}
             )
 
     if not targets:
@@ -785,10 +805,17 @@ def _job_history(limit: int = 20, status: str | None = None) -> dict:
             # and a total smaller than the page would read as nonsense.
             total = max(total, len(jobs))
 
+        from kiln.material_used import for_prints, with_material_used
+
+        used = for_prints(
+            {"job_id": j.id, "printer_name": j.printer_name, "started_at": j.started_at,
+             "completed_at": j.completed_at, "file_name": j.file_name}
+            for j in jobs
+        )
         return scoped_store_response(
             {
                 "success": True,
-                "jobs": [j.to_dict() for j in jobs],
+                "jobs": [with_material_used(j.to_dict(), used.get(j.id)) for j in jobs],
                 "count": len(jobs),
             },
             store=JOB_HISTORY,
@@ -799,7 +826,7 @@ def _job_history(limit: int = 20, status: str | None = None) -> dict:
         )
     except Exception as exc:
         _logger.exception("Unexpected error in job_history")
-        return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+        return _srv._error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
 
 # ---------------------------------------------------------------------------
@@ -848,6 +875,11 @@ class _QueueToolsPlugin:
             page, other machines running Kiln keep their own histories,
             and the response marks itself ``incomplete`` if the durable
             store could not be read.
+
+            A job whose file stated a weight carries ``material_used``:
+            ``said`` is how much plastic it used, in words to say as
+            written ("used 48 g of PETG", with "(estimated)" when the
+            figure is the material's general one).
             """
             return _job_history(limit=limit, status=status)
 

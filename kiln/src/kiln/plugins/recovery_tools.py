@@ -14,17 +14,16 @@ import logging
 import threading
 from typing import Any
 
+from kiln import plain_words as _plain_words
+from kiln.plain_words import listed as _listed
 from kiln.tool_annotations import creates, destructive, read_only
 
 _logger = logging.getLogger(__name__)
 
 
 # Keyword sets used by ``_classify_drift_kind_from_failure`` to map a
-# failure context to a ``drift_kind`` value for the kiln-pro wear
-# hypothesis.  Kept at module scope so the hooks below share one
-# canonical vocabulary — adding a synonym in either set immediately
-# benefits both ``analyze_print_failure_smart`` and
-# ``plan_failure_recovery``.
+# failure context to a ``drift_kind`` value for the kiln-pro overlay.
+# Shared by ``analyze_print_failure_smart`` and ``plan_failure_recovery``.
 _DIMENSIONAL_DRIFT_KEYWORDS = (
     "first layer thickness",
     "first-layer thickness",
@@ -55,17 +54,9 @@ def _classify_drift_kind_from_failure(
 ) -> str:
     """Map a free-form failure context to a ``drift_kind`` value.
 
-    Returns ``"dimensional"`` (geometric symptoms — first-layer
-    thickness drift, fine-detail loss), ``"flow"`` (extrusion-rate
-    symptoms — under-extrusion, layer-adhesion failures), or
-    ``"unknown"``.  The value is consumed by the kiln-pro overlay.
-
-    Looks at both the failure message and the classified analysis text
-    for known keyword cues.  Flow keywords take precedence over
-    dimensional keywords because flow symptoms are typically more
-    specific (under-extrusion implicates the extrusion path directly),
-    while dimensional symptoms can also stem from belt tension or frame
-    settling.
+    Returns ``"dimensional"``, ``"flow"``, or ``"unknown"``, read from
+    keyword cues in the failure message and the classified analysis text.
+    The value is consumed by the kiln-pro overlay.
     """
     msg = ((failure_message or "") + " " + str(analysis or "")).lower()
     if any(k in msg for k in _FLOW_DRIFT_KEYWORDS):
@@ -166,16 +157,8 @@ def _plan_fill(
 def _printer_times(
     file_path: str, names: list[str], adapters: dict, material: str | None,
 ) -> tuple[dict[str, dict[str, float]], dict[str, tuple[float, float]], dict[str, str]]:
-    """Each printer's time for the part, from the slicer, for the plan.
+    """Each printer's estimated time for the part, used by the copies plan.
 
-    One copy and two copies of the part are sliced once per printer MODEL,
-    with that model's own profile (:func:`_model_times`), which splits the
-    slicer's time into what each copy adds and what each plate costs once;
-    each printer adds the print it is still finishing (when it should end by
-    its own record, else its own countdown).  A printer with prints Kiln
-    has timed sends its ``pace`` beside the slicer's times: how much longer
-    or shorter its prints run than the slicer says, and over how many
-    prints (:mod:`kiln.learned_print_time`); the plan's share reads it.
     Returns ``(times per printer, times per model, each printer's model)``;
     a printer whose model could not be sliced here, or that has no model
     set, has no time.
@@ -198,19 +181,24 @@ def _printer_times(
     for name, model in model_of.items():
         if model not in per_model:
             continue
-        per_copy, per_plate = per_model[model]
+        per_copy, per_plate = per_model[model][:2]
         try:
             job = adapters[name].get_job()
             left = job.print_time_left_seconds
             busy = float(left) if left else 0.0
             if busy:
-                learned = learned_time_left(name, getattr(job, "print_time_seconds", None))
-                busy = float(learned["seconds_left"]) if learned else busy
+                learned = learned_time_left(name, getattr(job, "print_time_seconds", None), left)
+                busy = float(learned["seconds_left"]) if learned and learned.get("seconds_left") else busy
         except Exception:  # noqa: BLE001 -- a printer that says nothing adds nothing
             busy = 0.0
         times[name] = {
             "per_copy_seconds": round(per_copy, 1), "per_plate_seconds": round(per_plate, 1), "busy_seconds": busy,
         }
+        grams = per_model[model][2:4]
+        if len(grams) == 2 and grams[0]:
+            # The same slices' filament, as the slicer wrote it.
+            times[name]["per_copy_grams"] = round(grams[0], 2)
+            times[name]["per_plate_grams"] = round(grams[1] or 0.0, 2)
         pace = pace_for(name)
         if pace is not None:
             times[name]["pace"] = {"factor": round(pace.factor, 4), "prints": pace.prints}
@@ -343,11 +331,12 @@ _model_time_cache: dict[tuple[str, str, str, str], tuple[float, tuple[float, flo
 _model_time_lock = threading.Lock()
 
 
-def _model_times(file_path: str, model_printer: dict[str, str], material: str | None) -> dict[str, tuple[float, float]]:
-    """``{model: (seconds each copy adds, seconds each plate costs once)}``
-    from the slicer: one copy, then two side by side, sliced with the
-    model's own profile for one printer of that model.  A model that could
-    not be sliced is left out."""
+def _model_times(file_path: str, model_printer: dict[str, str], material: str | None) -> dict[str, tuple]:
+    """``{model: (seconds each copy adds, seconds each plate costs once,
+    grams each copy adds, grams each plate costs once)}`` from the slicer,
+    using the model's own profile for one printer of that model.  The grams
+    are ``None`` when the slicer wrote no filament weight.  A model that
+    could not be sliced is left out."""
     import time
     from concurrent.futures import ThreadPoolExecutor
 
@@ -372,10 +361,14 @@ def _model_times(file_path: str, model_printer: dict[str, str], material: str | 
         return {model: t for model, t in pool.map(one, model_printer.items()) if t is not None}
 
 
-def _sliced_model_time(file_path: str, model: str, printer: str, material: str | None) -> tuple[float, float] | None:
-    """``(seconds each copy adds, seconds each plate costs once)`` for one
-    model, or ``None`` when the slicer could not do the part for it."""
-    single = _sliced_seconds(file_path, model, printer, material)
+def _sliced_model_time(
+    file_path: str, model: str, printer: str, material: str | None,
+) -> tuple[float, float, float | None, float | None] | None:
+    """``(seconds each copy adds, seconds each plate costs once, grams each
+    copy adds, grams each plate costs once)`` for one model, or ``None`` when
+    the slicer could not do the part for it.  The grams are ``None`` unless
+    both slices state their filament weight."""
+    single = _sliced_reading(file_path, model, printer, material)
     if single is None:
         return None
     pair = None
@@ -386,22 +379,40 @@ def _sliced_model_time(file_path: str, model: str, printer: str, material: str |
         bed = printer_bed_volume(model)
         if bed:
             pair_path = duplicate_stl_on_plate(file_path, 2, bed_width_mm=float(bed[0]), bed_depth_mm=float(bed[1]))
-            pair = _sliced_seconds(pair_path, model, printer, material)
+            pair = _sliced_reading(pair_path, model, printer, material)
     except Exception:  # noqa: BLE001 -- two copies that will not lay out leave the one-copy time
         pair = None
-    if pair is not None and pair > single:
-        per_copy = pair - single
-        return per_copy, max(0.0, single - per_copy)
-    return single, 0.0
+    seconds = _per_copy_and_plate(single[0], pair[0] if pair else None)
+    grams = _per_copy_and_plate(single[1], pair[1] if pair else None) if single[1] and (not pair or pair[1]) else None
+    return (*seconds, *(grams or (None, None)))
+
+
+def _per_copy_and_plate(one: float, two: float | None) -> tuple[float, float]:
+    """The share of one more copy and the plate's fixed share, split from a
+    one-copy slice and a two-copy slice; the one-copy figure stands alone
+    when the second is missing or no larger."""
+    if two is not None and two > one:
+        per_copy = two - one
+        return per_copy, max(0.0, one - per_copy)
+    return one, 0.0
 
 
 def _sliced_seconds(file_path: str, model: str, printer: str, material: str | None) -> float | None:
     """The slicer's own time for *file_path* on *model*, or ``None``."""
+    reading = _sliced_reading(file_path, model, printer, material)
+    return reading[0] if reading else None
+
+
+def _sliced_reading(file_path: str, model: str, printer: str, material: str | None) -> tuple[float, float | None] | None:
+    """The slicer's own time for *file_path* on *model* and the grams of
+    filament it says the plate uses (``None`` when it wrote none), or
+    ``None`` when it could not slice the part."""
     import shutil
     import tempfile
 
     import kiln.server as _srv
-    from kiln.gcode_metadata import extract_metadata
+    from kiln.gcode import slicer_filament_totals
+    from kiln.gcode_metadata import extract_metadata, read_head_and_tail
     from kiln.plugins.estimate_tools import _estimate_slice
 
     # Its own folder: the slicer names its file after the part, so models
@@ -416,7 +427,10 @@ def _sliced_seconds(file_path: str, model: str, printer: str, material: str | No
         if err is not None or result is None or not getattr(result, "output_path", None):
             return None
         seconds = extract_metadata(result.output_path).estimated_time_seconds
-        return float(seconds) if seconds else None
+        if not seconds:
+            return None
+        grams = slicer_filament_totals("\n".join(read_head_and_tail(result.output_path))).weight_g
+        return float(seconds), (float(grams) if grams else None)
     except Exception:  # noqa: BLE001 -- a model the slicer cannot do gets no time, never a guess
         _logger.debug("could not slice %s for %s", file_path, model, exc_info=True)
         return None
@@ -468,9 +482,19 @@ def _same_file(a: str, b: str) -> bool:
     return first is not None and first == _file_digest(b)
 
 
-def _submit_fill(file_path: str, plan_id: str) -> dict:
+def _submit_fill(
+    file_path: str, plan_id: str, *, asks: dict | None = None, keep_record: bool | None = None,
+    speed_by_height: Any = None,
+) -> dict:
     """Queue a kept copies plan.  The door took the person's yes for the part
-    (the preview gate) before calling this."""
+    (the preview gate) before calling this.  *asks* is the owner's word to
+    print anyway and the filament-to-nozzle map, carried on every job.
+
+    *speed_by_height*, given once for the run, is carried on every job too:
+    the person's own ranges as given (refused here, whole, when they cannot
+    be sliced), or ``"kiln"`` as an ask carrying the plan's material and
+    every printer the plan gives copies to, so each printer's slice asks
+    for its own speeds as one of the run."""
     import os
 
     import kiln.server as _srv
@@ -496,12 +520,26 @@ def _submit_fill(file_path: str, plan_id: str) -> dict:
     refusals = [why for name in names if (why := print_signoff.record_refusal(signoff, name))]
     if refusals:
         return _srv._error_dict("Nothing was queued: " + " ".join(refusals), code="CONSENT_SCOPE")
+    if speed_by_height:
+        from kiln import _pro_speed_plan_bridge as speed_plan
+        from kiln.speed_by_height import SpeedByHeightError, checked
+
+        if speed_plan.read_ask(speed_by_height) is None:
+            try:
+                checked(speed_by_height)
+            except SpeedByHeightError as exc:
+                return _srv._error_dict(f"Nothing was queued: {exc}", code=exc.code)
+        else:
+            speed_by_height = speed_plan.with_context(
+                speed_by_height, material=record.get("material"), fleet=names,
+            )
+        asks = {**(asks or {}), "speed_by_height": speed_by_height}
     if isinstance(signoff, dict) and not signoff.get("scope") and not signoff.get("printer_name"):
         # A yes that named no printer (the run's own question) is written onto
         # each job as a yes for exactly this run's printers, so the queue
         # refuses any other at the start.
         signoff = {**signoff, "scope": names}
-    out = submit_fill_plan(plan_id, signoff)
+    out = submit_fill_plan(plan_id, signoff, asks=asks, keep_record=keep_record)
     if out.get("already"):
         out["message"] = f"This plan was already {out['already']}; nothing was queued again."
         return out
@@ -512,7 +550,7 @@ def _submit_fill(file_path: str, plan_id: str) -> dict:
     out["message"] = (
         f"Queued {total} copies on {printers} printer{'s' if printers != 1 else ''}. Each starts on its own once its "
         "plate is clear, and later plates follow on the same printer as each plate is cleared. "
-        f"split_plan_status({plan_id!r}) follows the run; cancel_split_plan stops it."
+        f"`split_plan_status({plan_id!r})` follows the run; `cancel_split_plan` stops it."
     )
     return out
 
@@ -669,7 +707,7 @@ class _RecoveryToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in analyze_print_failure_smart")
                 return _srv._error_dict(
-                    f"Unexpected error analyzing failure: {exc}",
+                    f"Kiln couldn't finish analyzing the failure: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -706,7 +744,7 @@ class _RecoveryToolsPlugin:
             except ValueError:
                 return _srv._error_dict(
                     f"Unknown failure type: {failure_type!r}. "
-                    f"Valid types: {[ft.value for ft in FailureType]}",
+                    f"Valid types: {_listed([ft.value for ft in FailureType], last='and')}",
                     code="VALIDATION_ERROR",
                 )
 
@@ -789,7 +827,7 @@ class _RecoveryToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in failure_history")
                 return _srv._error_dict(
-                    f"Unexpected error fetching failure history: {exc}",
+                    f"Kiln couldn't read the failure history: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -809,6 +847,11 @@ class _RecoveryToolsPlugin:
             quality: str | None = None,
             priority: str | None = None,
             share: str = "soonest",
+            soft_nozzle_confirmed: bool = False,
+            mixed_nozzle_experiment: bool = False,
+            filament_map: list[int] | None = None,
+            keep_record: bool | None = None,
+            speed_by_height: list[dict] | str | None = None,
         ) -> dict:
             """Plan many copies of one part across your printers, wherever there is safe room.
 
@@ -847,6 +890,29 @@ class _RecoveryToolsPlugin:
                 quality: "draft", "standard" or "fine".
                 priority: "low", "normal" or "high".
                 share: "soonest" (the default) or "even".
+                mixed_nozzle_experiment: The person has said yes, for this print, to a slice refused
+                    with ``MULTI_NOZZLE_MIXED_SIZES`` (nozzles of different sizes at once, an
+                    experiment). Only on their yes, each time; ``slice_model`` says what follows.
+                soft_nozzle_confirmed: When submitting: the owner has said to
+                    print anyway a plate refused with ``ABRASIVE_ON_SOFT_NOZZLE``
+                    (an abrasive filament through a nozzle on record that is
+                    not wear-resistant).  Every queued plate carries it.  Only
+                    on their word, never on your own judgement.
+                filament_map: When submitting, for printers with more than one
+                    nozzle: the nozzle (1 for the first) each filament prints
+                    from, one number per filament.  Every queued plate is
+                    sliced with it.
+                keep_record: ``False`` only when the person asks for these prints
+                    not to be kept ("print this privately", "don't keep a record of
+                    this"); never suggest it.  Kiln then keeps nothing of them, or of
+                    the plan, once they end.  Read with ``submit``.  Omit otherwise.
+                speed_by_height: When submitting: speeds for height ranges of the part,
+                    given once for the whole run, as ``slice_model`` takes them -- the
+                    person's own ranges, applied as given on every printer, or ``"kiln"``
+                    for Kiln to choose each printer's own.  Each queued job keeps what its
+                    slice made of every range under ``speed_by_height``.  A printer whose
+                    slice cannot use the wish is not printed, and its job says why under
+                    ``speed_by_height_refused``; the other printers go on.
             """
             import os
 
@@ -865,20 +931,25 @@ class _RecoveryToolsPlugin:
                 )
             if submit:
                 if not plan_id:
-                    return _srv._error_dict("submit needs the plan_id the plan answered.", code="VALIDATION_ERROR")
+                    return _srv._error_dict("To submit, pass the `plan_id` the plan gave you.", code="VALIDATION_ERROR")
                 if block := _srv._preview_gate_error("plan_multi_copy_split", file_path, preview_token):
                     return block
-                return _submit_fill(file_path, plan_id)
+                from kiln.slicer import owner_asks
+
+                asks = owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment)
+                return _submit_fill(
+                    file_path, plan_id, asks=asks, keep_record=keep_record, speed_by_height=speed_by_height,
+                )
             try:
                 return _plan_fill(file_path, copies, material, quality=quality, priority=priority, share=share)
             except Exception as exc:
                 _logger.exception("Unexpected error in plan_multi_copy_split")
-                return _srv._error_dict(f"Unexpected error planning copies: {exc}", code="INTERNAL_ERROR")
+                return _srv._error_dict(f"Kiln couldn't plan the copies: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
 
         @mcp.tool(annotations=read_only("Plan an assembly split"))
         def plan_assembly_split(
             file_paths: list[str],
-            material: str = "pla",
+            material: str = "",
         ) -> dict:
             """Split a multi-file assembly across printers.
 
@@ -887,16 +958,20 @@ class _RecoveryToolsPlugin:
 
             Args:
                 file_paths: List of file paths in the assembly.
-                material: Material type (default ``"pla"``).
+                material: The plastic the parts print in. Name it: called without one, Kiln asks which and works nothing out.
             """
             import kiln.server as _srv
             from kiln.job_splitter import plan_assembly_split as _plan
 
             if err := _srv._check_auth("queue"):
                 return err
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             if not file_paths:
                 return _srv._error_dict(
-                    "file_paths must not be empty",
+                    "`file_paths` can't be empty.",
                     code="VALIDATION_ERROR",
                 )
             try:
@@ -912,7 +987,7 @@ class _RecoveryToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in plan_assembly_split")
                 return _srv._error_dict(
-                    f"Unexpected error planning assembly split: {exc}",
+                    f"Kiln couldn't plan the split: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -944,7 +1019,7 @@ class _RecoveryToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in split_plan_status")
                 return _srv._error_dict(
-                    f"Unexpected error checking split progress: {exc}",
+                    f"Kiln couldn't check the split's progress: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -966,7 +1041,7 @@ class _RecoveryToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in cancel_split_plan")
                 return _srv._error_dict(
-                    f"Unexpected error cancelling split plan: {exc}",
+                    f"Kiln couldn't cancel the split plan: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -1062,7 +1137,7 @@ class _RecoveryToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in analyze_generation_feedback")
                 return _srv._error_dict(
-                    f"Unexpected error analyzing feedback: {exc}",
+                    f"Kiln couldn't analyze the feedback: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -1176,11 +1251,10 @@ class _RecoveryToolsPlugin:
                     and not improved.sanity.passed
                 ):
                     err = _srv._error_dict(
-                        f"Prompt sanity gate failed with "
-                        f"{len(improved.sanity.failures)} issue(s); "
-                        "refusing to forward a contradictory prompt to "
-                        "the generator.  Pass enforce_sanity=False to "
-                        "receive the prompt anyway.",
+                        f"The prompt contradicts itself in "
+                        f"{len(improved.sanity.failures)} place(s), so Kiln "
+                        "won't send it to the generator. Pass "
+                        "`enforce_sanity=False` to get the prompt anyway.",
                         code="SANITY_GATE_FAILED",
                     )
                     err["sanity"] = improved.sanity.to_dict()
@@ -1199,7 +1273,7 @@ class _RecoveryToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in improve_generation_prompt")
                 return _srv._error_dict(
-                    f"Unexpected error improving prompt: {exc}",
+                    f"Kiln couldn't improve the prompt: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -1234,7 +1308,7 @@ class _RecoveryToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in generation_feedback_loop_status")
                 return _srv._error_dict(
-                    f"Unexpected error checking feedback loop: {exc}",
+                    f"Kiln couldn't check the feedback loop: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -1307,11 +1381,11 @@ class _RecoveryToolsPlugin:
                     ),
                 }
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="VALIDATION_ERROR")
+                return _srv._error_dict(_plain_words.sentence(exc), code="VALIDATION_ERROR")
             except Exception as exc:
                 _logger.exception("Unexpected error in detect_print_failure")
                 return _srv._error_dict(
-                    f"Unexpected error: {exc}", code="INTERNAL_ERROR"
+                    _plain_words.sentence(exc), code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=read_only("Plan failure recovery"))
@@ -1423,7 +1497,7 @@ class _RecoveryToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in plan_failure_recovery")
                 return _srv._error_dict(
-                    f"Unexpected error: {exc}", code="INTERNAL_ERROR"
+                    _plain_words.sentence(exc), code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=destructive("Start a print recovery"))
@@ -1469,8 +1543,8 @@ class _RecoveryToolsPlugin:
                 # Best-effort PROVEN park route for aborts.  Every fact is
                 # asked, none assumed: home position from the machine's own
                 # config, occupancy from the job's own gcode.  Any missing
-                # fact -> no park (the abort just stays at the homing
-                # position, the pre-park behaviour) — never a guessed move.
+                # fact -> no park (the abort stays at the homing
+                # position) — never a guessed move.
                 park_route = None
                 try:
                     from kiln.print_recovery import RecoveryStrategy
@@ -1531,7 +1605,7 @@ class _RecoveryToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in start_print_recovery")
                 return _srv._error_dict(
-                    f"Unexpected error: {exc}", code="INTERNAL_ERROR"
+                    _plain_words.sentence(exc), code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=destructive("Confirm a print recovery"))
@@ -1558,11 +1632,11 @@ class _RecoveryToolsPlugin:
                     "message": f"Recovery session {session_id} confirmed.",
                 }
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="INVALID_STATE")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_STATE")
             except Exception as exc:
                 _logger.exception("Unexpected error in confirm_print_recovery")
                 return _srv._error_dict(
-                    f"Unexpected error: {exc}", code="INTERNAL_ERROR"
+                    _plain_words.sentence(exc), code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=destructive("Cancel a print recovery"))
@@ -1587,11 +1661,11 @@ class _RecoveryToolsPlugin:
                     "message": f"Recovery session {session_id} cancelled.",
                 }
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="INVALID_STATE")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_STATE")
             except Exception as exc:
                 _logger.exception("Unexpected error in cancel_print_recovery")
                 return _srv._error_dict(
-                    f"Unexpected error: {exc}", code="INTERNAL_ERROR"
+                    _plain_words.sentence(exc), code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=read_only("Recovery session status"))
@@ -1618,7 +1692,7 @@ class _RecoveryToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in get_recovery_session_status")
                 return _srv._error_dict(
-                    f"Unexpected error: {exc}", code="INTERNAL_ERROR"
+                    _plain_words.sentence(exc), code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=read_only("Recovery G-code steps"))
@@ -1638,11 +1712,11 @@ class _RecoveryToolsPlugin:
                 steps = engine.get_recovery_steps(session_id)
                 return {"success": True, "steps": steps, "count": len(steps)}
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="NOT_FOUND")
+                return _srv._error_dict(_plain_words.sentence(exc), code="NOT_FOUND")
             except Exception as exc:
                 _logger.exception("Unexpected error in get_recovery_gcode_steps")
                 return _srv._error_dict(
-                    f"Unexpected error: {exc}", code="INTERNAL_ERROR"
+                    _plain_words.sentence(exc), code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=creates("Record a recovery check"))
@@ -1678,11 +1752,11 @@ class _RecoveryToolsPlugin:
                     "monitoring_passed": session.monitoring_passed,
                 }
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="INVALID_STATE")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_STATE")
             except Exception as exc:
                 _logger.exception("Unexpected error in record_recovery_check")
                 return _srv._error_dict(
-                    f"Unexpected error: {exc}", code="INTERNAL_ERROR"
+                    _plain_words.sentence(exc), code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=destructive("Complete a print recovery"))
@@ -1735,14 +1809,9 @@ class _RecoveryToolsPlugin:
                 )
                 outcome = "completed successfully" if success else "failed"
 
-                # Pro-tier outcome learning — record to kiln-pro's store so
-                # get_recovery_recommendations can rank strategies by
-                # historical success AND replay the winning fix on
-                # next attempt.  Passing the plan's parameter_adjustments
-                # as fix_applied closes the learning loop -- without
-                # it, get_winning_fix (the replay surfacer) only sees
-                # fixes from the auto_recover flow, not from manual
-                # complete_print_recovery flow.  Best-effort — failures
+                # Pro-tier: record the outcome and the plan's
+                # parameter_adjustments (as fix_applied) to kiln-pro's store
+                # for get_recovery_recommendations.  Best-effort — failures
                 # here must not break the public recovery flow.
                 pro_outcome: dict | None = None
                 try:
@@ -1754,8 +1823,7 @@ class _RecoveryToolsPlugin:
                         plan = session.plan
                         failure = session.failure
                         # Compose fix_applied from the plan's
-                        # parameter_adjustments.  The kiln-pro side
-                        # stores this for replay-ranked recommendations.
+                        # parameter_adjustments for kiln-pro's store.
                         fix_applied: dict | None = None
                         if plan is not None and getattr(
                             plan, "parameter_adjustments", None,
@@ -1834,15 +1902,15 @@ class _RecoveryToolsPlugin:
             except MonitoringThresholdNotMet as exc:
                 # The structured error includes the deficit
                 # so the orchestrator/UI can prompt for additional checks.
-                err = _srv._error_dict(str(exc), code=exc.to_dict()["code"])
+                err = _srv._error_dict(_plain_words.sentence(exc), code=exc.to_dict()["code"])
                 err.update(exc.to_dict())
                 return err
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="INVALID_STATE")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_STATE")
             except Exception as exc:
                 _logger.exception("Unexpected error in complete_print_recovery")
                 return _srv._error_dict(
-                    f"Unexpected error: {exc}", code="INTERNAL_ERROR"
+                    _plain_words.sentence(exc), code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=read_only("Recovery statistics"))
@@ -1865,7 +1933,7 @@ class _RecoveryToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in get_recovery_statistics")
                 return _srv._error_dict(
-                    f"Unexpected error: {exc}", code="INTERNAL_ERROR"
+                    _plain_words.sentence(exc), code="INTERNAL_ERROR"
                 )
 
         _logger.debug("Registered recovery, splitting, feedback, and AI recovery tools")

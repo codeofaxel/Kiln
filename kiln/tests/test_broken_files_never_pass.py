@@ -159,8 +159,7 @@ def test_every_verdict_engine_still_passes_a_real_part(engine, files):
 
 
 def test_the_shared_check_says_why_and_stops_before_judging(files):
-    """A file with no part in it stops at the geometry step: nothing after it
-    can measure anything, and the old steps each found nothing wrong."""
+    """A file with no part in it stops at the geometry step, with the reason."""
     from kiln.plugins.validation_pipeline_tools import run_full_validation_pipeline
 
     report = run_full_validation_pipeline(files["single_flat_triangle.stl"])
@@ -306,7 +305,7 @@ def test_a_real_part_that_fails_the_check_can_still_be_printed_anyway(files):
     with patch("kiln.plugins.validation_pipeline_tools.run_full_validation_pipeline", return_value=failed):
         gate = gate_for_print(files["cube.stl"])
 
-    assert gate.refusal.endswith("Pass skip_validation=True to bypass.")
+    assert gate.refusal.endswith("Pass `skip_validation=True` to print it anyway.")
 
 
 def test_the_gate_refuses_when_the_check_cannot_run(files):
@@ -315,7 +314,7 @@ def test_the_gate_refuses_when_the_check_cannot_run(files):
     with patch("kiln.plugins.validation_pipeline_tools.run_full_validation_pipeline", side_effect=MemoryError()):
         gate = gate_for_print(files["cube.stl"])
 
-    assert gate.code == "VALIDATION_ERROR" and "could not check" in gate.reason
+    assert gate.code == "VALIDATION_ERROR" and "couldn't check" in gate.reason
     assert gate.report is None and gate.path == files["cube.stl"]
 
 
@@ -519,6 +518,10 @@ CALLERS = {
     "cli/main.py::validate": "door: kiln validate, tested above",
     "plugins/validation_pipeline_tools.py::gate_for_print": "the gate itself, tested above",
     "server.py::_preflight_model_row": "door: the pre-flight check's model row is the gate run early, tested above",
+    "plugins/validation_pipeline_tools.py::check_before_printing": (
+        "reads: the gate run early for a print's approval, which says its check sentence "
+        "and carries its reasons as facts; a file the gate refuses or cannot read says nothing"
+    ),
     # The verdict tools and engines.
     "plugins/validation_pipeline_tools.py::register.validate_and_prepare": "tool: tested above",
     "plugins/design_reasoning_tools.py::register.check_print_readiness": "tool: tested above",
@@ -533,7 +536,7 @@ CALLERS = {
     "plugins/_validation_pipeline_internals.py::_step_watertight_check": "engine: a step of the shared check",
     "plugins/_validation_pipeline_internals.py::_step_repair": "engine: a step of the shared check",
     # Callers that read an engine for information and decide nothing.
-    "slicer_supports.py::decide_supports": "reads: decides a slice's supports; prints nothing",
+    "slicer_supports.py::_decide_supports": "reads: decides a slice's supports; prints nothing",
     "support_assessment.py::_shared_verdict": "reads: the one support verdict, for the assessment",
     "design_reasoning.py::_support_call": (
         "reads: the one support verdict, for the slicer settings' supports; a file it cannot "
@@ -616,9 +619,8 @@ def test_every_call_to_a_verdict_engine_is_accounted_for():
 
 
 def test_print_doors_run_the_shared_gate_and_nothing_else_runs_the_check():
-    """Each print door once carried its own copy of the gate, and the copies
-    disagreed about a crash.  Only the gate and validate_and_prepare (which
-    reports the check itself) may run it."""
+    """Only the shared gate and validate_and_prepare (which reports the check
+    itself) may run the check."""
     assert _calls(frozenset({"run_full_validation_pipeline"})) == {
         "plugins/validation_pipeline_tools.py::gate_for_print",
         "plugins/validation_pipeline_tools.py::register.validate_and_prepare",
@@ -626,8 +628,8 @@ def test_print_doors_run_the_shared_gate_and_nothing_else_runs_the_check():
 
 
 def test_nothing_assembles_the_check_s_steps_into_a_copy():
-    """kiln-pro's recovery gate re-assembled these steps by hand, and the copy
-    never learned the material or the CAD conversion the shared check did."""
+    """No module outside the shared check, in either half of Kiln, may
+    assemble these steps into its own copy."""
     allowed = {"plugins/validation_pipeline_tools.py", "plugins/_validation_pipeline_internals.py"}
     copies = sorted(
         site for site in _calls(frozenset(_step_names()))

@@ -23,8 +23,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiln import _vec
+from kiln import plain_words as _plain_words
 from kiln.generation.base import MeshAnalysis, MeshValidationResult
 from kiln.mesh_errors import UnreadableMeshError
+from kiln.plain_words import listed as _listed
 from kiln.untrusted_zip import UntrustedZipFile
 
 if TYPE_CHECKING:
@@ -41,15 +43,11 @@ _WARN_TRIANGLES = 2_000_000
 _MAX_DIMENSION_MM = 1000.0
 _MIN_DIMENSION_MM = 0.1
 #: A mesh is flat when all its points lie within a hair of one plane: a sheet
-#: with no thickness, not a thin part.  The hair is measured against the mesh,
-#: never in millimetres, because flatness is asked before the file's units are
-#: known: a real 0.8 mm plate saved in metres is 0.0008 thick, and a fixed
-#: micron called it flat.  Two allowances, the larger wins.  A hundred-
-#: thousandth of the part's own size: a real part's thinnest side is seldom
-#: under a thousandth of its longest (one 0.2 mm layer across a 256 mm bed is
-#: 0.0008).  And a millionth of how far its points sit from the origin: STL
-#: stores 32-bit floats, whose rounding grows with distance from zero and can
-#: give a flat sheet placed far out a measurable thickness.
+#: with no thickness, not a thin part.  The hair is relative to the mesh, not
+#: in millimeters, because flatness is asked before the file's units are
+#: known.  It is the larger of a fraction of the part's size and a fraction of
+#: its distance from the origin, the latter covering 32-bit float rounding in
+#: STL.
 _FLAT_FRACTION_OF_SIZE = 1e-5
 _FLAT_FRACTION_OF_POSITION = 1e-6
 #: A triangle with less area than this is a line or a point.
@@ -86,7 +84,7 @@ def convert_to_stl(
             replacing the input extension with ``.stl``.
         facts: When given, filled with what the read decided that the STL
             alone does not show: ``read_scale`` for a GLB, what its numbers
-            were multiplied by to be millimetres
+            were multiplied by to be millimeters
             (:func:`kiln.mesh_frame.gltf_unit_scale`).  Taken from the one
             read the conversion makes, never a second one.
 
@@ -119,7 +117,29 @@ def convert_to_stl(
     )
 
 
-def validate_mesh(file_path: str) -> MeshValidationResult:
+def validation_said(result: MeshValidationResult) -> str:
+    """What a door says about *result*, in one sentence.
+
+    "Mesh is valid." is said only of a mesh that reads and whose every piece
+    is closed and meets itself nowhere.  A mesh that reads but is not is
+    told what the closure reading found and what to do
+    (:func:`kiln.mesh_closure.surface_closure`); a mesh with errors is told
+    its errors.  The one wording for every door that sums a validation up,
+    so none calls a mesh valid beside its own finding that the surface is
+    open or pinched.
+    """
+    if not result.valid:
+        return f"Mesh has issues: {'; '.join(result.errors)}"
+    if result.is_manifold:
+        return "Mesh is valid."
+    found = result.closure.get("found") or "the surface does not close"
+    fix = result.closure.get("fix") or ""
+    return " ".join(
+        part for part in (f"The file reads as a mesh, but it is not a closed solid: {found}.", fix) if part
+    )
+
+
+def validate_mesh(file_path: str, *, repair_tried: bool = False) -> MeshValidationResult:
     """Validate an STL, OBJ, GLB, or 3MF file for 3D printing readiness.
 
     Checks performed:
@@ -129,10 +149,14 @@ def validate_mesh(file_path: str) -> MeshValidationResult:
     3. Geometry is parseable (binary/ASCII STL, OBJ, GLB, or 3MF).
     4. Triangle count is within printable range.
     5. Bounding box dimensions are reasonable.
-    6. Basic manifold (watertight) check via edge analysis.
+    6. Whether the surface is closed and every edge of each piece is shared
+       by exactly two of its triangles, by the one closure reading
+       (:func:`kiln.mesh_closure.surface_closure`).
 
     Args:
         file_path: Path to the mesh file.
+        repair_tried: Kiln's hole repair already ran on this file, so what
+            is left open is said to be beyond it.
 
     Returns:
         :class:`MeshValidationResult` with errors, warnings, and metrics.
@@ -172,7 +196,7 @@ def validate_mesh(file_path: str) -> MeshValidationResult:
     except Exception as exc:
         return MeshValidationResult(
             valid=False,
-            errors=[f"Failed to parse mesh: {exc}"],
+            errors=[f"Failed to parse mesh: {_plain_words.said(exc)}"],
         )
 
     if errors:
@@ -218,9 +242,12 @@ def validate_mesh(file_path: str) -> MeshValidationResult:
                 f"{_MIN_DIMENSION_MM} mm.  Model may be too small to print."
             )
 
-    # --- manifold check ---
+    # --- closure ---
     notes: list[str] = []
-    is_manifold = _check_manifold(triangles, warnings, notes)
+    closure: dict[str, Any] = {}
+    is_manifold = _check_manifold(
+        triangles, warnings, notes, closure=closure, repair_tried=repair_tried,
+    )
 
     valid = len(errors) == 0
 
@@ -233,6 +260,7 @@ def validate_mesh(file_path: str) -> MeshValidationResult:
         vertex_count=vert_count,
         is_manifold=is_manifold,
         bounding_box=bbox,
+        closure=closure,
     )
 
 
@@ -405,11 +433,9 @@ def read_stl_triangles(path: str | Path) -> numpy.ndarray:
     """``(N, 3, 3)`` float64 corners of every triangle in a binary or ASCII STL.
 
     The array twin of :func:`_parse_stl` for callers that only need the
-    coordinates.  ``_parse_stl`` builds Python tuples, several hundred bytes
-    a triangle; a binary file is read here in one numpy call.  Measured on a
-    330k-triangle mesh, a bounding box took 178 MB through the tuples and
-    46 MB through this.  Raises ``ValueError`` when the file is not the STL
-    it claims to be, with the same reason ``_parse_stl`` gives.
+    coordinates; a binary file is read here in one numpy call rather than as
+    Python tuples.  Raises ``ValueError`` when the file is not the STL it
+    claims to be, with the same reason ``_parse_stl`` gives.
     """
     import numpy as np
 
@@ -459,6 +485,66 @@ def read_stl_triangles(path: str | Path) -> numpy.ndarray:
     return corners
 
 
+def _stl_corner_array(path: Path) -> numpy.ndarray | None:
+    """The corners of the binary STL at *path* as a ``(T, 3, 3)`` float
+    array holding exactly what :func:`_parse_stl`'s triangles hold, read in
+    one numpy call; ``None`` for any other file, and for one this reading
+    cannot promise that for: not a whole binary STL, no triangles, or a
+    corner with a figure that is not a finite number or is a negative zero
+    (the parser hands every copy of a corner the first copy's figures, and
+    a negative zero equals a zero there).  Notes the size as the parser
+    does."""
+    import numpy as np
+
+    if path.suffix.lower() in _OTHER_FORMATS or not path.is_file():
+        return None
+    try:
+        if _stl_is_ascii(path):
+            return None
+        with open(path, "rb") as fh:
+            fh.seek(_STL_HEADER_SIZE)
+            count_bytes = fh.read(_STL_COUNT_SIZE)
+        if len(count_bytes) < _STL_COUNT_SIZE:
+            return None
+        tri_count = struct.unpack("<I", count_bytes)[0]
+        expected = _STL_HEADER_SIZE + _STL_COUNT_SIZE + _STL_TRIANGLE_SIZE * tri_count
+        if tri_count == 0 or path.stat().st_size < expected:
+            return None
+        records = np.fromfile(
+            path,
+            dtype=np.dtype(_STL_RECORD_DTYPE),
+            count=tri_count,
+            offset=_STL_HEADER_SIZE + _STL_COUNT_SIZE,
+        )
+    except OSError:
+        return None
+    corners = records["corners"].astype(np.float64)
+    if not np.isfinite(corners).all() or np.signbit(corners[corners == 0.0]).any():
+        return None
+    _note_reading(path, corners)
+    return corners
+
+
+def _exact_corner_ids(corners: numpy.ndarray) -> numpy.ndarray:
+    """One id per row of *corners* ``(n, 3)``: rows with equal coordinates
+    share one, and ids run in the rows' order by x, then y, then z, as
+    ``np.unique(corners, axis=0, return_inverse=True)`` numbers them (-0.0
+    and 0.0 are one value).  A mesh with a corner that is not a finite
+    number is numbered by ``np.unique`` itself."""
+    import numpy as np
+
+    if len(corners) == 0 or not np.isfinite(corners).all():
+        return np.unique(corners, axis=0, return_inverse=True)[1].reshape(-1)
+    order = np.lexsort((corners[:, 2], corners[:, 1], corners[:, 0]))
+    in_order = corners[order]
+    new = np.empty(len(order), dtype=bool)
+    new[0] = True
+    new[1:] = (in_order[1:] != in_order[:-1]).any(axis=1)
+    ids = np.empty(len(order), dtype=np.int64)
+    ids[order] = np.cumsum(new) - 1
+    return ids
+
+
 def _not_an_stl_reason(
     path: Path, tri_count: int, expected_size: int, actual_size: int
 ) -> str:
@@ -505,11 +591,9 @@ def _parse_stl_binary(
 
         triangles = []
         vertex_set: set[tuple[float, ...]] = set()
-        # Each corner is shared by ~6 triangles; one tuple per distinct corner
-        # instead of one per use is about a third of the memory on a closed
-        # mesh (178 MB -> 66 MB parsing a 330k-triangle sphere).
-        # The set still decides the returned order, the one callers have
-        # always seen.
+        # One tuple per distinct corner rather than one per use, so memory
+        # scales with distinct corners.  The set still decides the returned
+        # order.
         shared: dict[tuple[float, ...], tuple[float, ...]] = {}
 
         for _ in range(tri_count):
@@ -558,7 +642,7 @@ def _parse_stl_ascii(
                         triangles.append(tuple(current_verts))
                     current_verts = []
     except Exception as exc:
-        errors.append(f"Could not read ASCII STL: {exc}")
+        errors.append(f"Kiln couldn't read this text STL file: {_plain_words.said(exc)}")
 
     return triangles, list(vertex_set)
 
@@ -638,7 +722,7 @@ def _parse_obj(
                             if 0 <= i0 < len(vertices) and 0 <= i1 < len(vertices) and 0 <= i2 < len(vertices):
                                 triangles.append((vertices[i0], vertices[i1], vertices[i2]))
     except Exception as exc:
-        errors.append(f"Could not read OBJ file: {exc}")
+        errors.append(f"Kiln couldn't read this OBJ file: {_plain_words.said(exc)}")
 
     return triangles, vertices
 
@@ -759,6 +843,29 @@ def in_geometric_order(
     tris = np.asarray(triangles, dtype=np.float64)
     if tris.ndim != 3 or tris.shape[1:] != (3, 3):
         return triangles
+    first, _turned, order = _geometric_turns(tris)
+    starts = first.tolist()
+    return [
+        (triangles[i][f], triangles[i][(f + 1) % 3], triangles[i][(f + 2) % 3])
+        for i, f in ((i, starts[i]) for i in order.tolist())
+    ]
+
+
+def _corners_in_geometric_order(corners: numpy.ndarray) -> numpy.ndarray:
+    """:func:`in_geometric_order` for a ``(T, 3, 3)`` corner array: the same
+    triangles, turned and ordered the same way, as an array."""
+    if len(corners) < 2:
+        return corners
+    _first, turned, order = _geometric_turns(corners)
+    return turned[order]
+
+
+def _geometric_turns(tris: numpy.ndarray) -> tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]:
+    """For the ``(T, 3, 3)`` triangles *tris*: the corner each starts at
+    (its lowest, by x, then y, then z), each turned to start there, and the
+    order that sorts the turned triangles by their corners."""
+    import numpy as np
+
     rows = np.arange(len(tris))
     first = np.zeros(len(tris), dtype=np.int64)
     for corner in (1, 2):
@@ -770,11 +877,7 @@ def in_geometric_order(
         first = np.where(lower, corner, first)
     turned = np.stack([tris[rows, (first + k) % 3] for k in range(3)], axis=1)
     order = np.lexsort(turned.reshape(len(tris), 9).T[::-1])
-    starts = first.tolist()
-    return [
-        (triangles[i][f], triangles[i][(f + 1) % 3], triangles[i][(f + 2) % 3])
-        for i, f in ((i, starts[i]) for i in order.tolist())
-    ]
+    return first, turned, order
 
 
 def _mesh_bed_z(triangles: list[tuple[tuple[float, ...], ...]]) -> float:
@@ -906,13 +1009,12 @@ def _edge_reading(
     return reading.open_edges, reading.pinch_edges, reading.touching_edges, reading
 
 
-def _touching_sentence(touching: int, reading: Any) -> str:
-    """The plain sentence for *touching* edges between separate pieces."""
-    pieces = len({i for a, b, _ in reading.touching for i in (a, b)}) if reading else 2
-    return (
-        f"{touching:,} edges where {pieces} separate pieces sit on each other "
-        "(separate pieces in contact, which is not a defect of either piece)"
-    )
+def _touching_sentence(reading: Any) -> str:
+    """The plain sentences for edges separate pieces share: whether they
+    print as one solid or as separate parts (:mod:`kiln.mesh_closure`)."""
+    from kiln.mesh_closure import surface_closure
+
+    return surface_closure(reading).contact
 
 
 def _signed_volume(triangles: list[tuple[tuple[float, ...], ...]]) -> float:
@@ -1082,54 +1184,43 @@ def _check_manifold(
     triangles: list[tuple[tuple[float, ...], ...]],
     warnings: list[str],
     notes: list[str] | None = None,
+    *,
+    reading: Any = None,
+    closure: dict[str, Any] | None = None,
+    repair_tried: bool = False,
 ) -> bool:
-    """Check whether every piece of the mesh is closed (watertight).
+    """Whether every piece of the mesh is closed and meets itself nowhere,
+    by the one closure reading every door reads
+    (:func:`kiln.mesh_closure.surface_closure`), so this check never calls a
+    surface closed that the diagnosis calls pinched.
 
-    Counts edges through :func:`_edge_census` in O(n) time; where that
-    finds more or fewer than two triangles on an edge, the piece reading
-    (:func:`_edge_reading`) says which kind each is and names the defects
-    it found, because a hole and a pinch call for different fixes.  Pieces
-    that only sit on each other are each closed: that is a sealed file,
-    said in *notes* rather than as a defect, the reading
-    :func:`repair_stl` gives the same file (``is_watertight``).
+    A surface that is not is told so in *warnings*, in the reading's words
+    for what it found and what to do.  Pieces that only sit on each other
+    are each closed: that is said in *notes* rather than as a defect, with
+    how they print.  *reading* is the piece reading of *triangles* when the
+    caller already has it; *closure* receives the reply's closure block.
 
     Returns:
-        True when every piece is closed, False otherwise (with a warning).
+        True when every piece is closed with each of its edges shared by
+        exactly two of its triangles, False otherwise.
     """
-    if not triangles:
+    if not len(triangles):
         return False
+    from kiln.mesh_closure import surface_closure
 
-    census = _edge_census(triangles)
-    if census["boundary"] == 0 and census["pinch"] == 0:
-        return True
-
-    open_edges, pinched, touching, reading = _edge_reading(triangles)
-    if not (open_edges or pinched):
-        if touching and notes is not None:
-            notes.append(
-                f"{_touching_sentence(touching, reading)}.  Each piece is "
-                "closed, so the file needs no repair."
-            )
-            if reading.solids_sentence():
-                notes.append(reading.solids_sentence())
-        return True
-    parts: list[str] = []
-    if open_edges:
-        parts.append(
-            f"{open_edges:,} open edges (holes in the surface)"
-        )
-    if pinched:
-        parts.append(
-            f"{pinched:,} pinched edges (3+ triangles meet along one "
-            f"line)"
-        )
-    if touching:
-        parts.append(_touching_sentence(touching, reading))
-    warnings.append(
-        f"Mesh is not manifold (watertight): {' and '.join(parts)}.  Most "
-        f"slicers can handle this, but print quality may be affected."
-    )
-    return False
+    if reading is None:
+        _open, _pinched, _touching, reading = _edge_reading(triangles)
+    said = surface_closure(reading, repair_tried=repair_tried)
+    if closure is not None:
+        closure.update(said.to_dict())
+    if notes is not None:
+        if said.contact:
+            notes.append(said.contact)
+        if reading.solids_sentence():
+            notes.append(reading.solids_sentence())
+    if not said.manifold:
+        warnings.append(said.sentence())
+    return said.manifold
 
 
 # ---------------------------------------------------------------------------
@@ -1145,9 +1236,7 @@ def _write_binary_stl(
 
     Each triangle is a tuple of three ``(x, y, z)`` vertex tuples.
     A real unit facet normal (computed from vertex winding) is written for
-    every facet.  PrusaSlicer's binary-STL loader rejects an all-zero-normal
-    mesh ("Loading of a model file failed"), so we cannot rely on the old
-    "slicers recompute from winding" assumption.
+    every facet, so the file loads in slicers that require normals.
 
     A path naming another mesh format (a door that edits a GLB, OBJ, 3MF or
     STEP in place defaults to the input's own path) is written beside it as
@@ -1168,11 +1257,8 @@ def _write_binary_stl(
         fh.write(struct.pack("<I", len(triangles)))
 
         for tri in triangles:
-            # Facet normal from vertex winding (right-hand rule): n = (b-a) x (c-a).
-            # We write a real unit normal instead of (0, 0, 0) because
-            # PrusaSlicer's binary-STL loader rejects an all-zero-normal mesh
-            # ("Loading of a model file failed") — even though many slicers
-            # would recompute it from winding.
+            # Facet normal from vertex winding (right-hand rule):
+            # n = (b-a) x (c-a), written as a real unit normal, never (0, 0, 0).
             ax, ay, az = tri[0][0], tri[0][1], tri[0][2]
             bx, by, bz = tri[1][0], tri[1][1], tri[1][2]
             cx, cy, cz = tri[2][0], tri[2][1], tri[2][2]
@@ -1208,8 +1294,8 @@ def _parse_glb(
 
     Read through :func:`kiln.mesh_frame.load_mesh`, the door every mesh
     read goes through, so each part sits where the file's scene graph
-    places it, the model stands Z-up, and a file saved in metres is in
-    millimetres: the same geometry the 3D stage, the renders and the slicer
+    places it, the model stands Z-up, and a file saved in meters is in
+    millimeters: the same geometry the 3D stage, the renders and the slicer
     get.  *facts*, when given, receives ``read_scale``, the scale that read
     applied.
 
@@ -1220,14 +1306,14 @@ def _parse_glb(
         with open(path, "rb") as fh:
             header = fh.read(12)
     except OSError as exc:
-        errors.append(f"Could not read GLB file: {exc}")
+        errors.append(f"Kiln couldn't read this GLB file: {_plain_words.said(exc)}")
         return [], []
     if len(header) < 12:
-        errors.append("GLB file too small (< 12 bytes).")
+        errors.append("This GLB file is too small to hold a model.")
         return [], []
     magic = struct.unpack_from("<I", header, 0)[0]
     if magic != _GLB_MAGIC:
-        errors.append(f"Not a valid GLB file (magic: {magic:#010x}).")
+        errors.append("This isn't a GLB file: its first bytes don't match the GLB format.")
         return [], []
 
     from kiln.mesh_frame import GLTF_SCALE_KEY, load_mesh
@@ -1235,7 +1321,7 @@ def _parse_glb(
     try:
         mesh = load_mesh(str(path), force="mesh", process=False)
     except Exception as exc:  # noqa: BLE001 — a malformed file is reported, never raised
-        errors.append(f"Could not parse GLB file: {exc}")
+        errors.append(f"Kiln couldn't read this GLB file: {_plain_words.said(exc)}")
         return [], []
     if facts is not None:
         facts["read_scale"] = float(mesh.metadata.get(GLTF_SCALE_KEY, 1.0))
@@ -1290,12 +1376,12 @@ def _parse_3mf(
     Walks every ``<build>`` item, and every ``<component>`` beneath it,
     applying the build-item and component transforms so the triangles
     land where a slicer would place them, and scaling by the model
-    ``unit`` so the result is in millimetres.  An object placed twice on
+    ``unit`` so the result is in millimeters.  An object placed twice on
     the plate contributes its triangles twice — this is the geometry
     that gets printed, not the resource list.  Objects that live in
     other model parts of the archive (``p:path``) are followed.  The walk
     itself is :class:`kiln.threemf_parser._ModelArchive`, shared with the
-    colour parser so both readers see the same plate; colors, paint
+    color parser so both readers see the same plate; colors, paint
     states, and slicer metadata are not read here.
 
     Returns:
@@ -1316,7 +1402,7 @@ def _placed_3mf_meshes(
     *,
     with_ordinals: bool = False,
 ) -> list[tuple[Any, ...]]:
-    """Every mesh the build places, in millimetres, as
+    """Every mesh the build places, in millimeters, as
     ``(placed_object, vertices, triangles)`` — the plate as a slicer sees it.
 
     The 3MF readers in this module (:func:`_parse_3mf`,
@@ -1370,13 +1456,13 @@ def _placed_3mf_meshes(
     except UntrustedArchiveError as exc:
         # A ZIP, refused in its own words: too large to hold, or a build that
         # places more than one read may (a BadZipFile too, so first).
-        errors.append(f"This 3MF cannot be read: {exc}")
+        errors.append(f"This 3MF cannot be read: {_plain_words.said(exc)}")
         return []
     except zipfile.BadZipFile:
         errors.append("Not a valid 3MF: the file is not a ZIP archive.")
         return []
     except (ValueError, KeyError, OSError) as exc:
-        errors.append(f"Not a valid 3MF: {exc}")
+        errors.append(f"Not a valid 3MF: {_plain_words.said(exc)}")
         return []
     return out
 
@@ -1396,7 +1482,7 @@ def _parse_gltf(
     try:
         mesh = load_mesh(str(path), force="mesh", process=False)
     except Exception as exc:  # noqa: BLE001 — a malformed file is reported, never raised
-        errors.append(f"Could not parse glTF file: {exc}")
+        errors.append(f"Kiln couldn't read this glTF file: {_plain_words.said(exc)}")
         return [], []
     points = [tuple(p) for p in mesh.vertices.tolist()]
     triangles = [(points[a], points[b], points[c]) for a, b, c in mesh.faces.tolist()]
@@ -1417,7 +1503,7 @@ def _parse_step(
         errors.append(str(exc))  # the remedy's own words: what can read it
         return [], []
     except StepImportError as exc:
-        errors.append(f"Could not read that CAD file: {exc}")
+        errors.append(f"Could not read that CAD file: {_plain_words.said(exc)}")
         return [], []
     mesh = Path(mesh_path)
     reader = _OTHER_FORMATS.get(mesh.suffix.lower())
@@ -1474,7 +1560,7 @@ def _parse_mesh_file(
 def _measured(value: float) -> float:
     """*value* rounded for a report, never to zero: two decimals at any size
     a printer makes, four significant figures below one.  A scene exported in
-    metres holds a 100,000 mm3 part as 0.0001, which two decimals read as no
+    meters holds a 100,000 mm3 part as 0.0001, which two decimals read as no
     volume at all, and the cost estimate then refused a well-formed file."""
     if value == 0 or abs(value) >= 1:
         return round(value, 2)
@@ -1495,94 +1581,11 @@ def analyze_mesh(file_path: str) -> MeshAnalysis:
     Returns:
         :class:`MeshAnalysis` with full metrics.
     """
-    path = Path(file_path)
-
-    if not path.is_file():
-        return MeshAnalysis(
-            printability_issues=["File not found"],
-            unprintable_geometry=f"File not found: {file_path}",
-        )
-
-    errors: list[str] = []
-    triangles, vertices = _parse_mesh_file(path, errors)
-
-    if errors or not triangles:
-        return MeshAnalysis(
-            printability_issues=errors or ["No geometry found"],
-            unprintable_geometry=unprintable_geometry_reason(
-                triangles, vertices, parse_errors=errors,
-            ),
-        )
-
-    bbox = _bounding_box(vertices)
-    dims = {
-        "width_mm": round(bbox["x_max"] - bbox["x_min"], 2),
-        "depth_mm": round(bbox["y_max"] - bbox["y_min"], 2),
-        "height_mm": round(bbox["z_max"] - bbox["z_min"], 2),
-    }
-
-    # Volume via signed tetrahedron method
-    volume = 0.0
-    total_area = 0.0
-    cx, cy, cz = 0.0, 0.0, 0.0
-    overhang_count = 0
-    max_overhang = 0.0
-    degenerate_count = 0
-    bed_z = _mesh_bed_z(triangles)  # the plane the model rests on
-
-    for tri in triangles:
-        v0, v1, v2 = tri
-        # Cross product of edges
-        e1 = (v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2])
-        e2 = (v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2])
-        cross = (
-            e1[1] * e2[2] - e1[2] * e2[1],
-            e1[2] * e2[0] - e1[0] * e2[2],
-            e1[0] * e2[1] - e1[1] * e2[0],
-        )
-        area_2 = math.sqrt(cross[0] ** 2 + cross[1] ** 2 + cross[2] ** 2)
-        tri_area = area_2 / 2.0
-
-        if tri_area < _DEGENERATE_AREA_MM2:
-            degenerate_count += 1
-            continue
-
-        total_area += tri_area
-
-        # Signed volume contribution
-        volume += (
-            v0[0] * (v1[1] * v2[2] - v2[1] * v1[2])
-            - v1[0] * (v0[1] * v2[2] - v2[1] * v0[2])
-            + v2[0] * (v0[1] * v1[2] - v1[1] * v0[2])
-        ) / 6.0
-
-        # Centroid contribution (area-weighted)
-        centroid = (
-            (v0[0] + v1[0] + v2[0]) / 3.0,
-            (v0[1] + v1[1] + v2[1]) / 3.0,
-            (v0[2] + v1[2] + v2[2]) / 3.0,
-        )
-        cx += centroid[0] * tri_area
-        cy += centroid[1] * tri_area
-        cz += centroid[2] * tri_area
-
-        # Overhang detection: angle between face normal and -Z.
-        # A downward face sitting on the plate is held up by the bed, so
-        # it is not an overhang — see _is_bed_supported_triangle.
-        nz = cross[2] / area_2  # normalized Z component of normal
-        if nz < 0 and not _is_bed_supported_triangle(tri, bed_z):
-            angle = math.degrees(math.acos(max(-1.0, min(1.0, -nz))))
-            overhang_angle = 90.0 - angle  # angle from vertical
-            if overhang_angle > max_overhang:
-                max_overhang = overhang_angle
-            if overhang_angle > 45:
-                overhang_count += 1
-
-    volume = abs(volume)
-    if total_area > 0:
-        cx /= total_area
-        cy /= total_area
-        cz /= total_area
+    analysis, triangles, vertices, exact = _measure_mesh_file(
+        file_path, _DEFAULT_LAYER_HEIGHT_MM,
+    )
+    if triangles is None:
+        return analysis
 
     # Pieces, and the solids they print as (kiln.mesh_bodies): pieces that
     # share a surface or sink into one another are one solid.
@@ -1592,12 +1595,13 @@ def analyze_mesh(file_path: str) -> MeshAnalysis:
     components = reading.piece_count
     solids = reading.solid_count
 
-    # Manifold check
-    is_manifold = _check_manifold(triangles, [])
+    # Closure, from the same reading
+    closure: dict[str, Any] = {}
+    is_manifold = _check_manifold(triangles, [], reading=reading, closure=closure)
 
-    # Overhang percentage
-    valid_tris = len(triangles) - degenerate_count
-    overhang_pct = (overhang_count / valid_tris * 100) if valid_tris > 0 else 0.0
+    volume, overhang_pct, max_overhang = exact
+    degenerate_count = analysis.degenerate_triangles
+    dims = analysis.dimensions_mm
 
     # Mesh-check score (0-100)
     issues: list[str] = []
@@ -1605,7 +1609,7 @@ def analyze_mesh(file_path: str) -> MeshAnalysis:
 
     if not is_manifold:
         score -= 15
-        issues.append("Non-manifold geometry (not watertight)")
+        issues.append(closure.get("state") or "The surface is not closed.")
     if solids > 1:
         score -= min(20, (solids - 1) * 10)
         issues.append(f"{solids} separate solids: they print as separate parts")
@@ -1635,25 +1639,284 @@ def analyze_mesh(file_path: str) -> MeshAnalysis:
 
     score = max(0, score)
 
-    return MeshAnalysis(
-        triangle_count=len(triangles),
-        vertex_count=len(vertices),
-        is_manifold=is_manifold,
+    analysis.is_manifold = is_manifold
+    analysis.closure = closure
+    analysis.connected_components = components
+    analysis.solid_count = solids
+    analysis.mesh_check_score = score
+    analysis.printability_issues = issues
+    analysis.unprintable_geometry = unprintable_geometry_reason(triangles, vertices)
+    return analysis
+
+
+def measure_mesh(
+    file_path: str, layer_height_mm: float = _DEFAULT_LAYER_HEIGHT_MM,
+) -> MeshAnalysis:
+    """:func:`analyze_mesh`'s measurements alone: size, volume, surface area,
+    center of mass and overhangs, each the number :func:`analyze_mesh` gives.
+
+    The pieces, the seal, the mesh-check score and its issues are not read,
+    so ``printability_issues`` holds only why a file could not be read.  For
+    a caller that needs the numbers and nothing else, such as a cost
+    estimate.
+
+    ``layer_height_mm`` is the layer the part will print at: a downward face
+    within two layers of the plate rests on it and is no overhang, so the
+    overhang share follows the print's own layer.  At the default it is the
+    number :func:`analyze_mesh` gives.
+    """
+    import numpy as np
+
+    corners = _stl_corner_array(Path(file_path))
+    if corners is None:
+        return _measure_mesh_file(file_path, layer_height_mm)[0]
+    flat = corners.reshape(-1, 3)
+    low, high = flat.min(axis=0).tolist(), flat.max(axis=0).tolist()
+    bbox = {
+        "x_min": low[0], "x_max": high[0],
+        "y_min": low[1], "y_max": high[1],
+        "z_min": low[2], "z_max": high[2],
+    }
+    vertex_count = int(_exact_corner_ids(flat).max()) + 1
+    sums = _surface_sums(corners, float(np.min(flat[:, 2])), layer_height_mm)
+    return _measurements(len(corners), vertex_count, bbox, sums)[0]
+
+
+def _measure_mesh_file(
+    file_path: str,
+    layer_height_mm: float,
+) -> tuple[
+    MeshAnalysis,
+    list[tuple[tuple[float, ...], ...]] | None,
+    list[tuple[float, ...]] | None,
+    tuple[float, float, float],
+]:
+    """The measurements :func:`analyze_mesh` and :func:`measure_mesh` share:
+    the record holding them, the parsed triangles and vertices, and the
+    volume, overhang share and steepest overhang before rounding.  The
+    triangles and vertices are ``None`` when the file cannot be read, the
+    record then saying why.  ``layer_height_mm`` sets the plate band, as in
+    :func:`_bed_threshold_z`."""
+    path = Path(file_path)
+
+    if not path.is_file():
+        return MeshAnalysis(
+            printability_issues=["File not found"],
+            unprintable_geometry=f"File not found: {file_path}",
+        ), None, None, (0.0, 0.0, 0.0)
+
+    errors: list[str] = []
+    triangles, vertices = _parse_mesh_file(path, errors)
+
+    if errors or not triangles:
+        return MeshAnalysis(
+            printability_issues=errors or ["No geometry found"],
+            unprintable_geometry=unprintable_geometry_reason(
+                triangles, vertices, parse_errors=errors,
+            ),
+        ), None, None, (0.0, 0.0, 0.0)
+
+    import numpy as np
+
+    corners = np.fromiter(
+        itertools.chain.from_iterable(itertools.chain.from_iterable(triangles)),
+        dtype=np.float64, count=9 * len(triangles),
+    ).reshape(-1, 3, 3)
+    bed_z = _mesh_bed_z(triangles)  # the plane the model rests on
+    analysis, exact = _measurements(
+        len(triangles), len(vertices), _bounding_box(vertices),
+        _surface_sums(corners, bed_z, layer_height_mm),
+    )
+    return analysis, triangles, vertices, exact
+
+
+def _measurements(
+    triangle_count: int, vertex_count: int, bbox: dict[str, float], sums: _SurfaceSums,
+) -> tuple[MeshAnalysis, tuple[float, float, float]]:
+    """The record :func:`_measure_mesh_file` returns, from what was summed,
+    and the volume, overhang share and steepest overhang before rounding."""
+    dims = {
+        "width_mm": round(bbox["x_max"] - bbox["x_min"], 2),
+        "depth_mm": round(bbox["y_max"] - bbox["y_min"], 2),
+        "height_mm": round(bbox["z_max"] - bbox["z_min"], 2),
+    }
+    volume = abs(sums.volume)
+    cx, cy, cz = sums.cx, sums.cy, sums.cz
+    if sums.area > 0:
+        cx /= sums.area
+        cy /= sums.area
+        cz /= sums.area
+
+    valid_tris = triangle_count - sums.degenerate
+    overhang_pct = (sums.overhang_count / valid_tris * 100) if valid_tris > 0 else 0.0
+
+    measured = MeshAnalysis(
+        triangle_count=triangle_count,
+        vertex_count=vertex_count,
         bounding_box=bbox,
         dimensions_mm=dims,
         volume_mm3=_measured(volume),
-        surface_area_mm2=_measured(total_area),
+        surface_area_mm2=_measured(sums.area),
         center_of_mass={"x": round(cx, 2), "y": round(cy, 2), "z": round(cz, 2)},
-        connected_components=components,
-        solid_count=solids,
-        degenerate_triangles=degenerate_count,
-        overhang_triangle_count=overhang_count,
+        degenerate_triangles=sums.degenerate,
+        overhang_triangle_count=sums.overhang_count,
         overhang_percentage=round(overhang_pct, 1),
-        max_overhang_angle_deg=round(max_overhang, 1),
-        mesh_check_score=score,
-        printability_issues=issues,
-        unprintable_geometry=unprintable_geometry_reason(triangles, vertices),
+        max_overhang_angle_deg=round(sums.max_overhang, 1),
     )
+    return measured, (volume, overhang_pct, sums.max_overhang)
+
+
+@dataclass
+class _SurfaceSums:
+    """What :func:`_surface_sums` adds up over a mesh's faces."""
+
+    volume: float = 0.0
+    area: float = 0.0
+    cx: float = 0.0
+    cy: float = 0.0
+    cz: float = 0.0
+    overhang_count: int = 0
+    max_overhang: float = 0.0
+    degenerate: int = 0
+
+
+#: How near a face's lean, read from whole arrays, may come to a limit or to
+#: the steepest lean before it is read again one face at a time: far wider
+#: than the two ways of reading an angle can differ, so both give one answer.
+_LEAN_RECHECK_DEG = 1e-6
+
+
+def _surface_sums(
+    corners: numpy.ndarray, bed_z: float, layer_height_mm: float,
+) -> _SurfaceSums:
+    """Signed volume, surface area, area-weighted centroid sums and overhangs
+    of the triangles *corners* ``(T, 3, 3)``, skipping faces below the
+    degenerate-area floor.
+
+    Each sum is added face by face in file order, as
+    :func:`_surface_sums_by_face` adds it, so the two agree to the bit; this
+    one reads whole arrays, :data:`_SUM_BLOCK` faces at a time.  A face's
+    lean is read by array where it is far from 45 degrees and from the
+    steepest, and one face at a time where it is near either.  A mesh with a
+    corner or a figure that is not a finite number is summed by
+    :func:`_surface_sums_by_face` itself.  A downward face inside the plate
+    band of ``layer_height_mm`` (:func:`_bed_threshold_z`) is no overhang.
+    """
+    import numpy as np
+
+    if not np.isfinite(corners).all():
+        return _surface_sums_by_face(corners.tolist(), bed_z, layer_height_mm)
+    threshold = _bed_threshold_z(bed_z, layer_height_mm)
+    running = [0.0] * 5  # volume, area, cx, cy, cz
+    sums = _SurfaceSums()
+
+    def lean(x: float) -> float:
+        return 90.0 - math.degrees(math.acos(max(-1.0, min(1.0, x))))
+
+    for start in range(0, len(corners), _SUM_BLOCK):
+        block = corners[start:start + _SUM_BLOCK]
+        v0, v1, v2 = block[:, 0], block[:, 1], block[:, 2]
+        e1 = v1 - v0
+        e2 = v2 - v0
+        c0 = e1[:, 1] * e2[:, 2] - e1[:, 2] * e2[:, 1]
+        c1 = e1[:, 2] * e2[:, 0] - e1[:, 0] * e2[:, 2]
+        c2 = e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]
+        # float_power is the C library's pow, as Python's ``**`` is, so each
+        # square is the one the face-by-face sum takes, to the bit.
+        area_2 = np.sqrt(np.float_power(c0, 2.0) + np.float_power(c1, 2.0) + np.float_power(c2, 2.0))
+        if not np.isfinite(area_2).all():
+            return _surface_sums_by_face(corners.tolist(), bed_z, layer_height_mm)
+        tri_area = area_2 / 2.0
+        keep = ~(tri_area < _DEGENERATE_AREA_MM2)
+        sums.degenerate += int((~keep).sum())
+        v0, v1, v2 = v0[keep], v1[keep], v2[keep]
+        tri_area, area_2, c2 = tri_area[keep], area_2[keep], c2[keep]
+        volume_terms = (
+            v0[:, 0] * (v1[:, 1] * v2[:, 2] - v2[:, 1] * v1[:, 2])
+            - v1[:, 0] * (v0[:, 1] * v2[:, 2] - v2[:, 1] * v0[:, 2])
+            + v2[:, 0] * (v0[:, 1] * v1[:, 2] - v1[:, 1] * v0[:, 2])
+        ) / 6.0
+        centroid = (v0 + v1 + v2) / 3.0
+        terms = (volume_terms, tri_area, centroid[:, 0] * tri_area,
+                 centroid[:, 1] * tri_area, centroid[:, 2] * tri_area)
+        for k, values in enumerate(terms):
+            # A running sum carried from the faces before adds left to
+            # right, as ``+=`` does.
+            running[k] = float(np.cumsum(np.concatenate(([running[k]], values)))[-1])
+
+        nz = c2 / area_2
+        on_bed = (block[keep][:, :, 2] <= threshold).all(axis=1)
+        lean_of = -nz[(nz < 0) & ~on_bed]
+        if not len(lean_of):
+            continue
+        approx = 90.0 - np.degrees(np.arccos(np.clip(lean_of, -1.0, 1.0)))
+        near = np.abs(approx - 45.0) <= _LEAN_RECHECK_DEG
+        sums.overhang_count += int((approx[~near] > 45.0).sum()) + sum(
+            1 for x in lean_of[near].tolist() if lean(x) > 45
+        )
+        steepest = approx >= approx.max() - _LEAN_RECHECK_DEG
+        sums.max_overhang = max(sums.max_overhang, *(lean(x) for x in lean_of[steepest].tolist()))
+    sums.volume, sums.area, sums.cx, sums.cy, sums.cz = running
+    return sums
+
+
+#: Faces :func:`_surface_sums` reads at once.
+_SUM_BLOCK: int = 1 << 18
+
+
+def _surface_sums_by_face(
+    triangles: list[tuple[tuple[float, ...], ...]], bed_z: float, layer_height_mm: float,
+) -> _SurfaceSums:
+    """:func:`_surface_sums` one face at a time."""
+    sums = _SurfaceSums()
+    for tri in triangles:
+        v0, v1, v2 = tri
+        # Cross product of edges
+        e1 = (v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2])
+        e2 = (v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2])
+        cross = (
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        )
+        area_2 = math.sqrt(cross[0] ** 2 + cross[1] ** 2 + cross[2] ** 2)
+        tri_area = area_2 / 2.0
+
+        if tri_area < _DEGENERATE_AREA_MM2:
+            sums.degenerate += 1
+            continue
+
+        sums.area += tri_area
+
+        # Signed volume contribution
+        sums.volume += (
+            v0[0] * (v1[1] * v2[2] - v2[1] * v1[2])
+            - v1[0] * (v0[1] * v2[2] - v2[1] * v0[2])
+            + v2[0] * (v0[1] * v1[2] - v1[1] * v0[2])
+        ) / 6.0
+
+        # Centroid contribution (area-weighted)
+        centroid = (
+            (v0[0] + v1[0] + v2[0]) / 3.0,
+            (v0[1] + v1[1] + v2[1]) / 3.0,
+            (v0[2] + v1[2] + v2[2]) / 3.0,
+        )
+        sums.cx += centroid[0] * tri_area
+        sums.cy += centroid[1] * tri_area
+        sums.cz += centroid[2] * tri_area
+
+        # Overhang detection: angle between face normal and -Z.
+        # A downward face sitting on the plate is held up by the bed, so
+        # it is not an overhang — see _is_bed_supported_triangle.
+        nz = cross[2] / area_2  # normalized Z component of normal
+        if nz < 0 and not _is_bed_supported_triangle(tri, bed_z, layer_height_mm):
+            angle = math.degrees(math.acos(max(-1.0, min(1.0, -nz))))
+            overhang_angle = 90.0 - angle  # angle from vertical
+            if overhang_angle > sums.max_overhang:
+                sums.max_overhang = overhang_angle
+            if overhang_angle > 45:
+                sums.overhang_count += 1
+    return sums
 
 
 def repair_stl(
@@ -1683,7 +1946,7 @@ def repair_stl(
     errors: list[str] = []
     triangles, vertices = _parse_stl(path, errors)
     if errors:
-        raise UnreadableMeshError(f"Failed to parse STL: {'; '.join(errors)}")
+        raise UnreadableMeshError(f"Kiln couldn't read the STL: {'; '.join(errors)}")
     if not triangles:
         raise UnreadableMeshError("STL contains no geometry.")
 
@@ -1788,18 +2051,12 @@ def _residual_defect_report(
                 f"again with close_holes=True to sew small holes."
             )
     if pinched:
-        unrepaired.append(
-            f"{pinched:,} pinched edges remain (3+ triangles meet "
-            f"along one line).  No repair pass here handles this class — it "
-            f"is not a hole, so hole closing cannot touch it.  The geometry "
-            f"has to be rebuilt where it was made (e.g. regenerate the "
-            f"model, or re-run the boolean/decoration step that produced "
-            f"it)."
-        )
+        from kiln.mesh_closure import pinch_fix, pinched_found
+
+        unrepaired.append(f"Still {pinched_found(reading)}.  {pinch_fix()}")
     if touching:
         unrepaired.append(
-            f"{_touching_sentence(touching, reading)}.  Repair leaves them as "
-            f"they are, and neither piece needs rebuilding."
+            f"{_touching_sentence(reading)}  Repair leaves them as they are."
         )
     report["remaining_touching_edges"] = touching
     if unrepaired:
@@ -2058,12 +2315,9 @@ def export_3mf(
                  Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" />
 </Relationships>"""
 
-    # Generate thumbnail (best-effort).  Same canonical-preview door the
-    # Bambu wraps use — this call once handed a list of PATHS to a
-    # function that takes parsed geometry, raised on every export, and a
-    # bare ``except Exception: pass`` kept it quiet.  No colour is
-    # declared in this bare geometric export, so the render is neutral —
-    # never an invented colour.
+    # Generate thumbnail (best-effort) through the same canonical-preview
+    # door the Bambu wraps use.  No color is declared in this bare
+    # geometric export, so the render is neutral, never an invented color.
     thumbnail_data: bytes | None = None
     try:
         from kiln.multicolor_3mf import render_plate_preview
@@ -2124,11 +2378,8 @@ def _count_components(
 # ---------------------------------------------------------------------------
 
 #: A unit mix-up multiplies every coordinate by a FIXED conversion, so the
-#: repair is one of a short list of real factors — never a free choice of
-#: size.  Scaling a model to a "reasonable" target height instead is what
-#: this replaced: it lands near the right answer only for the one input
-#: whose true size happened to be that height, and is wrong by construction
-#: for every other, including the ones it correctly detects as mis-exported.
+#: repair is one of a short list of real conversion factors, never a free
+#: choice of size.
 _UNIT_CONVERSIONS: tuple[tuple[str, float], ...] = (
     ("meters", 1000.0),
     ("centimeters", 10.0),
@@ -2136,11 +2387,9 @@ _UNIT_CONVERSIONS: tuple[tuple[str, float], ...] = (
     ("microns", 0.001),
 )
 
-#: The band a real printable object's largest dimension falls in.  The floor
-#: is one FDM feature — under a millimetre a 0.4mm nozzle has no object to
-#: lay down.  The ceiling is the largest build volume in Kiln's own catalog
-#: (Elegoo OrangeStorm Giga, 1000mm), so a part that fits SOME machine Kiln
-#: knows about is never mistaken for a unit error.
+#: The band a real printable object's largest dimension falls in; a part
+#: that fits SOME machine in Kiln's catalog is never mistaken for a unit
+#: error.
 _PRINTABLE_MIN_MM = 1.0
 _PRINTABLE_MAX_MM = 1000.0
 
@@ -2175,7 +2424,7 @@ class _UnitVerdict:
         from inches; picking one is a guess wearing a measurement's clothes.
     ``oversize``
         Bigger than any machine in the catalog, and a microns reading would
-        land it printable.  Unlike the sub-millimetre side, there are TWO
+        land it printable.  Unlike the sub-millimeter side, there are TWO
         real explanations up here: a microns export, or a model genuinely
         this big that the user means to cut up with split_mesh_to_fit —
         a workflow Kiln ships tools for.  Shrinking would act on a guess
@@ -2428,7 +2677,7 @@ def rescale_stl(
     errors: list[str] = []
     triangles, vertices = _parse_stl(path, errors)
     if errors:
-        raise UnreadableMeshError(f"Failed to parse STL: {'; '.join(errors)}")
+        raise UnreadableMeshError(f"Kiln couldn't read the STL: {'; '.join(errors)}")
     if not triangles:
         raise UnreadableMeshError("STL contains no geometry.")
 
@@ -2535,7 +2784,7 @@ def optimize_orientation(
     errors: list[str] = []
     triangles, vertices = _parse_stl(path, errors)
     if errors:
-        raise UnreadableMeshError(f"Failed to parse STL: {'; '.join(errors)}")
+        raise UnreadableMeshError(f"Kiln couldn't read the STL: {'; '.join(errors)}")
     if not triangles:
         raise UnreadableMeshError("STL contains no geometry.")
 
@@ -2554,12 +2803,7 @@ def optimize_orientation(
             else:
                 rotated = _rotate_triangles(triangles, rx, ry)
 
-            # Score: minimize overhangs, maximize bed contact.
-            # The plate sits at whatever this rotation makes the lowest
-            # point — the model gets dropped onto it below.  Measuring
-            # bed contact against an absolute z=0 scored every candidate
-            # orientation of a mesh not authored at the origin as zero
-            # bed contact, leaving the score to overhang count alone.
+            # Score this rotation with the model resting on the plate.
             rot_bed_z = _mesh_bed_z(rotated)
             overhang_count = 0
             bed_contact = 0.0
@@ -2678,12 +2922,8 @@ def estimate_support_volume(file_path: str) -> dict[str, Any]:
     if errors:
         raise ValueError(f"Failed to parse: {'; '.join(errors)}")
 
-    # One engine for the number as for the verdict: the printability read
-    # knows which downward faces a slicer bridges, reaches sideways or
-    # prints on their own, and its volume is of the faces the slice holds
-    # up (kiln.printability._support_volume_of).  A count of its own --
-    # every face past 45 degrees projected to the plate -- reports support
-    # for a wall of holes that needs none.
+    # The support volume comes from the same printability engine as the
+    # verdict (kiln.printability._support_volume_of).
     from kiln.printability import analyze_printability, support_verdict, verdict_block
 
     report = analyze_printability(str(path), include_hole_detection=False)
@@ -2752,7 +2992,7 @@ def repair_stl_advanced(
     errors: list[str] = []
     triangles, _ = _parse_stl(path, errors)
     if errors:
-        raise UnreadableMeshError(f"Failed to parse STL: {'; '.join(errors)}")
+        raise UnreadableMeshError(f"Kiln couldn't read the STL: {'; '.join(errors)}")
     if not triangles:
         raise UnreadableMeshError("STL contains no geometry.")
 
@@ -3116,7 +3356,7 @@ def predict_print_failures(
     errors: list[str] = []
     tris = _load_triangles(path, errors)
     if errors or not tris:
-        raise UnreadableMeshError(f"Cannot parse mesh: {errors or ['No geometry']}")
+        raise UnreadableMeshError(f"Kiln can't read the model: {'; '.join(errors) if errors else 'there is no shape in it'}.")
 
     # Gather all vertices for bounding box
     all_verts: list[tuple[float, ...]] = []
@@ -3282,13 +3522,15 @@ def predict_print_failures(
         })
         risk_score += 15 if min_dim < nozzle_mm else 5
 
-    # 6. Non-manifold / disconnected components
+    # 6. Non-manifold / disconnected components, said in the closure
+    # reading's words (kiln.mesh_closure)
     if not analysis.is_manifold:
         failures.append({
             "type": "non_manifold",
             "severity": "medium",
-            "detail": "Mesh is not watertight — slicers may produce artifacts",
-            "suggestion": "Run repair_mesh(close_holes=True) to fix topology",
+            "detail": analysis.closure.get("state") or "The surface is not closed.",
+            "suggestion": analysis.closure.get("fix")
+            or "Run `repair_mesh` with `close_holes=True` to close the holes.",
         })
         risk_score += 10
 
@@ -3558,41 +3800,13 @@ def design_scorecard(
 # CAD intake report — three bands, and deliberately no letter
 # ---------------------------------------------------------------------------
 #
-# A CAD file gets an intake report, not a report card.
+# A CAD file gets an intake report in three bands (from the user's file,
+# from Kiln's mesh copy with the copy named, and about Kiln's artifact) and
+# no letter grade, because a mesh-derived grade would describe Kiln's
+# tessellation rather than the part.
 #
-# WHY NOT JUST GRADE IT.  ``design_scorecard`` weights four factors
-# 35/25/20/20, and the Quality factor is triangle density plus degenerate
-# count — a grade of KILN's tessellation, not of the user's design.  Kiln
-# chooses the converter and the density, so that fifth of the score is a
-# property of this machine's setup rather than of the part: the same file
-# assessed on two machines can come out a whole letter apart, and the more
-# faithful conversion is not reliably the one that scores better.
-#
-# A measurement that moves when the instrument changes and the object does
-# not is not a measurement.  Whether it crosses a letter depends on how near
-# a boundary a part happens to sit, so the dependence is in every score and
-# merely invisible in most — stable right up until it silently is not, with
-# nothing on the page saying which case you are holding.
-#
-# Two fixes were rejected before this one.  Dropping Quality and
-# re-weighting the other three into a new composite gives two scales that
-# look alike, are named alike, and mean different things — worse than one
-# scale, because nothing on the page tells you which you are holding.
-# Grading the mesh and captioning it "approximate" leaves the letter doing
-# the talking; nobody reads the caption.
-#
-# So: three bands that say plainly whose numbers they are, and no letter.
-# The bands are not a presentation choice.  They are the three different
-# ANSWERS available about a CAD file, and merging any two of them is how a
-# fact about Kiln's copy ends up being read as a fact about the part.
-#
-# THE BOUND, stated because it is real and not closed here: this routes on
-# the file in front of it.  A user who runs ``import_step_file`` and then
-# hands the resulting STL back still gets a letter — the mesh carries no
-# mark saying it was born from CAD, and the conversion record travels with
-# the call rather than with the file.  Closing that needs provenance on
-# emitted meshes, which is a larger piece of work than this one.  What is
-# closed is the path a CAD user actually takes: hand Kiln the STEP.
+# Known bound: an STL produced by ``import_step_file`` and handed back is
+# graded as a mesh, since meshes carry no CAD provenance.
 
 def _exact_band(exact: Any) -> dict[str, Any]:
     """Band 1 — the file's own geometry, or an honest reason there is none."""
@@ -3828,7 +4042,7 @@ def cad_intake_report(
     # while the shared conversion door goes by EXTENSION.  So a STEP saved as
     # .txt arrives here, reads exactly — the kernel does not care what it is
     # called — and then passes straight through the door as "already a mesh".
-    # Analysing it as one produces a bare "unsupported format", which is the
+    # Analyzing it as one produces a bare "unsupported format", which is the
     # wrong half of the truth: the format is supported, the NAME is not.
     if mesh_path == file_path:
         raise ValueError(
@@ -3879,10 +4093,9 @@ def cad_intake_report(
         },
         # Band 3 — about Kiln's artifact.  Counted, never scored.
         #
-        # Deliberately no mesh path.  It earned nothing once every geometry
-        # door converted for itself — an agent that wants to render or slice
-        # passes the CAD file — and on hosted it would be a server temp path
-        # the caller cannot reach and should not be shown.
+        # No mesh path: an agent that wants to render or slice passes the
+        # CAD file, and on hosted it would be a server temp path the caller
+        # cannot reach.
         "about_our_copy": {
             "triangle_count": tri,
             "vertex_count": analysis.vertex_count,
@@ -4011,10 +4224,8 @@ def remove_floating_regions(
 
     Pieces are grouped into the solids they print as
     (:mod:`kiln.mesh_bodies`), so a piece that shares a surface with the
-    part or sinks into it is the part and is never removed: a Blender donut
-    keeps its icing and every sprinkle.  Counting every separate run of
-    triangles as a "component" and keeping only the largest would delete
-    them all.
+    part or sinks into it is the part and is never removed: a donut keeps
+    its icing and every sprinkle.
 
     Args:
         file_path: Path to the STL file.
@@ -4037,7 +4248,7 @@ def remove_floating_regions(
     errors: list[str] = []
     triangles, _ = _parse_stl(path, errors)
     if errors:
-        raise UnreadableMeshError(f"Failed to parse STL: {'; '.join(errors)}")
+        raise UnreadableMeshError(f"Kiln couldn't read the STL: {'; '.join(errors)}")
     if not triangles:
         raise UnreadableMeshError("STL contains no geometry.")
 
@@ -4102,24 +4313,21 @@ BED_NOT_CHECKED_NOTE = (
 )
 
 
-def _install_printer_bed() -> tuple[float, float, float] | None:
-    """The bed of this install's printer (:func:`kiln.stage_plate.resolve_stage_plate`), or ``None`` when Kiln has none."""
-    try:
-        from kiln.stage_plate import resolve_stage_plate
-
-        plate = resolve_stage_plate()
-        if plate.get("source") != "printer":
-            return None
-        return (float(plate["x_mm"]), float(plate["y_mm"]), float(plate["z_mm"]))
-    except Exception:  # noqa: BLE001 - a bed that cannot be read is no bed
-        return None
-
-
 def _bed_check_block(bed_mm: tuple[float, float, float] | None, source: str | None) -> dict[str, Any]:
     """``bed_check`` for :func:`can_print_now`: the bed the part was held to and whose it is."""
     if bed_mm is None:
         return {"checked": False, "bed_mm": None, "source": None, "note": BED_NOT_CHECKED_NOTE}
     return {"checked": True, "bed_mm": [float(v) for v in bed_mm], "source": source}
+
+
+def _span(dimensions: dict[str, Any] | None) -> tuple[float, float, float] | None:
+    """A part's width, depth and height from *dimensions*, or ``None``."""
+    try:
+        return (
+            float(dimensions["width_mm"]), float(dimensions["depth_mm"]), float(dimensions["height_mm"]),
+        ) if dimensions else None
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def can_print_now(
@@ -4146,8 +4354,10 @@ def can_print_now(
     - ``printable_with_supports``: sound, and it prints with the supports a
       slicer adds, which is a normal print.
     - ``check_before_printing``: sound, but the verdict asks for a check
-      (under the printable line, no single cause to name).  The print
-      pipeline prints such a part with a warning, so ``can_print`` is true.
+      (one the report names, or under the printable line with no single
+      cause to name).  ``can_print`` is false: Kiln does not call it
+      printable.  A print of it still starts when the person approves it;
+      the approval says the check, word for word.
     - ``wont_print``: sound, but the verdict says it won't print as it is
       (it rests on a point, a wall is thinner than the nozzle lays, ...).
     - ``needs_fixes``: the mesh has a fault to fix first; ``issues`` says
@@ -4155,13 +4365,16 @@ def can_print_now(
     - ``unprintable`` / ``unknown_printer_bed``: there is no part to judge,
       or ``printer_id`` names no printer Kiln has a bed for.
 
-    The bed the part is held to is, in order: ``printer_bed_mm``; the bed of
-    ``printer_id``; the bed of this install's printer.  With none of the
-    three the fit is not checked: no size is assumed, no ``too_large`` issue
+    The bed the part is held to is chosen by :func:`kiln.assumed_bed.assumed_bed`:
+    the bed of ``printer_id`` (one of the person's printers, else a model
+    named); else the person's own printer; else ``printer_bed_mm``, which is
+    the bed only when no printer is on record.  With none of them the fit is
+    not checked: no size is assumed, no ``too_large`` issue
     is raised, and ``bed_check`` says so.  Every answer that judged a part
     carries ``bed_check``: ``checked``, ``bed_mm``, ``source`` (``"stated"``,
     ``"printer"``, ``"install_printer"`` or ``None``) and, when unchecked,
-    ``note``.
+    ``note``; and ``bed_used`` says which bed was used and where it came
+    from, with a sentence.
 
     When ``auto_fix=True``, attempts to fix issues in-place:
     - Removes degenerate triangles
@@ -4173,7 +4386,7 @@ def can_print_now(
         auto_fix: Whether to attempt automatic repairs.
         output_path: Where to write the fixed file (only used with auto_fix).
         printer_bed_mm: The bed to hold the part to, as (x, y, z)
-            millimetres; ``None`` when the caller states none.
+            millimeters; ``None`` when the caller states none.
         printer_id: Optional supported printer model id.  When provided and
             ``printer_bed_mm`` is omitted, printer intelligence supplies the
             build volume.
@@ -4183,29 +4396,36 @@ def can_print_now(
     Returns:
         Dict with pass/fail verdict, issues found, and actions taken.
     """
-    bed_source: str | None = "stated" if printer_bed_mm is not None else None
-    if printer_bed_mm is None and printer_id:
-        from kiln.printers.bed_fit import get_build_volume
+    from kiln.assumed_bed import NAMED_MODEL, PRINTER, REPLY_KEY, STATED, assumed_bed, volume3
 
+    # A printer on record for this person is the bed; a size the caller
+    # typed is the bed only when there is none (kiln.assumed_bed).
+    bed = assumed_bed(printer_id, stated=printer_bed_mm)
+    if printer_id and bed.source not in (PRINTER, NAMED_MODEL) and bed.no_bed_for is None:
+        return {
+            "can_print": False,
+            "verdict": "unknown_printer_bed",
+            "issues": [{
+                "type": "unknown_printer_bed",
+                "detail": (
+                    f"Kiln has no bed for {printer_id!r}: it is not a printer of yours and not a "
+                    "printer model Kiln knows. Name a supported printer model, or leave the "
+                    "printer out and give the bed size."
+                ),
+            }],
+            "actions_taken": [],
+            REPLY_KEY: bed.to_dict(),
+        }
+    printer_bed_mm = volume3(bed)
+    bed_source: str | None
+    if bed.source == STATED:
+        bed_source = "stated"
+    elif bed.source == NAMED_MODEL or (bed.source == PRINTER and printer_id):
         bed_source = "printer"
-        printer_bed_mm = get_build_volume(printer_id)
-        if printer_bed_mm is None:
-            return {
-                "can_print": False,
-                "verdict": "unknown_printer_bed",
-                "issues": [{
-                    "type": "unknown_printer_bed",
-                    "detail": (
-                        f"Unknown printer_id {printer_id!r}; pass "
-                        "printer_bed_mm explicitly or use a supported "
-                        "printer model id."
-                    ),
-                }],
-                "actions_taken": [],
-            }
-    if printer_bed_mm is None:
-        printer_bed_mm = _install_printer_bed()
-        bed_source = "install_printer" if printer_bed_mm is not None else None
+    elif bed.source == PRINTER:
+        bed_source = "install_printer"
+    else:
+        bed_source = None
 
     issues: list[dict[str, str]] = []
     actions_taken: list[str] = []
@@ -4262,12 +4482,14 @@ def can_print_now(
         # Re-analyze after fixes
         analysis = analyze_mesh(working_path)
 
-    # Step 3: Check all criteria
+    # Step 3: Check all criteria.  The surface is said in the closure
+    # reading's words (kiln.mesh_closure).
     if not analysis.is_manifold:
         issues.append({
             "type": "non_manifold",
-            "detail": "Mesh is not watertight — slicers may produce artifacts",
-            "fix": "Run with auto_fix=True or use repair_mesh(close_holes=True)",
+            "detail": analysis.closure.get("state") or "The surface is not closed.",
+            "fix": analysis.closure.get("fix")
+            or "Run with auto_fix=True or use repair_mesh(close_holes=True)",
         })
 
     # Pieces in the air that join nothing, as the fusion check measures
@@ -4286,11 +4508,8 @@ def can_print_now(
             "fix": "Run with auto_fix=True, or extend them until they overlap the part",
         })
 
-    # Supports are the printability analyzer's call, not the steepest
-    # facet's: the quick check read any downward face past 60° as needing
-    # supports, so a part whose only overhangs are short ceilings a slicer
-    # bridges came back "printable_with_supports" while analyze_printability
-    # said it needed none.
+    # Supports are the printability analyzer's call, so this check and
+    # analyze_printability always agree on whether a part needs supports.
     from kiln.printability import (
         analyze_printability,
         passes,
@@ -4299,7 +4518,11 @@ def can_print_now(
         verdict_of,
     )
 
-    report = analyze_printability(working_path, material=material, printer_id=printer_id)
+    # The verdict is read for the bed this check holds the part to, so it
+    # never says the part prints on a bed the check below says it exceeds.
+    report = analyze_printability(
+        working_path, material=material, printer_id=printer_id, build_volume=printer_bed_mm,
+    )
     support_reason = support_verdict(report)
     if support_reason:
         issues.append({
@@ -4351,10 +4574,10 @@ def can_print_now(
             "fix": "Change the part, or how it sits on the plate, as the verdict says",
         })
     elif not passes(verdict_key, report.score, bar=_MIN_PASS_SCORE):
-        # The pipeline fails this part's printability check with a warning
-        # and prints it, so it prints here too; the word says a check is due.
+        # Not called printable: the word says a check is due.  A print of it
+        # still starts on the person's yes, the check said in the approval.
         verdict = "check_before_printing"
-        can_print = True
+        can_print = False
     elif issues:
         verdict = "printable_with_supports"
         can_print = True  # printable — just needs support enabled in slicer
@@ -4370,14 +4593,19 @@ def can_print_now(
         "actions_taken": actions_taken,
         # The part's printability verdict and its sentence, the answer every
         # door gives; ``verdict`` above is this check's word for the mesh and
-        # that verdict together.  The rating behind them stays in the
-        # process (kiln.printability.RATING_KEYS).
-        **verdict_block(report),
+        # that verdict together.  A mesh fault found here is handed to it,
+        # so it never says the part is ready beside ``needs_fixes``.  The
+        # rating behind them stays in the process
+        # (kiln.printability.RATING_KEYS).
+        **verdict_block(report, found=[fault["detail"] for fault in faults]),
         "printability_material": material,
         "triangle_count": analysis.triangle_count,
         "dimensions_mm": analysis.dimensions_mm,
         "bed_check": _bed_check_block(printer_bed_mm, bed_source),
+        REPLY_KEY: bed.to_dict(_span(analysis.dimensions_mm)),
     }
+    if bed.lead(_span(analysis.dimensions_mm)):
+        result["bed_check"]["your_printer"] = bed.lead(_span(analysis.dimensions_mm))
 
     if auto_fix and working_path != file_path:
         result["fixed_file"] = working_path
@@ -4422,7 +4650,7 @@ def mirror_mesh(
     errors: list[str] = []
     triangles, _ = _parse_stl(path, errors)
     if errors:
-        raise UnreadableMeshError(f"Failed to parse STL: {'; '.join(errors)}")
+        raise UnreadableMeshError(f"Kiln couldn't read the STL: {'; '.join(errors)}")
     if not triangles:
         raise UnreadableMeshError("STL contains no geometry.")
 
@@ -4477,7 +4705,7 @@ def hollow_mesh(
     errors: list[str] = []
     triangles, vertices = _parse_stl(path, errors)
     if errors:
-        raise UnreadableMeshError(f"Failed to parse STL: {'; '.join(errors)}")
+        raise UnreadableMeshError(f"Kiln couldn't read the STL: {'; '.join(errors)}")
     if not triangles:
         raise UnreadableMeshError("STL contains no geometry.")
 
@@ -4581,7 +4809,7 @@ def center_on_bed(
     errors: list[str] = []
     triangles, vertices = _parse_stl(path, errors)
     if errors:
-        raise UnreadableMeshError(f"Failed to parse STL: {'; '.join(errors)}")
+        raise UnreadableMeshError(f"Kiln couldn't read the STL: {'; '.join(errors)}")
     if not triangles:
         raise UnreadableMeshError("STL contains no geometry.")
 
@@ -4654,7 +4882,7 @@ def count_non_manifold_edges(file_path: str) -> dict[str, Any]:
     errors: list[str] = []
     tris = _load_triangles(path, errors)
     if errors or not tris:
-        raise UnreadableMeshError(f"Cannot parse mesh: {errors or ['No geometry']}")
+        raise UnreadableMeshError(f"Kiln can't read the model: {'; '.join(errors) if errors else 'there is no shape in it'}.")
 
     # Counted on the welded surface (:func:`_edge_reading`), so a seam-split
     # glTF and an exporter's slivers are not counted as holes and pinches.
@@ -4663,8 +4891,11 @@ def count_non_manifold_edges(file_path: str) -> dict[str, Any]:
     crowded = pinched + touching
     manifold = total_edges - open_edges - crowded
     non_manifold = open_edges + pinched
+    from kiln.mesh_closure import surface_closure
 
     return {
+        # Whether the surface is closed, in the words every door says.
+        "closure": surface_closure(reading).to_dict(),
         "total_edges": total_edges,
         "manifold_edges": manifold,
         "boundary_edges": open_edges,
@@ -4715,7 +4946,7 @@ def scale_to_fit(
     errors: list[str] = []
     triangles, vertices = _parse_stl(path, errors)
     if errors:
-        raise UnreadableMeshError(f"Failed to parse STL: {'; '.join(errors)}")
+        raise UnreadableMeshError(f"Kiln couldn't read the STL: {'; '.join(errors)}")
     if not triangles:
         raise UnreadableMeshError("STL contains no geometry.")
 
@@ -4869,7 +5100,7 @@ def split_by_component(
     errors: list[str] = []
     triangles, _ = _parse_stl(path, errors)
     if errors:
-        raise UnreadableMeshError(f"Failed to parse STL: {'; '.join(errors)}")
+        raise UnreadableMeshError(f"Kiln couldn't read the STL: {'; '.join(errors)}")
     if not triangles:
         raise UnreadableMeshError("STL contains no geometry.")
 
@@ -4945,18 +5176,12 @@ EST_INFILL_PERCENT = 20.0
 #: the floor a slicer holds a small layer to so it can cool.
 _EST_LAYER_OVERHEAD_S = 3.0
 _EST_MIN_LAYER_TIME_S = 5.5
-#: Extra per-layer time for materials printed hot and enclosed.  Carried over
-#: from the estimator this replaced; it was not part of the fit above.
+#: Extra per-layer time for materials printed hot and enclosed.
 _EST_HOT_MATERIAL_EXTRA_S = 1.0
 _EST_HOT_MATERIALS = frozenset({"abs", "asa", "nylon", "pc"})
 
-#: How far a real slice sat from this estimate in that same comparison: the
-#: sliced time was between 0.41x and 2.13x of the figure, median 1.05x.  The
-#: printer is most of that spread — the same part took 2.9 times longer on
-#: the slowest profile than on the fastest — and this function is not told
-#: which printer.  Rounded outward, it is the range every result carries.
-#: Nine further slices, of three other parts on three other profiles and not
-#: used in the fit, all fell inside it (0.44x to 1.62x).
+#: The range every result carries, as a multiple of the estimate.  Most of
+#: the uncertainty comes from the printer, which this function is not told.
 EST_TIME_RANGE = (0.4, 2.2)
 
 
@@ -4970,14 +5195,10 @@ def deposited_volume_mm3(
 ) -> tuple[float, float]:
     """Plastic a print of this solid lays down: ``(shell, infill)`` in mm³.
 
-    The shell is the surface times the wall thickness, and it can never be
-    more than the solid itself: a thin-walled part is all wall, and its two
-    faces counted separately would otherwise "deposit" more plastic than the
-    part contains.  What is left inside is filled at *infill_percent*.
-
-    Against the 36 slices above this ran 1% to 35% over the sliced filament
-    volume and never under, the flat plate being the 35%; on the nine
-    held-out slices, from 4% under to 11% over.
+    The shell is the surface times the wall thickness, capped at the solid's
+    own volume so a thin-walled part is all wall; what is left inside is
+    filled at *infill_percent*.  It is an estimate; slicing the part gives
+    the real figure.
     """
     volume = max(0.0, float(volume_mm3))
     shell = min(volume, max(0.0, float(surface_area_mm2)) * wall_layers * line_width_mm)
@@ -5009,9 +5230,9 @@ def estimate_print_time_from_mesh(
         seconds  = layers * max(plastic / layers / flow + overhead, floor)
 
     It is a planning figure, and it says how rough it is: ``range_seconds``
-    is where a real slice landed around this number when the two were
-    compared (see :data:`EST_TIME_RANGE`).  Supports are not included.  When
-    a slicer is installed, slicing the part is the real answer.
+    is the range a real slice may land in around this number (see
+    :data:`EST_TIME_RANGE`).  Supports are not included.  When a slicer is
+    installed, slicing the part is the real answer.
 
     Args:
         file_path: Path to mesh file.
@@ -5032,7 +5253,7 @@ def estimate_print_time_from_mesh(
     errors: list[str] = []
     tris = _load_triangles(path, errors)
     if errors or not tris:
-        raise UnreadableMeshError(f"Cannot parse mesh: {errors or ['No geometry']}")
+        raise UnreadableMeshError(f"Kiln can't read the model: {'; '.join(errors) if errors else 'there is no shape in it'}.")
 
     # Collect all vertices for bounding box
     all_verts: list[tuple[float, ...]] = []
@@ -5085,9 +5306,9 @@ def estimate_print_time_from_mesh(
     # Filament weight from the same deposited plastic, at the material's own
     # density.  Read from the cost estimator's table rather than restated;
     # imported here because that module imports this one.
-    from kiln.cost_estimator import BUILTIN_MATERIALS, DEFAULT_MATERIAL
+    from kiln.cost_estimator import BUILTIN_MATERIALS, DEFAULT_MATERIAL, resolve_material
 
-    profile = BUILTIN_MATERIALS.get(material.upper()) or BUILTIN_MATERIALS[DEFAULT_MATERIAL]
+    profile = resolve_material(material) or BUILTIN_MATERIALS[DEFAULT_MATERIAL]
     filament_g = plastic_mm3 / 1000.0 * profile.density_g_per_cm3
 
     return {
@@ -5135,7 +5356,7 @@ def extract_model_from_3mf(
     every item and component, following the production extension's
     ``p:path`` into the ``3D/Objects/object_N.model`` parts a BambuStudio /
     OrcaSlicer project keeps its meshes in — and writes the placed
-    geometry as one binary STL, in millimetres.
+    geometry as one binary STL, in millimeters.
 
     Build-item and component transforms and the model ``unit`` ARE
     applied: the STL is the plate as the slicer would place it, so a
@@ -5279,7 +5500,7 @@ def list_plate_objects(
     * **area_mm2** – footprint area on the plate
     * **layer_height_mm** – per-object layer height
 
-    Also returns plate-level metadata: bed type, filament colours,
+    Also returns plate-level metadata: bed type, filament colors,
     nozzle diameter, and whether sequential printing was enabled.
 
     Use this to discover available objects before calling
@@ -5343,7 +5564,7 @@ def list_plate_objects(
             if plates_available:
                 raise ValueError(
                     f"No plate metadata found for plate {plate_number} in "
-                    f"{file_path}. Available plates: {plates_available}"
+                    f"{file_path}. Available plates: {_listed(plates_available, last='and')}"
                 )
             raise ValueError(
                 f"No plate metadata found in {file_path}. "
@@ -5449,6 +5670,9 @@ def extract_plate_object_gcode(
 
     Returns:
         Dict with output path, matched object info, and line counts.
+        ``estimated_time_minutes`` and ``estimated_time_human`` are
+        ``None``: the slicer states only the whole plate's time, and the
+        extracted file states none (its ``M73`` lines carry progress only).
 
     Raises:
         FileNotFoundError: If the input file does not exist.
@@ -5498,14 +5722,14 @@ def extract_plate_object_gcode(
             match_names = [m["name"] for m in substring_matches]
             raise ValueError(
                 f"Ambiguous match: {object_name!r} matches multiple objects: "
-                f"{match_names}. Please use a more specific name."
+                f"{_listed(match_names, last='and')}. Please use a more specific name."
             )
 
     if matched is None:
         available = [o["name"] for o in objects]
         raise ValueError(
             f"No object matching {object_name!r} found on the plate. "
-            f"Available objects: {available}"
+            f"Available objects: {_listed(available, last='and')}"
         )
 
     target_label_id = matched["label_id"]
@@ -5530,8 +5754,7 @@ def extract_plate_object_gcode(
         raise ValueError(f"No gcode found in {file_path}")
 
     # Safety check: absolute extrusion (M82) would produce wrong E values
-    # after filtering.  Bambu Studio always uses M83 (relative), but guard
-    # against hand-edited or non-Bambu files.
+    # after filtering, so a file that uses only M82 is refused.
     has_m82 = "\nM82" in gcode_text or gcode_text.startswith("M82")
     has_m83 = "\nM83" in gcode_text or gcode_text.startswith("M83")
     if has_m82 and not has_m83:
@@ -5628,23 +5851,16 @@ def extract_plate_object_gcode(
     # The filtered gcode carries the FULL plate's M73 P (percent) and
     # R (remaining minutes) commands, which are wrong for a single
     # extracted object.  We need to:
-    #   1. Find the time range this object's layers span
-    #   2. Rescale P to 0-100% and R to count down from object time
-    #   3. Update the header comment with correct time/filament estimates
+    #   1. Find which of the plate's marks this object's layers keep
+    #   2. Rescale P to 0-100% over them, and drop R: the remaining minutes
+    #      the slicer wrote are the whole plate's, and the kept object's own
+    #      time is not among the slicer's figures
     #
     # This benefits ALL printer brands — Bambu uses M73 for its display,
     # OctoPrint/Moonraker parse M73 for progress reporting, and PrusaLink
     # uses it for time-remaining display.
 
     _m73_pr_re = re.compile(r"^M73\s+P(\d+)\s+R(\d+)")
-
-    # Collect all M73 P/R pairs from the ORIGINAL full gcode to build
-    # a mapping of percent → remaining_minutes for the full plate.
-    full_m73_pairs: list[tuple[int, int]] = []
-    for line in lines:
-        m = _m73_pr_re.match(line.strip())
-        if m:
-            full_m73_pairs.append((int(m.group(1)), int(m.group(2))))
 
     # Collect M73 P/R from the filtered (kept) lines to find the
     # percent range our object occupies within the full plate.
@@ -5654,82 +5870,28 @@ def extract_plate_object_gcode(
         if m:
             kept_m73_indices.append(idx)
 
-    # Estimate this object's print time from the M73 R values.
-    # The full plate's M73 goes R=99→R=0.  Our object's kept M73
-    # entries span some sub-range (e.g. R=99→R=58 for cap layers).
-    # The object time ≈ first_R_kept - last_R_kept.
-    object_time_min = 0
+    # Rewrite M73 P/R commands in the filtered layer lines as progress only.
     if kept_m73_indices:
-        first_kept = _m73_pr_re.match(
-            filtered_layer_lines[kept_m73_indices[0]].strip()
-        )
-        last_kept = _m73_pr_re.match(
-            filtered_layer_lines[kept_m73_indices[-1]].strip()
-        )
-        if first_kept and last_kept:
-            first_r = int(first_kept.group(2))
-            last_r = int(last_kept.group(2))
-            object_time_min = max(1, first_r - last_r)
-
-    # Rewrite M73 P/R commands in the filtered layer lines.
-    if kept_m73_indices and object_time_min > 0:
         n_m73 = len(kept_m73_indices)
         for rank, idx in enumerate(kept_m73_indices):
             new_pct = min(100, round(rank / max(1, n_m73 - 1) * 100))
-            new_remaining = max(0, round(
-                object_time_min * (1.0 - rank / max(1, n_m73 - 1))
-            ))
-            filtered_layer_lines[idx] = f"M73 P{new_pct} R{new_remaining}\n"
+            filtered_layer_lines[idx] = f"M73 P{new_pct}\n"
 
-    # Also rewrite any M73 P/R in the start gcode section (before
-    # MACHINE_START_GCODE_END) — these set the initial time estimate
-    # on the printer display during calibration/homing.
+    # The start section's M73 P/R (before MACHINE_START_GCODE_END) keeps its
+    # progress and loses the plate's remaining minutes too.
     start_lines_copy = list(lines[:start_end_idx])
-    if object_time_min > 0:
-        for i, line in enumerate(start_lines_copy):
-            m = _m73_pr_re.match(line.strip())
-            if m:
-                old_p = int(m.group(1))
-                # Scale R proportionally to the object's time
-                new_r = max(0, round(
-                    object_time_min * (1.0 - old_p / 100.0)
-                ))
-                start_lines_copy[i] = f"M73 P{old_p} R{new_r}\n"
-
-    # --- Phase 2.6: Update header comments --------------------------------
-    # Fix the time/filament header lines so monitoring tools, printer
-    # displays, and Kiln's own cost estimator show correct values.
-    _time_comment_re = re.compile(
-        r"^;\s*model printing time:.*?total estimated time:\s*(.+)",
-        re.IGNORECASE,
-    )
-    _total_time_re = re.compile(
-        r"^;\s*total estimated time:\s*(.+)", re.IGNORECASE,
-    )
-
-    object_time_sec = object_time_min * 60
-    hours = object_time_sec // 3600
-    mins = (object_time_sec % 3600) // 60
-    secs = object_time_sec % 60
-    if hours > 0:
-        time_str = f"{hours}h {mins}m {secs}s"
-    else:
-        time_str = f"{mins}m {secs}s"
-
     for i, line in enumerate(start_lines_copy):
-        stripped = line.strip()
-        # Update combined time line (Bambu format)
-        if _time_comment_re.match(stripped):
-            start_lines_copy[i] = (
-                f"; model printing time: {time_str}; "
-                f"total estimated time: {time_str}\n"
-            )
-        # Update layer count if it reflects the full plate
-        elif stripped.startswith("; total layer number:"):
-            # Layer count is actually correct — extraction preserves
-            # all layers (just removes other objects' toolpaths within
-            # each layer).  No change needed.
-            pass
+        m = _m73_pr_re.match(line.strip())
+        if m:
+            start_lines_copy[i] = f"M73 P{int(m.group(1))}\n"
+
+    # --- Phase 2.6: The slicer's time lines ------------------------------
+    # Every line stating a print time is left out: the slicer stated the
+    # whole plate's, and the kept object's own time is not in the file.
+    from kiln.gcode import states_print_time
+
+    start_lines_copy = [line for line in start_lines_copy if not states_print_time(line)]
+    end_lines = [line for line in lines[end_start_idx:] if not states_print_time(line)]
 
     # --- Phase 3: Assemble the final gcode ---
     result_lines: list[str] = []
@@ -5741,7 +5903,7 @@ def extract_plate_object_gcode(
     result_lines.extend(filtered_layer_lines)
 
     # Machine end gcode (cool-down, retract, park)
-    result_lines.extend(lines[end_start_idx:])
+    result_lines.extend(end_lines)
 
     # --- Phase 4: Write output ---
     if output_path is None:
@@ -5769,8 +5931,9 @@ def extract_plate_object_gcode(
         "skipped_lines": skipped_lines,
         "all_objects": [o["name"] for o in objects],
         "source_file": file_path,
-        "estimated_time_minutes": object_time_min,
-        "estimated_time_human": time_str,
+        # The kept object's own time is not among the slicer's figures.
+        "estimated_time_minutes": None,
+        "estimated_time_human": None,
     }
 
 
@@ -5800,7 +5963,7 @@ def detect_mesh_pockets(
     errors: list[str] = []
     triangles, vertices = _parse_stl(path, errors)
     if errors:
-        raise UnreadableMeshError(f"STL parse errors: {'; '.join(errors)}")
+        raise UnreadableMeshError(f"Kiln couldn't read the STL: {'; '.join(errors)}.")
     if not triangles:
         raise ValueError("STL file contains no triangles.")
 
@@ -6132,23 +6295,25 @@ def detect_holes(
 
     import numpy as np
 
-    errors: list[str] = []
-    triangles, vertices = _parse_stl(path, errors)
-    if errors:
-        raise UnreadableMeshError(f"STL parse errors: {'; '.join(errors)}")
-    if not triangles:
-        return []
     # The clusters and the order holes are listed in follow the geometry,
-    # not the order the file wrote its triangles in.
-    triangles = in_geometric_order(triangles)
-
-    # From here on the mesh is one corner array and what is read from it;
-    # the parser's tuples are let go, so a large mesh stays within the
-    # check's memory allowance.
-    corners = _corner_array(triangles)
-    if corners is None:
-        raise UnreadableMeshError("mesh triangles are not three corners of three coordinates each")
-    del triangles, vertices
+    # not the order the file wrote its triangles in.  From here on the mesh
+    # is one corner array and what is read from it, so a large mesh stays
+    # within the check's memory allowance.
+    corners = _stl_corner_array(path)
+    if corners is not None:
+        corners = _corners_in_geometric_order(corners)
+    else:
+        errors: list[str] = []
+        triangles, vertices = _parse_stl(path, errors)
+        if errors:
+            raise UnreadableMeshError(f"Kiln couldn't read the STL: {'; '.join(errors)}.")
+        if not triangles:
+            return []
+        triangles = in_geometric_order(triangles)
+        corners = _corner_array(triangles)
+        if corners is None:
+            raise UnreadableMeshError("mesh triangles are not three corners of three coordinates each")
+        del triangles, vertices
     tri_normals, tri_centroids = _hole_normals_and_centroids(corners)
 
     # Drop degenerate triangles (zero normal) — they'd otherwise match
@@ -6165,21 +6330,8 @@ def detect_holes(
     mesh_extent_xyz = (float(extent[0]), float(extent[1]), float(extent[2]))
 
     # Single global pass: edge-adjacency flood fill, with a normal-cohesion
-    # gate on every edge crossing.  Cylinder walls (consecutive normals
-    # differing by ~360°/segments) flow together; box edges (90° between
-    # neighbouring face normals → cosine 0) break the BFS so the cylinder
-    # cluster never merges with the surrounding flat geometry.  Each
-    # triangle belongs to exactly one cluster, so the per-axis-pass
-    # "claiming" trick the old detector needed is gone too.
-    #
-    # Threshold 0.45 sits comfortably below cos(60°) = 0.5 — the
-    # adjacent-triangle angle a six-segment cylinder produces — so the
-    # ``0.4999…`` floating-point noise that lands right at the cos(60°)
-    # boundary doesn't shatter sparse cylinders.  Below ~0.4 the BFS
-    # starts bridging chamfered box edges (a 60° chamfer to its
-    # adjacent flat face has cos 0.5), which would re-introduce the
-    # cluster-contamination problem we solve via the per-cluster
-    # axis-perpendicularity filter inside ``_cluster_circular_holes``.
+    # gate on every edge crossing, so a cylinder's wall forms one cluster
+    # and box edges stop it; each triangle belongs to exactly one cluster.
     # The edges are read once, as arrays, and handed to the clustering and
     # the wall search, which both key and fold along the same edges.
     edges = _MeshEdges(corners, candidate_idx, tri_normals)
@@ -6340,10 +6492,10 @@ class _MeshEdges:
         # corners within the tolerance share one number; an edge is then
         # the ordered pair of its corners' numbers, as one integer.
         snapped = np.rint(corners[cand] / _HOLE_EDGE_SNAP_TOL_MM).reshape(-1, 3)
-        distinct, corner_id = np.unique(snapped, axis=0, return_inverse=True)
-        corner_id = corner_id.reshape(-1, 3)
+        corner_id = _exact_corner_ids(snapped).reshape(-1, 3)
+        distinct = int(corner_id.max()) + 1 if corner_id.size else 0
         next_id = np.roll(corner_id, -1, axis=1)
-        key = np.minimum(corner_id, next_id) * len(distinct) + np.maximum(corner_id, next_id)
+        key = np.minimum(corner_id, next_id) * distinct + np.maximum(corner_id, next_id)
 
         # Group the candidates' edge slots by key.  A slot is a (triangle,
         # edge) pair numbered ``3 * triangle + edge`` over the whole mesh.
@@ -6433,27 +6585,12 @@ class _MeshEdges:
             a = np.concatenate(more_a)
             b = np.concatenate(more_b)
 
-        # Connected components by union-find, the root of each set its
-        # lowest triangle, so a cluster's label is its first member.
-        parent = list(range(count))
-
-        def root(x: int) -> int:
-            while parent[x] != x:
-                parent[x] = parent[parent[x]]
-                x = parent[x]
-            return x
-
-        # Each pair is read from its array as it is met: the lists the
-        # arrays would turn into are ten times their size.
-        for x, y in zip(memoryview(np.ascontiguousarray(a)), memoryview(np.ascontiguousarray(b)), strict=True):
-            rx, ry = root(x), root(y)
-            if rx < ry:
-                parent[ry] = rx
-            elif ry < rx:
-                parent[rx] = ry
+        # Connected components, each labelled by its lowest triangle, so a
+        # cluster's label is its first member.
+        from kiln.mesh_bodies import _components
 
         cand = self._candidates
-        labels = np.fromiter((root(i) for i in cand.tolist()), dtype=np.int64, count=len(cand))
+        labels = _components(count, a, b)[cand]
         by_label = np.argsort(labels, kind="stable")
         sorted_labels = labels[by_label]
         starts = np.flatnonzero(np.concatenate([[True], sorted_labels[1:] != sorted_labels[:-1]])).tolist()
@@ -6626,11 +6763,7 @@ def _all_eigvecs_3x3(
 
 # A detected hole with this many or fewer distinct facet directions
 # (snapped to 10° bins around the recovered axis) is classified as a
-# polygonal pocket rather than a smooth bore.  Standard CAD exports
-# tessellate round holes at 24-48 segments; nut traps and intentional
-# polygonal pockets land at 6-8.  The boundary at 8 captures both hex
-# (6) and octagonal (8) pockets while leaving 12-segment "coarse-but-
-# round" holes on the smooth side.
+# polygonal pocket rather than a smooth bore.
 _POLYGONAL_FACET_THRESHOLD: int = 8
 
 
@@ -6845,7 +6978,7 @@ _SMOOTH_RIM_COS: float = 0.9
 #: many times as deep as the facets it runs into.  A bore with rounded
 #: mouths is far deeper than one facet of its rounds; the row of facets
 #: that happens to stand upright at the throat of a flared opening, or
-#: round the inside of a hollow ball, is as deep as its neighbours.
+#: round the inside of a hollow ball, is as deep as its neighbors.
 _BAND_DEPTH_RATIO: float = 3.0
 
 #: Rejections the printability notices speak of (``printability.py``).
@@ -6916,46 +7049,129 @@ def _prismatic_walls(
 
     tried: set[tuple[int, int]] = set()
     walls: list[tuple[tuple[float, float, float], list[int]]] = []
-    for seed in cluster:
-        for i in range(3):
-            o = other[3 * seed + i]
-            if o < 0 or o not in members:
-                continue
-            cos_ab = cos[3 * seed + i]
-            if not (cos_threshold <= cos_ab < flat_cos):
-                continue
-            crease = (seed, o) if seed < o else (o, seed)
-            if crease in tried:
-                continue
-            tried.add(crease)
-            d = 9 * seed + 3 * i
-            axis = (dirs[d], dirs[d + 1], dirs[d + 2])
-            ax, ay, az = axis
-            wall = {seed, o}
-            stack = [seed, o]
-            while stack:
-                at = stack.pop()
-                for j in range(3):
-                    nxt = other[3 * at + j]
-                    if nxt < 0 or nxt not in members:
+    may_grow = _creases_that_may_grow(cluster, across, cos_threshold)
+    starts = (
+        ((seed, i) for seed in cluster for i in range(3))
+        if may_grow is None
+        else (divmod(slot, 3) for slot in may_grow)
+    )
+    for seed, i in starts:
+        o = other[3 * seed + i]
+        if o < 0 or o not in members:
+            continue
+        cos_ab = cos[3 * seed + i]
+        if not (cos_threshold <= cos_ab < flat_cos):
+            continue
+        crease = (seed, o) if seed < o else (o, seed)
+        if crease in tried:
+            continue
+        tried.add(crease)
+        d = 9 * seed + 3 * i
+        axis = (dirs[d], dirs[d + 1], dirs[d + 2])
+        ax, ay, az = axis
+        wall = {seed, o}
+        stack = [seed, o]
+        while stack:
+            at = stack.pop()
+            for j in range(3):
+                nxt = other[3 * at + j]
+                if nxt < 0 or nxt not in members:
+                    continue
+                cos_n = cos[3 * at + j]
+                if cos_threshold <= cos_n < flat_cos:
+                    d = 9 * at + 3 * j
+                    if abs(dirs[d] * ax + dirs[d + 1] * ay + dirs[d + 2] * az) < parallel_cos:
                         continue
-                    cos_n = cos[3 * at + j]
-                    if cos_threshold <= cos_n < flat_cos:
-                        d = 9 * at + 3 * j
-                        if abs(dirs[d] * ax + dirs[d + 1] * ay + dirs[d + 2] * az) < parallel_cos:
-                            continue
-                        tried.add((at, nxt) if at < nxt else (nxt, at))
-                    elif cos_n < flat_cos or not folds_along(nxt, ax, ay, az):
-                        # A box edge, or a flat edge into a facet that does
-                        # not itself fold along the axis: the face beyond a
-                        # mouth, never the other half of a wall facet.
-                        continue
-                    if nxt not in wall:
-                        wall.add(nxt)
-                        stack.append(nxt)
-            if len(wall) >= _MIN_WALL_FACETS:
-                walls.append((axis, sorted(wall)))
+                    tried.add((at, nxt) if at < nxt else (nxt, at))
+                elif cos_n < flat_cos or not folds_along(nxt, ax, ay, az):
+                    # A box edge, or a flat edge into a facet that does
+                    # not itself fold along the axis: the face beyond a
+                    # mouth, never the other half of a wall facet.
+                    continue
+                if nxt not in wall:
+                    wall.add(nxt)
+                    stack.append(nxt)
+        if len(wall) >= _MIN_WALL_FACETS:
+            walls.append((axis, sorted(wall)))
     return walls
+
+
+#: The fewest facets a cluster holds before its creases are checked by
+#: array for whether they can grow (:func:`_creases_that_may_grow`); a
+#: smaller one is walked crease by crease, which costs less.
+_CREASE_CHECK_MIN_FACETS: int = 256
+
+#: A cluster holding at least one in this many of the mesh's triangles reads
+#: membership from one flag per triangle; a smaller one by searching its
+#: own sorted members, so no small cluster pays for the whole mesh.
+_CREASE_MASK_SHARE: int = 64
+
+#: Creases :func:`_creases_that_may_grow` checks at once.
+_CREASE_CHECK_BLOCK: int = 1 << 18
+
+
+def _creases_that_may_grow(
+    cluster: list[int], across: _ClusterEdges, cos_threshold: float,
+) -> list[int] | None:
+    """The edge slots of *cluster*, in the order :func:`_prismatic_walls`
+    meets them, whose crease may grow a wall past its own two facets: one of
+    those facets has another edge the walk would cross.  A crease with no
+    such edge is its two facets alone, too few to be a wall, and is not
+    walked.  Read from whole arrays, with a hair of slack in every test so
+    no crease that grows is left out; ``None`` when the edges are not held
+    as arrays or the cluster is small enough to walk whole, and every crease
+    is walked."""
+    import numpy as np
+
+    if not isinstance(across.other, memoryview) or len(cluster) < _CREASE_CHECK_MIN_FACETS:
+        return None
+    other = np.asarray(across.other)
+    cos = np.asarray(across.cos)
+    dirs = np.asarray(across.dirs).reshape(-1, 3)
+    slack = 1e-12
+    fold = (cos >= cos_threshold - slack) & (cos < _FLAT_COS + slack)
+    flat = ~(cos < _FLAT_COS - slack)  # a cosine that is not a number is walked as flat, as the walk reads it
+    parallel_cos = _PARALLEL_COS - slack
+    seeds = np.asarray(cluster, dtype=np.int64)
+    if len(seeds) * _CREASE_MASK_SHARE >= len(other) // 3:
+        # A cluster that is a good share of the mesh: one flag per triangle.
+        flags = np.zeros(len(other) // 3, dtype=bool)
+        flags[seeds] = True
+
+        def member(at: np.ndarray) -> np.ndarray:
+            return flags[np.maximum(at, 0)] & (at >= 0)
+    else:
+        in_order = np.sort(seeds)
+
+        def member(at: np.ndarray) -> np.ndarray:
+            where = np.minimum(np.searchsorted(in_order, at), len(in_order) - 1)
+            return in_order[where] == at
+
+    slots = (seeds[:, None] * 3 + np.arange(3)).reshape(-1)
+    across_slot = other[slots]
+    slots = slots[(across_slot >= 0) & member(across_slot) & fold[slots]]
+    grows = np.zeros(len(slots), dtype=bool)
+    for start in range(0, len(slots), _CREASE_CHECK_BLOCK):
+        block = slots[start:start + _CREASE_CHECK_BLOCK]
+        seed, o = block // 3, other[block]
+        axis = dirs[block]
+
+        def parallel(at_slots: np.ndarray, axis: np.ndarray = axis) -> np.ndarray:
+            d = dirs[at_slots]
+            return np.abs(d[:, 0] * axis[:, 0] + d[:, 1] * axis[:, 1] + d[:, 2] * axis[:, 2]) >= parallel_cos
+
+        for at in (seed, o):
+            for j in range(3):
+                edge = at * 3 + j
+                nxt = other[edge]
+                on = np.maximum(nxt, 0)
+                crossed = (nxt >= 0) & member(nxt) & (nxt != seed) & (nxt != o)
+                folds_along = np.zeros(len(block), dtype=bool)
+                for k in range(3):
+                    beyond = on * 3 + k
+                    folds_along |= (other[beyond] >= 0) & fold[beyond] & parallel(beyond)
+                grows[start:start + len(block)] |= crossed & ((fold[edge] & parallel(edge)) | (flat[edge] & folds_along))
+    return slots[grows].tolist()
 
 
 def _goes_all_the_way_round(
@@ -7206,10 +7422,10 @@ def _validate_cluster_against_axis(
         return None
 
     # Step 7: inward-normal check (rejects outward-facing pillars).  A
-    # centroid at the centre has no radial direction and is left out.
-    off_centre = radii >= 1e-9
-    radial = (du[:, None] * u_v + dv[:, None] * v_v)[off_centre] / radii[off_centre, None]
-    inward_dot_sum = float((tri_normals[filtered][off_centre] * radial).sum())
+    # centroid at the center has no radial direction and is left out.
+    off_center = radii >= 1e-9
+    radial = (du[:, None] * u_v + dv[:, None] * v_v)[off_center] / radii[off_center, None]
+    inward_dot_sum = float((tri_normals[filtered][off_center] * radial).sum())
     if inward_dot_sum >= 0.0:
         if diagnostics is not None:
             diagnostics["pillar_clusters"] = (

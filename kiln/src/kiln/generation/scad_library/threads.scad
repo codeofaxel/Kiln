@@ -27,7 +27,7 @@
 //     - wall           : cap wall thickness (mm)
 //
 // All dimensions in mm.  Every tooth has the same printable profile, sized
-// by the spacing between neighbouring teeth (pitch / starts):
+// by the spacing between neighboring teeth (pitch / starts):
 //   - depth 0.4 x spacing from root to crest;
 //   - flanks at 45 degrees, so a part printed standing up needs no support;
 //   - a flat 0.1 x spacing wide on the crest and at the root.
@@ -57,13 +57,13 @@ function _kiln_thread_depth(spacing) = 0.4 * spacing;
 // How far a ridge's root sinks into the body it stands on: past the facet
 // depth of the body's polygon and of the ridge's own chords, so the two
 // always fuse into one solid, and never more than 80% of half the root flat,
-// so neighbouring turns never meet.
+// so neighboring turns never meet.
 function _kiln_thread_embed(r, n, spacing) =
     min(0.8 * (spacing / 4 - _kiln_thread_depth(spacing) / 2),
         0.02 + 2 * r * (1 - cos(180 / n)));
 
 // One tooth in the radial-axial plane: [radius, axial offset] pairs,
-// counter-clockwise, centred on axial offset 0.  The root stands at radius
+// counter-clockwise, centered on axial offset 0.  The root stands at radius
 // `root`; the crest is `depth` away from it (positive: the tooth points
 // outward, negative: inward).  The flanks run at 45 degrees and carry on
 // `embed` past the root, into the body.
@@ -126,7 +126,7 @@ function _kiln_thread_clearance() = 0.3;
 // The solid a tapped hole is cut with: external_thread()'s rod with every
 // radius moved out by `clearance`, its thread running out past both ends and
 // clipped to z0 .. z1.  It follows the same helix as external_thread() built
-// at the same origin, so a bolt placed there sits centred in the groove.
+// at the same origin, so a bolt placed there sits centered in the groove.
 module _kiln_thread_hole(diameter, pitch, starts, clearance, z0, z1) {
     r       = diameter / 2;
     spacing = pitch / starts;

@@ -65,6 +65,11 @@ print(json.dumps(out))
 
 #: (file under kiln/src/kiln, "kiln <command>") -> (how many, why it stays literal).
 ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
+    ("filament_change.py", "kiln filament"): (
+        1,
+        "_MARK is the comment line Kiln writes into a print's G-code to open a filament change, "
+        "so it is written once; a line in a print file, never a command anyone types",
+    ),
     ("auth_session.py", "kiln signin"): (
         1,
         "LICENSE_KEYS_RETIRED is also the sentence Kiln's servers send an older install "

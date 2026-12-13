@@ -1,18 +1,12 @@
 """The printability verdict is the answer, at every door; the score is not said.
 
 The check answers ready, prints with supports, or won't print, and keeps
-its 0-100 score for comparing versions of a part.  A door that keeps the
-score as the answer gets it wrong: a message reading "Printability score
-50/100 (grade F)" beside the verdict, or a gate passing and failing on the
-number, fails a part that only needs supports at a bar of 40 and makes it a
-critical blocker in the design audit, while a part resting on a point reads
-"Print-ready" in the pre-print check with a warning, because a printability
-failure there is only a warning.
+its score internal for comparing versions; the reply never gives the score
+as the answer.
 
 Every gate reads :func:`kiln.printability.passes`: a part that prints,
-as it is or with supports, passes whatever it scores; one that won't print
-fails whatever it scores; only a part with no single cause named is judged
-on its score, against the gate's own bar.
+as it is or with supports, passes; one that won't print fails; only a part
+with no single cause named is judged against the gate's own bar.
 """
 
 from __future__ import annotations
@@ -36,12 +30,14 @@ def _box(lo, hi):
 
 @pytest.fixture()
 def mushroom(tmp_path) -> str:
-    """An 80 mm cap on a 3 mm stem: prints with supports, and scores 36."""
+    """An 80 mm cap on a 16 mm stem: prints with supports, scores under the
+    printable line, and holds the bed (a thinner stem is expected to come
+    off it, which asks for a check)."""
     cap = _box((-40, -40, 25), (40, 40, 27))
     for _ in range(4):
         cap = cap.subdivide()
     path = tmp_path / "mushroom.stl"
-    trimesh.util.concatenate([_box((-1.5, -1.5, 0), (1.5, 1.5, 25)), cap,
+    trimesh.util.concatenate([_box((-8, -8, 0), (8, 8, 25)), cap,
                               _box((-40, -40, 27), (-36, 40, 40))]).export(path)
     return str(path)
 
@@ -74,7 +70,7 @@ def test_the_fixtures_are_what_they_say(mushroom, cone_on_its_tip, block):
     from kiln.printability import analyze_printability, verdict
 
     tall = analyze_printability(mushroom)
-    assert verdict(tall)[0] == "prints_with_supports" and tall.score < 40
+    assert verdict(tall)[0] == "prints_with_supports" and tall.score < 60
     assert verdict(analyze_printability(cone_on_its_tip))[0] == "wont_print"
     assert verdict(analyze_printability(block))[0] == "ready"
 
@@ -84,7 +80,8 @@ def test_passes_reads_the_verdict_and_the_bar_only_where_no_cause_is_named():
 
     assert passes("ready", 61, bar=90) and passes("prints_with_supports", 5, bar=60)
     assert not passes("wont_print", 100, bar=0)
-    assert passes("check", 45, bar=40) and not passes("check", 39, bar=40)
+    # A check is no pass at any score or bar: the verdict decides alone.
+    assert not passes("check", 45, bar=40) and not passes("check", 100, bar=0)
     assert not passes("", 100, bar=0)  # the check never ran
 
 
@@ -204,8 +201,8 @@ def _fake_slice(tmp_path):
 def test_the_check_doors_carry_the_verdict_at_the_top(part, request, tmp_path):
     """``validate_and_prepare``, ``validate_and_prepare_mesh`` and
     ``slice_and_estimate`` name the verdict in the same two keys at the top of
-    their reply, beside the ``verdict`` key the last two already shipped, and
-    the message says that sentence."""
+    their reply, beside the ``verdict`` key, and the message says that
+    sentence."""
     from unittest.mock import patch
 
     from kiln.printability import analyze_printability, verdict
@@ -330,7 +327,9 @@ def too_big_slab(tmp_path) -> str:
 def test_can_print_says_what_the_print_door_does(part, request):
     """``can_print`` is true exactly when the pre-print gate every print door
     runs (:func:`gate_for_print`) would send the file on, asked about the same
-    file, printer and material.  ``check_print_readiness`` runs fewer steps
+    file, printer and material, for every part but one the verdict asks a
+    check of, which the gate sends on to the person's approval
+    (:func:`test_a_part_the_verdict_asks_to_check_still_prints`).  ``check_print_readiness`` runs fewer steps
     than that gate (no repair, no support or structural assessment), so this
     pins five shapes: a clean part, one that prints with
     supports, one that won't print as it is, a file with no part, and a part
@@ -341,16 +340,17 @@ def test_can_print_says_what_the_print_door_does(part, request):
     path = request.getfixturevalue(part)
     readiness = can_print_now(path, printer_id="bambu_x1c", material="pla")
     gate = gate_for_print(path, printer_id="bambu_x1c", material="pla")
-    assert readiness["can_print"] is (gate.reason is None), (readiness, gate.reason)
+    if readiness.get("printability_verdict") == "check":
+        assert (readiness["can_print"], gate.reason) == (False, None), (readiness, gate.reason)
+    else:
+        assert readiness["can_print"] is (gate.reason is None), (readiness, gate.reason)
 
 
 def test_a_part_the_verdict_asks_to_check_still_prints(block, monkeypatch):
-    """A part under the printable line with no single cause named (the
-    ``check`` verdict) is printed by the pre-print gate with a warning, not
-    refused, so ``can_print`` stays true for it: the readiness check refuses
-    only what the print door refuses.  It reads ``check_before_printing``,
-    the verdict's own words, rather than ``ready_to_print`` beside a sentence
-    asking for a check."""
+    """A part the verdict asks a check of (``check``) is not called
+    printable (``can_print`` is false, and it reads ``check_before_printing``,
+    the verdict's own words), and the pre-print gate still sends it on: the
+    print's approval says the check and the person decides."""
     import kiln.printability as printability
     from kiln.generation.validation import can_print_now
     from kiln.plugins.validation_pipeline_tools import gate_for_print
@@ -367,25 +367,23 @@ def test_a_part_the_verdict_asks_to_check_still_prints(block, monkeypatch):
     readiness = can_print_now(block, printer_id="bambu_x1c", material="pla")
     assert readiness["printability_verdict"] == "check", readiness
     assert readiness["verdict"] == "check_before_printing", readiness
-    assert readiness["can_print"] is True
+    assert readiness["can_print"] is False
     gate = gate_for_print(block, printer_id="bambu_x1c", material="pla")
     assert gate.reason is None, gate.reason
     assert gate.report["printability_verdict"] == "check"
+    assert gate.report["ready_to_print"] is False
 
 
-# --- regressions pinned by review (each fails at e0b5a815) -----------------
-# Every registered door was walked on a part that won't print, one that
-# prints with supports and one that is ready, and the replies read.  Two doors
-# judged the part and never named the verdict; one let the slicer's stderr be
-# the whole answer about a part Kiln already knew would not print.
+# --- every registered door names the verdict --------------------------------
+# Each door is called on a part that won't print, one that prints with
+# supports and one that is ready, and its reply must name
+# check_print_readiness's verdict.
 
 
 @pytest.mark.parametrize("part", sorted(_EXPECTED))
 def test_the_scorecard_and_the_ai_prep_name_the_verdict(part, request):
-    """``mesh_quality_scorecard`` graded the part's printability (score, grade,
-    notes) and ``prepare_ai_model_for_print`` said ``ready_to_print``; neither
-    carried the verdict the grade and the flag were read from, so a reader got
-    a letter or a boolean where every other door gives the sentence."""
+    """``mesh_quality_scorecard`` and ``prepare_ai_model_for_print`` carry the
+    verdict their grade and ``ready_to_print`` flag are read from."""
     from kiln.printability import analyze_printability, verdict
 
     path = request.getfixturevalue(part)
@@ -404,10 +402,8 @@ def test_the_scorecard_and_the_ai_prep_name_the_verdict(part, request):
 
 
 def test_a_slice_the_slicer_refuses_still_says_kiln_s_verdict(cone_on_its_tip, block):
-    """PrusaSlicer refuses a cone on its tip with "There is an object with no
-    extrusions in the first layer", and ``slice_and_estimate`` handed that line
-    back as the whole answer.  Kiln's own check had the reason in words; the
-    reply now leads with it and carries the verdict, with the slicer's words
+    """When the slicer refuses a part Kiln's check says won't print, the reply
+    leads with Kiln's reason and carries the verdict, with the slicer's words
     after.  A part Kiln calls ready keeps the slicer's error as the message."""
     from unittest.mock import patch
 
@@ -429,4 +425,4 @@ def test_a_slice_the_slicer_refuses_still_says_kiln_s_verdict(cone_on_its_tip, b
         fine = _call("slice_and_estimate", input_path=block, material="PLA")
     assert fine.get("success") is False
     assert fine["printability_verdict"] == "ready", fine
-    assert fine["error"]["message"].startswith("Failed to slice model: boom"), fine["error"]
+    assert fine["error"]["message"].startswith("Kiln couldn't slice the model: boom"), fine["error"]

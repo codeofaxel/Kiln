@@ -122,7 +122,7 @@ class TestSlotRationedHosts:
         assert serve_siblings.slot_rationed_hosts() == ["192.168.1.6"]
 
     def test_strips_url_scheme_and_port(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """lsof matches a bare host, so a URL-shaped config must normalise."""
+        """lsof matches a bare host, so a URL-shaped config must normalize."""
         monkeypatch.delenv("KILN_PRINTER_TYPE", raising=False)
         _write_config(
             "printers:\n  default:\n    type: elegoo\n    host: http://10.0.0.4:3030/\n"

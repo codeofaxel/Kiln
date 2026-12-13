@@ -67,7 +67,7 @@ class TestRecoveryActionEnum:
 class TestFailureClassificationDataclass:
     """FailureClassification to_dict() and field types."""
 
-    def test_to_dict_serialises_enum(self):
+    def test_to_dict_serializes_enum(self):
         fc = FailureClassification(
             failure_type=FailureType.SPAGHETTI,
             confidence=0.8,
@@ -94,9 +94,9 @@ class TestFailureClassificationDataclass:
 
 
 class TestRecoveryPlanDataclass:
-    """RecoveryPlan to_dict() serialises the action enum."""
+    """RecoveryPlan to_dict() serializes the action enum."""
 
-    def test_to_dict_serialises_action(self):
+    def test_to_dict_serializes_action(self):
         rp = RecoveryPlan(
             action=RecoveryAction.RESTART,
             steps=["step 1"],
@@ -207,7 +207,7 @@ class TestClassifyFailure:
             {"tool_actual": 220},
         ]
         result = classify_failure(temperature_history=temp_history)
-        # 40C variation should trigger thermal evidence
+        # Temperature history for a thermal case
         assert any("variation" in e.lower() for e in result.evidence)
 
     def test_power_loss_from_events(self):
@@ -227,7 +227,7 @@ class TestClassifyFailure:
 
     def test_no_error_with_progress_suggests_power_loss(self):
         result = classify_failure(progress=0.5)
-        # No error message + partial progress → power loss evidence
+        # Inputs for a power-loss case
         assert any("power" in e.lower() for e in result.evidence)
 
     def test_confidence_clamped_to_one(self):

@@ -9,8 +9,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from kiln import plain_words as _plain_words
+from kiln.bed_leveling import LEVELING_DUE_CODE
 from kiln.cli_command import kiln_command
+from kiln.emergency_start import LATCHED_CODE
 from kiln.events import EventBus, EventType
+from kiln.loaded_plastic import PLASTIC_DIFFERS_CODE
+from kiln.machine_repairs import NEEDS_REPAIR_CODE
+from kiln.nozzle_size_check import RECORDED_DIFFERS_CODE
 from kiln.print_signoff import grant_from_record, record_refusal
 from kiln.print_start_verdict import resolve_print_start
 from kiln.printers.base import PrinterEngagementError, PrinterError, PrinterStatus, status_is_unreachable
@@ -25,6 +31,13 @@ from kiln.queue import JobStatus, PrintQueue
 from kiln.registry import PrinterNotFoundError, PrinterRegistry
 
 logger = logging.getLogger(__name__)
+
+#: How a refused queued plate says the owner's word, a map and the yes to
+#: nozzles of different sizes are given: by
+#: the door that queues copies (:func:`kiln.slicer.said_for`).
+QUEUED_PLATE_CONFIRM = "queue the copies again with multi_copy_print and soft_nozzle_confirmed=true"
+QUEUED_PLATE_MAP = "queue the copies again with multi_copy_print and a filament_map that puts"
+QUEUED_PLATE_EXPERIMENT = "queue the copies again with multi_copy_print and mixed_nozzle_experiment=true"
 
 
 # ---------------------------------------------------------------------------
@@ -52,6 +65,35 @@ class JobWatch:
         return max(0.0, now - self.last_contact)
 
 
+def _plate_speeds(job: Any, printer_name: str) -> Any:
+    """The speed-by-height wish a plate of *job* is sliced with on
+    *printer_name*: the run's own ranges as they were given, or, for
+    ``"kiln"``, the ask carrying this printer, the run's material and every
+    printer of the run.  ``None`` when the run asked for none."""
+    fill = (job.metadata or {}).get("fill") or {}
+    wish = fill.get("speed_by_height")
+    if not wish:
+        return None
+    from kiln import _pro_speed_plan_bridge as speed_plan
+
+    if speed_plan.read_ask(wish) is None:
+        return wish
+    from kiln.job_splitter import run_printers
+    from kiln.pipelines import _target_printer_id
+
+    plan_id = str((job.metadata or {}).get("split_plan_id") or "")
+    try:
+        fleet = sorted(run_printers(plan_id)) if plan_id else []
+    except Exception:  # noqa: BLE001 -- the run's kept printers still count
+        fleet = []
+    return speed_plan.with_context(
+        wish,
+        printer=_target_printer_id(fill.get("printer_id"), printer_name) or printer_name,
+        material=fill.get("material"),
+        fleet=[*fleet, printer_name],
+    )
+
+
 def _no_contact_note(printer_name: str, silent_seconds: float, cause: str) -> str:
     minutes = int(silent_seconds // 60)
     what = {
@@ -77,6 +119,15 @@ TURN_RECHECK_S = 300.0
 
 #: The start-gate codes that mean "not yet, it is another printer's turn".
 _TURN_CODES = frozenset({"TIER_CONCURRENT_PRINT_LIMIT", "TIER_SINGLE_PRINTER_LIMIT"})
+#: Refusals the start step gives for what the person said about the printer,
+#: after which a queued job waits in line rather than failing.
+_START_RULE_CODES = frozenset({RECORDED_DIFFERS_CODE, LEVELING_DUE_CODE, LATCHED_CODE})
+#: Every refusal from the start step after which a print nobody is watching
+#: waits for its printer instead of failing: the queue's, and the folder
+#: watcher's.
+START_WAIT_CODES = frozenset({NEEDS_REPAIR_CODE, PLASTIC_DIFFERS_CODE}) | _START_RULE_CODES | _TURN_CODES
+#: How long a job the start step held waits before it is offered to that printer again.
+_RULE_HOLD_S = 120.0
 
 WAIT_PLATE = "plate"
 WAIT_TURN = "turn"
@@ -86,6 +137,13 @@ LOOK_FIRST_CODE = "MOVED_COPIES_LOOK_FIRST"
 FAILED_PLATE_RETRIES = 2
 WAIT_SWITCH = "switch"
 WAIT_RECOVERING = "recovering"
+#: A job held off a printer the person marked needs repair.
+WAIT_REPAIR = "repair"
+#: A job held off a printer with another plastic loaded than it was sliced for.
+WAIT_PLASTIC = "plastic"
+#: A job held off a printer by a nozzle size on record, a leveling schedule
+#: or an emergency stop; the start step's own sentence says which.
+WAIT_START_RULE = "start_rule"
 
 _START_RECORD_SLACK_S = 120.0
 
@@ -163,10 +221,29 @@ def plate_wait_sentence(
 ) -> str:
     """What a job waiting for a plate says, in one breath: what is there, that this file is next, and the one thing that starts it."""
     name = label or _file_label(file_name)
-    from kiln.plate_state import PLATE_CHANGED_CODE
+    from kiln.plate_state import PLATE_CHANGED_CODE, RECOVERY_NEEDS_A_YES_CODE, RECOVERY_PART_GONE_CODE
 
     if code == LOOK_FIRST_CODE:
         return _look_first_sentence(name, printers[0] if printers else "the printer", camera, moved or {})
+    if code == RECOVERY_NEEDS_A_YES_CODE:
+        # Only the person's own yes starts a recovery onto its part; clearing
+        # the plate drops it, so the way out is never "take it off".
+        where = printers[0] if printers else "the printer"
+        job = state.parts_named() if state is not None else "the last print"
+        see = " Kiln can show you the plate through the printer's camera first (look_at_plate)." if camera else ""
+        return (
+            f"{_cap(name)} picks {job} up again on the part still on {where}'s plate, and a queued start is not "
+            f"your yes to that: a part can lift off the bed as it cools, so it waits for you. Check the part is "
+            f"still stuck down, then start {name} again and say yes to it yourself. If the part has come off, "
+            f"print {job} again from the start instead.{see}"
+        )
+    if code == RECOVERY_PART_GONE_CODE:
+        where = printers[0] if printers else "the printer"
+        return (
+            f"{_cap(name)} picks a stopped print up again on its part, and Kiln's record no longer has that part "
+            f"on {where}'s plate, so {name} will not start: on an empty plate it would print in the air. Print the "
+            "part again from the start instead."
+        )
 
     if code == PLATE_CHANGED_CODE and beside:
         where = printers[0] if printers else "the printer"
@@ -251,11 +328,55 @@ def _miss_words(answer: Any) -> str:
     """What a served answer that is not a decision says, in one sentence."""
     if not isinstance(answer, dict):
         return "Kiln could not ask its servers where these copies should go."
-    error = answer.get("error")
-    text = error.get("message") if isinstance(error, dict) else error
+    from kiln.served_answer import read_refusal
+
+    text = read_refusal(answer).said
     if not text and answer.get("required_tier"):
         text = f"Moving a failed plate's copies to another printer is part of Kiln {str(answer['required_tier']).title()}."
     return str(text or answer.get("message") or "Kiln's servers gave no answer about where these copies should go.").strip()
+
+
+def repair_wait_sentence(job: Any, printers: list[str]) -> str:
+    """What a job held off printers marked needs repair says: which ones, and
+    what lets it go."""
+    name = _job_label(job)
+    pinned = getattr(job, "printer_name", None)
+    if pinned:
+        return (
+            f"{_cap(name)} {_verb(name, 'is', 'are')} for {pinned}, which is marked needs repair, so "
+            f"{_verb(name, 'it waits', 'they wait')} until {pinned} is marked repaired with `set_machine_repair`."
+        )
+    marked = _listed(printers)
+    return (
+        f"{_cap(name)} did not start on {marked}, marked needs repair, and "
+        f"{_verb(name, 'waits', 'wait')} for another printer, or for {marked} to be marked repaired."
+    )
+
+
+def plastic_wait_sentence(job: Any, printers: list[str], wanted: str | None, loaded: dict[str, list[str]]) -> str:
+    """What a job held off printers with another plastic loaded says: what it
+    was sliced for, what Kiln last heard is loaded, and what lets it go."""
+    from kiln.loaded_plastic import loaded_words
+
+    name = _job_label(job)
+    was = _verb(name, "it was", "they were")
+    sliced = f"sliced for {wanted}" if wanted else "sliced for another plastic"
+    pinned = getattr(job, "printer_name", None)
+    if pinned:
+        has = loaded_words(loaded.get(pinned) or [])
+        on = f"{pinned}, which has {has} loaded, as Kiln last heard" if has else pinned
+        need = wanted or "the plastic it was sliced for"
+        return (
+            f"{_cap(name)} {_verb(name, 'is', 'are')} for {on}, and {was} {sliced}. "
+            f"{_cap(_verb(name, 'it waits', 'they wait'))} until {need} is loaded there and Kiln is told with "
+            "`set_material`."
+        )
+    marked = _listed(printers)
+    return (
+        f"{_cap(name)} did not start on {marked}: {was} {sliced}, and Kiln last heard another plastic is "
+        f"loaded there. {_cap(_verb(name, 'it waits', 'they wait'))} for a printer with "
+        f"{wanted or 'that plastic'} loaded."
+    )
 
 
 def turn_wait_sentence(file_name: str, printer_name: str | None, busy: list[str], *, label: str | None = None) -> str:
@@ -393,6 +514,13 @@ class JobScheduler:
         self._lock = threading.Lock()
         self._plate_announced: dict[str, tuple[str, str]] = {}
         self._plate_answers: dict[tuple[str, str], tuple[tuple[str, str], Any]] = {}
+        #: The plastic each queued job was sliced for, read once per job.
+        self._job_plastics: dict[str, str | None] = {}
+        self._job_nozzles: dict[str, float | None] = {}
+        self._rule_held: dict[tuple[str, str], tuple[float, str, str]] = {}
+        #: A job the printer itself turned away for its plastic, with the
+        #: plastic on record then: held off that printer until the record moves.
+        self._plastic_held: dict[tuple[str, str], tuple[str, ...]] = {}
         # One printer at a time: the wait for another printer's print.
         self._turn_wait: TurnWait | None = None
         self._last_ending: dict[str, str] = {}
@@ -781,6 +909,7 @@ class JobScheduler:
         result, error = None, None
         try:
             from kiln.pipelines import reslice_and_print
+            from kiln.slicer import owner_asks
 
             result = reslice_and_print(
                 model_path=str(fill.get("model_path") or ""),
@@ -792,6 +921,13 @@ class JobScheduler:
                 spacing_mm=float(fill.get("spacing_mm") or 10.0),
                 signoff=(job.metadata or {}).get("preview_signoff"),
                 still_wanted=lambda: self._cancelled_sentence(job.id),
+                **({"keep_record": (job.metadata or {}).get("keep_record")}
+                   if isinstance((job.metadata or {}).get("keep_record"), bool) else {}),
+                # The owner's word, map and speeds the run was asked with.
+                **owner_asks(
+                    fill.get("soft_nozzle_confirmed"), fill.get("filament_map"), fill.get("mixed_nozzle_experiment"),
+                    speed_by_height=_plate_speeds(job, printer_name),
+                ),
             )
         except Exception as exc:  # noqa: BLE001 -- said on the job, never lost
             error = exc
@@ -826,6 +962,10 @@ class JobScheduler:
         placed = block.get("placed") if isinstance(block.get("placed"), int) else None
         with self._lock:
             self._preparing.discard(job.id)
+        speeds = (getattr(sliced, "data", None) or {}).get("speed_by_height") if sliced is not None else None
+        if isinstance(speeds, dict):
+            # What this printer's slice made of the run's speeds, per range.
+            self._queue.update_metadata(job.id, {"speed_by_height": speeds})
         if result is not None and getattr(result, "success", False):
             started_file = start_data.get("file_name")
             if started_file:
@@ -858,6 +998,8 @@ class JobScheduler:
             return
         with self._lock:
             self._active_jobs.pop(job.id, None)
+        if self._speeds_refused(job, printer_name, sliced):
+            return
         code = turn_code or str(start_data.get("code") or "")
         if code in _TURN_CODES:
             self._wait_turn(job, printer_name, sorted(self._last_idle), code, {})
@@ -868,7 +1010,34 @@ class JobScheduler:
         except Exception:  # noqa: BLE001
             pass
         why = str(error) if error is not None else str(getattr(result, "message", "") or "the plate did not start")
+        from kiln.slicer import said_for
+
+        # A queued plate takes no word of its own: the run's door does.
+        why = said_for(
+            why, confirm=QUEUED_PLATE_CONFIRM, map_with=QUEUED_PLATE_MAP, experiment=QUEUED_PLATE_EXPERIMENT,
+        )
         self._requeue_or_fail(job.id, f"The next plate of copies did not start on {printer_name}: {why}", [])
+
+    def _speeds_refused(self, job: Any, printer_name: str, sliced: Any) -> bool:
+        """Whether this plate's slice refused the run's speed-by-height wish.
+        Then the job fails for this printer only, with no retry and nothing
+        printed, and ``speed_by_height_refused`` on the job says why; the
+        run's other printers go on."""
+        data = (getattr(sliced, "data", None) or {}) if sliced is not None else {}
+        code = str(data.get("code") or "")
+        if getattr(sliced, "success", True) or not code.startswith("SPEED_BY_HEIGHT"):
+            return False
+        why = str(data.get("error") or getattr(sliced, "message", "") or "the speeds asked for could not be used")
+        message = (
+            f"Kiln did not slice or print the copies on {printer_name}, because the speeds by height asked for "
+            f"this run could not be used there: {why}"
+        )
+        self._queue.update_metadata(job.id, {"speed_by_height_refused": {
+            "printer": printer_name, "code": code, "message": message,
+            **({"ranges": data["ranges"]} if data.get("ranges") else {}),
+        }})
+        self._fail_permanently(job.id, message, [])
+        return True
 
     def _settle_fill_plate(self, job_id: str) -> None:
         """A plate of copies the printer reported failed goes back in the run."""
@@ -891,6 +1060,13 @@ class JobScheduler:
             self._retry_here(job, copies, tries)
         except Exception:  # noqa: BLE001 -- bookkeeping never stops the queue
             logger.debug("could not settle the plate of job %s", job_id, exc_info=True)
+        finally:
+            # A run the person asked not to keep is forgotten once nothing of
+            # it is left to print (a plate retried or moved is still to print).
+            try:
+                self._queue.forget_run_if_ended(self._queue.get_job(job_id))
+            except Exception:  # noqa: BLE001
+                logger.debug("a run not kept was not forgotten", exc_info=True)
 
     def _kept_fleet_run(self, job: Any) -> bool:
         """Whether *job* is a plate of a fleet run this computer kept."""
@@ -921,6 +1097,15 @@ class JobScheduler:
         self._queue_rest(job, copies, failed_retries=tries + 1)
 
     def _reroute_failed_plate(self, job: Any, copies: int, tries: int) -> None:
+        try:
+            self._reroute_failed_plate_now(job, copies, tries)
+        finally:
+            try:
+                self._queue.forget_run_if_ended(self._queue.get_job(job.id))
+            except Exception:  # noqa: BLE001
+                logger.debug("a run not kept was not forgotten", exc_info=True)
+
+    def _reroute_failed_plate_now(self, job: Any, copies: int, tries: int) -> None:
         """Where a fleet run's failed plate goes: the server's answer, acted on."""
         picture: str | None = None
         try:
@@ -994,7 +1179,11 @@ class JobScheduler:
         try:
             adapter = self._registry.get(printer_name)
             found = plate_state.look(adapter)
-            return plate_state.hand_over_frame(adapter, found) if hand_over else plate_state.save_frame(found)
+            if hand_over:
+                return plate_state.hand_over_frame(adapter, found)
+            path = plate_state.save_frame(found)
+            plate_state._note_picture(adapter, path)
+            return path
         except Exception:  # noqa: BLE001 -- no picture is said as no picture, never a stopped queue
             logger.debug("no picture of %s's plate", printer_name, exc_info=True)
             return None
@@ -1004,7 +1193,7 @@ class JobScheduler:
         beside_plate: str | None = None, moved_from: str | None = None, failed_picture: str | None = None,
     ) -> None:
         """Queue the copies this plate could not take as the plate after it, on the same terms: the same part, printer and yes, and the fleet plan it belongs to."""
-        metadata = {k: v for k, v in (job.metadata or {}).items() if k in ("preview_signoff", "split_plan_id")}
+        metadata = {k: v for k, v in (job.metadata or {}).items() if k in ("preview_signoff", "split_plan_id", "keep_record")}
         fill = {k: v for k, v in ((job.metadata or {}).get("fill") or {}).items()
                 if k not in ("beside_plate", "failed_retries", "moved_from", "look_first", "failed_picture")}
         fill["copies"] = int(copies)
@@ -1015,7 +1204,7 @@ class JobScheduler:
         if moved_from:
             fill["moved_from"] = moved_from
             fill["look_first"] = True
-            if failed_picture:
+            if failed_picture and (job.metadata or {}).get("keep_record") is not False:
                 fill["failed_picture"] = failed_picture
         where = printer_name or job.printer_name
         rest_id = self._queue.submit(
@@ -1209,6 +1398,21 @@ class JobScheduler:
         candidates = self._queue.queued_for(printer_name)
         if not candidates:
             return None
+        if self._marked_needs_repair(printer_name):
+            # A printer the person took out of service takes nothing from the
+            # queue: each job here waits for another printer, or for this one
+            # to be marked repaired.
+            for job in candidates:
+                wait = waits.setdefault(job.id, {"kind": WAIT_REPAIR, "code": NEEDS_REPAIR_CODE, "printers": []})
+                if wait.get("kind") == WAIT_REPAIR and printer_name not in wait["printers"]:
+                    wait["printers"].append(printer_name)
+            return None
+        candidates = self._plastic_ready(printer_name, candidates, waits)
+        if not candidates:
+            return None
+        candidates = self._start_rules_ready(printer_name, candidates, waits)
+        if not candidates:
+            return None
         from kiln import plate_state
 
         try:
@@ -1219,8 +1423,8 @@ class JobScheduler:
                 rest = [job for job in candidates if not _moved(job)]
                 return rest[0] if rest else None
             return candidates[0]
-        if not state.occupied and not any(_moved(job) for job in candidates):
-            return candidates[0]
+        # Asked on a clear plate too: a recovery whose part is gone is held
+        # there (plate_state.start_hold), and the answer is kept per plate.
         version = (str(state.since or ""), plate_state.fingerprint(state))
         startable = None
         held: list[str] = []
@@ -1230,7 +1434,11 @@ class JobScheduler:
                 startable = job
                 break
             held.append(job.id)
-            wait = waits.setdefault(job.id, {"kind": WAIT_PLATE, "code": code, "printers": []})
+            wait = waits.get(job.id)
+            if wait is None or wait.get("kind") == WAIT_REPAIR:
+                # A plate that can be cleared says more than a printer marked
+                # needs repair that the job could also have used.
+                wait = waits[job.id] = {"kind": WAIT_PLATE, "code": code, "printers": []}
             if wait.get("kind") == WAIT_PLATE and printer_name not in wait["printers"]:
                 wait["printers"].append(printer_name)
                 wait.setdefault("_state", state)
@@ -1240,6 +1448,96 @@ class JobScheduler:
                 "camera": bool(plate_state.knows_a_camera(adapter)),
             }
         return startable
+
+    def _job_plastic(self, job: Any) -> str | None:
+        """The plastic *job* was sliced for, read once (:mod:`kiln.loaded_plastic`)."""
+        if job.id not in self._job_plastics:
+            from kiln.loaded_plastic import plastic_of_job
+
+            self._job_plastics[job.id] = plastic_of_job(job.file_name, job.metadata)
+        return self._job_plastics[job.id]
+
+    def _plastic_ready(
+        self, printer_name: str, candidates: list[Any], waits: dict[str, dict[str, Any]],
+    ) -> list[Any]:
+        """The jobs *printer_name* may take as far as its loaded plastic goes.
+        A job sliced for another plastic than every slot on record holds
+        waits, and says why; an unknown on either side holds nothing."""
+        from kiln import loaded_plastic
+
+        loaded = loaded_plastic.loaded_plastics(printer_name)
+        if not loaded:
+            return candidates
+        ready: list[Any] = []
+        for job in candidates:
+            wanted = self._job_plastic(job)
+            turned_away = self._plastic_held.get((job.id, printer_name)) == tuple(loaded)
+            if not turned_away and loaded_plastic.verdict(wanted, loaded) != loaded_plastic.DIFFERS:
+                ready.append(job)
+                continue
+            wait = waits.get(job.id)
+            if wait is None or wait.get("kind") == WAIT_REPAIR:
+                wait = waits[job.id] = {
+                    "kind": WAIT_PLASTIC, "code": PLASTIC_DIFFERS_CODE, "printers": [], "wanted": wanted, "loaded": {},
+                }
+            if wait.get("kind") == WAIT_PLASTIC and printer_name not in wait["printers"]:
+                wait["printers"].append(printer_name)
+                wait["loaded"][printer_name] = loaded
+        return ready
+
+    def _start_rules_ready(
+        self, printer_name: str, candidates: list[Any], waits: dict[str, dict[str, Any]],
+    ) -> list[Any]:
+        """The jobs *printer_name* may take as far as the rest of what the
+        person said about it goes: their leveling schedule, and the nozzle
+        size on record.  The same rules the start step holds
+        (:func:`kiln.bed_leveling.unattended_refusal`,
+        :func:`kiln.nozzle_size_check.recorded_size_refusal`), asked here so a
+        held job waits in line and says why instead of being sent."""
+        from kiln import bed_leveling, nozzle_size_check
+
+        try:
+            adapter = self._registry.get(printer_name)
+        except Exception:  # noqa: BLE001 -- the dispatch says what is wrong with the printer
+            return candidates
+        due = bed_leveling.unattended_refusal(adapter, False)
+        ready: list[Any] = []
+        now = time.monotonic()
+        for job in candidates:
+            refusal = due
+            held = self._rule_held.get((job.id, printer_name))
+            if refusal is None and held is not None and now - held[0] < _RULE_HOLD_S:
+                refusal = {"code": held[1], "reason": held[2]}
+            if refusal is None:
+                if job.id not in self._job_nozzles:
+                    self._job_nozzles[job.id] = nozzle_size_check.nozzle_of_job(job.file_name)
+                if self._job_nozzles[job.id] is not None:
+                    refusal = nozzle_size_check.recorded_size_refusal(adapter, job.file_name, None, False)
+            if refusal is None:
+                ready.append(job)
+                continue
+            self._hold_by_rule(job, printer_name, refusal["code"], refusal["reason"], waits)
+        return ready
+
+    @staticmethod
+    def _hold_by_rule(job: Any, printer_name: str, code: str, sentence: str, waits: dict[str, dict[str, Any]]) -> None:
+        """Note that *job* waits off *printer_name* for a start rule, saying why."""
+        wait = waits.get(job.id)
+        if wait is None or wait.get("kind") == WAIT_REPAIR:
+            wait = waits[job.id] = {"kind": WAIT_START_RULE, "code": code, "printers": [], "_sentences": {}}
+        if wait.get("kind") == WAIT_START_RULE and printer_name not in wait["printers"]:
+            wait["printers"].append(printer_name)
+            wait["_sentences"][printer_name] = sentence
+
+    def _marked_needs_repair(self, printer_name: str) -> bool:
+        """Whether the person marked *printer_name* needs repair.  A record
+        that cannot be read is not a mark."""
+        try:
+            from kiln.machine_repairs import condition
+
+            return condition(self._registry.get(printer_name)).get("state") == "needs_repair"
+        except Exception:  # noqa: BLE001
+            return False
 
     def _plate_answer(self, job: Any, printer_name: str, adapter: Any, version: tuple[str, str]) -> str | None:
         """``start_hold``'s code for *job* on this plate, or ``None`` when it may start."""
@@ -1403,6 +1701,10 @@ class JobScheduler:
             self._queue.note_waiting(job.id, self._written_wait(job, wait, plate_blocks))
         for key in [k for k in self._plate_answers if k[0] not in queued_ids]:
             del self._plate_answers[key]
+        for key in [k for k in self._plastic_held if k[0] not in queued_ids]:
+            del self._plastic_held[key]
+        for job_id in [k for k in self._job_plastics if k not in queued_ids]:
+            del self._job_plastics[job_id]
         fresh = [job for job in switching if job.id not in self._switch_announced]
         if fresh and queue_on is not None:
             first = fresh[0]
@@ -1425,6 +1727,13 @@ class JobScheduler:
             return None
         printers = list(wait.get("printers") or [])
         note = {k: v for k, v in wait.items() if not k.startswith("_")}
+        if note.get("kind") == WAIT_REPAIR:
+            note["sentence"] = repair_wait_sentence(job, printers)
+        if note.get("kind") == WAIT_PLASTIC:
+            note["sentence"] = plastic_wait_sentence(job, printers, wait.get("wanted"), wait.get("loaded") or {})
+        if note.get("kind") == WAIT_START_RULE:
+            said = wait.get("_sentences") or {}
+            note["sentence"] = " ".join(dict.fromkeys(str(said[p]) for p in printers if said.get(p)))
         if note.get("kind") == WAIT_PLATE:
             camera = any(plate_blocks.get(p, {}).get("camera") for p in printers)
             note["sentence"] = plate_wait_sentence(
@@ -1709,7 +2018,39 @@ class JobScheduler:
                     if next_job.metadata and isinstance(next_job.metadata.get(k), str)
                     and next_job.metadata[k].strip()
                 }
+                if isinstance((next_job.metadata or {}).get("keep_record"), bool):
+                    _ids["keep_record"] = next_job.metadata["keep_record"]
                 result = adapter.start_print(next_job.file_name, **_ids)
+                if getattr(result, "code", "") == NEEDS_REPAIR_CODE:
+                    # Marked between the pick and the start: the job goes back
+                    # in line, untouched, and says why.
+                    self._queue.requeue(next_job.id)
+                    waits[next_job.id] = {"kind": WAIT_REPAIR, "code": NEEDS_REPAIR_CODE, "printers": [printer_name]}
+                    continue
+                if getattr(result, "code", "") == PLASTIC_DIFFERS_CODE:
+                    # The printer's copy of the file named the plastic the
+                    # queue could not read: the job goes back in line, held
+                    # off this printer until its plastic on record changes.
+                    from kiln.loaded_plastic import loaded_plastics
+
+                    loaded = loaded_plastics(printer_name)
+                    self._plastic_held[(next_job.id, printer_name)] = tuple(loaded)
+                    self._queue.requeue(next_job.id)
+                    waits[next_job.id] = {
+                        "kind": WAIT_PLASTIC, "code": PLASTIC_DIFFERS_CODE, "printers": [printer_name],
+                        "wanted": self._job_plastic(next_job), "loaded": {printer_name: loaded},
+                    }
+                    continue
+                if getattr(result, "code", "") in _START_RULE_CODES:
+                    # Something the person said about this printer changed
+                    # between the pick and the start: the job goes back in
+                    # line, untouched, and says why.
+                    self._queue.requeue(next_job.id)
+                    self._rule_held[(next_job.id, printer_name)] = (
+                        time.monotonic(), str(result.code), str(result.message or ""),
+                    )
+                    self._hold_by_rule(next_job, printer_name, str(result.code), str(result.message or ""), waits)
+                    continue
                 if getattr(result, "code", "") in _TURN_CODES:
                     # Another printer's turn
                     self._wait_turn(next_job, printer_name, idle_printers, str(result.code), waits)
@@ -1750,9 +2091,9 @@ class JobScheduler:
                 if code in _TURN_CODES:
                     self._wait_turn(next_job, printer_name, idle_printers, code, waits)
                     break
-                self._requeue_or_fail(next_job.id, f"Failed to start print on {printer_name}: {exc}", failed)
+                self._requeue_or_fail(next_job.id, f"Failed to start print on {printer_name}: {_plain_words.said(exc)}", failed)
             except PrinterError as exc:
-                error_msg = f"Failed to start print on {printer_name}: {exc}"
+                error_msg = f"Failed to start print on {printer_name}: {_plain_words.said(exc)}"
                 self._requeue_or_fail(next_job.id, error_msg, failed)
             except Exception as exc:
                 logger.exception("Unexpected error dispatching job %s", next_job.id)

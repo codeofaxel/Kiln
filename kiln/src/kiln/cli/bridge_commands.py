@@ -44,6 +44,7 @@ from typing import NamedTuple
 
 import click
 
+from kiln import plain_words as _plain_words
 from kiln import run_program
 from kiln.bridge_client import (
     REFUSAL_TOOLS_UNAVAILABLE,
@@ -415,7 +416,7 @@ def _latest_published_version() -> str | None:
     """The newest release on PyPI when we happen to know it, else ``None``.
 
     Cache-backed and non-blocking by construction — :func:`check_for_update`
-    reads the shared 24h cache and warms it in a daemon thread — and honours
+    reads the shared 24h cache and warms it in a daemon thread — and honors
     the ``KILN_NO_UPDATE_CHECK`` / ``KILN_OFFLINE`` opt-out by returning
     nothing.  That opt-out costs the user only this line: the restart-pending
     half needs no network and is reported either way.
@@ -680,7 +681,7 @@ def _install_service() -> tuple[bool, str]:
         try:
             _spawn_supervised_bridge()  # parity: enable starts it NOW, not just at login
         except OSError as exc:
-            return False, f"installed for login, but starting now failed: {exc}"
+            return False, f"installed for login, but starting now failed: {_plain_words.said(exc)}"
         return True, ""
     return False, "unsupported-platform"
 
@@ -871,25 +872,37 @@ def _offer_first_printer() -> None:
             **extras,
         )
     except Exception as exc:
-        click.echo(click.style(f"  Couldn't save that printer: {exc}", fg="yellow"))
+        click.echo(click.style(f"  Couldn't save that printer: {_plain_words.said(exc)}", fg="yellow"))
         click.echo(_MANUAL_SETUP_HINT)
         return
     click.echo(
         click.style("  Saved ✓", fg="green")
         + f" — '{name}' is your active printer."
     )
+    from kiln.maker_slicer_notes import setup_line as _nozzles_setup_line
+
+    nozzles_line = _nozzles_setup_line(model)
+    if nozzles_line:
+        click.echo(f"  {nozzles_line}")
     # Discovery just heard this printer; now, without a frame, does its
     # camera answer?  One line, and never a reason for enable to fail.
+    saved_adapter = None
     try:
         from kiln.camera_check import camera_setup_line
         from kiln.cli.config import load_printer_config
         from kiln.cli.main import _make_adapter
 
-        _handshake, camera_line = camera_setup_line(_make_adapter(load_printer_config(name)), door="cli")
+        saved_adapter = _make_adapter(load_printer_config(name))
+        _handshake, camera_line = camera_setup_line(saved_adapter, door="cli")
     except Exception:  # noqa: BLE001 — the printer is saved; a camera line must not undo it
         camera_line = ""
     if camera_line:
         click.echo(f"  {camera_line}")
+    # What adding this printer offers and asks (kiln.printer_added).
+    if saved_adapter is not None:
+        from kiln.cli.printer_added_terminal import say_after_added
+
+        say_after_added(saved_adapter, name)
 
 
 def _slicer_note() -> None:
@@ -906,12 +919,11 @@ def _slicer_note() -> None:
 
         find_slicer()
     except SlicerNotFoundError:
-        from kiln.slicer import _INSTALL_SLICER
+        from kiln.slicer import install_advice
 
         click.echo(click.style("  One more thing — printing needs a slicer.", fg="yellow"))
-        for line in _INSTALL_SLICER.splitlines():
-            click.echo(f"  {line}")
-        click.echo("  Install one and you're done — nothing to re-run.")
+        click.echo(f"  {install_advice()}")
+        click.echo("  Once one is installed you're done — nothing to re-run.")
     except Exception:  # noqa: BLE001 — a broken probe must not break enable
         return
 
@@ -969,7 +981,7 @@ def status() -> None:
         version_lines=version.lines,
         tools_detail=tools_detail,
     )
-    # Default terminal colour for the off/idle states — a fixed "white" is
+    # Default terminal color for the off/idle states — a fixed "white" is
     # invisible on a light-background terminal.
     dot = "green" if connected else ("yellow" if running else None)
     styled = click.style(headline, fg=dot) if dot else headline
@@ -1024,7 +1036,7 @@ def enable() -> None:
 
 def parse_bridge_uri(uri: str) -> str | None:
     """Parse ``kiln://bridge/<action>`` into ``<action>``, or ``None`` if the
-    URI isn't a recognised bridge action. Pure — no OS calls — so the exact
+    URI isn't a recognized bridge action. Pure — no OS calls — so the exact
     strings a browser could hand a running app are fully unit-tested without
     ever registering a real handler.
     """
@@ -1152,14 +1164,30 @@ def restart() -> None:
         _report_restart("Bridge started", interrupted=False)
         return
 
+    cycle_running_bridge()
+    _report_restart("Bridge restarted", interrupted=True)
+
+
+def cycle_running_bridge() -> bool:
+    """Restart the running bridge onto the Kiln installed now.
+
+    The restart ``kiln bridge restart`` does for a running bridge, shared with
+    callers that are not a terminal (Kiln finishing its own update).  Returns
+    ``False``, starting nothing, when no bridge is running.  Raises
+    :class:`click.ClickException` when a restarted bridge could not connect
+    (signed out, a package missing), before anything is stopped.
+    """
+    running = _running_pid()
+    if running is None and _running_supervisor_pid() is None:
+        return False
     _preflight()
     if _os_supervises_the_bridge():
         # End the process and let launchd/systemd do what they already do for
         # a bridge that dies.  Deliberately NOT a reinstall of the service:
         # on Linux `systemctl enable --now` only STARTS an inactive unit and
-        # would leave a running one on its old code — the exact failure this
-        # whole command exists to prevent.  The state file is left alone; the
-        # replacement process rewrites it, and clearing it here would race.
+        # would leave a running one on its old code.  The state file is left
+        # alone; the replacement process rewrites it, and clearing it here
+        # would race.
         if running is not None:
             _terminate(running)
     else:
@@ -1170,8 +1198,7 @@ def restart() -> None:
         # genuinely broken install.
         _stop_process()
         _spawn_supervised_bridge()
-
-    _report_restart("Bridge restarted", interrupted=True)
+    return True
 
 
 def _report_restart(headline: str, *, interrupted: bool) -> None:

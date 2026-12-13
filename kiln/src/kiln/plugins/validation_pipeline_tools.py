@@ -21,11 +21,14 @@ working.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+
+from kiln import plain_words as _plain_words
 
 # Re-export the internals so tests + callers can reach private symbols
 # from this module path (backward-compatible import surface).
@@ -210,11 +213,8 @@ def run_full_validation_pipeline(
     if ext is None:
         return report.to_dict()
 
-    # Step 1b: A STEP file is B-rep, not a mesh.  The format check accepts
-    # .step, so without this the pipeline carried it four steps deeper and
-    # then raised an uncaught "Unsupported format: .step" from the estimator
-    # — the front door saying yes and the back room saying no.  Convert here,
-    # once, and every step after this sees an ordinary mesh.
+    # Step 1b: A STEP file is converted to a mesh here, once, so every step
+    # after this sees an ordinary mesh.
     from kiln.step_import import NoBackendError, ensure_mesh_path
 
     try:
@@ -245,13 +245,13 @@ def run_full_validation_pipeline(
         report.checks.append(_CheckResult(
             name="format",
             passed=False,
-            details=f"STEP conversion failed: {exc}",
+            details=f"STEP conversion failed: {_plain_words.said(exc)}",
             severity="error",
         ))
         report.status = "fail"
         report.ready_to_print = False
         report.validated_path = input_path
-        report.summary = f"Not ready. STEP conversion failed: {exc}"
+        report.summary = f"Not ready. STEP conversion failed: {_plain_words.said(exc)}"
         report.readiness_score = 0
         report.next_action = None
         return report.to_dict()
@@ -267,9 +267,7 @@ def run_full_validation_pipeline(
     # Step 2: Mesh analysis
     _step_mesh_analysis(report, input_path, ext)
 
-    # Nothing after this can judge a file with no part in it: each step
-    # would measure nothing, find nothing wrong and pass, which is how an
-    # empty file once came back ready to print at 65/100.
+    # A file with no part in it stops here: nothing after this can judge it.
     geometry = next(c for c in reversed(report.checks) if c.name == "mesh_geometry")
     if not geometry.passed:
         report.status = "fail"
@@ -292,9 +290,12 @@ def run_full_validation_pipeline(
     )
 
     # Step 5: Printability
-    _step_printability(
-        report, working_path, material=material or "pla", printer_id=printer_id or None,
-    )
+    from kiln.material_limits import assuming
+
+    with assuming(material) as plastic:
+        _step_printability(
+            report, working_path, material=plastic, printer_id=printer_id or None,
+        )
 
     # Step 5b: Support assessment
     _step_support_assessment(
@@ -311,7 +312,7 @@ def run_full_validation_pipeline(
     _step_material_check(report, material)
 
     # Step 9: Estimate
-    _step_estimate(report, working_path)
+    _step_estimate(report, working_path, material)
 
     # ----------------------------------------------------------
     # Step 10: Aggregate verdict
@@ -354,12 +355,18 @@ def run_full_validation_pipeline(
     issues: list[str] = []
     warnings: list[str] = []
     for c in report.checks:
-        if not c.passed and c.severity == "error":
+        if not c.passed and c.name == "printability" and report.printability_verdict_text:
+            # The verdict's first sentence, whole: it ends with what to do.
+            issues.append(report.printability_verdict_text.partition(". ")[0].rstrip(".") + ".")
+        elif not c.passed and c.severity == "error":
             issues.append(_sanitize_summary_detail(c.details))
         elif not c.passed and c.severity == "warning":
             warnings.append(_sanitize_summary_detail(c.details))
 
     ready = ready_phrase(vars(report))
+    # A check the opening already names is said once, there.
+    if report.printability_verdict == "check":
+        warnings = [w for w in warnings if not w.startswith("Check before printing")]
 
     # Build cost/time snippet for summary from model_info
     _est_snippet = ""
@@ -381,7 +388,9 @@ def run_full_validation_pipeline(
         label = "issue" if count == 1 else "issues"
         brief = "; ".join(issues[:2])
         base = f"Not ready. {count} {label}: {brief}"
-        report.summary = base[:200]
+        # Room for a whole verdict sentence: what holds a part down comes
+        # at its end.
+        report.summary = base[:320]
 
     # ----------------------------------------------------------
     # Step 14: next_action
@@ -455,8 +464,8 @@ def _with_conversion(out: dict[str, Any], conversion: Any) -> dict[str, Any]:
 
 #: How to print anyway, by refusal code, for a door that takes skip_validation.
 _BYPASS = {
-    "VALIDATION_FAILED": "Pass skip_validation=True to bypass.",
-    "VALIDATION_ERROR": "Pass skip_validation=True to print it without the check.",
+    "VALIDATION_FAILED": "Pass `skip_validation=True` to print it anyway.",
+    "VALIDATION_ERROR": "Pass `skip_validation=True` to print it without the check.",
 }
 
 
@@ -509,14 +518,79 @@ class PrintGate:
         }
 
 
+def check_due(report: dict[str, Any] | None) -> str | None:
+    """The printability verdict's sentence when *report* (the pre-print
+    check's) asks for a check of the part and nothing else in it stops the
+    part, else ``None``.
+
+    Such a part is not ready (``ready_to_print`` is false) and still prints:
+    the print's approval says this sentence, word for word
+    (:func:`kiln.print_consent.what_the_print_states`), and the person
+    decides.
+    """
+    if not report or report.get("printability_verdict") != "check":
+        return None
+    for c in report.get("checks") or []:
+        if not c.get("passed") and c.get("severity") == "error" and c.get("name") != "printability":
+            return None
+    return str(report.get("printability_verdict_text") or "") or "Check before printing."
+
+
+def _sliced_project(path: str) -> bool:
+    """Whether the 3MF at *path* is a sliced project, which holds no part to
+    judge.  A 3MF that will not open is not one: the door says why."""
+    import zipfile
+
+    from kiln.gcode_metadata import sliced_gcode_member
+    from kiln.untrusted_zip import UntrustedZipFile
+
+    with contextlib.suppress(zipfile.BadZipFile), UntrustedZipFile(path) as zf:
+        return sliced_gcode_member(zf) is not None
+    return False
+
+
+def check_before_printing(
+    input_path: str, *, printer_id: str = "", material: str = "",
+) -> tuple[str, list[dict[str, Any]]] | None:
+    """``(sentence, reasons)`` for the part in *input_path* when the
+    printability verdict asks for a check of it: the verdict's sentence
+    (:func:`check_due`) and why, as facts
+    (:func:`kiln.printability.check_reasons`).  ``None`` otherwise.
+
+    The print door's own gate (:func:`gate_for_print`), for the same printer
+    and material, so the approval says what the print door finds.  A file
+    with no part in it (G-code, a sliced project), a file that is not there,
+    a file the gate refuses and a check that could not run say nothing here.
+    Never raises.
+    """
+    try:
+        ext = os.path.splitext(input_path or "")[1].lower()
+        if ext not in _SUPPORTED_FORMATS or not os.path.isfile(input_path):
+            return None
+        if ext == ".3mf" and _sliced_project(input_path):
+            return None
+        gate = gate_for_print(input_path, printer_id=printer_id, material=material)
+    except Exception:  # noqa: BLE001 -- the approval opens without the line
+        _logger.debug("The approval says no check for %s: the check did not run", input_path, exc_info=True)
+        return None
+    said = check_due(gate.report) if gate.reason is None else None
+    if not said:
+        return None
+    reasons = ((gate.report or {}).get("model_info") or {}).get("check_reasons")
+    return said, [dict(r) for r in reasons] if isinstance(reasons, list) else []
+
+
 def gate_for_print(input_path: str, *, printer_id: str = "", material: str = "") -> PrintGate:
     """Run the pre-print check the way every print door must.
 
     A file that is not a mesh (G-code, a sliced project) has nothing to check
-    and passes as it is.  A mesh prints only when the check ran and found it
-    ready: one that failed, or that could not be checked at all, is refused
-    with the reason.  One shared check for every door: a door carrying its
-    own copy tends to print anyway when the check crashes.
+    and passes as it is.  A mesh prints when the check ran and found it
+    ready, or found only a check the printability verdict asks for
+    (:func:`check_due`): that part prints, its sentence said in the print's
+    approval and carried in ``report``.  One that failed otherwise, or that
+    could not be checked at all, is refused with the reason.  One shared
+    check for every door: a door carrying its own copy tends to print anyway
+    when the check crashes.
     """
     if os.path.splitext(input_path)[1].lower() not in _SUPPORTED_FORMATS:
         return PrintGate(path=input_path)
@@ -524,13 +598,12 @@ def gate_for_print(input_path: str, *, printer_id: str = "", material: str = "")
         report = run_full_validation_pipeline(input_path, printer_id=printer_id, material=material)
     except Exception as exc:  # noqa: BLE001 -- a check that cannot run is not a pass
         _logger.warning("Pre-print check could not run on %s", input_path, exc_info=True)
-        cause = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
         return PrintGate(
             path=input_path,
-            reason=f"Kiln could not check this file before printing ({cause}).",
+            reason=f"Kiln couldn't check this file before printing: {_plain_words.said(exc)}.",
             code="VALIDATION_ERROR",
         )
-    if not report.get("ready_to_print"):
+    if not report.get("ready_to_print") and check_due(report) is None:
         # The check's own summary says it: "Not ready. 1 issue: ..." -- the
         # same sentence validate_and_prepare shows.
         no_part = any(
@@ -543,7 +616,21 @@ def gate_for_print(input_path: str, *, printer_id: str = "", material: str = "")
             report=report,
             bypassable=not no_part,
         )
-    return PrintGate(path=report.get("validated_path") or input_path, report=report)
+    path = report.get("validated_path") or input_path
+    if path != input_path:
+        # A repaired or rescaled mesh is another part than the one shown; a
+        # file only converted to a mesh is the same part.
+        from kiln.print_signoff import COPY_CONVERTED, COPY_REPAIRED, COPY_RESCALED, note_copy
+
+        rescaled = any(c.get("name") == "auto_scale" and c.get("passed") for c in report.get("checks") or [])
+        if rescaled:
+            how = COPY_RESCALED
+        elif report.get("conversion") is not None and not report.get("repaired"):
+            how = COPY_CONVERTED
+        else:
+            how = COPY_REPAIRED
+        note_copy(input_path, path, how=how)
+    return PrintGate(path=path, report=report)
 
 
 class _ValidationPipelinePlugin:
@@ -603,16 +690,18 @@ class _ValidationPipelinePlugin:
             if err := _srv._check_auth("generate"):
                 return err
 
-            return run_full_validation_pipeline(
-                input_path, printer_id=printer_id, material=material,
-            )
+            from kiln.named_plastic import judged_for_any_plastic, say_when_unnamed
+
+            with judged_for_any_plastic(material) as plastic:
+                checked = run_full_validation_pipeline(input_path, printer_id=printer_id, material=plastic)
+                return say_when_unnamed(material, checked, judged=bool(checked.get("model_info")))
 
         @mcp.tool(annotations=creates("Prepare an AI model for print"))
         def prepare_ai_model_for_print(
             input_path: str,
             target_height_mm: float = 0,
             printer_id: str = "",
-            material: str = "PLA",
+            material: str = "",
         ) -> dict:
             """Prepare any AI-generated model for printing — fixes the unit mix-up.
 
@@ -643,7 +732,9 @@ class _ValidationPipelinePlugin:
                 honored at any starting size.  If 0, only a unit mistake is
                 ever fixed; the model's designed size is otherwise kept.
             :param printer_id: Optional printer model ID for bed-fit checking.
-            :param material: Material name (default "PLA") for material checks.
+            :param material: Material name for material checks.  Left empty,
+                no plastic is assumed: the part is judged by limits that hold
+                for any plastic and ``no_plastic_named`` says so.
             :returns: Dict with original/prepared comparison, actions taken,
                 recommendations, and next_action for slicing.
             """
@@ -657,6 +748,8 @@ class _ValidationPipelinePlugin:
             # -------------------------------------------------------
             # Step 1: Baseline validation
             # -------------------------------------------------------
+            from kiln.named_plastic import say_when_unnamed
+
             baseline = validate_and_prepare(
                 input_path, printer_id=printer_id, material=material,
             )
@@ -683,18 +776,10 @@ class _ValidationPipelinePlugin:
             # -------------------------------------------------------
             # Step 2: size — the caller's instruction, else a unit repair
             # -------------------------------------------------------
-            # Two different questions that must not share one branch.  A
-            # ``target_height_mm`` is an INSTRUCTION and always wins: the
-            # user said how big they want it, so no inference is involved
-            # and it applies at any size.  Without one, the only thing we
-            # may change is a unit mistake, and only when exactly one real
-            # conversion explains the size.
-            #
-            # What this replaces: three invented sizes chosen by aspect
-            # ratio — 80mm for "figurine", 100mm for "flat", 60mm for
-            # "cubic".  None is a unit conversion; each simply asserts how
-            # big the user's object ought to be, and is wrong for every
-            # object whose true size is not that number.
+            # A ``target_height_mm`` is an instruction and always wins, at
+            # any starting size.  Without one, only a unit mistake is
+            # corrected, and only when exactly one real conversion explains
+            # the size; otherwise the size is reported, not changed.
             verdict = _unit_verdict(max_dim)
             reason = ""
 
@@ -707,19 +792,12 @@ class _ValidationPipelinePlugin:
             elif verdict.status in ("ambiguous", "oversize", "unexplained"):
                 recommendations.append(verdict.describe())
 
-            # One writer for both cases.  A duplicate below — same rescale,
-            # same fallback, same logging, reached only when a target height
-            # meets a normal-size model — is where two branches are free to
-            # drift apart.
+            # One writer for both cases.
             if scale_factor > 0 and abs(scale_factor - 1.0) > 0.01:
                 scaled_path: str | None = None
 
                 # The shared rescale engine — the same one the
-                # ``rescale_model`` tool wraps, imported directly because a
-                # registered tool is not an importable function (the old
-                # ``from kiln.server import rescale_model`` stopped resolving
-                # when the tool moved into a plugin, so this path silently
-                # fell through to the binary-only inline scaler on every call).
+                # ``rescale_model`` tool wraps.
                 try:
                     from kiln.generation.validation import rescale_stl as _rescale
 
@@ -874,6 +952,7 @@ class _ValidationPipelinePlugin:
                 "printability_verdict_text": prepared_report.get("printability_verdict_text"),
                 "next_action": next_action,
             }
+            say_when_unnamed(material, response, judged=bool(baseline.get("model_info")))
             try:
                 from kiln_pro.plugins.git_render_tools import (
                     attach_inspect_bundle,

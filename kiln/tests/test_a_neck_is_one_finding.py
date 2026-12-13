@@ -1,12 +1,6 @@
-"""A thin neck is one finding, where the neck is; a fix already made is
-never the next step.
-
-The thin-neck check slices a part along its height and judged every slice
-alone, so one rod 20 mm tall read as 19 critical risks, each placed at the
-middle of the whole part.  And after reinforcing, the summary named the
-first thing to do about the worst risk left even when the reinforcement had
-just done it: the rounded enclosure was told "First, round the inside
-corners with fillets" about the corners rounding could not reach.
+"""A thin neck is one finding, placed where the neck is and measured over
+the neck's own length.  After reinforcing, the summary's next step never
+names a fix the reinforcement has already made.
 """
 
 from __future__ import annotations

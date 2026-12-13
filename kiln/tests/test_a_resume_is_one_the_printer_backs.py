@@ -3,9 +3,9 @@ printer itself reports the paused job it continues, and the file is a resume
 file Kiln made for that job (``kiln/tests/test_a_resume_is_one_kiln_made.py``).
 
 ``resume_from_paused`` is an argument whoever starts the print sets, and a
-``*_resume_*.3mf`` name is whatever the file's maker chose.  Each once let a
-new print skip the approval dialog and the preview on an idle printer.  These
-tests drive every gate that grants a resume through its real function, on an
+``*_resume_*.3mf`` name is whatever the file's maker chose.  Neither shows
+that the printer is paused on that job, so neither alone may skip the
+approval dialog or the preview.  These tests drive every gate that grants a resume through its real function, on an
 idle printer and on a paused one, and a structural scan finds every early
 return on a resume claim in the approval and preview gates and requires that
 the gate asks the printer.

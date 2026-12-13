@@ -32,7 +32,7 @@ allowance, a bare ``_write_store``), and previews that write over a file the
 caller named.
 
 Honest bounds: a call on an object whose class nothing names, a lambda, and a
-callable built at runtime are unseen; a store is recognised by its receiver's
+callable built at runtime are unseen; a store is recognized by its receiver's
 or function's name; files a tool writes to a temporary or preview location of
 its own are allowed (rendering a preview is read-only by
 ``kiln.tool_annotations``' own definition), so only a location the CALLER
@@ -75,9 +75,9 @@ _ADAPTER_READ_NAMES = frozenset({
     "external_camera", "frame_source", "disconnect", "head_position",
     # These configure Kiln's own adapter object when it is built; nothing is
     # sent to the printer.
-    "set_safety_profile", "set_external_camera",
+    "set_safety_profile", "set_external_camera", "declare_printer_model",
     # Kiln's side only: opening or finding a connection, switching Kiln's own
-    # push listener, reading a colour or a file Kiln already holds, and
+    # push listener, reading a color or a file Kiln already holds, and
     # packing a file on this computer.
     "connect", "discover", "enable_push_monitoring", "disable_push_monitoring",
     "active_filament_color", "filament_count_3mf", "wrap_gcode_as_3mf",
@@ -379,9 +379,44 @@ def _closed_over_text(fn: types.FunctionType) -> dict[str, str]:
     return found
 
 
-def _settled(test: ast.expr, closed: dict[str, str]) -> bool | None:
+def _named_texts(node: ast.expr, fn: types.FunctionType | None) -> set[str] | None:
+    """The texts a name stands for when it is a module's own table of them
+    (``served_delete.TOOLS``): the module is one *fn* can see, or one of
+    Kiln's by that name, and the table holds only text.  ``None`` when it
+    cannot be read that way."""
+    if not (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)):
+        return None
+    owner = (fn.__globals__.get(node.value.id) if fn is not None else None)
+    if not isinstance(owner, types.ModuleType):
+        try:
+            owner = importlib.import_module(f"kiln.{node.value.id}")
+        except Exception:  # noqa: BLE001 -- not a Kiln module: undecided
+            return None
+    table = getattr(owner, node.attr, None)
+    if isinstance(table, (dict, tuple, list, set, frozenset)) and table and all(
+        isinstance(item, str) for item in table
+    ):
+        return set(table)
+    return None
+
+
+def _settled(
+    test: ast.expr, closed: dict[str, str], fn: types.FunctionType | None = None,
+) -> bool | None:
     """The value of an ``if`` test that compares closed-over text with
-    literal text (``_name == "x"``, ``_name in ("x", "y")``), else ``None``."""
+    literal text (``_name == "x"``, ``_name in ("x", "y")``) or with a
+    module's own table of text (``_name in served_delete.TOOLS``), else
+    ``None``.  An ``and`` is false once one part is; an ``or`` true once one
+    part is."""
+    if isinstance(test, ast.BoolOp):
+        parts = [_settled(value, closed, fn) for value in test.values]
+        if isinstance(test.op, ast.And):
+            if any(part is False for part in parts):
+                return False
+            return True if all(part is True for part in parts) else None
+        if any(part is True for part in parts):
+            return True
+        return False if all(part is False for part in parts) else None
     if not (
         isinstance(test, ast.Compare)
         and len(test.ops) == 1
@@ -397,7 +432,10 @@ def _settled(test: ast.expr, closed: dict[str, str]) -> bool | None:
     ):
         literals = {e.value for e in right.elts}
     else:
-        return None
+        named = _named_texts(right, fn)
+        if named is None:
+            return None
+        literals = named
     value, op = closed[test.left.id], test.ops[0]
     if isinstance(op, (ast.Eq, ast.In)):
         return value in literals
@@ -422,7 +460,7 @@ def _taken_branches(fn: types.FunctionType, tree: ast.AST) -> ast.AST:
 
     class _Prune(ast.NodeTransformer):
         def visit_If(self, node: ast.If) -> Any:
-            verdict = _settled(node.test, closed)
+            verdict = _settled(node.test, closed, fn)
             if verdict is None:
                 return self.generic_visit(node)
             kept: list[ast.stmt] = []
@@ -680,6 +718,16 @@ def read_only_tools(registry: dict[str, Any]) -> tuple[dict[str, Any], dict[Any,
 #: its tools and kiln-pro's twin for its own.  Public Kiln's check fails a key
 #: no finding of its tools matches.
 DECIDED: dict[str, str] = {
+    "kiln.after_print_question.listed: SQL write UPDATE": (
+        "notes on the print's own row that the question the print owes the "
+        "person was given, so it is given once; the print record itself does "
+        "not change."
+    ),
+    "kiln.binary_gcode._unpacked_copy: store write write": (
+        "unpacks a binary G-code file into a text copy in Kiln's own temporary "
+        "folder, removed when the read ends, so the file can be read as text; "
+        "the person's file is never written."
+    ),
     "kiln.server._sync_printer_renames: SQL write INSERT": (
         "a printer renamed from another Kiln process on this computer (a "
         "terminal beside an app): this process follows the name the person "
@@ -796,6 +844,23 @@ DECIDED: dict[str, str] = {
         "remembers, on this computer, which model a file Kiln just sliced was "
         "made from, and ends that new file with one comment line naming the "
         "record; no command in it changes and nothing is sent."
+    ),
+    "kiln.print_lineage.note_soft_nozzle: store write _save": (
+        "adds, to that same record of a file Kiln just sliced on this computer, "
+        "the owner's word to print an abrasive filament through a nozzle that "
+        "is not wear-resistant; the file is not touched and nothing is sent."
+    ),
+    "kiln.print_lineage._note_on_record: store write _save": (
+        "adds, to that same record of a file Kiln just sliced on this computer, "
+        "which slicer made a slice for more than one nozzle, or that a print "
+        "for several nozzles was sliced for one; the file is not touched and "
+        "nothing is sent."
+    ),
+    "kiln.maker_slicer_notes._note: store write _save": (
+        "Kiln's own note, on this computer, that a printer's slice went to one "
+        "nozzle and the day the person was told which slicer would use them "
+        "all, so the same line is not repeated on every slice; nothing the "
+        "person made or set changes and nothing is sent."
     ),
     "kiln.community_sync.fetch_community_insights: store write _write_cache": (
         "an hour's cache of a summary Kiln's servers computed, so the same "

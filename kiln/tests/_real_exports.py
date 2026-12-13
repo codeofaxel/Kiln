@@ -27,7 +27,7 @@ holds four things:
 
 The claim readers are deliberately narrow: a value is read only under a key
 that says unambiguously what it counts, and never from a branch describing
-something other than the input (a repaired copy, a proposal, a colour zone).
+something other than the input (a repaired copy, a proposal, a color zone).
 A reply that makes no claim passes; a claim the authoring tool contradicts
 fails, naming the door, the file, both values and, where the shape matches
 one, the defect it is (``KNOWN_DEFECTS``).
@@ -70,10 +70,10 @@ def load_corpus(root: Path = CORPUS_DIR) -> dict[str, dict[str, Any]]:
 #: to the compose door, not whole models, and ``enclosure_v2.step`` is the
 #: second half of the revision pair, so they stay out of the per-file sweep.
 SWEEP_FILES = (
-    "donut_m.stl",            # Blender's default STL: metres, centred on the origin
+    "donut_m.stl",            # Blender's default STL: meters, centered on the origin
     "donut_mm.stl",           # the same scene exported at Scale 1000
-    "donut.glb",              # glTF: metres, Y up, vertices split at seams
-    "donut.obj",              # Blender's default OBJ: metres, Y up, materials
+    "donut.glb",              # glTF: meters, Y up, vertices split at seams
+    "donut.obj",              # Blender's default OBJ: meters, Y up, materials
     "knob_below_bed_mm.stl",  # one closed part where Blender adds it: half below the bed
     "knob_on_bed_mm.stl",     # the same part resting on the bed
     "enclosure_v1.step",      # Autodesk Fusion, one solid
@@ -91,12 +91,12 @@ SAME_OBJECT_PAIRS = (
 #: real revision rather than a file with itself.
 REVISION_PAIR = ("enclosure_v1.step", "enclosure_v2.step")
 
-#: The multicolour sets: per-piece STLs, each piece's colour the material
+#: The multicolour sets: per-piece STLs, each piece's color the material
 #: Blender gave it.  The pieces overlap, as the pieces of every multicolour
 #: model drawn in a modelling program do.
 MULTICOLOUR_SETS = {
-    "two_colours": ("donut_parts_mm/Donut.stl", "donut_parts_mm/Icing.stl"),
-    "four_colours": tuple(
+    "two_colors": ("donut_parts_mm/Donut.stl", "donut_parts_mm/Icing.stl"),
+    "four_colors": tuple(
         f"donut_parts_mm/{n}.stl"
         for n in ("Donut", "Icing", "Sprinkle.00", "Sprinkle.01", "Sprinkle.02",
                   "Sprinkle.03", "Sprinkle.04", "Sprinkle.05")
@@ -302,7 +302,7 @@ def _leaf(path: str) -> str:
 
 
 #: Branches that describe something OTHER than the input file as it arrived:
-#: a repaired or rescaled copy, a proposal, an alternative, a colour zone, a
+#: a repaired or rescaled copy, a proposal, an alternative, a color zone, a
 #: "what if it were placed" answer, a comparison's other side, and the
 #: inspection a changing tool attaches to what it made.
 _ELSEWHERE = re.compile(
@@ -470,19 +470,19 @@ def _structural_counts(path: str, block: dict[str, Any]) -> list[tuple[str, Any]
 
 KNOWN_DEFECTS = {
     1: "'won't print' beside a passing score and grade",
-    2: "a metres export read as millimetres with nothing said (1000x too small)",
-    3: "pieces counted with a fixed millimetre weld: the count changes with the unit",
+    2: "a meters export read as millimeters with nothing said (1000x too small)",
+    3: "pieces counted with a fixed millimeter weld: the count changes with the unit",
     4: "edges and self-intersections counted across pieces that only touch",
-    5: "a part centred below the bed graded unprintable, though every slicer drops it onto the bed",
+    5: "a part centered below the bed graded unprintable, though every slicer drops it onto the bed",
     6: "a caller's unknown printer id answered INTERNAL_ERROR, retryable",
     7: "glTF seam-split vertices read as open surfaces",
     8: "a multi-body STEP flattened into one body",
-    9: "the compose message counts parts as colours",
+    9: "the compose message counts parts as colors",
     10: "a composed file of touching pieces the slicer Kiln drives refuses",
     11: "the embedded flush matrix the slicer Kiln drives cannot parse",
     13: "pieces that sit on the part, or a part with a second piece, called floating scrap to delete",
     14: "a printability score said in a sentence, where the verdict is the answer",
-    15: "structural risks judged on a metres export as if it were the part: the counts change with the unit",
+    15: "structural risks judged on a meters export as if it were the part: the counts change with the unit",
     16: "how Kiln works an answer out, said in a sentence: an internal name, a module or source path, "
         "a rule id, a method's weight or factor beside its number",
 }
@@ -542,7 +542,7 @@ _CALLS_IT_BROKEN = re.compile(
 )
 #: ...unless it is the honest STEP refusal, which the mesh-input-doors gate owns.
 _NAMES_CAD = re.compile(r"\bSTEP\b|\bCAD\b", re.IGNORECASE)
-#: A reply that read a metres file as millimetres must say something like this.
+#: A reply that read a meters file as millimeters must say something like this.
 _NAMES_THE_UNIT = re.compile(
     r"\bmet(re|er)s?\b|\binch(es)?\b|1[,.]?000\s*(x|×|times)|thousand times|wrong (unit|scale)",
     re.IGNORECASE,
@@ -623,8 +623,8 @@ def check_truth(door: str, rel: str, truth: dict[str, Any], reply: dict[str, Any
         got = sorted(abs(v) for v in size)
         if all(_close(g, w, rel=0.02, absolute=0.6) for g, w in zip(got, want, strict=True)):
             continue
-        # A reply rounds a sub-millimetre size to two or three places, so the
-        # raw-unit match allows half a hundredth of a millimetre.
+        # A reply rounds a sub-millimeter size to two or three places, so the
+        # raw-unit match allows half a hundredth of a millimeter.
         if unit != "mm" and all(_close(g, w, rel=0.05, absolute=0.006) for g, w in zip(got, raw, strict=True)):
             if not unit_said:
                 found.append((head, path, f"is {_fmt(size)} mm and nothing says the unit is wrong; the part is "
@@ -1124,7 +1124,7 @@ def method_said(reply: Any, *, interface: frozenset[str] = frozenset(),
 # ---------------------------------------------------------------------------
 
 #: What must not move between the two files of a pair, by what differs.
-#: Unit: geometry counts (a weld or a component tolerance in millimetres makes
+#: Unit: geometry counts (a weld or a component tolerance in millimeters makes
 #: them move).  Placement: everything about the part, since every slicer drops
 #: a part onto the bed before it slices.
 _PAIR_FIELDS = {
@@ -1239,18 +1239,18 @@ def check_compose_and_slice(mcp: Any, set_name: str, corpus: dict[str, dict[str,
     """Compose one multicolour set's touching pieces into a 3MF, then hand
     that file to Kiln's own slice door for the same printer.
 
-    The compose reply's sentences must count colours, not parts, and a file
+    The compose reply's sentences must count colors, not parts, and a file
     Kiln makes to be printed must slice in the slicer Kiln picks for it --
     whatever the reply says, and doubly when it says so.  ``posture`` wraps
     both calls (public Kiln runs them as a plain install).
     """
     rels = MULTICOLOUR_SETS[set_name]
-    colours = sorted({corpus[rel]["pieces"][0]["colour"] for rel in rels})
+    colors = sorted({corpus[rel]["pieces"][0]["colour"] for rel in rels})  # spelling-ok: kept key
     parts = []
     for rel in rels:
-        colour = corpus[rel]["pieces"][0]["colour"]
+        color = corpus[rel]["pieces"][0]["colour"]  # spelling-ok: kept key
         parts.append({"stl_path": str(stage(rel, work / "parts", root)), "name": Path(rel).stem,
-                      "material": colour, "extruder": colours.index(colour) + 1})
+                      "material": color, "extruder": colors.index(color) + 1})
     out = work / f"{set_name}.3mf"
     with posture():
         composed = call(mcp, "compose_multicolor_3mf",
@@ -1261,9 +1261,9 @@ def check_compose_and_slice(mcp: Any, set_name: str, corpus: dict[str, dict[str,
     findings = []
     message = str(composed.get("message") or "")
     for said in re.findall(r"(\d+)[- ]colou?r", message):
-        if int(said) != len(colours):
-            findings.append(f"compose_multicolor_3mf({set_name}): the message says {said} colours for "
-                            f"{len(colours)} colours in {len(parts)} parts {_defect(9)} -- {message[:120]}")
+        if int(said) != len(colors):
+            findings.append(f"compose_multicolor_3mf({set_name}): the message says {said} colors for "
+                            f"{len(colors)} colors in {len(parts)} parts {_defect(9)} -- {message[:120]}")
     promised = bool(SLICE_CLAIM.search(all_text(composed)))
     with posture():
         sliced = call(mcp, "slice_model", {"input_path": str(out), "printer_id": MULTICOLOUR_PRINTER,

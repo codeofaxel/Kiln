@@ -84,17 +84,15 @@ def test_free_and_pro_verdict_cores_are_identical(big, monkeypatch):
     pytest.importorskip("kiln_pro.print_fix.engine")
 
     # PRO: a Pro+ caller-tier override always grants Pro (the override can
-    # only RAISE above the local license, never lower it — which is exactly
-    # how the license-less Fly server hands a paying caller their tier).
+    # only raise above the local license, never lower it).
     tok = lic.set_caller_tier(lic.LicenseTier.PRO)
     try:
         pro = G(big, "bambu_a1", material_id="pla")
     finally:
         lic.reset_caller_tier(tok)
 
-    # FREE: deny the Pro+ gate directly.  This is deterministic regardless of
-    # whether the test box has a local license (the override can't downgrade
-    # below it), and mirrors the Fly server denying a free caller.
+    # FREE: deny the Pro+ gate directly, so the result does not depend on
+    # whether the test machine has a local license.
     monkeypatch.setattr(pro_gate, "check_pro", lambda *a, **k: {"code": "TIER_REQUIRED"})
     free = G(big, "bambu_a1", material_id="pla")
 

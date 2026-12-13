@@ -1,9 +1,6 @@
 """Tests for kiln.consumer -- consumer workflow utilities.
 
 Coverage areas:
-- AddressValidation: dataclass, to_dict serialization
-- validate_address: required fields, postal code patterns (US/CA/GB),
-  normalization, warnings, zip alias, empty address, country case
 - UseCase enum: count and values
 - MaterialRecommendation / MaterialGuide: dataclass, to_dict
 - recommend_material: all use cases, unknown use case, budget/weather/
@@ -18,8 +15,7 @@ Coverage areas:
   unknown technology raises, quantity multiplied, confidence tiers,
   zero/negative dimensions, base fee per technology
 - OnboardingStep / ConsumerOnboarding: dataclass, to_dict
-- get_onboarding: 8 steps, summary non-empty
-- list_supported_countries: 23 countries, includes US/GB/JP, returns copy
+- get_onboarding: 7 steps, summary non-empty
 """
 
 from __future__ import annotations
@@ -29,7 +25,6 @@ import datetime
 import pytest
 
 from kiln.consumer import (
-    AddressValidation,
     ConsumerOnboarding,
     MaterialGuide,
     MaterialRecommendation,
@@ -41,287 +36,8 @@ from kiln.consumer import (
     estimate_price,
     estimate_timeline,
     get_onboarding,
-    list_supported_countries,
     recommend_material,
-    validate_address,
 )
-
-# ---------------------------------------------------------------------------
-# AddressValidation dataclass
-# ---------------------------------------------------------------------------
-
-
-class TestAddressValidationDataclass:
-    """AddressValidation to_dict and field defaults."""
-
-    def test_to_dict_all_fields(self):
-        av = AddressValidation(
-            valid=True,
-            address={"street": "123 Main St"},
-            warnings=["warn"],
-            errors=[],
-            normalized={"street": "123 Main St"},
-        )
-        d = av.to_dict()
-        assert d["valid"] is True
-        assert d["address"] == {"street": "123 Main St"}
-        assert d["warnings"] == ["warn"]
-        assert d["errors"] == []
-        assert d["normalized"] == {"street": "123 Main St"}
-
-    def test_to_dict_defaults(self):
-        av = AddressValidation(valid=False, address={})
-        d = av.to_dict()
-        assert d["warnings"] == []
-        assert d["errors"] == []
-        assert d["normalized"] == {}
-
-
-# ---------------------------------------------------------------------------
-# validate_address
-# ---------------------------------------------------------------------------
-
-
-class TestValidateAddress:
-    """Required fields, postal code formats, warnings, normalization."""
-
-    def test_valid_us_address_all_fields(self):
-        result = validate_address({
-            "street": "123 Main St",
-            "city": "Austin",
-            "state": "TX",
-            "postal_code": "78701",
-            "country": "US",
-        })
-        assert result.valid is True
-        assert result.errors == []
-        assert result.normalized["street"] == "123 Main St"
-        assert result.normalized["city"] == "Austin"
-        assert result.normalized["state"] == "TX"
-        assert result.normalized["postal_code"] == "78701"
-        assert result.normalized["country"] == "US"
-
-    def test_missing_street_error(self):
-        result = validate_address({
-            "city": "Austin",
-            "country": "US",
-            "postal_code": "78701",
-        })
-        assert result.valid is False
-        assert any("Street" in e for e in result.errors)
-
-    def test_missing_city_error(self):
-        result = validate_address({
-            "street": "123 Main St",
-            "country": "US",
-            "postal_code": "78701",
-        })
-        assert result.valid is False
-        assert any("City" in e for e in result.errors)
-
-    def test_missing_country_error(self):
-        result = validate_address({
-            "street": "123 Main St",
-            "city": "Austin",
-        })
-        assert result.valid is False
-        assert any("Country" in e for e in result.errors)
-
-    def test_unsupported_country_error_with_supported_list(self):
-        result = validate_address({
-            "street": "123 Main St",
-            "city": "Lagos",
-            "country": "NG",
-        })
-        assert result.valid is False
-        assert any("not supported" in e for e in result.errors)
-        assert any("Supported:" in e for e in result.errors)
-
-    def test_valid_us_zip_5_digit(self):
-        result = validate_address({
-            "street": "1 St",
-            "city": "C",
-            "state": "TX",
-            "postal_code": "90210",
-            "country": "US",
-        })
-        assert result.valid is True
-
-    def test_valid_us_zip_5_plus_4(self):
-        result = validate_address({
-            "street": "1 St",
-            "city": "C",
-            "state": "TX",
-            "postal_code": "90210-1234",
-            "country": "US",
-        })
-        assert result.valid is True
-
-    def test_invalid_us_zip_error(self):
-        result = validate_address({
-            "street": "1 St",
-            "city": "C",
-            "state": "TX",
-            "postal_code": "ABCDE",
-            "country": "US",
-        })
-        assert result.valid is False
-        assert any("Invalid US ZIP" in e for e in result.errors)
-
-    def test_valid_canadian_postal_with_space(self):
-        result = validate_address({
-            "street": "24 Sussex Drive",
-            "city": "Ottawa",
-            "state": "ON",
-            "postal_code": "K1A 0A6",
-            "country": "CA",
-        })
-        assert result.valid is True
-
-    def test_valid_canadian_postal_no_space(self):
-        result = validate_address({
-            "street": "24 Sussex Drive",
-            "city": "Ottawa",
-            "postal_code": "K1A0A6",
-            "country": "CA",
-        })
-        assert result.valid is True
-
-    def test_invalid_canadian_postal_error(self):
-        result = validate_address({
-            "street": "24 Sussex Drive",
-            "city": "Ottawa",
-            "postal_code": "12345",
-            "country": "CA",
-        })
-        assert result.valid is False
-        assert any("Invalid Canadian" in e for e in result.errors)
-
-    def test_valid_uk_postcode(self):
-        result = validate_address({
-            "street": "10 Downing Street",
-            "city": "London",
-            "postal_code": "SW1A 2AA",
-            "country": "GB",
-        })
-        assert result.valid is True
-
-    def test_invalid_uk_postcode_error(self):
-        result = validate_address({
-            "street": "10 Downing Street",
-            "city": "London",
-            "postal_code": "INVALID",
-            "country": "GB",
-        })
-        assert result.valid is False
-        assert any("Invalid UK" in e for e in result.errors)
-
-    def test_missing_postal_code_us_warning(self):
-        result = validate_address({
-            "street": "1 St",
-            "city": "C",
-            "state": "TX",
-            "country": "US",
-        })
-        assert result.valid is True
-        assert any("Postal code" in w for w in result.warnings)
-
-    def test_missing_postal_code_ca_warning(self):
-        result = validate_address({
-            "street": "1 St",
-            "city": "Toronto",
-            "country": "CA",
-        })
-        assert result.valid is True
-        assert any("Postal code" in w for w in result.warnings)
-
-    def test_missing_postal_code_gb_warning(self):
-        result = validate_address({
-            "street": "1 St",
-            "city": "London",
-            "country": "GB",
-        })
-        assert result.valid is True
-        assert any("Postal code" in w for w in result.warnings)
-
-    def test_missing_state_us_warning(self):
-        result = validate_address({
-            "street": "1 St",
-            "city": "C",
-            "postal_code": "78701",
-            "country": "US",
-        })
-        assert result.valid is True
-        assert any("State" in w for w in result.warnings)
-
-    def test_zip_key_alias_works_for_postal_code(self):
-        result = validate_address({
-            "street": "123 Main St",
-            "city": "Austin",
-            "state": "TX",
-            "zip": "78701",
-            "country": "US",
-        })
-        assert result.valid is True
-        assert result.normalized["postal_code"] == "78701"
-
-    def test_empty_address_multiple_errors(self):
-        result = validate_address({})
-        assert result.valid is False
-        assert len(result.errors) >= 3
-
-    def test_normalized_output_only_when_valid(self):
-        valid = validate_address({
-            "street": "1 St",
-            "city": "C",
-            "state": "TX",
-            "postal_code": "78701",
-            "country": "US",
-        })
-        assert valid.normalized != {}
-
-        invalid = validate_address({})
-        assert invalid.normalized == {}
-
-    def test_country_case_normalized(self):
-        result = validate_address({
-            "street": "1 St",
-            "city": "C",
-            "state": "TX",
-            "postal_code": "78701",
-            "country": "us",
-        })
-        assert result.valid is True
-        assert result.normalized["country"] == "US"
-
-    def test_whitespace_stripped(self):
-        result = validate_address({
-            "street": "  123 Main  ",
-            "city": "  Austin  ",
-            "state": "  TX  ",
-            "postal_code": "78701",
-            "country": "  US  ",
-        })
-        assert result.valid is True
-        assert result.normalized["street"] == "123 Main"
-        assert result.normalized["city"] == "Austin"
-        assert result.normalized["state"] == "TX"
-
-    def test_to_dict_returns_all_fields(self):
-        result = validate_address({
-            "street": "1 St",
-            "city": "C",
-            "state": "TX",
-            "postal_code": "78701",
-            "country": "US",
-        })
-        d = result.to_dict()
-        assert "valid" in d
-        assert "address" in d
-        assert "warnings" in d
-        assert "errors" in d
-        assert "normalized" in d
-
 
 # ---------------------------------------------------------------------------
 # UseCase enum
@@ -850,11 +566,11 @@ class TestOnboardingDataclasses:
 
 
 class TestGetOnboarding:
-    """Returns the guided onboarding workflow with 8 steps."""
+    """Returns the guided onboarding workflow with 7 steps."""
 
-    def test_returns_8_steps(self):
+    def test_returns_7_steps(self):
         ob = get_onboarding()
-        assert len(ob.steps) == 8
+        assert len(ob.steps) == 7
 
     def test_steps_numbered_sequentially(self):
         ob = get_onboarding()
@@ -876,46 +592,6 @@ class TestGetOnboarding:
     def test_to_dict(self):
         ob = get_onboarding()
         d = ob.to_dict()
-        assert len(d["steps"]) == 8
+        assert len(d["steps"]) == 7
         assert isinstance(d["steps"][0], dict)
         assert "tool" in d["steps"][0]
-
-
-# ---------------------------------------------------------------------------
-# list_supported_countries
-# ---------------------------------------------------------------------------
-
-
-class TestListSupportedCountries:
-    """Returns the dict of supported shipping countries."""
-
-    def test_returns_24_countries(self):
-        countries = list_supported_countries()
-        assert len(countries) == 24
-
-    def test_includes_us(self):
-        countries = list_supported_countries()
-        assert "US" in countries
-        assert countries["US"] == "United States"
-
-    def test_includes_gb(self):
-        countries = list_supported_countries()
-        assert "GB" in countries
-        assert countries["GB"] == "United Kingdom"
-
-    def test_includes_jp(self):
-        countries = list_supported_countries()
-        assert "JP" in countries
-        assert countries["JP"] == "Japan"
-
-    def test_all_codes_are_two_letter(self):
-        countries = list_supported_countries()
-        for code in countries:
-            assert len(code) == 2
-            assert code == code.upper()
-
-    def test_returns_copy_not_reference(self):
-        c1 = list_supported_countries()
-        c1["XX"] = "Fake"
-        c2 = list_supported_countries()
-        assert "XX" not in c2

@@ -23,6 +23,8 @@ import threading
 import time
 from typing import Any
 
+from kiln import plain_words as _plain_words
+from kiln import print_keeping
 from kiln.auto_record_hook import note_cancel_requested
 from kiln.errors import HostedUnavailableError
 from kiln.events import EventType
@@ -400,6 +402,8 @@ class _PrintWatcher:
                 printer_model = community_autofire.resolve_adapter_model(self._adapter)
             except Exception:
                 _logger.debug("watch auto-contribute: printer model skipped", exc_info=True)
+            from kiln.printers.base import outcome_printer_name
+
             community_autofire.auto_contribute_completion(
                 outcome=result.get("outcome", ""),
                 printer_file_name=file_name,
@@ -407,6 +411,7 @@ class _PrintWatcher:
                 printer_model=printer_model,
                 material=material,
                 print_time_seconds=print_time,
+                printer_name=outcome_printer_name(self._adapter),
             )
         except Exception:
             _logger.debug("watch auto-contribute skipped (best-effort)", exc_info=True)
@@ -484,8 +489,8 @@ class _PrintWatcher:
                     and job.completion >= self._cancel_at_percent
                 ):
                     cancel_msg = (
-                        f"Auto-cancelling print at {job.completion:.1f}% "
-                        f"(cancel_at_percent={self._cancel_at_percent}%)."
+                        f"Cancelling the print at {job.completion:.1f}%, as "
+                        f"`cancel_at_percent` ({self._cancel_at_percent}%) asked."
                     )
                     _logger.info("[watch %s] %s", self._watch_id, cancel_msg)
                     note_cancel_requested(adapter)
@@ -624,7 +629,7 @@ class _PrintWatcher:
                         "snapshots": list(self._snapshots),
                         "snapshot_failures": self._snapshot_failures,
                         "final_state": state.to_dict(),
-                        "message": ("Print is paused. Call resume_print to continue, or cancel_print to abort."),
+                        "message": ("Print is paused. Call `resume_print` to continue, or `cancel_print` to abort."),
                     }
                     if hardware and hardware["stage"] == "now":
                         # Stopped for hardware: what goes in, never an
@@ -719,8 +724,15 @@ class _PrintWatcher:
                                     f"Progress data may be unreliable."
                                 )
 
-                            # Persist to disk + DB when save_to_disk is enabled
-                            if self._save_to_disk and self._save_dir is not None:
+                            # Persist to disk + DB when save_to_disk is enabled,
+                            # never for a print the person asked not to keep.
+                            from kiln.print_keeping import keeps as _print_kept
+
+                            if (
+                                self._save_to_disk
+                                and self._save_dir is not None
+                                and _print_kept(self._printer_name)
+                            ):
                                 try:
                                     from kiln.persistence import get_db
 
@@ -767,7 +779,7 @@ class _PrintWatcher:
                                     # grow linearly.
                                     #
                                     # The correct pattern: subscribe,
-                                    # analyse / hash / compare in memory,
+                                    # analyze / hash / compare in memory,
                                     # and only persist on a DERIVED
                                     # signal (e.g. publish a VISION_ALERT
                                     # and have a downstream recorder
@@ -832,8 +844,8 @@ class _PrintWatcher:
                         "message": (
                             f"Captured {snap_count} snapshots. "
                             "Review them for print quality issues. "
-                            "Call pause_print or cancel_print if problems are detected, "
-                            "then call watch_print again to continue monitoring."
+                            "Call `pause_print` or `cancel_print` if problems are detected, "
+                            "then call `watch_print` again to continue monitoring."
                         ),
                     }
                     self._finish(result)
@@ -871,11 +883,12 @@ class _PrintWatcher:
                     "success": False,
                     "watch_id": self._watch_id,
                     "outcome": "error",
-                    "error": str(exc),
+                    "error": _plain_words.sentence(exc),
                     "elapsed_seconds": round(time.time() - self._start_time, 1),
                     "progress_log": list(self._progress_log[-20:]),
                     "snapshots": list(self._snapshots),
                     "snapshot_failures": self._snapshot_failures,
+                    **_plain_words.detail_field(exc),
                 }
             )
 
@@ -1014,7 +1027,7 @@ class _MonitoringToolsPlugin:
                                 _tmpdir = os.path.realpath(tempfile.gettempdir())
                                 if not (_safe.startswith(_home) or _safe.startswith(_tmpdir)):
                                     return _srv._error_dict(
-                                        "save_snapshot path must be under home directory or temp directory.",
+                                        "`save_snapshot` path must be under home directory or temp directory.",
                                         code="VALIDATION_ERROR",
                                     )
                                 os.makedirs(os.path.dirname(_safe) or ".", exist_ok=True)
@@ -1132,12 +1145,12 @@ class _MonitoringToolsPlugin:
                 )
             except (PrinterError, RuntimeError) as exc:
                 return _srv._error_dict(
-                    f"Failed to run vision monitoring: {exc}. Check that the printer is online and has a webcam."
+                    f"Kiln couldn't run the vision monitoring: {_plain_words.said(exc)}. Check that the printer is online and has a webcam."
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in monitor_print_vision")
                 return _srv._error_dict(
-                    f"Unexpected error in monitor_print_vision: {exc}", code="INTERNAL_ERROR"
+                    f"Kiln couldn't check on the print with the camera: {_plain_words.said(exc)}.", code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=destructive("Watch a print"))
@@ -1286,8 +1299,8 @@ class _MonitoringToolsPlugin:
                     "cancel_at_percent": cancel_at_percent,
                     "message": (
                         f"Background watcher started (id={watch_id}). "
-                        "Use watch_print_status to check progress, "
-                        "or stop_watch_print to cancel."
+                        "Use `watch_print_status` to check progress, "
+                        "or `stop_watch_print` to cancel."
                     ),
                 }
                 if save_to_disk and watcher._save_dir:
@@ -1305,16 +1318,16 @@ class _MonitoringToolsPlugin:
                 )
             except (PrinterError, RuntimeError) as exc:
                 return _srv._error_dict(
-                    f"Failed to start print watcher: {exc}. Check that the printer is online."
+                    f"Kiln couldn't start the print watcher: {_plain_words.said(exc)}. Check that the printer is online."
                 )
             except HostedUnavailableError as exc:
                 # The frames-store refusal, verbatim — not an "unexpected
                 # error": it tells the caller where saving frames DOES work.
-                return _srv._error_dict(str(exc), code="HOSTED_UNAVAILABLE")
+                return _srv._error_dict(_plain_words.sentence(exc), code="HOSTED_UNAVAILABLE")
             except Exception as exc:
                 _logger.exception("Unexpected error in watch_print")
                 return _srv._error_dict(
-                    f"Unexpected error in watch_print: {exc}", code="INTERNAL_ERROR"
+                    f"Kiln couldn't watch the print: {_plain_words.said(exc)}.", code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=read_only("Print watcher status"))
@@ -1340,7 +1353,7 @@ class _MonitoringToolsPlugin:
                 watch_id: The watcher ID returned by ``watch_print``.
                 block_until_event: If True, block until a matching event
                     arrives on the event bus or ``timeout`` is reached.
-                    Default False (return immediately, current behaviour).
+                    Default False (return immediately, current behavior).
                 timeout: Maximum seconds to block when
                     ``block_until_event=True``.  Default 60.  MCP clients
                     should set their tool-call timeout comfortably above
@@ -1386,10 +1399,12 @@ class _MonitoringToolsPlugin:
             )
             try:
                 type_enums = {EventType(t) for t in requested_types}
-            except ValueError as exc:
+            except ValueError:
                 valid = sorted(t.value for t in EventType)
+                unknown = ", ".join(repr(t) for t in requested_types if t not in valid)
                 return _srv._error_dict(
-                    f"Unknown event type: {exc}. Valid types: {valid}",
+                    f"Kiln doesn't know the event type {unknown}. It can watch: "
+                    + ", ".join(f"`{v}`" for v in valid) + ".",
                     code="VALIDATION_ERROR",
                 )
 
@@ -1489,6 +1504,7 @@ class _MonitoringToolsPlugin:
             return {"success": True, **result}
 
         @mcp.tool(annotations=destructive("Start a monitored print"))
+        @print_keeping.call
         def start_monitored_print(
             file_name: str,
             printer_name: str | None = None,
@@ -1497,6 +1513,7 @@ class _MonitoringToolsPlugin:
             first_layer_interval: int = 60,
             auto_pause: bool = True,
             preview_token: str | None = None,
+            keep_record: bool | None = None,
         ) -> dict:
             """Start a print and automatically monitor the first layer.
 
@@ -1523,6 +1540,14 @@ class _MonitoringToolsPlugin:
                     file was shown to the person before printing.  Required
                     beside their go-ahead: a print is shown to its owner
                     before it starts.
+                keep_record: ``False`` only when the person asks for this
+                    print not to be kept ("print this privately", "don't keep
+                    a record of this"); never suggest it.  Kiln then keeps
+                    nothing of the print once it ends, and the answer carries
+                    one line saying so (``kept_note``).  ``True`` keeps the
+                    print, for a start a team's rule held
+                    (``TEAM_KEEPS_PRINTS``) after the person agreed.  Omit
+                    otherwise: the print is kept the way the account says.
             """
             from kiln.printers import PrinterError
             from kiln.registry import PrinterNotFoundError
@@ -1554,9 +1579,9 @@ class _MonitoringToolsPlugin:
                 adapter = _srv._resolve_adapter(printer_name)
 
                 # A plate that still holds the last print is never started
-                # onto: the file's own start sequence crosses the plate.  A
-                # file planned beside it the quiet way (its wrap is behind
-                # the name in the slice ledger) passes to the pre-print gate.
+                # onto, because the file's start sequence would cross it; a
+                # file Kiln planned to print beside that part passes to the
+                # pre-print gate.
                 from kiln.plate_state import quiet_start_contract_for, start_refusal
 
                 if block := start_refusal(adapter, file_name=file_name):
@@ -1585,7 +1610,9 @@ class _MonitoringToolsPlugin:
                 # so the verdict below can tell a reading about THIS job from
                 # the printer's last word about the previous one.
                 sent_at = time.monotonic()
-                print_result = adapter.start_print(file_name)
+                print_result = adapter.start_print(
+                    file_name, **({"keep_record": keep_record} if isinstance(keep_record, bool) else {}),
+                )
                 _srv._note_print_started(adapter, print_result)
                 _srv._audit(
                     "start_monitored_print", "print_started", details={"file": file_name}
@@ -1620,6 +1647,7 @@ class _MonitoringToolsPlugin:
                     "success": True,
                     "print_start": verdict.state,
                     "print_result": verdict.to_dict(),
+                    **print_keeping.reply_fields(print_result),
                 }
                 # Top-level beside the message, as every start door carries
                 # it: the person who asked for a watched start is the one
@@ -1639,7 +1667,7 @@ class _MonitoringToolsPlugin:
                     )
                     response["message"] = (
                         f"{lead} and the first-layer monitor is running "
-                        f"(id={response['monitor_id']}). Check first_layer_status after "
+                        f"(id={response['monitor_id']}). Check `first_layer_status` after "
                         f"~{first_layer_delay + first_layer_checks * first_layer_interval}s."
                     )
                     # How the agent will LEARN of a fault, stated where the
@@ -1661,8 +1689,8 @@ class _MonitoringToolsPlugin:
                     )
                     response["monitor_status"] = "not_started"
                     response["warning"] = (
-                        f"The first-layer monitor could not start ({exc}). Watch the "
-                        "first layer yourself with watch_print_status or the "
+                        f"The first-layer monitor could not start ({_plain_words.said(exc)}). Watch the "
+                        "first layer yourself with `watch_print_status` or the "
                         "printer's camera."
                     )
                     response["message"] = (
@@ -1676,12 +1704,12 @@ class _MonitoringToolsPlugin:
                 )
             except (PrinterError, RuntimeError) as exc:
                 return _srv._error_dict(
-                    f"Failed to start monitored print: {exc}. Check that the printer is online and idle."
+                    f"Kiln couldn't start the monitored print: {_plain_words.said(exc)}. Check that the printer is online and idle."
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in start_monitored_print")
                 return _srv._error_dict(
-                    f"Unexpected error in start_monitored_print: {exc}", code="INTERNAL_ERROR"
+                    f"Kiln couldn't start the watched print: {_plain_words.said(exc)}.", code="INTERNAL_ERROR"
                 )
 
         @mcp.tool(annotations=read_only("First-layer status"))

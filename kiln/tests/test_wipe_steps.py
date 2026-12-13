@@ -132,9 +132,8 @@ class TestStepMode:
         assert result.details["last_hotend_reading"] == 25.0 and result.step_sent == 3
 
     def test_the_snap_spelled_the_way_slicers_spell_it_is_still_an_extruder_move(self, bambu, monkeypatch):
-        # ``G1 E-.8`` is how OrcaSlicer writes a retract; a reader that
-        # wanted a digit after the sign saw no extruder move and let a cold
-        # nozzle snap.
+        # ``G1 E-.8`` (no digit before the point) is an extruder move and
+        # must pass the hot-nozzle check.
         doc = _steps_doc()
         doc["steps"][2]["gcode"] = ["M83", "G1 E-.8 F500", "M82"]
         _ready(bambu, monkeypatch, doc)

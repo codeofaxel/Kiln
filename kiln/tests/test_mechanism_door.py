@@ -1,6 +1,6 @@
 """A mechanism is declared, composed and sent to a stage through the tools.
 
-The assembly tools are the door: ``add_assembly_part`` takes a part's colour,
+The assembly tools are the door: ``add_assembly_part`` takes a part's color,
 ``add_assembly_interface`` takes a joint's place in a mechanism (the driver, a
 coupling, the hinge of a part that rides on another), and
 ``compose_assembly_parts`` asks Kiln's servers to play it.  Every check here
@@ -114,7 +114,7 @@ def served(monkeypatch):
     return seen
 
 
-def test_the_tools_record_the_driver_the_riding_part_and_the_colours(tools, tmp_path):
+def test_the_tools_record_the_driver_the_riding_part_and_the_colors(tools, tmp_path):
     state = _declared(tools, tmp_path)
     assert state["mechanism"] == {
         "driver": {"interface": 0, "continuous": True}, "couplings": [],
@@ -171,7 +171,7 @@ def test_the_record_refuses_a_riding_part_that_cannot_ride(tools, tmp_path):
     assert bad["success"] is False and "#rrggbb" in bad["error"]
 
 
-def test_compose_sends_the_riders_and_colours_and_keeps_the_block(tools, tmp_path, served):
+def test_compose_sends_the_riders_and_colors_and_keeps_the_block(tools, tmp_path, served):
     state = _declared(tools, tmp_path)
     composed = tmp_path / "automaton.stl"
     reply = _reply(tools["compose_assembly_parts"](assembly_json=state, output_path=str(composed)))

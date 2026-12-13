@@ -6,7 +6,7 @@ cantilevered arm returning a printability block saying ``needs_supports=True``
 support lines, and an estimate of that unsupported file — a support decision
 that lives in one CLI flag reaches no other door.  :mod:`kiln.slicer_supports`
 decides inside ``slice_file`` for every door; these tests pin the rule, the
-statements it honours, the Orca
+statements it honors, the Orca
 crossing and what every result says.  The G-code half -- support lines in
 the emitted file, an estimate that includes them -- is
 ``tests/test_print_artifact_fidelity.py::TestSupportsWhenNeeded``.
@@ -69,10 +69,8 @@ class TestTheRule:
         assert support_verdict(_report(needs=True, overhang_pct=2.7)) == "overhangs=2.7%"
 
     def test_there_is_no_size_floor(self):
-        """A 10 mm cantilever on a large, finely meshed part is a tenth of
-        a percent of its faces and a real overhang; the old 1 % floor read
-        it as none.  What a slicer bridges is already excluded by the
-        report itself, not by a floor here."""
+        """A small but real overhang on a large, finely meshed part still
+        asks for supports."""
         assert support_verdict(_report(needs=True, overhang_pct=0.1)) == "overhangs=0.1%"
         assert support_verdict(_report(needs=False, overhang_pct=12.5)) is None
 
@@ -176,8 +174,8 @@ class TestWhoseDecision:
             derived, decision = ensure_profile_supports(profile, part, material="PLA")
         engine.assert_not_called()
         assert derived == profile
-        assert decision == SliceSupports(False, DECIDED_STATED, "the caller stated support_material")
-        assert decision.note == "supports off, as stated (the caller stated support_material)"
+        assert decision == SliceSupports(False, DECIDED_STATED, "you set `support_material`")
+        assert decision.note == "supports off, as stated (you set `support_material`)"
 
     def test_a_stated_on_is_read_as_on(self, part: str):
         profile = resolve_slicer_profile("bambu_a1", overrides={SUPPORT_KEY: "1"})
@@ -191,7 +189,7 @@ class TestWhoseDecision:
             derived, decision = ensure_profile_supports(str(own), part, material="PLA")
         engine.assert_not_called()
         assert derived == str(own)
-        assert decision.enabled and decision.reason == "the profile is the caller's own"
+        assert decision.enabled and decision.reason == "your own profile decides"
 
     def test_the_callers_own_profile_saying_nothing_means_off(self, part: str, tmp_path: Path):
         own = tmp_path / "mine.ini"
@@ -312,14 +310,13 @@ class TestTheFileIsTheWitness:
         assert got is asked and "placed none" not in got.note
 
     @pytest.mark.parametrize("line", [
-        ";TYPE:Support interface",            # OrcaSlicer 2.3.2
-        "; FEATURE: Support interface",       # Bambu Studio 02.08.02.61
-        ";TYPE:Support material interface",   # PrusaSlicer 2.9.4
+        ";TYPE:Support interface",            # OrcaSlicer
+        "; FEATURE: Support interface",       # Bambu Studio
+        ";TYPE:Support material interface",   # PrusaSlicer
     ])
     def test_a_support_written_as_interface_alone_is_seen(self, tmp_path: Path, line: str):
-        """A support a few layers tall has no body: under a 40 mm cap 0.8 mm
-        off the plate all three slicers wrote three interface layers and
-        nothing else, and two of them were answered "placed none"."""
+        """A support only a few layers tall may be interface layers alone;
+        it is still reported as placed."""
         from kiln.slicer_supports import witnessed
 
         asked = SliceSupports(True, DECIDED_ANALYSIS, "overhangs=8.3%, bridges=40.0mm", support_settings(45.0))
@@ -334,8 +331,27 @@ class TestTheFileIsTheWitness:
         got = witnessed(asked, empty)
         assert not got.enabled and got.decided_by == DECIDED_ANALYSIS
         assert got.reason == "overhangs=11.1%; the slicer placed none"
-        assert got.note == "the part needs supports but the slicer placed none: overhangs=11.1%"
+        assert got.note == "supports were on and the slicer placed none: it prints these on its own (overhangs=11.1%)"
         assert got.settings == asked.settings
+
+    def test_a_bridge_the_slicer_bridged_is_not_said_to_need_supports(self, tmp_path: Path):
+        from kiln.slicer_supports import witnessed
+
+        asked = SliceSupports(True, DECIDED_ANALYSIS, "overhangs=1.3%, bridges=21.4mm", support_settings(45.0))
+        got = witnessed(asked, self._gcode(tmp_path, ";TYPE:Bridge", "G1 X1 E1"))
+        assert "needs supports" not in got.note
+        assert got.note == (
+            "supports were on and the slicer placed none: it prints these on its own, though a bridge that "
+            "long may sag a little (overhangs=1.3%, bridges=21.4mm)"
+        )
+
+    def test_supports_from_the_plate_that_the_slicer_could_not_place_are_still_said(self, tmp_path: Path):
+        from kiln.slicer_supports import PLATE_ONLY_KEY, witnessed
+
+        settings = {**support_settings(45.0), PLATE_ONLY_KEY: "1"}
+        asked = SliceSupports(True, DECIDED_ANALYSIS, "overhangs=11.1%", settings)
+        got = witnessed(asked, self._gcode(tmp_path, ";TYPE:Perimeter", "G1 X1 E1"))
+        assert got.note == "the part needs supports but the slicer placed none: overhangs=11.1%"
 
     def test_a_slice_whose_file_carries_them_keeps_its_answer(self, tmp_path: Path):
         from kiln.slicer_supports import witnessed
@@ -347,15 +363,15 @@ class TestTheFileIsTheWitness:
     def test_a_stated_on_the_slicer_ignored_is_said_in_the_callers_words(self, tmp_path: Path):
         from kiln.slicer_supports import witnessed
 
-        stated = SliceSupports(True, DECIDED_STATED, "the caller stated support_material")
+        stated = SliceSupports(True, DECIDED_STATED, "you set `support_material`")
         got = witnessed(stated, self._gcode(tmp_path, ";TYPE:Perimeter"))
         assert not got.enabled
-        assert got.note == "supports asked for, but the slicer placed none (the caller stated support_material)"
+        assert got.note == "supports asked for, but the slicer placed none (you set `support_material`)"
 
     def test_off_and_not_checked_are_never_second_guessed(self, tmp_path: Path):
         from kiln.slicer_supports import witnessed
 
-        off = SliceSupports(False, DECIDED_STATED, "the caller stated support_material")
+        off = SliceSupports(False, DECIDED_STATED, "you set `support_material`")
         assert witnessed(off, self._gcode(tmp_path, ";TYPE:Support material")) is off
         assert witnessed(off, None) is off
 
@@ -469,6 +485,7 @@ class TestTheCliMode:
         assert _support_statement("off") == {SUPPORT_KEY: "0"}
         assert _support_statement("minimal", "PLA") == {
             **MINIMAL_SUPPORTS, "support_material_buildplate_only": "1",
+            "support_material_bottom_contact_distance": "1",
         }
         assert _support_statement("aggressive", "PLA") == MINIMAL_SUPPORTS
         assert _support_statement("auto") is None

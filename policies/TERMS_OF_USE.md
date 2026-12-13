@@ -1,6 +1,6 @@
 # Kiln Terms of Use
 
-*Last updated: 2026-11-10 · Version 3.8*
+*Last updated: 2026-11-30 · Version 3.12*
 
 > **Plain-English summary** — These terms govern your use of Kiln,
 > operated by Hadron Labs Inc. Kiln has two sides:
@@ -240,9 +240,10 @@ Enterprise). Tier features, limits, and prices are listed at
 [kiln3d.com/pricing](https://www.kiln3d.com/pricing), and Business and
 Enterprise tiers may be provided pursuant to an Order Form that
 sets the subscription term, fees, and any additional tier-specific
-terms. We may change tier features or pricing with **at least 30
-days' notice** to your account email; changes take effect at your
-next renewal. Fees are exclusive of taxes (see §7).
+terms. We may change tier features as §22.1 describes. We will
+email you **at least 30 days before** we raise the price of a plan
+or fee you pay, and a price rise takes effect at your next renewal
+after that notice. Fees are exclusive of taxes (see §7).
 
 ### 5.2 Auto-renewal
 
@@ -300,11 +301,9 @@ customer.
 
 ### 5.6 Refunds
 
-- **Monthly subscriptions:** non-refundable except where required by
-  law. Cancel to stop future charges.
-- **Annual subscriptions:** refundable within **14 days of the
-  initial charge** for any reason, pro-rated for the days used.
-  After 14 days, non-refundable.
+- **Monthly and annual subscriptions:** non-refundable except
+  where required by law. Cancel to stop future charges; you keep
+  access through the period you have paid for (§5.3).
 - **SLA service credits.** Where you have a written SLA, refunds and
   service credits for SLA-eligible incidents (for example,
   uptime-commitment misses) are governed by that SLA. Outside of
@@ -358,10 +357,9 @@ which cap was reached; nothing is deducted from your card.
 These caps apply to all paid tiers and protect your downside
 only — they do not commit Kiln to any minimum order size, nor
 guarantee that an order under the cap will be accepted. We may
-adjust these caps in future versions of these Terms under the
-change-notification rules in §22; an increase or decrease is a
-material change and will be communicated at least 30 days before
-it takes effect.
+adjust these caps in future versions of these Terms; an increase
+or decrease is a material change, and we tell you about it as
+§22.1 describes.
 
 **Adjusting your caps from the web.** Paid users can raise either
 cap above the default through the web app at
@@ -425,7 +423,7 @@ infrastructure:
 - **Fee-free allowance, by plan**:
   - **Pro**: your first 3 fulfillment orders each calendar month are fee-free
   - **Business and Enterprise**: no orchestration fee on any order
-  - **Free**: the fee applies to every order from **19 November 2026**; until then, your first 3 fulfillment orders each calendar month are fee-free (this change was announced with these Terms on 20 October 2026, 30 days ahead, as §5.1 provides)
+  - **Free**: your first fulfillment order is fee-free; the fee applies to every order after it. (Until **19 November 2026**, a Free account's first 3 fulfillment orders each calendar month were fee-free; that change was announced with these Terms on 20 October 2026, 30 days ahead, as §5.1 provides.)
 
 Fees are charged at the time the order is placed with the
 manufacturing provider. **Local printing — on your own printers,
@@ -434,8 +432,8 @@ charge for file management, slicing, status monitoring, or any
 other operation that doesn't involve an external manufacturer.
 
 **Fee-free orders follow your tier.**
-The fee-free fulfillment orders a Free or Pro account receives per
-calendar month carry the same use rights as the rest of that tier
+The fee-free fulfillment orders a Free or Pro account receives
+carry the same use rights as the rest of that tier
 (§4.2): **personal use** on Free; on Pro, personal use and prints
 of your own designs that you sell. Fulfilling client or custom
 orders, or otherwise operating a print business for others,
@@ -542,6 +540,27 @@ By using Kiln you acknowledge and agree that:
    safety checks to work. Worn thermistors, loose wiring,
    improperly-levelled beds, and degraded hotends are outside
    Kiln's ability to detect.
+
+4. **Kiln's checks are built with care, and the final decision is
+   yours.** Kiln's warnings, material and strength estimates, food-,
+   skin-, heat- and child-related cautions, and its other safety and
+   engineering checks are built carefully and say what they are
+   based on wherever they can. They can still be incomplete or
+   wrong, and a missing warning does not mean an object is safe.
+   Unless a signed agreement with Kiln says otherwise, no answer
+   from Kiln certifies that an object is safe, suitable for a
+   purpose, or compliant with any standard; certification comes
+   from the tests and bodies your product requires. Sections 15 and
+   16 still apply.
+
+5. **You are responsible for the objects you make, sell, or give to
+   others.** If you make, sell, distribute, or give away an object
+   made with Kiln, you alone are responsible for its safety and for
+   meeting every law, standard, test, certification, label and
+   warning that applies to it, including rules for children's
+   products, food-contact items, electrical items, and personal
+   protective equipment. Kiln does not take on any of those
+   responsibilities.
 
 ## 9. Automated control risks — AI-agent operation
 
@@ -1340,12 +1359,21 @@ changes, we will:
 3. For **material changes** (changes to fees, cancellation
    terms, liability, arbitration, acceptable-use restrictions,
    or other terms that meaningfully reduce your rights or expand
-   your obligations), email you at the address on your account
-   **at least 30 days before the change takes effect**, and require
-   re-acceptance during your next signin if possible.
+   your obligations), also tell you by email or in Kiln when the
+   change takes effect, and we may ask you to accept the Terms
+   again. The one exception is a rise in a price or fee you pay:
+   we email you at least 30 days before it, as §5.1 says.
 
-Non-material changes (clarifications, typos, reorganization) take
-effect immediately and are noted in the version history.
+A change takes effect when we publish it, unless the new version
+names a later date. Non-material changes (clarifications, typos,
+reorganization) are noted in the version history. A change to §21
+never applies to a dispute that either of us has already started
+or given notice of.
+
+**Version 3.11.** Version 3.11 removed the 30-day wait before most
+changes. For an account created before 30 November 2026, version
+3.11 takes effect on 30 December 2026, and version 3.10 applies to
+that account until then.
 
 **Enterprise term-lock.** For Enterprise customers under a signed
 Order Form, the Terms in effect at the start of the current term
@@ -1354,7 +1382,7 @@ agree otherwise in writing.
 
 Continued use of Kiln after the effective date of a change
 constitutes acceptance of the revised Terms. If you don't agree
-with a change, cancel your subscription before the effective date.
+with a change, stop using Kiln and cancel your subscription (§5.3).
 
 ### 22.2 Your ongoing representations
 

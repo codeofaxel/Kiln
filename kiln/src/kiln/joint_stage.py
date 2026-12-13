@@ -14,12 +14,12 @@ way :mod:`kiln.arrival` keeps where a file came from:
   range by Kiln's servers, :mod:`kiln._pro_assembly_bridge`), so the stage
   can play the joint and show the pose where its parts meet;
 * :func:`shift_block` moves the block with the geometry when the stage
-  centres it on the plate (:func:`kiln.stage_plate.stand_on_plate`), and
+  centers it on the plate (:func:`kiln.stage_plate.stand_on_plate`), and
   :func:`withhold` keeps the record while saying why it cannot be played.
 
 THE BLOCK (``kiln.joints.v1``)
 ------------------------------
-Coordinates are millimetres, Z up, in the frame of the geometry the block
+Coordinates are millimeters, Z up, in the frame of the geometry the block
 travels with: on the stage payload, the frame of ``bbox`` (the plate step
 moves both by one offset); beside a served file, that file's own frame.  A
 renderer turns an axis point exactly as it turns a vertex of that geometry,
@@ -43,7 +43,7 @@ one's run of triangles in ``moving.spans``, ``[first, count]`` in the file's
 own triangle order); every other part stays.  A hinge or gear turns ``pose``
 degrees about the line through ``axis_point_mm`` along ``axis_direction``,
 right-handed; a
-slider moves ``pose`` millimetres along it; a ball swings ``pose`` degrees
+slider moves ``pose`` millimeters along it; a ball swings ``pose`` degrees
 about the line through ``axis_point_mm`` along ``swing_axis`` (the direction
 its sweep found the parts meet first, otherwise the direction read first).
 A renderer copies the spans' triangles out rather than moving shared
@@ -117,6 +117,19 @@ _OWN_SITE = "https://kiln3d.com/"
 
 GEAR_NOT_PLAYED = (
     "a gear turns together with its mate, and the stage moves one part"
+)
+
+#: Why the stage leaves a joint with no sweep still.  Its ``sweep_why_not``
+#: already says why there is no sweep, so this names the stage's own rule.
+NOT_CHECKED_NOT_PLAYED = (
+    "the stage moves only a joint Kiln has checked, and this one was not"
+)
+
+#: Why the stage leaves a joint still when its sweep names stretches of its
+#: range that were left unread.
+PART_UNCHECKED_NOT_PLAYED = (
+    "the stage moves only a joint Kiln has checked through its whole range,"
+    " and part of this one's range was not checked"
 )
 
 
@@ -298,16 +311,24 @@ def block_from_note(raw: bytes, sha256_hex: str) -> dict[str, Any] | None:
 
 
 def _block_of(body: dict[str, Any]) -> dict[str, Any] | None:
-    """The stage's block from a note's body."""
+    """The stage's block from a note's body.  A joint plays only when it
+    carries its sweep and that sweep leaves none of its range unread; a gear,
+    a joint with no sweep, or one with part of its range unread is kept and
+    said with ``playable`` false and the reason in ``why_not``."""
     joints = []
     for entry in body["joints"]:
         if not isinstance(entry, dict):
             continue
         joint = dict(entry)
         kind = (joint.get("motion") or {}).get("kind")
-        joint["playable"], joint["why_not"] = (
-            (False, GEAR_NOT_PLAYED) if kind == "gear" else (True, None)
-        )
+        if kind == "gear":
+            joint["playable"], joint["why_not"] = False, GEAR_NOT_PLAYED
+        elif not isinstance(joint.get("sweep"), dict):
+            joint["playable"], joint["why_not"] = False, NOT_CHECKED_NOT_PLAYED
+        elif joint["sweep"].get("unread"):
+            joint["playable"], joint["why_not"] = False, PART_UNCHECKED_NOT_PLAYED
+        else:
+            joint["playable"], joint["why_not"] = True, None
         joints.append(joint)
     if not joints:
         return None
@@ -447,7 +468,7 @@ def _sweep_ok(sweep: Any) -> bool:
     hitting = sweep.get("hitting")
     if hitting is not None and not (_names(hitting) and len(hitting) == 2):
         return False
-    if not _stop_ok(sweep.get("stop")):
+    if not _stop_ok(sweep.get("stop")) or sweep.get("drawn_too_close") not in (None, True, False):
         return False
     if not (_pairs(sweep.get("unread", [])) and _names(sweep.get("moving_parts", []))
             and _names(sweep.get("fixed_parts", []))):

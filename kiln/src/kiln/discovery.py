@@ -76,11 +76,9 @@ _PROBE_TARGETS = [
     (7125, "/server/info", "klippy_state", "moonraker"),
     (80, "/server/info", "klippy_state", "moonraker"),
     (4408, "/server/info", "klippy_state", "moonraker"),  # Elegoo Neptune 4 / OrangeStorm Giga Fluidd port
-    # RepRapFirmware serves its web interface on port 80.  rr_connect is the
-    # only endpoint that answers without a session, and boardType appears
-    # nowhere else, so it is the cheapest unambiguous Duet fingerprint.
-    # A board with a machine password set (M551) answers err=1 and is not
-    # discovered; register those manually.
+    # RepRapFirmware serves its web interface on port 80; rr_connect's
+    # boardType identifies a Duet.  A board with a machine password set
+    # (M551) is not discovered; register those manually.
     (80, "/rr_connect", "boardType", "duet"),
     (80, "/api/v1/status", "printer", "prusalink"),  # PrusaLink on default port
     (8080, "/api/v1/status", "printer", "prusalink"),  # PrusaLink alternate port
@@ -146,10 +144,8 @@ def discover_printers(
         logger.warning("Unknown discovery method: %s", method)
         return []
 
-    # Run the strategies concurrently — each gets the full timeout window.
-    # SSDP (Bambu) must passively listen ~10 s for the printer's periodic
-    # broadcast; a shared sequential deadline would starve mDNS + the subnet
-    # scan, so they run in parallel and the results are merged.
+    # Run the strategies concurrently — each gets the full timeout window,
+    # and the results are merged.
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(methods))) as executor:
         future_to_method = {executor.submit(_run_method, m): m for m in methods}
         done, _ = concurrent.futures.wait(future_to_method, timeout=timeout + 5)
@@ -316,18 +312,9 @@ def _parse_ssdp_headers(text: str) -> dict[str, str]:
 def _try_ssdp(timeout: float) -> list[DiscoveredPrinter]:
     """Discover Bambu Lab printers via their SSDP broadcast (UDP 2021).
 
-    Bambu printers announce themselves with an SSDP ``NOTIFY`` -- in cloud
-    mode as well as LAN Only Mode, per Bambu's own network-ports page --
-    either multicast to ``239.255.255.250`` on port 1990 or broadcast to
-    ``255.255.255.255`` on port 2021.  Kiln listens on 2021 (and joins the
-    group there), so it hears the broadcast; a printer that sent only the
-    1990 multicast would be missed.  None is known to, and listening on
-    1990 too could hold the port Bambu Studio uses on the same computer.
-    The NOTIFY carries the device IP (``Location``),
-    serial (``USN``), model and name.  They answer neither the mDNS
-    service types we browse nor a TCP/HTTP port scan (the MQTT port is
-    filtered to raw connects), so SSDP is the only reliable LAN
-    discovery path — it is what Bambu Studio itself uses.
+    Kiln listens on port 2021 (and joins the multicast group there) for the
+    printer's ``NOTIFY``, which carries the device IP (``Location``), serial
+    (``USN``), model and name.
     """
     mcast_group = "239.255.255.250"
     ssdp_port = 2021
@@ -348,9 +335,8 @@ def _try_ssdp(timeout: float) -> list[DiscoveredPrinter]:
         except OSError:
             logger.debug("SSDP multicast join failed; listening for broadcasts only")
 
-        # Observed on Kiln's own test printers (Bambu publishes neither):
-        # the NOTIFY repeats roughly every 10 s and an active M-SEARCH gets
-        # no answer, so the window must exceed one broadcast interval.
+        # Listens passively for the printer's periodic NOTIFY; the window
+        # spans at least one broadcast interval.
         deadline = time.monotonic() + min(timeout, 12.0)
         while time.monotonic() < deadline:
             sock.settimeout(max(0.2, deadline - time.monotonic()))

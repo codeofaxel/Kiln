@@ -129,7 +129,7 @@ class TestTheRoutingPath:
             {"unit_id": 1, "trays": [{"slot": 1, "tray_type": "PLA", "tray_color": "0000FFFF"}]},
         ]})
 
-    def test_a_colour_on_the_second_unit_maps_to_its_printer_id(self):
+    def test_a_color_on_the_second_unit_maps_to_its_printer_id(self):
         from kiln.ams_routing import Filament, plan_ams_mapping
 
         trays = self._trays()
@@ -139,7 +139,7 @@ class TestTheRoutingPath:
         assert plan.matches[0]["slot"] == 5
         assert plan.matches[0]["tray"] == "blue PLA in slot B2" and plan.matches[0]["name"] == "B2"
 
-    def test_the_selection_record_finds_the_second_units_colour(self):
+    def test_the_selection_record_finds_the_second_units_color(self):
         from kiln.server import _ams_selection_record
 
         info = {"units": [
@@ -149,8 +149,8 @@ class TestTheRoutingPath:
         assert _ams_selection_record(5, "PETG", info)["color"] == "0000FFFF"
         assert _ams_selection_record(1, "PLA", info)["color"] == "FF0000FF"
 
-    def test_the_colour_advisor_keys_by_the_same_id(self):
-        from kiln.ams_routing import advise_colours
+    def test_the_color_advisor_keys_by_the_same_id(self):
+        from kiln.ams_routing import advise_colors
 
-        out = advise_colours(["0000FF"], self._trays(), printer="x1")
+        out = advise_colors(["0000FF"], self._trays(), printer="x1")
         assert out is not None and out.matched[0]["slot"] == 5

@@ -14,6 +14,7 @@ import json
 import logging
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.tool_annotations import creates, read_only
 from kiln.tool_args import parse_json_object
 
@@ -23,20 +24,18 @@ _logger = logging.getLogger(__name__)
 def _assembly_state(assembly_json: Any) -> dict[str, Any]:
     """The assembly state a tool was handed, whatever shape it arrived in.
 
-    Five doors take the state ``create_assembly`` returned; agents hand it
-    back as the object at least as often as the string, and pydantic used
-    to refuse the object outright.  Raises ``ValueError`` with the parse
-    error's own message so each door's existing ``except`` reports it.
+    Five doors take the state ``create_assembly`` returned, as the object or
+    as its JSON string.  Raises ``ValueError`` with the parse error's own
+    message so each door's existing ``except`` reports it.
     """
     state, err = parse_json_object(assembly_json, "assembly_json")
     if err is not None:
-        # The doors' own ``except json.JSONDecodeError`` branch reports this
-        # as "Invalid assembly JSON: ..." — the same envelope they always
-        # returned for a bad string, now for a bad object too.
+        # The doors' own ``except json.JSONDecodeError`` branch reports this,
+        # for a bad string or a bad object alike.
         raise json.JSONDecodeError(err["error"]["message"], "", 0)
     if not state:
         raise json.JSONDecodeError(
-            "assembly_json is required: pass the state create_assembly returned.", "", 0
+            "`assembly_json` is required: pass the state `create_assembly` returned.", "", 0
         )
     return state
 
@@ -82,7 +81,7 @@ class _AssemblyToolsPlugin:
                 return {"success": True, "data": assembly.to_dict()}
             except Exception as exc:
                 _logger.exception("Unexpected error in create_assembly")
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Add a part to an assembly"))
         def add_assembly_part(
@@ -115,7 +114,7 @@ class _AssemblyToolsPlugin:
                 material: Filament material for the part (default ``"PLA"``).
                 role: Structural role of the part (default ``"structural"``).
                     ``"base"`` marks the part the build starts from.
-                color: Optional colour the part is shown in on Kiln's 3D
+                color: Optional color the part is shown in on Kiln's 3D
                     stage, written ``#rrggbb`` (for example ``"#f26b21"``).
                     Omit it to leave the choice to the stage.
                 install_after: Build order, when it matters: the ids of the
@@ -157,12 +156,12 @@ class _AssemblyToolsPlugin:
                 assembly.add_part(part)
                 return {"success": True, "data": assembly.to_dict()}
             except json.JSONDecodeError as exc:
-                return {"success": False, "error": f"Invalid assembly JSON: {exc}"}
+                return {"success": False, "error": "Kiln couldn't read the assembly description: check its brackets and quotes.", **_plain_words.detail_field(exc)}
             except ValueError as exc:
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.exception("Unexpected error in add_assembly_part")
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Add an assembly joint"))
         def add_assembly_interface(
@@ -241,9 +240,9 @@ class _AssemblyToolsPlugin:
                     relative to part A, in the assembly's frame): ``kind``
                     (``"hinge"``, ``"slider"``, ``"ball"`` or ``"gear"``),
                     ``axis_point_mm`` (a point on the axis; a ball joint's
-                    centre), ``axis_direction`` (the axis as x, y, z),
+                    center), ``axis_direction`` (the axis as x, y, z),
                     ``range_min`` and ``range_max`` (degrees for a hinge,
-                    ball or gear with 0 the pose as modelled, millimetres
+                    ball or gear with 0 the pose as modelled, millimeters
                     for a slider), and optionally ``mating`` (the gap class
                     the clearance is judged in; follows the kind when
                     omitted), and ``continuous`` (``true`` for a hinge or
@@ -300,12 +299,12 @@ class _AssemblyToolsPlugin:
                 _declare_mechanism_place(assembly, index, mechanism)
                 return {"success": True, "data": assembly.to_dict(), "interface": index}
             except json.JSONDecodeError as exc:
-                return {"success": False, "error": f"Invalid assembly JSON: {exc}"}
+                return {"success": False, "error": "Kiln couldn't read the assembly description: check its brackets and quotes.", **_plain_words.detail_field(exc)}
             except ValueError as exc:
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.exception("Unexpected error in add_assembly_interface")
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Validate assembly"))
         def validate_assembly(
@@ -320,8 +319,10 @@ class _AssemblyToolsPlugin:
             A joint whose interface declares a ``motion`` (see
             ``add_assembly_interface``) is swept through its range with its
             parts' own files: if the parts meet at some pose the joint fails,
-            naming that pose and the range it moves freely, and the joint's
-            ``motion_sweep`` carries the numbers (the tightest gap and where).
+            naming that pose and the range it moves freely, and parts
+            modelled too close to move once printed fail it too.  The
+            joint's ``motion_sweep`` carries the sweep; how far apart the
+            parts run, in millimeters, is a Kiln Pro answer.
 
             Args:
                 assembly_json: JSON string of the current assembly state.
@@ -363,10 +364,10 @@ class _AssemblyToolsPlugin:
                     attach_load_bearing_nudge(response, force=True)
                 return response
             except json.JSONDecodeError as exc:
-                return {"success": False, "error": f"Invalid assembly JSON: {exc}"}
+                return {"success": False, "error": "Kiln couldn't read the assembly description: check its brackets and quotes.", **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.exception("Unexpected error in validate_assembly")
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Check assembly clearances"))
         def check_assembly_clearances(
@@ -396,10 +397,10 @@ class _AssemblyToolsPlugin:
                     "data": [c.to_dict() for c in checks],
                 }
             except json.JSONDecodeError as exc:
-                return {"success": False, "error": f"Invalid assembly JSON: {exc}"}
+                return {"success": False, "error": "Kiln couldn't read the assembly description: check its brackets and quotes.", **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.exception("Unexpected error in check_assembly_clearances")
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=creates("Compose assembly into one file"))
         def compose_assembly_parts(
@@ -474,10 +475,10 @@ class _AssemblyToolsPlugin:
                 except ImportError:
                     return response
             except json.JSONDecodeError as exc:
-                return {"success": False, "error": f"Invalid assembly JSON: {exc}"}
+                return {"success": False, "error": "Kiln couldn't read the assembly description: check its brackets and quotes.", **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.exception("Unexpected error in compose_assembly_parts")
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Recommend joint clearance"))
         def get_joint_recommendation(
@@ -493,9 +494,8 @@ class _AssemblyToolsPlugin:
             Returns clearance recommendations based on the joint type
             and the materials of the two mating parts.  When
             ``printer_id`` is supplied AND kiln-pro is installed, the
-            response narrows the clearance range by the user's
-            calibration tier (HIGH halves it, MEDIUM shaves ~10%, LOW
-            and UNKNOWN leave it unchanged) and attaches a
+            response narrows the clearance range using the user's
+            calibration for that printer and attaches a
             ``calibration_used`` block documenting the source.
 
             Args:
@@ -508,8 +508,8 @@ class _AssemblyToolsPlugin:
                     it resolves the user's active printer rather than
                     answering generically — pass it only to ask about a
                     machine that is not the one they are set up on.  For
-                    every other joint type, omitting it keeps the historic
-                    flat-range behaviour.
+                    every other joint type, omitting it answers with the
+                    generic range.
                 mating: Optional shape hint for joints whose parts MOVE
                     against each other (``"clearance_fit"``, ``"loose"``):
                     ``"pin_in_bore"`` for a shaft or pin turning in a hole,
@@ -546,7 +546,7 @@ class _AssemblyToolsPlugin:
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in get_joint_recommendation")
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         _logger.debug("Registered assembly tools")
 
@@ -640,9 +640,9 @@ def _parse_record_arg(value: Any, record_cls: Any, label: str) -> Any | None:
         try:
             value = json.loads(value)
         except json.JSONDecodeError as exc:
-            raise ValueError(f"Invalid {label} JSON: {exc}") from exc
+            raise ValueError(f"Kiln couldn't read `{label}`: check its brackets and quotes.") from exc
     if not isinstance(value, dict):
-        raise ValueError(f"{label} must be a JSON object or JSON object string")
+        raise ValueError(f"`{label}` must be a set of named values.")
     return record_cls.from_dict(value)
 
 

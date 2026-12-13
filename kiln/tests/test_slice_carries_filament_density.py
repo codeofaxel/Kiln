@@ -235,9 +235,9 @@ class TestTheLoadedSpool:
         assert loaded_filament_type(self._adapter("254", [(0, "PETG")])) is None
 
     def test_no_active_tray_answers_only_when_every_loaded_tray_agrees(self):
-        """The A1 keeps tray_now at 255 with trays loaded.  One material
-        across the loaded trays is the answer; two is a guess, and a guess
-        is not something the printer reported."""
+        """With no active tray reported (tray_now 255) and trays loaded, one
+        material across the loaded trays is the answer; two is a guess, and a
+        guess is not something the printer reported."""
         from kiln.slicer_filament import loaded_filament_type
 
         assert loaded_filament_type(self._adapter("255", [(1, "PLA"), (3, "PLA")])) == "PLA"
@@ -412,10 +412,9 @@ class TestSliceFileCarriesTheIdentity:
             assert ini["filament_type"] == expect_type, word
 
     def test_the_file_carries_the_spelling_the_printer_uses(self, tmp_path):
-        """A Bambu compares the file's filament type with its tray's in its
-        own vocabulary (``PLA-CF``), and the AMS load blocks read the type
-        off the G-code -- so the word as given is what the slicer is handed;
-        the density still comes from the table's row (``CF-PLA``)."""
+        """The material word as given is what the slicer is handed
+        (``PLA-CF``); the density still comes from the table's row
+        (``CF-PLA``)."""
         stl = _cube(tmp_path / "cube.stl")
         seen: dict[str, Any] = {}
         result = _run_prusa(stl, seen, profile=resolve_slicer_profile("bambu_a1"), loaded_material="PLA-CF")
@@ -485,7 +484,7 @@ class TestSliceFileCarriesTheIdentity:
         assert estimates["filament_weight_g"] == 2.55
         assert estimates["filament"]["material"] == "ASA"
 
-    def test_slice_multicolor_copies_hands_the_identity_to_every_copy(self, tmp_path):
+    def test_slice_multicolor_copies_hands_the_identity_to_the_plate_of_copies(self, tmp_path):
         from kiln.slicer import slice_multicolor_copies
         from kiln.slicer_filament import resolve_slice_filament
 
@@ -495,12 +494,13 @@ class TestSliceFileCarriesTheIdentity:
         def fake(path, **kw):
             calls.append(kw)
             out = Path(kw["output_dir"]) / "copy.gcode"
-            out.write_text(";LAYER_CHANGE\nG1 X1 E1\n")
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(";LAYER_CHANGE\nT0\nG1 X1 E1\nT1\nG1 X2 E1\n")
             return SliceResult(success=True, output_path=str(out), slicer="prusa-slicer", filament=resolve_slice_filament("ABS"))
 
         with patch("kiln.slicer.slice_file", side_effect=fake):
             result = slice_multicolor_copies(stl, 2, material="ABS", loaded_material=None, output_dir=str(tmp_path / "out"))
-        assert len(calls) == 2 and all(c["material"] == "ABS" for c in calls)
+        assert len(calls) == 1 and calls[0]["material"] == "ABS"
         assert result.to_dict()["filament"]["material"] == "ABS"
 
 
@@ -753,9 +753,8 @@ class TestTheDoors:
             assert not adapter_ams_calls(adapter), name
 
     def test_retry_print_with_fix_reads_the_a1s_idle_unit_like_every_other_door(self, tmp_path, monkeypatch):
-        """tray_now=255 with one PETG tray: a retry that walks the trays only
-        when an active tray is named weighs the A1's print as PLA while
-        slice_and_print on the same reading weighs it as PETG."""
+        """With one PETG tray and tray_now=255, retry_print_with_fix and
+        slice_and_print read the same spool and both weigh the print as PETG."""
         import kiln.server as srv
         from kiln.plugins.smart_print_tools import _SmartPrintToolsPlugin
 

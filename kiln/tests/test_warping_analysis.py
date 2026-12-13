@@ -28,13 +28,6 @@ _pro_overlay_required = pytest.mark.skipif(
 )
 
 
-@pytest.fixture
-def _force_free_tier(monkeypatch):
-    """Force the warping path to use public defaults (no overlay)."""
-    from kiln import printability as _p
-    monkeypatch.setattr(_p, "_material_physics_from_overlay", lambda mat: {})
-
-
 def _design_tools() -> dict:
     """The design plugin's tools as registered, keyed by name."""
     from kiln.plugins.design_tools import plugin
@@ -254,13 +247,10 @@ class TestWarpingAnalysis:
         """Warping deductions should appear in the overall public printability
         score.
 
-        Tests PUBLIC-tier behavior, isolated from Pro enrichment so that a
-        Pro deduction cannot mask a missing public deduction.
+        Tests PUBLIC-tier behavior, isolated from Pro enrichment.
         """
-        # Force-disable Pro enrichment so we test the PUBLIC score path
-        # in isolation.  Without this, kiln-pro's overlay layer can
-        # raise the enriched_score back above the public deduction
-        # (see ``enrich_printability_report``'s cap formula).
+        # Force-disable Pro enrichment so this tests the public score path
+        # in isolation.
         try:
             import kiln_pro.bridge as _bridge
 

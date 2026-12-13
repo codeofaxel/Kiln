@@ -1,14 +1,9 @@
 """Auto-wrap sliced gcode as a Bambu-compatible 3MF.
 
-Bambu firmware ignores the ``gcode_file`` MQTT command for raw .gcode
-files — it only starts prints via ``project_file`` on .3mf.  Before
-this wire-up, calling ``slice_model(printer_id='bambu_a1', ...)``
-returned raw gcode and the agent had to know the Bambu-specific calling
-convention + manually invoke ``wrap_gcode_as_3mf`` before starting a
-print.  The user caught this ("kiln shoulda known to send a 3mf
-request").
+A Bambu print starts from a .3mf, so ``slice_model`` for a Bambu printer
+returns the wrapped 3MF beside the raw G-code.
 
-These tests cover the new ``_auto_wrap_bambu_3mf`` helper that:
+These tests cover the ``_auto_wrap_bambu_3mf`` helper that:
 * detects a Bambu printer_id
 * invokes the existing Bambu 3MF repackager
 * returns both the raw gcode and the wrapped 3MF paths in the response
@@ -251,7 +246,7 @@ class TestStepThumbnailSource:
     def test_no_converter_costs_the_thumbnail_not_the_print(
         self, tmp_path: Path, monkeypatch
     ) -> None:
-        """Degrades to the old behavior — blank preview, working print."""
+        """With no converter: a blank preview and a working print."""
         gcode = _write_dummy_gcode(tmp_path)
         step = tmp_path / "part.step"
         step.write_text("ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n")
@@ -283,32 +278,24 @@ class TestStepThumbnailSource:
 class TestStartGcodeSubstitutionIsAudible:
     """A successful wrap can still hand back another machine's startup.
 
-    Kiln ships one validated Bambu start sequence — the A1's — and every
-    other model falls back to it.  That fallback is deliberate and prints are
-    running on it, but until now it was announced only in a server log the
-    operator never sees, so a P2S owner received an A1 initialisation
-    sequence with nothing said.  It stopped being a corner case when the
-    relative-E fix let the other seven Bambu models slice at all.
-
-    The A1 sequence disables soft endstops and drives X negative, so the
-    substitution has to reach whoever decides to press print.
+    When a Bambu model has no start sequence of its own, Kiln uses the A1's
+    and says so in the slice result: that sequence disables soft endstops and
+    drives X negative, and whoever presses print must know.
     """
 
-    def test_uncaptured_model_returns_a_warning(self, tmp_path) -> None:
-        """A model with no captured sequence of its own still substitutes."""
+    def test_a_model_without_its_own_start_gets_no_wrap(self, tmp_path) -> None:
+        """A named printer Kiln holds no start for is not wrapped in another's, and the reply says why."""
         gcode = _write_dummy_gcode(tmp_path)
 
         threemf, warning = _auto_wrap_bambu_3mf(
             str(gcode), effective_printer_id="bambu_never_heard_of_it", stl_path=None,
         )
 
-        assert threemf is not None, "the wrap still succeeds — this is a warning"
-        assert warning is not None, "the A1 substitution passed silently"
-        assert "bambu_never_heard_of_it" in warning
-        assert "bambu_a1" in warning
+        assert threemf is None
+        assert warning and "never starts one printer on another" in warning and "Bambu Studio" in warning
 
     def test_a_captured_model_stays_silent(self, tmp_path) -> None:
-        """No warning when the file really is flavoured for the machine."""
+        """No warning when the file really is flavored for the machine."""
         gcode = _write_dummy_gcode(tmp_path)
 
         for model in ("bambu_a1", "bambu_p2s", "bambu_x1c"):
@@ -318,21 +305,16 @@ class TestStartGcodeSubstitutionIsAudible:
             assert threemf is not None
             assert warning is None, f"{model} has its own sequence, nothing to warn"
 
-    def test_result_object_carries_the_substitution(self, tmp_path) -> None:
-        """One source of truth, so every door reports the same fact."""
-        from kiln.printers.bambu_3mf import build_bambu_3mf
+    def test_the_build_itself_refuses(self, tmp_path) -> None:
+        """One source of truth, so every door meets the same refusal."""
+        from kiln.printers.bambu_3mf import NoOwnSequenceError, build_bambu_3mf
 
         gcode = _write_dummy_gcode(tmp_path)
-        result = build_bambu_3mf(
-            Path(gcode).read_text(encoding="utf-8"),
-            str(tmp_path / "out.3mf"),
-            printer_model="bambu_never_heard_of_it",
-        )
-
-        assert result.start_gcode_model == "bambu_a1"
-        assert result.requested_model == "bambu_never_heard_of_it"
-        assert "start_gcode_warning" in result.to_dict()
-
+        with pytest.raises(NoOwnSequenceError):
+            build_bambu_3mf(
+                Path(gcode).read_text(encoding="utf-8"), str(tmp_path / "out.3mf"),
+                printer_model="bambu_never_heard_of_it",
+            )
 
 class TestTheAutoWrapJoinsTheLedger:
     """``note_wrapped`` runs in the slice doors' auto-wrap as well as the

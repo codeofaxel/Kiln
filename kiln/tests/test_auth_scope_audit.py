@@ -89,7 +89,8 @@ def _tool_has_auth_check(body: str) -> bool:
 def _scopes_used(body: str) -> set[str]:
     """Return the scope strings a tool body passes to the auth checks."""
     return set(
-        re.findall(r"_check_(?:billing_)?auth\(\s*['\"]([a-z_]+)['\"]", body)
+        # A scope may carry a family before a colon (``design:decorate``).
+        re.findall(r"_check_(?:billing_)?auth\(\s*['\"]([a-z_:]+)['\"]", body)
     )
 
 
@@ -210,11 +211,9 @@ READ_ONLY_TOOLS: set[str] = {
     "estimate_price",
     "estimate_timeline",
     "suggest_material_for_order",
-    "supported_shipping_countries",
     "tax_estimate",
     "tax_jurisdiction_lookup",
     "tax_jurisdictions",
-    "validate_shipping_address",
 
     # credential_tools.py -- metadata only, never plaintext
     # (retrieve_credential returns decrypted secrets and is gated)
@@ -271,9 +270,6 @@ READ_ONLY_TOOLS: set[str] = {
     "validate_design_for_requirements",
     "validate_scad_parameters",
 
-    # enterprise_tools.py -- status query (SELECT COUNT only)
-    "database_status",
-
     # estimate_tools.py -- estimates from geometry or already-sliced
     # G-code.  The two doors that actually invoke the slicer
     # (slice_and_estimate, estimate_print_time) are gated instead.
@@ -293,7 +289,6 @@ READ_ONLY_TOOLS: set[str] = {
     # Retired: points at plan_multi_copy_split, queues nothing.
     "fleet_submit_job",
     "fleet_utilization",
-    "list_fleet_sites",
 
     # fulfillment_tools.py -- quotes, listings, status (order placement,
     # profile writes, and token issuance are gated)
@@ -575,6 +570,21 @@ class TestAuthScopeAudit:
                 for scope, names in sorted(unsatisfiable.items())
             )
         )
+
+    def test_every_scope_named_anywhere_is_satisfiable(self):
+        """The same rule for every auth check in the package, not only the
+        ones inside a scanned tool body: a check in a helper or in a module
+        that registers its tools another way gates them just the same."""
+        from kiln.auth import _scope_satisfied
+
+        src = Path(__file__).resolve().parents[1] / "src" / "kiln"
+        admin_key_scopes = {"read", "write", "admin"}
+        unsatisfiable: dict[str, list[str]] = {}
+        for path in sorted(src.rglob("*.py")):
+            for scope in _scopes_used(path.read_text(encoding="utf-8")):
+                if not _scope_satisfied(scope, admin_key_scopes):
+                    unsatisfiable.setdefault(scope, []).append(path.name)
+        assert not unsatisfiable, unsatisfiable
 
     def test_plugin_tools_are_scanned(self, tools: dict[str, str]):
         """Sanity check: the audit must see the plugin tools, not just server.py.

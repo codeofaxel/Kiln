@@ -26,56 +26,30 @@ what the panel paints the instant the result lands, and the agent's own
 watch loop (the repeated ``monitor_print`` calls it was already making)
 keeps a panel current on a host that grants the view no callback.
 
-The camera frame does NOT ride.  One base64 frame under
-``kiln_monitor.camera.image_base64`` is a couple of hundred thousand
-characters, almost the whole result.  The hosts that render this panel
-also hand ``structuredContent`` to the model as text, so a client refuses
-the whole result ("exceeds maximum allowed tokens"), writes it to a file,
-and renders no panel — the frame costs the text report AND the panel it
-was meant to feed.  The stage keeps the same rule for geometry
-(``local_stage.py``, WHY THE GEOMETRY DOES NOT RIDE THE RESULT); this is
-that rule on the monitor door.
-
-The panel fetches the frame itself: it polls ``kiln_monitor_snapshot``
-with ``include_camera`` through the host's ``tools/call`` proxy, exactly
-as the stage's view fetches geometry through ``kiln_viewer_payload`` — a
-route that works on a rendering host once the verb stands on the tool
-list from install (a host caches that list at
-initialize and ignores ``list_changed``, so a verb registered at the
-first resource read is one the host never learns).  The snapshot file the
-report saved is named in the result's ``live_monitor.snapshot_file``, for
-the agent; the report's own ``Camera:`` line says where the PERSON sees
-the camera (see WHAT THE RESULT SAYS ABOUT THE PANEL below), because a
-bare temp path is what an agent relays when that line is all it has.
-``KILN_MONITOR_INLINE_CAMERA=1`` restores
-the inline frame for a host that renders panels, cannot proxy tools back,
-and whose operator has decided the context is worth it — an opt-in to a
-measured cost, not a tuning knob.
+The camera frame does NOT ride the result.  The panel fetches it itself:
+it polls ``kiln_monitor_snapshot`` with ``include_camera`` through the
+host's ``tools/call`` proxy, as the stage's view fetches geometry through
+``kiln_viewer_payload``.  The verb is registered at install, so it is on
+the tool list the host reads at initialize.  The snapshot file the report
+saved is named in the result's ``live_monitor.snapshot_file``, for the
+agent; the report's own ``Camera:`` line says where the PERSON sees the
+camera (see WHAT THE RESULT SAYS ABOUT THE PANEL below).
+``KILN_MONITOR_INLINE_CAMERA=1`` puts the frame in the result for a host
+that renders panels and cannot proxy tools back.
 
 WHAT THE RESULT SAYS ABOUT THE PANEL
 ------------------------------------
-A web chat linked to a desktop client can drive the desktop's LOCAL
-servers remotely.  The MCP client is still the desktop's, so this process
-sees the MCP Apps extension declared at initialize and attaches the
-payload, and a model reading a description that says the tool "opens" the
-panel tells the person the live monitor is open and quotes the saved
-frame's temp path.  No panel is drawn: the surface showing the
-conversation is a web page, not the client that made the declaration.
-Unless the result says whether a panel is really there, the model says
-what the description promised.
-
-So every monitor result carries a ``Live monitor:`` line in the text
-report and a ``live_monitor`` block in ``structuredContent``, graded by
-the evidence this process actually holds:
+A declared MCP Apps extension does not prove a panel is drawn where the
+person is looking, so every monitor result carries a ``Live monitor:``
+line in the text report and a ``live_monitor`` block in
+``structuredContent``, graded by the evidence this process actually holds:
 
 * ``none`` — the host declared nothing and has read no panel document.
   The payload is withheld, the line names the web monitor
   (``app.kiln3d.com/monitor``), and no panel is claimed.
 * ``attached`` — the host DECLARED the extension, nothing more.  The
   payload rides; the line says it is attached and where to look if no
-  panel is drawn.  This is the posture the web-chat case runs under, and
-  the one place the server cannot tell a rendering client from a web chat
-  driving it, so it says both halves.
+  panel is drawn.
 * ``open`` — the host has READ the monitor document this session, or a
   panel has polled ``kiln_monitor_snapshot``: the panel is proven to draw
   here, and the line says it is open and refreshing itself.
@@ -111,6 +85,7 @@ import re
 import time
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.mcp_compat import (
     result_is_error,
     result_structured_content,
@@ -131,10 +106,8 @@ logger = logging.getLogger(__name__)
 _OPT_OUT_ENV = "KILN_NO_LOCAL_MONITOR"
 
 #: Opt IN to the camera frame riding the result payload — the
-#: ``KILN_STAGE_INLINE_GEOMETRY`` lever's monitor twin.  Off by default,
-#: and not as a preference: the module docstring records the 203,140-
-#: character result that inlining produced and the panel it failed to
-#: open.  The panel fetches the frame through its own poll verb instead.
+#: ``KILN_STAGE_INLINE_GEOMETRY`` lever's monitor twin.  Off by default;
+#: the panel fetches the frame through its own poll verb instead.
 _INLINE_CAMERA_ENV = "KILN_MONITOR_INLINE_CAMERA"
 
 #: What the lean result says in the frame's place.  The agent reads
@@ -235,8 +208,7 @@ _CAMERA_PATH_LINE = re.compile(r"^Camera: (?P<path>\S+\.jpe?g)[ \t]*$", re.MULTI
 #: Tools whose success result is a monitoring answer about a printer, so
 #: opening (or refreshing) the live panel on it is what the user wanted.
 #:
-#: Reviewed, not derived — with the reviewing anchored, like the stage's
-#: roster.  IN: the one-shot report and its structured/vision sibling —
+#: IN: the one-shot report and its structured/vision sibling —
 #: both are "how's my print?" answered, and the agent's repeated calls to
 #: them are the panel's heartbeat.  OUT, with reasons: ``printer_status``
 #: is programmatic plumbing called from prep flows where a panel would be
@@ -271,8 +243,7 @@ def enabled() -> bool:
 def inline_camera_enabled() -> bool:
     """Whether the camera frame rides the RESULT, or only the panel's poll.
 
-    Default OFF — see the module docstring for the measured result that
-    decided it.  ``KILN_MONITOR_INLINE_CAMERA=1`` opts a host back in.
+    Default OFF.  ``KILN_MONITOR_INLINE_CAMERA=1`` opts a host in.
     Anything else reads as off, the bare-value spellings included, so
     ``=0`` means lean too.
     """
@@ -382,8 +353,7 @@ def _camera_frame(printer_name: str | None, status: dict | None) -> tuple[str | 
     """(base64 frame, note).  The room-camera rule lives HERE, server-side:
     a frame is fetched only while the just-read state is an active print."""
     # Through the headline: a print that raised a fault, or whose reading
-    # expired, is still a print on the bed.  Reading the bare word turned the
-    # camera off at the exact moment someone wanted to see what happened.
+    # expired, is still a print on the bed and keeps its camera.
     state = row_run_state((status or {}).get("printer") or {})
     if not is_active_print_state(state):
         return None, "camera is off while no print is active"
@@ -401,7 +371,7 @@ def _camera_frame(printer_name: str | None, status: dict | None) -> tuple[str | 
         if waiting:
             return None, waiting
         # The camera's own reason (liveview off, not a picture) is the note.
-        return None, f"camera unavailable: {exc}" if str(exc) else "camera unavailable"
+        return None, f"camera unavailable: {_plain_words.said(exc)}" if str(exc) else "camera unavailable"
 
 
 def _addon_note(exc: BaseException) -> str | None:
@@ -443,7 +413,10 @@ def _camera_addon_block(printer_name: str | None, status: dict | None) -> dict[s
 #: image may load from any origin but the document's own), so the relay's
 #: loopback origin is named here — the ONE loosening this panel asks for,
 #: and the reason the video relay is pinned to :data:`VIDEO_RELAY_PORT`.
+#: Pictures only: the panel opens no connection, and the empty connect list
+#: is stated so a host that reviews panels reads the whole policy.
 PANEL_CSP: dict[str, list[str]] = {
+    "connectDomains": [],
     "resourceDomains": ["http://127.0.0.1:8081", "http://localhost:8081"],
 }
 
@@ -532,9 +505,7 @@ def compose_local_payload(
     # Capabilities are a fact about the machine, read once: the panel asks
     # for them on its first poll of a print and never again,
     # so the full status shape rides only that poll (the hosted door makes
-    # the same lite/full choice from the same flag).  Before this flag was
-    # accepted here the ask was silently ignored and the panel never learned
-    # whether the machine could pause.
+    # the same lite/full choice from the same flag).
     status, status_failure = _direct_status(
         printer_name, detail="full" if include_capabilities else "lite"
     )
@@ -604,6 +575,7 @@ def _register_resource(mcp: Any) -> bool:
         # it holds.
         _register_snapshot_verb(mcp)
         _register_control_verb(mcp)
+        _register_twin_verb(mcp)
         return doc
 
     mcp.add_resource(
@@ -629,12 +601,10 @@ def _register_snapshot_verb(mcp: Any) -> bool:
     """Register ``kiln_monitor_snapshot`` — the panel's own poll verb.
 
     Idempotent and never raises.  Registered at ``install``, so it is on the
-    tool list a host caches at initialize: with the lean result this verb is
-    the panel's ONLY route to a camera frame, and a verb registered later,
-    at the first resource read, is one the host never learns — it ignores
-    ``list_changed``, and every fetch fails into "unavailable".  App-only
-    (``visibility: ["app"]``): hosts that honour the hint hide it from the
-    model, so the cost of standing is one row on the wire.
+    tool list a host reads at initialize; with the lean result this verb is
+    the panel's only route to a camera frame.  App-only
+    (``visibility: ["app"]``): hosts that honor the hint hide it from the
+    model.
     """
     try:
         registry = getattr(getattr(mcp, "_tool_manager", None), "_tools", None)
@@ -678,8 +648,7 @@ def _register_snapshot_verb(mcp: Any) -> bool:
 #: Panel action word -> the public control tool it rides.  The hosted door
 #: keeps the same three (kiln-pro ``MONITOR_CONTROL_ACTIONS``); the local
 #: door spells them here because the panel's buttons call one verb by name
-#: wherever the panel is served, and until this stood the locally served
-#: panel's Pause and Stop failed with "Couldn't reach your printer".
+#: wherever the panel is served.
 MONITOR_CONTROL_ACTIONS: dict[str, str] = {
     "pause": "pause_print",
     "resume": "resume_print",
@@ -723,14 +692,12 @@ def _control(action: str | None, printer_name: str | None) -> dict[str, Any]:
         out = getattr(_srv, tool)(**kwargs)
     except Exception as exc:  # noqa: BLE001 — the refusal's own words, never a raise into the host
         return {"status": "refused", "action": action,
-                "failure": {"code": "CONTROL_ERROR", "message": str(exc)}}
+                "failure": {"code": "CONTROL_ERROR", "message": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}}
     if isinstance(out, dict) and out.get("confirmation_required"):
         # cancel_print under KILN_CONFIRM_MODE answers with a token for
-        # confirm_action, and nothing in the panel can call that: the
-        # machine was not asked, and "accepted" would have said it was
-        # (the pill read "Stopping…" over a print that kept going).  The
-        # gate is kept, not skipped -- the confirmation is the person's to
-        # give, through their agent.
+        # confirm_action, which the panel cannot call: the machine was not
+        # asked, so this is refused, never "accepted".  The confirmation is
+        # the person's to give, through their agent.
         gerund, verb = _CONFIRM_WORDS.get(action, ("changing", "change"))
         return {"status": "refused", "action": action,
                 "failure": {"code": "CONFIRMATION_REQUIRED",
@@ -777,6 +744,152 @@ def _register_control_verb(mcp: Any) -> bool:
         return True
     except Exception:
         logger.warning("local monitor: control verb failed", exc_info=True)
+        return False
+
+
+#: The largest gzipped toolpath the twin verb hands the panel.  A toolpath
+#: past it is left out whole with a note, never cut short: a partial file
+#: would draw a confidently wrong layer view.
+MAX_TWIN_TOOLPATH_GZ_BYTES = 8 * 1024 * 1024
+
+#: The panel's twin verb name, the one the panel asks for wherever it is
+#: served.
+MONITOR_TWIN_TOOL = "kiln_monitor_twin"
+
+
+def local_twin(printer_name: str | None = None) -> dict[str, Any]:
+    """The live print's 3D twin, read from what this computer sent to the printer.
+
+    The answer the panel's 3D view parses, keyed by ``status``:
+
+    * ``ok`` -- ``payload`` is the ``kiln.mesh.v1`` stage payload of the
+      model the print was sliced from, standing on the printer's plate;
+    * ``no_mesh`` -- the print's toolpath is here and its model is not (a
+      G-code file sliced elsewhere), so the panel draws the layers only;
+    * ``refused`` -- Kiln has not started a print on this computer that it
+      kept a copy of, said in ``failure``.
+
+    ``file_name`` is the print's own file name: the panel shows a twin only
+    when it names the job on screen.  ``gcode_gz_base64`` carries the
+    gzipped toolpath for the layer view, or ``toolpath_note`` says why it
+    was left out.  Never raises.
+    """
+    from kiln.monitor_twin import active_twin
+
+    record = active_twin(printer_name)
+    if not isinstance(record, dict):
+        return {
+            "status": "refused",
+            "failure": {
+                "code": "TWIN_NOT_RETAINED",
+                "message": (
+                    "Kiln draws a print in 3D when it sliced and started that print on this "
+                    "computer, and it hasn't here yet. The camera and readings above are live."
+                ),
+            },
+        }
+    out: dict[str, Any] = {"file_name": record.get("file_name")}
+
+    gcode_path = str(record.get("gcode") or "")
+    has_gcode = bool(gcode_path) and os.path.isfile(gcode_path)
+    if has_gcode:
+        out.update(_twin_toolpath(gcode_path))
+
+    payload = _twin_mesh_payload(
+        str(record.get("mesh") or ""),
+        record.get("printer_name") or printer_name,
+        gcode_path if has_gcode else None,
+    )
+    if payload is None:
+        return {"status": "no_mesh", "note": "no model kept for this print", **out}
+    return {"status": "ok", "payload": payload, **out}
+
+
+def _twin_toolpath(gcode_path: str) -> dict[str, Any]:
+    """The kept toolpath, gzipped for the panel, or a note saying why not."""
+    import gzip
+
+    try:
+        with open(gcode_path, "rb") as fh:
+            gz = gzip.compress(fh.read(), compresslevel=6)
+    except OSError:
+        logger.debug("local twin: toolpath unreadable", exc_info=True)
+        return {"toolpath_note": "the print's toolpath could not be read"}
+    if len(gz) > MAX_TWIN_TOOLPATH_GZ_BYTES:
+        return {
+            "toolpath_note": (
+                f"the print's toolpath is too large to show here "
+                f"({len(gz) // (1024 * 1024)} MB compressed)"
+            )
+        }
+    return {"gcode_gz_base64": base64.b64encode(gz).decode("ascii")}
+
+
+def _twin_mesh_payload(
+    mesh_path: str, printer_name: str | None, gcode_path: str | None,
+) -> dict[str, Any] | None:
+    """The stage payload of the print's model on its printer's plate, or ``None``."""
+    if not mesh_path or not os.path.isfile(mesh_path):
+        return None
+    try:
+        from kiln.local_stage import _MAX_INLINE_PAYLOAD_BYTES, _payload_for_mesh
+        from kiln.printer_model_resolver import resolve_printer_model_for
+
+        # The plate is the printer's that ran the print: one with no model on
+        # record stands on the reference plate, never on another machine's.
+        plate = (resolve_printer_model_for(printer_name) or "") if printer_name else None
+        payload = _payload_for_mesh(
+            mesh_path,
+            plate_printer=plate,
+            gcode_path=gcode_path,
+            max_bytes=_MAX_INLINE_PAYLOAD_BYTES,
+        )
+    except Exception:  # noqa: BLE001 -- no model view is the layers-only answer, never a failed call
+        logger.debug("local twin: model payload not built", exc_info=True)
+        return None
+    if not isinstance(payload, dict) or payload.get("error"):
+        return None
+    return payload
+
+
+def _register_twin_verb(mcp: Any) -> bool:
+    """Register ``kiln_monitor_twin`` -- the panel's 3D view of the live print.
+
+    Idempotent and never raises; app-only, standing from install, for the
+    same host-caches-its-tool-list reason as the snapshot verb.  The panel
+    asks for it by name wherever it is served, so a panel served here and
+    a verb served only elsewhere is a 3D view that never draws.
+    """
+    try:
+        registry = getattr(getattr(mcp, "_tool_manager", None), "_tools", None)
+        if isinstance(registry, dict) and MONITOR_TWIN_TOOL in registry:
+            return True
+
+        @mcp.tool(
+            name=MONITOR_TWIN_TOOL,
+            meta={"ui": {"resourceUri": PRINT_MONITOR_RESOURCE_URI,
+                         "visibility": ["app"]}},
+        )
+        def kiln_monitor_twin(printer_name: str | None = None) -> dict:
+            """Internal support for Kiln's inline print monitor.
+
+            Returns the live print's 3D view for the panel: the model it was
+            sliced from on the printer's plate, and its toolpath for the layer
+            view, both read from what this computer sent to the printer.
+            Called by the panel itself; not useful to call directly.
+            """
+            try:
+                return {MONITOR_TWIN_TOOL: local_twin(printer_name)}
+            except Exception as exc:  # noqa: BLE001 -- the panel keeps its camera view
+                return {MONITOR_TWIN_TOOL: {
+                    "status": "unavailable",
+                    "note": _plain_words.sentence(exc),
+                    **_plain_words.detail_field(exc),
+                }}
+
+        return True
+    except Exception:
+        logger.warning("local monitor: twin verb failed", exc_info=True)
         return False
 
 
@@ -914,14 +1027,10 @@ def _install_result_hook(mcp: Any) -> bool:
             sc = result_structured_content(inner)
             sc = dict(sc) if isinstance(sc, dict) else {}
             sc[MONITOR_STRUCTURED_CONTENT_KEY] = payload
-            # The panel an earlier call opened is still polling above.  The
-            # host opens a panel for every call to a stamped tool and the
-            # server cannot keep it from appearing, so the one decision the
-            # server owns is to say so in the result — the stage's own slot
-            # — and that panel draws itself as a one-line card.  Said, never
-            # suppressed: the payload still rides for the agent.  Otherwise
-            # three status checks draw three identical live panels.
-            # ``show_panel`` is the person's ask to see it again.
+            # The panel an earlier call opened is still polling above: the
+            # result says so in the stage's own slot, and this result's panel
+            # draws itself as a one-line card.  The payload still rides for
+            # the agent.  ``show_panel`` is the person's ask to see it again.
             if not show_panel and _panel_is_live(printer_name):
                 sc["shown"] = {"repeat": "live_panel", "repeat_note": LIVE_PANEL_NOTE}
                 grade = "repeat"
@@ -940,10 +1049,8 @@ def _install_result_hook(mcp: Any) -> bool:
 def _host_proven_to_render() -> bool:
     """Whether this host has SHOWN it draws the panel, not merely said so.
 
-    The declaration at initialize is the client's claim about itself, and
-    the client is not always the surface the person is looking at (the
-    measured case in the module docstring).  Two things only a drawn panel
-    does: read the monitor document, and poll ``kiln_monitor_snapshot``.
+    Two things only a drawn panel does: read the monitor document, and poll
+    ``kiln_monitor_snapshot``.
     """
     if _host_read_the_monitor:
         return True
@@ -1022,6 +1129,7 @@ def install(mcp: Any) -> dict[str, Any]:
         "resource": False,
         "snapshot_tool": False,
         "control_tool": False,
+        "twin_tool": False,
         "stamped": 0,
     }
     if not enabled():
@@ -1033,11 +1141,11 @@ def install(mcp: Any) -> dict[str, Any]:
         logger.warning("local monitor: resource registration failed", exc_info=True)
         return out
 
-    # The panel's poll verb stands from install — the only route to a
-    # camera frame now that the result is lean, and a host caches its tool
-    # list at initialize (see _register_snapshot_verb).
+    # The panel's poll verb stands from install: the only route to a
+    # camera frame with the lean result (see _register_snapshot_verb).
     out["snapshot_tool"] = _register_snapshot_verb(mcp)
     out["control_tool"] = _register_control_verb(mcp)
+    out["twin_tool"] = _register_twin_verb(mcp)
 
     try:
         out["stamped"] = _stamp_tools(mcp)

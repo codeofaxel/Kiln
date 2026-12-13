@@ -31,7 +31,7 @@ def _grams(length_mm: float, material: str) -> float:
 
 
 def _orca_plate(types: str = "PLA;PETG;PLA", *, grams: bool = True) -> str:
-    """An OrcaSlicer three-colour plate's shape: a short header; a prime
+    """An OrcaSlicer three-color plate's shape: a short header; a prime
     tower whose every tool change notes ``; material : A -> B`` long before
     the settings block; the print; then the totals and settings at the end."""
     lines = [
@@ -164,9 +164,8 @@ class TestTheOneReader:
 
 class TestEveryDoorAgrees:
     """Every door that reports what a file is made of gives the reader's
-    answer, on the plates that broke them: an OrcaSlicer prime tower (whose
-    tool-change notes were read as the material) and a per-slot list (read
-    as one material called ``"PLA;PLA"``)."""
+    answer, including on an OrcaSlicer prime-tower plate and a per-slot
+    filament list."""
 
     @pytest.mark.parametrize("plate, label", [(_orca_plate, "PLA + PETG"), (_studio_plate, "PLA + PETG")])
     def test_listings_and_file_details_show_the_label(self, tmp_path, plate, label):
@@ -388,9 +387,6 @@ class TestOneTableAtEveryDoor:
             "kiln.cost_estimator.resolve_material instead"
         )
 
-    def test_a_ranking_price_list_is_still_there_to_name(self):
-        assert all((_SRC / rel).is_file() for rel in _RANKING_PRICES)
-
 
 _MATERIALS = {"PLA", "PETG", "ABS", "TPU", "ASA", "NYLON", "PC"}
 #: A name that says a mapping holds a density or a price.
@@ -487,18 +483,13 @@ def _restated_pla_density() -> list[str]:
     return sorted(found)
 
 
-#: Price tables that rank materials against each other rather than estimate
-#: a print; their prices are relative.  Listed so the gate names them.
-_RANKING_PRICES = {"material_routing.py"}
-
-
 def _restated_prices() -> list[str]:
     """A table price bound to a name that says cost or price, or a price
     per kg written into text ("~$25/kg")."""
     prices = {row.cost_per_kg_usd for row in BUILTIN_MATERIALS.values()}
     found = set()
     for rel, tree in _modules():
-        if rel == "cost_estimator.py" or rel in _RANKING_PRICES:
+        if rel == "cost_estimator.py":
             continue
         for node in ast.walk(tree):
             if (
@@ -631,7 +622,7 @@ class TestTheWrapDoorReadsTheFile:
         )
         with patch("kiln.server._check_auth", return_value=None), \
                 patch("kiln.server._check_rate_limit", return_value=None), \
-                patch("kiln.server._get_adapter", return_value=BambuAdapter("192.0.2.1", "code", "serial")):
+                patch("kiln.server._get_adapter", return_value=BambuAdapter("192.0.2.1", "code", "serial", printer_model="bambu_a1")):
             from kiln.server import wrap_gcode_as_3mf
 
             result = wrap_gcode_as_3mf(gcode_path=gcode)
@@ -649,7 +640,7 @@ class TestTheWrapDoorReadsTheFile:
 #: The per-filament settings a slicer writes as one list per file.
 _SETTING_WORDS = ("filament_type", "filament_colo", "filament_density", "filament_diameter")
 
-#: Readers of the colour, density and diameter lists that predate the one
+#: Readers of the color, density and diameter lists that predate the one
 #: reader.  Each moves into kiln.gcode in its own change; the gate fails
 #: when one is gone from this list's file so the list only ever shrinks,
 #: and fails on any reader not on it.  The file's TYPE has no entry: it is
@@ -709,12 +700,35 @@ def _setting_strings() -> dict[tuple[str, str], str]:
             for word in _SETTING_WORDS:
                 if word in low and re.search(r"[;=:\\\[^$]", text) and (rel, text) not in _NOT_READERS:
                     found[(rel, word)] = text
-            # A material comment PATTERN: regex syntax beside "material:",
-            # never a sentence that happens to say "material:".
-            regex_syntax = re.search(r"\\[sdw]|^\^|^\s*;|\[:=\]|\(\.[+*]\??\)", text)
-            if re.search(r"material(?:\\s[*+?]?|[^\w])*[:=]", low) and regex_syntax:
+            if _reads_a_material_comment(text):
                 found[(rel, "material")] = text
     return found
+
+
+def _reads_a_material_comment(text: str) -> bool:
+    """A material comment PATTERN: regex syntax beside "material:", never a
+    sentence that happens to say "material:", and never a regex alternation
+    or group that only names materials among other words."""
+    regex_syntax = re.search(r"\\[sdw]|^\^|^\s*;|\[:=\]|\(\.[+*]\??\)", text)
+    return bool(regex_syntax and re.search(r"material(?:\\s[*+?]?|[^\w|(])*[:=]", text.lower()))
+
+
+class TestTheMaterialCommentDetector:
+    @pytest.mark.parametrize("pattern", [
+        r";\s*material\s*[:=]",
+        r"^;\s*material\s*[:=]",
+        r"; material: (\w+)",
+        r'"material"\s*:',
+        r"(material)\s*:",
+        r"\[material\]\s*=",
+    ])
+    def test_a_reader_of_a_files_material_is_caught(self, pattern):
+        assert _reads_a_material_comment(pattern)
+
+    def test_words_asking_for_several_colors_are_not_a_reader(self):
+        from kiln.color_route import _COLOR_WORDS
+
+        assert not _reads_a_material_comment(_COLOR_WORDS.pattern)
 
 
 class TestTheSettingsBlockHasOneReader:

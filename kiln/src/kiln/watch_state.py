@@ -180,9 +180,9 @@ def _camera_state(adapter: Any) -> dict[str, Any]:
     registered = getattr(adapter, "external_camera", None)
     if registered is not None:
         return {"readable": True, "source": "registered"}
-    own = bool(getattr(getattr(adapter, "capabilities", None), "can_snapshot", False))
+    # No camera of the person's is registered, so a camera Kiln can read is the printer's own.
     readable = adapter_has_camera(adapter)
-    return {"readable": readable, "source": "printer" if readable and own else None}
+    return {"readable": readable, "source": "printer" if readable else None}
 
 
 def _stall_threshold_seconds() -> float:
@@ -281,7 +281,7 @@ def _attach_fault_banner(inner: Any, ctx: Any, name: str | None) -> None:
     MCP gives a server no way to push a message into the model's context;
     the only channel is the results of the calls the agent makes.  So the
     banner rides EVERY result while a watched printer is faulted -- the
-    agent polling ``ams_status`` for a colour change sees it there, on the
+    agent polling ``ams_status`` for a color change sees it there, on the
     call it is actually making, instead of on the one it did not think to
     make.  It rides twice: as ``printer_fault`` in the structured content
     for a host that renders that, and as a text block for a host that
@@ -415,6 +415,56 @@ def _watch_state(printer_name: str) -> dict[str, Any]:
         ) or None,
         "stall_seconds": min(int(getattr(w, "_stall_timeout", 0) or 0) for w in live) or None,
     }
+
+
+def printers_watched_here() -> list[str]:
+    """The printers this process is watching a print on right now.
+
+    Read from the same registries the watch state reports: a running print
+    watchdog, a live background watch, a running first-layer session or an
+    active health session.  A process that never loaded Kiln's server (the
+    terminal, the bridge supervisor) watches nothing.  Never raises; a reader
+    that fails counts its printer as watched, so anything waiting for the
+    watching to end waits rather than guessing it is over.
+    """
+    import sys
+
+    srv = sys.modules.get("kiln.server")
+    if srv is None:
+        return []
+    names: set[str] = set()
+    try:
+        with srv._print_watchdogs_lock:
+            names.update(srv._print_watchdogs)
+        for registry in ("_watchers", "_first_layer_monitors"):
+            for item in list(getattr(srv, registry, {}).values()):
+                name = getattr(item, "_printer_name", None)
+                if isinstance(name, str) and name:
+                    names.add(name)
+        health = sys.modules.get("kiln.print_health_monitor")
+        if health is not None:
+            for session in health.get_print_health_monitor().list_sessions():
+                names.add(session.printer_name)
+    except Exception:  # noqa: BLE001 — what could not be listed is not watched
+        logger.debug("watched printers not listed", exc_info=True)
+    readers = (
+        (_watchdog_state, "running"),
+        (_watch_state, "active"),
+        (_first_layer_state, "active"),
+        (_health_state, "active"),
+    )
+    watched = []
+    for name in sorted(names):
+        for read, key in readers:
+            try:
+                seen = bool(read(name).get(key))
+            except Exception:  # noqa: BLE001 — unreadable is not proof it stopped
+                logger.debug("watch reader failed for %r", name, exc_info=True)
+                seen = True
+            if seen:
+                watched.append(name)
+                break
+    return watched
 
 
 def _vision_state() -> dict[str, Any]:

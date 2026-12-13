@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.preview_render import downscale_png, effective_supersample
 from kiln.untrusted_zip import UntrustedZipFile
 
@@ -746,18 +747,17 @@ def _build_model_settings(parsed: list[_ParsedPart], groups: list[list[int]]) ->
 # ---------------------------------------------------------------------------
 
 
-def _build_project_settings(flush_matrix_str: str) -> str:
-    """Build ``Metadata/project_settings.config`` — the purge volumes."""
+def _build_project_settings(flush_matrix_str: str, filaments: list[str] | None = None) -> str:
+    """Build ``Metadata/project_settings.config``: the purge volumes, and each slot's filament when every slot names one."""
     import json
 
     values = [str(int(float(v))) for v in flush_matrix_str.split()]
-    return json.dumps(
-        {
-            "flush_volumes_matrix": values,
-            "flush_multiplier": ["1"],
-        },
-        indent=2,
-    )
+    settings: dict[str, Any] = {"flush_volumes_matrix": values, "flush_multiplier": ["1"]}
+    if filaments and all(filaments):
+        from kiln.slicer_filament import safe_filament_type
+
+        settings["filament_type"] = [safe_filament_type(name) for name in filaments]
+    return json.dumps(settings, indent=2)
 
 
 # ---------------------------------------------------------------------------
@@ -776,14 +776,21 @@ def _resolve_plate(
 
 
 def plate_bed(
-    plate_width: float, plate_depth: float, printer_id: str | None,
+    plate_width: float, plate_depth: float, printer_id: str | None, *, several_filaments: bool = False,
 ) -> tuple[float, float, float | None, str]:
-    """``(width, depth, height, words)`` of the bed a plate is laid out for."""
+    """``(width, depth, height, words)`` of the bed a plate is laid out for:
+    with *several_filaments*, the bed the printer's nozzles print on when its
+    record states one (:func:`kiln.printers.bed_fit.two_nozzle_bed`) and the
+    plate is sliced for them here (:func:`kiln.maker_slicer.is_ready`); a
+    plate sliced for one nozzle is laid out on the printer's own bed."""
     if printer_id:
         try:
-            from kiln.printers.bed_fit import get_printer_display_name, printer_bed
+            from kiln.maker_slicer import is_ready
+            from kiln.printers.bed_fit import get_printer_display_name, printer_bed, two_nozzle_bed
+            from kiln.slicer_profiles import printer_nozzles
 
-            bed = printer_bed(printer_id)
+            several = several_filaments and is_ready(printer_nozzles(printer_id))
+            bed = (two_nozzle_bed(printer_id) if several else None) or printer_bed(printer_id)
         except Exception:  # noqa: BLE001 — placement is advisory, never fatal
             bed = None
             logger.debug("build volume lookup failed for %r", printer_id,
@@ -832,7 +839,7 @@ def _plate_translation(
     tx = plate_width / 2.0 - (min_x + max_x) / 2.0
     ty = plate_depth / 2.0 - (min_y + max_y) / 2.0
     tz = -min_z
-    # 0.0 + x normalises -0.0 (e.g. -min(0.0)) out of the emitted XML
+    # 0.0 + x normalizes -0.0 (e.g. -min(0.0)) out of the emitted XML
     return (0.0 + tx, 0.0 + ty, 0.0 + tz)
 
 
@@ -944,6 +951,75 @@ def auto_arrange_parts(
 
 
 # ---------------------------------------------------------------------------
+# The plate's materials
+# ---------------------------------------------------------------------------
+
+
+def _specified_materials(parts: list[ColorPart]) -> list[str]:
+    """The materials *parts* name, in order, blanks left out."""
+    return [p.material for p in parts if p.material and p.material.strip()]
+
+
+def _material_check(materials: list[str]) -> dict[str, Any] | None:
+    """Kiln's multi-material check for *materials*, or ``None`` with none named."""
+    if not materials:
+        return None
+    try:
+        from kiln.material_safety import (  # lazy import keeps startup lean
+            check_material_compatibility,
+        )
+
+        return check_material_compatibility(materials)
+    except ImportError:
+        logger.debug("kiln.material_safety not available — skipping safety check")
+        return None
+
+
+def _unsafe_materials(safety_result: dict[str, Any]) -> dict[str, Any]:
+    """The refusal for materials that must never share a print."""
+    return {
+        "success": False,
+        "error": "⛔ Incompatible materials — do not print. " + safety_result["message"],
+        "hardware_warnings": safety_result.get("hardware_warnings", []),
+        "safety": safety_result,
+    }
+
+
+def _safety_fields(safety_result: dict[str, Any]) -> dict[str, Any]:
+    """The material check's fields as a plate result carries them."""
+    fields: dict[str, Any] = {
+        "safety_level": safety_result["level"],
+        "safety_message": safety_result["message"],
+    }
+    if safety_result.get("hardware_warnings"):
+        fields["hardware_warnings"] = safety_result["hardware_warnings"]
+    if safety_result.get("pairs"):
+        fields["material_pairs"] = safety_result["pairs"]
+    if safety_result.get("basic"):
+        # Kiln's check did not answer: the pairs that must never share a
+        # print were still refused, and every other purge is the
+        # conservative default.  Say why, once.
+        fields["safety_basic"] = True
+        fields["safety_caution"] = safety_result.get("caution", "")
+    return fields
+
+
+def plate_material_safety(parts: list[ColorPart]) -> dict[str, Any]:
+    """The composer's material verdict for *parts*, without composing.
+
+    The same safety fields a composed plate carries, or the composer's own
+    refusal, so the call that prints a plate built earlier says what its
+    preview said.
+    """
+    safety_result = _material_check(_specified_materials(parts))
+    if safety_result is None:
+        return {"success": True}
+    if not safety_result["safe"]:
+        return _unsafe_materials(safety_result)
+    return {"success": True, **_safety_fields(safety_result)}
+
+
+# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
@@ -955,8 +1031,14 @@ def compose_multicolor_3mf(
     plate_width: float = 256.0,
     plate_depth: float = 256.0,
     printer_id: str | None = None,
+    color_only: bool = False,
 ) -> dict[str, Any]:
-    """Compose a multi-color / multi-material .3mf from multiple STL files."""
+    """Compose a multi-color / multi-material .3mf from multiple STL files.
+
+    *color_only* is the caller's word that the parts' colors ARE the look
+    (a mark set flush, a color picture split into pieces, color bands):
+    the file then says so (:mod:`kiln.color_only`), with extruder 1 as the
+    part, and a print that would put it in one filament is held."""
     if not parts:
         return {"success": False, "error": "No parts provided — need at least one ColorPart."}
 
@@ -992,35 +1074,18 @@ def compose_multicolor_3mf(
                     f"same mesh ({Path(part.stl_path).name}) at the same position "
                     f"({part.x:.1f}, {part.y:.1f}, {part.z:.1f}) — they would print "
                     "stacked on top of each other. Run the parts through "
-                    "auto_arrange_parts() or give each copy distinct x/y."
+                    "`auto_arrange_parts` or give each copy distinct x/y."
                 ),
             }
         seen_placements[placement] = i
 
     # -----------------------------------------------------------------------
     # -----------------------------------------------------------------------
-    safety_result: dict[str, Any] | None = None
     flush_matrix_str: str | None = None
-    specified_materials = [p.material for p in parts if p.material and p.material.strip()]
-    if specified_materials:
-        try:
-            from kiln.material_safety import (  # lazy import keeps startup lean
-                check_material_compatibility,
-            )
-
-            safety_result = check_material_compatibility(specified_materials)
-            if not safety_result["safe"]:
-                return {
-                    "success": False,
-                    "error": (
-                        "⛔ Incompatible materials — do not print. "
-                        + safety_result["message"]
-                    ),
-                    "hardware_warnings": safety_result.get("hardware_warnings", []),
-                    "safety": safety_result,
-                }
-        except ImportError:
-            logger.debug("kiln.material_safety not available — skipping safety check")
+    specified_materials = _specified_materials(parts)
+    safety_result = _material_check(specified_materials)
+    if safety_result is not None and not safety_result["safe"]:
+        return _unsafe_materials(safety_result)
 
     # -----------------------------------------------------------------------
     # Parse all STL files
@@ -1063,13 +1128,16 @@ def compose_multicolor_3mf(
         except Exception as exc:
             return {
                 "success": False,
-                "error": f"Failed to parse STL for part '{part.name or part.stl_path}': {exc}",
+                "error": f"Kiln couldn't read the STL for part '{part.name or part.stl_path}': {_plain_words.said(exc)}.",
+                **_plain_words.detail_field(exc),
             }
 
     # -----------------------------------------------------------------------
     # Place the GROUP on the plate
     # -----------------------------------------------------------------------
-    plate_w, plate_d, plate_h, bed_words = plate_bed(plate_width, plate_depth, printer_id)
+    plate_w, plate_d, plate_h, bed_words = plate_bed(
+        plate_width, plate_depth, printer_id, several_filaments=len({part.extruder for part in parts}) >= 2,
+    )
     g_min_x = g_min_y = g_min_z = float("inf")
     g_max_x = g_max_y = g_max_z = float("-inf")
     for part, vertices, _ in parsed:
@@ -1136,15 +1204,16 @@ def compose_multicolor_3mf(
     try:
         _write_archive(output_path, members)
         if specified_materials:
-            flush_matrix_str = _flush_matrix_for(output_path, parsed)
+            filaments = _slot_filaments(output_path, parsed)
+            flush_matrix_str = _flush_matrix_for(filaments, safety_result)
             if flush_matrix_str:
                 members.append((
                     "Metadata/project_settings.config",
-                    _build_project_settings(flush_matrix_str),
+                    _build_project_settings(flush_matrix_str, filaments),
                 ))
                 _write_archive(output_path, members)
     except Exception as exc:
-        return {"success": False, "error": f"Failed to write 3MF archive: {exc}"}
+        return {"success": False, "error": f"Kiln couldn't write the 3MF archive: {_plain_words.said(exc)}.", **_plain_words.detail_field(exc)}
 
     total_v = sum(len(v) for _, v, _ in parsed)
     total_t = sum(len(t) for _, _, t in parsed)
@@ -1165,7 +1234,7 @@ def compose_multicolor_3mf(
         "output_path": output_path,
         "parts": len(parsed),
         "objects": len(groups),
-        "colours": len(slot_lines),
+        "colours": len(slot_lines),  # spelling-ok: wire key
         "total_vertices": total_v,
         "total_triangles": total_t,
         "extruder_map": extruder_summary,
@@ -1183,12 +1252,7 @@ def compose_multicolor_3mf(
 
     # Attach full safety report (all free)
     if safety_result is not None:
-        result["safety_level"] = safety_result["level"]
-        result["safety_message"] = safety_result["message"]
-        if safety_result.get("hardware_warnings"):
-            result["hardware_warnings"] = safety_result["hardware_warnings"]
-        if safety_result.get("pairs"):
-            result["material_pairs"] = safety_result["pairs"]
+        result.update(_safety_fields(safety_result))
         result["flush_matrix_embedded"] = bool(flush_matrix_str)
 
     result["fits_bed"] = plate_verdict["fits"]
@@ -1199,13 +1263,15 @@ def compose_multicolor_3mf(
     if safety_result and safety_result["level"] in ("caution", "conditional"):
         warning = str(safety_result["message"])
         safety_note = f" {warning}" if warning.startswith("⚠") else f" ⚠️  {warning}"
+    if safety_result and safety_result.get("basic") and safety_result.get("caution"):
+        safety_note += f" {safety_result['caution']}"
 
     if plate_verdict["fits"] is False:
         next_step = f" {plate_verdict['message']} It is not ready to print as laid out."
     else:
         next_step = (
-            f" Next step: slice_and_print('{output_path}') slices it for the printer and "
-            f"prints it, or slice_model('{output_path}') to look at the slice first."
+            f" Next step: `slice_and_print('{output_path}')` slices it for the printer and "
+            f"prints it, or `slice_model('{output_path}')` to look at the slice first."
         )
     joined_note = ""
     if joined:
@@ -1215,17 +1281,38 @@ def compose_multicolor_3mf(
             f" {pieces} parts touch, so they print as {objects}; where two "
             "overlap, the smaller one is printed in the space they share."
         )
-    colours = len(slot_lines)
+    colors = len(slot_lines)
     result["message"] = (
-        f"Created a {colours}-colour 3MF ({total_t:,} triangles): "
+        f"Created a {colors}-color 3MF ({total_t:,} triangles): "
         f"{extruder_summary}.{joined_note} "
         f"Compatible with BambuStudio (AMS), PrusaSlicer (MMU), and Cura."
         + (" Flush matrix embedded for purge tower sizing." if flush_matrix_str else "")
         + safety_note
         + next_step
     )
-
+    if color_only:
+        _say_color_only(result, [
+            {"name": part.name or f"color {part.extruder}", "filament": part.extruder} for part in parts
+        ])
     return result
+
+
+def _say_color_only(result: dict[str, Any], pieces: list[dict[str, Any]] | None) -> None:
+    """Write into *result*'s file that its look is made only of color
+    (:func:`kiln.color_only.mark_look`); a file that cannot take the note
+    says so in *result*'s warnings."""
+    from kiln.color_only import mark_look
+
+    path = result.get("output_path")
+    if not path or not result.get("success", True):
+        return
+    if mark_look(str(path), pieces):
+        result["color_only"] = True
+    else:
+        result.setdefault("warnings", []).append(
+            "The file could not record that its look is made only of color, so a printer with one "
+            "filament is not held from printing it."
+        )
 
 
 _NAME_NUMBERING_RE = re.compile(r"(?:[ ._-]*\d+|\s*\(\d+\))$")
@@ -1268,23 +1355,29 @@ def _write_archive(output_path: str, members: list[tuple[str, str | bytes]]) -> 
             zf.writestr(name, data)
 
 
-def _flush_matrix_for(output_path: str, parsed: list[_ParsedPart]) -> str | None:
-    """The purge matrix for *output_path*, one row per filament slot a slice of it loads, or ``None`` when that slice loads a single filament."""
+def _slot_filaments(output_path: str, parsed: list[_ParsedPart]) -> list[str]:
+    """Each filament slot a slice of *output_path* loads, as the material its parts name ("" for none), or ``[]`` for a single filament."""
     evidence = detect_3mf_multicolor(output_path)
     slots = int((evidence or {}).get("filament_slots_needed", 0))
     if slots < 2:
-        return None
-    try:
-        from kiln.material_safety import build_bambu_flush_matrix
-    except ImportError:
-        return None
+        return []
     per_slot: dict[int, str] = {}
     for part, _, _ in parsed:
         material = (part.material or "").strip()
         if material:
             per_slot.setdefault(part.extruder, material)
-    materials = [per_slot.get(slot, "") for slot in range(1, slots + 1)]
-    return build_bambu_flush_matrix(materials, n_slots=slots)
+    return [per_slot.get(slot, "") for slot in range(1, slots + 1)]
+
+
+def _flush_matrix_for(filaments: list[str], check: dict[str, Any] | None = None) -> str | None:
+    """The purge matrix for one filament slot per entry of *filaments*, or ``None`` for fewer than two.  *check* is the material check already made for these parts, read for each pair's purge."""
+    if len(filaments) < 2:
+        return None
+    try:
+        from kiln.material_safety import build_bambu_flush_matrix
+    except ImportError:
+        return None
+    return build_bambu_flush_matrix(filaments, n_slots=len(filaments), check=check)
 
 
 # ---------------------------------------------------------------------------
@@ -1293,6 +1386,10 @@ def _flush_matrix_for(output_path: str, parsed: list[_ParsedPart]) -> str | None
 #: Sidecar config naming each part's type and extruder (Bambu family).
 _BAMBU_CONFIG = "metadata/model_settings.config"
 _PRUSA_CONFIG = "metadata/slic3r_pe_model.config"
+#: The pauses and color changes a person placed at layer heights in an
+#: Orca-family project: part of what they made, so a copy keeps them
+#: (:func:`_layer_stops_only`), and none of the G-code such a list can carry.
+_PER_LAYER_GCODE = "metadata/custom_gcode_per_layer.xml"
 
 
 #: A sidecar the hardened reader turned away: present, but not to be read.
@@ -1343,7 +1440,7 @@ def prusa_multipart_copy(input_path: str, out_path: str) -> bool:
 
 @dataclass
 class _CopyVolume:
-    """One part of one build object in the PrusaSlicer copy."""
+    """One part of one build object in a plate rewrite."""
 
     placed: Any
     info: Any
@@ -1352,115 +1449,125 @@ class _CopyVolume:
     name: str
 
 
+def _plate_build_objects(zf: Any, tp: Any) -> list[tuple[Any, list[_CopyVolume]]] | None:
+    """Every build object of the opened 3MF *zf* with its placed parts (mesh,
+    world transform, extruder, mirror flag, name), in build order, for both
+    plate rewrites; ``None`` when the file cannot be read that way (no model,
+    a refused sidecar, a part that is not plain, a PrusaSlicer object of
+    several volumes, an object placed twice, or past the reader's budget)."""
+    archive = tp._ModelArchive(zf, [], keep_mesh=True)
+    root_transform = archive.root_transform_mm()
+    if archive.root is None or root_transform is None:
+        return None
+
+    bambu = _sidecar_root(zf, _BAMBU_CONFIG)
+    prusa = _sidecar_root(zf, _PRUSA_CONFIG)
+    if bambu is _REFUSED or prusa is _REFUSED:
+        logger.info("Plate rewrite refused: a sidecar config was refused")
+        return None
+    object_extruder: dict[int, int] = {}
+    part_config: dict[tuple[int, int], tuple[str, int | None]] = {}
+    if bambu is not None:
+        for obj in bambu.iter("object"):
+            oid = _int_value(obj.get("id"))
+            if oid is None:
+                continue
+            for md in obj.findall("metadata"):
+                if md.get("key") == "extruder":
+                    ext = _int_value(md.get("value"))
+                    if ext is not None:
+                        object_extruder[oid] = ext
+            for part_el in obj.findall("part"):
+                pid = _int_value(part_el.get("id"))
+                if pid is None:
+                    continue
+                ext = None
+                for md in part_el.findall("metadata"):
+                    if md.get("key") == "extruder":
+                        ext = _int_value(md.get("value"))
+                part_config[(oid, pid)] = (
+                    part_el.get("subtype") or "normal_part", ext,
+                )
+    prusa_extruder: dict[int, int] = {}
+    if prusa is not None:
+        for obj in prusa.iter("object"):
+            if len(obj.findall("volume")) > 1:
+                return None
+            oid = _int_value(obj.get("id"))
+            for md in obj.iter("metadata"):
+                if md.get("key") == "extruder" and oid is not None:
+                    ext = _int_value(md.get("value"))
+                    if ext is not None:
+                        prusa_extruder.setdefault(oid, ext)
+
+    placement_budget = tp._MAX_RETAINED_ELEMENTS
+    entry_budget = tp._MAX_KEPT_MESH_ENTRIES
+    placements = entries = 0
+    items: list[tuple[Any, list[_CopyVolume]]] = []
+    for placed in archive.placements(root_transform=root_transform):
+        placements += 1
+        if placements > placement_budget:
+            logger.info(
+                "Plate rewrite refused: more than %d placements",
+                placement_budget,
+            )
+            return None
+        if not placed.ancestry:
+            items.append((placed, []))
+        info = archive.mesh(placed)
+        if info is None or not items:
+            continue
+        root = items[-1][0]
+        n_vertices = len(info.vertices)
+        tri = info.tri_idx
+        entries += n_vertices + len(tri)
+        if entries > entry_budget:
+            logger.info(
+                "Plate rewrite refused: more than %d vertices "
+                "and triangles across placements", entry_budget,
+            )
+            return None
+        if len(tri) == 0 or (tri < 0).any() or (tri >= n_vertices).any():
+            return None
+        subtype, part_ext = part_config.get(
+            (root.object_id, placed.object_id), ("normal_part", None),
+        )
+        if subtype != "normal_part":
+            return None
+        m = placed.transform
+        determinant = (
+            m[0] * (m[4] * m[8] - m[5] * m[7])
+            - m[1] * (m[3] * m[8] - m[5] * m[6])
+            + m[2] * (m[3] * m[7] - m[4] * m[6])
+        )
+        items[-1][1].append(_CopyVolume(
+            placed=placed,
+            info=info,
+            extruder=(
+                part_ext
+                or prusa_extruder.get(placed.object_id)
+                or object_extruder.get(root.object_id)
+                or object_extruder.get(placed.object_id)
+                or 1
+            ),
+            # A mirror turns every triangle inside out.
+            flip=determinant < 0,
+            name=placed.name or "",
+        ))
+    roots = [(root.part, root.object_id) for root, _ in items]
+    if len(set(roots)) != len(roots):
+        return None
+    return items
+
+
 def _write_prusa_multipart_copy(input_path: str, out_path: str) -> bool:
     import io
 
     from kiln import threemf_parser as tp
 
     with UntrustedZipFile(input_path) as zf:
-        archive = tp._ModelArchive(zf, [], keep_mesh=True)
-        root_transform = archive.root_transform_mm()
-        if archive.root is None or root_transform is None:
-            return False
-
-        bambu = _sidecar_root(zf, _BAMBU_CONFIG)
-        prusa = _sidecar_root(zf, _PRUSA_CONFIG)
-        if bambu is _REFUSED or prusa is _REFUSED:
-            logger.info("PrusaSlicer multi-part copy refused: a sidecar config was refused")
-            return False
-        object_extruder: dict[int, int] = {}
-        part_config: dict[tuple[int, int], tuple[str, int | None]] = {}
-        if bambu is not None:
-            for obj in bambu.iter("object"):
-                oid = _int_value(obj.get("id"))
-                if oid is None:
-                    continue
-                for md in obj.findall("metadata"):
-                    if md.get("key") == "extruder":
-                        ext = _int_value(md.get("value"))
-                        if ext is not None:
-                            object_extruder[oid] = ext
-                for part_el in obj.findall("part"):
-                    pid = _int_value(part_el.get("id"))
-                    if pid is None:
-                        continue
-                    ext = None
-                    for md in part_el.findall("metadata"):
-                        if md.get("key") == "extruder":
-                            ext = _int_value(md.get("value"))
-                    part_config[(oid, pid)] = (
-                        part_el.get("subtype") or "normal_part", ext,
-                    )
-        prusa_extruder: dict[int, int] = {}
-        if prusa is not None:
-            for obj in prusa.iter("object"):
-                if len(obj.findall("volume")) > 1:
-                    return False
-                oid = _int_value(obj.get("id"))
-                for md in obj.iter("metadata"):
-                    if md.get("key") == "extruder" and oid is not None:
-                        ext = _int_value(md.get("value"))
-                        if ext is not None:
-                            prusa_extruder.setdefault(oid, ext)
-
-        placement_budget = tp._MAX_RETAINED_ELEMENTS
-        entry_budget = tp._MAX_KEPT_MESH_ENTRIES
-        placements = entries = 0
-        items: list[tuple[Any, list[_CopyVolume]]] = []
-        for placed in archive.placements(root_transform=root_transform):
-            placements += 1
-            if placements > placement_budget:
-                logger.info(
-                    "PrusaSlicer multi-part copy refused: more than %d placements",
-                    placement_budget,
-                )
-                return False
-            if not placed.ancestry:
-                items.append((placed, []))
-            info = archive.mesh(placed)
-            if info is None or not items:
-                continue
-            root = items[-1][0]
-            n_vertices = len(info.vertices)
-            tri = info.tri_idx
-            entries += n_vertices + len(tri)
-            if entries > entry_budget:
-                logger.info(
-                    "PrusaSlicer multi-part copy refused: more than %d vertices "
-                    "and triangles across placements", entry_budget,
-                )
-                return False
-            if len(tri) == 0 or (tri < 0).any() or (tri >= n_vertices).any():
-                return False
-            subtype, part_ext = part_config.get(
-                (root.object_id, placed.object_id), ("normal_part", None),
-            )
-            if subtype != "normal_part":
-                return False
-            m = placed.transform
-            determinant = (
-                m[0] * (m[4] * m[8] - m[5] * m[7])
-                - m[1] * (m[3] * m[8] - m[5] * m[6])
-                + m[2] * (m[3] * m[7] - m[4] * m[6])
-            )
-            items[-1][1].append(_CopyVolume(
-                placed=placed,
-                info=info,
-                extruder=(
-                    part_ext
-                    or prusa_extruder.get(placed.object_id)
-                    or object_extruder.get(root.object_id)
-                    or object_extruder.get(placed.object_id)
-                    or 1
-                ),
-                # A mirror turns every triangle inside out.
-                flip=determinant < 0,
-                name=placed.name or "",
-            ))
-        if not any(len(volumes) > 1 for _, volumes in items):
-            return False
-        roots = [(root.part, root.object_id) for root, _ in items]
-        if len(set(roots)) != len(roots):
+        items = _plate_build_objects(zf, tp)
+        if items is None or not any(len(volumes) > 1 for _, volumes in items):
             return False
 
         config: list[str] = ['<?xml version="1.0" encoding="UTF-8"?>', "<config>"]
@@ -1542,6 +1649,214 @@ def _write_prusa_multipart_copy(input_path: str, out_path: str) -> bool:
     return True
 
 
+def one_object_copy(input_path: str, out_path: str, *, as_kiln_plate: bool = False) -> bool:
+    """Write *out_path*: *input_path* with every build object joined into ONE
+    object of parts, each keeping its place on the bed, filament and painting.
+    *as_kiln_plate* also writes a single-object plate keeping only the
+    source's pictures and the stops placed at layer heights, none of another
+    slicer's settings.  ``False``, nothing written, with fewer than two objects
+    (and not *as_kiln_plate*) or parts it cannot read; slice the original."""
+    try:
+        return _write_one_object_copy(input_path, out_path, as_kiln_plate=as_kiln_plate)
+    except Exception:  # noqa: BLE001 — the caller slices the original instead
+        logger.debug("one-object copy skipped", exc_info=True)
+        with contextlib.suppress(OSError):
+            if os.path.exists(out_path):
+                os.remove(out_path)
+        return False
+
+
+def plate_parts_readable(input_path: str) -> bool:
+    """Whether the 3MF at *input_path* can be read part by part
+    (:func:`_plate_build_objects`), so :func:`one_object_copy` can rewrite it."""
+    from kiln import threemf_parser as tp
+
+    try:
+        with UntrustedZipFile(input_path) as zf:
+            items = _plate_build_objects(zf, tp)
+    except Exception:  # noqa: BLE001 -- unreadable is not readable
+        logger.debug("plate parts not read from %s", input_path, exc_info=True)
+        return False
+    return bool(items) and any(volumes for _, volumes in items)
+
+
+def _write_one_object_copy(input_path: str, out_path: str, *, as_kiln_plate: bool = False) -> bool:
+    import io
+
+    from kiln import threemf_parser as tp
+
+    with UntrustedZipFile(input_path) as zf:
+        items = _plate_build_objects(zf, tp)
+        if items is None or len(items) < (1 if as_kiln_plate else 2):
+            return False
+        volumes = [volume for _, part_volumes in items for volume in part_volumes]
+        if not volumes:
+            return False
+        placed = [(volume, tp._transform_columns(volume.placed.transform, volume.info.vertices)) for volume in volumes]
+        # The joined object stands where the plate's parts stand: its build
+        # transform carries the center of their footprint, and each part's
+        # vertices are written relative to that center.
+        x_lo = min(float(xs.min()) for _, (xs, _, _) in placed)
+        x_hi = max(float(xs.max()) for _, (xs, _, _) in placed)
+        y_lo = min(float(ys.min()) for _, (_, ys, _) in placed)
+        y_hi = max(float(ys.max()) for _, (_, ys, _) in placed)
+        cx, cy = (x_lo + x_hi) / 2.0, (y_lo + y_hi) / 2.0
+        joined_id = len(placed) + 1
+        names = [_xml_escape(volume.name) or f"Part {k}" for k, (volume, _) in enumerate(placed, start=1)]
+
+        dropped = {_BAMBU_CONFIG, _PRUSA_CONFIG, "[content_types].xml", "_rels/.rels"}
+        with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as out:
+            out.writestr("[Content_Types].xml", _CONTENT_TYPES)
+            out.writestr("_rels/.rels", _RELS)
+            with out.open("3D/3dmodel.model", "w") as raw, io.TextIOWrapper(
+                raw, encoding="utf-8", newline="\n",
+            ) as model:
+                model.write(
+                    '<?xml version="1.0" encoding="UTF-8"?>\n'
+                    '<model unit="millimeter" xml:lang="en-US"'
+                    ' xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n'
+                    ' <metadata name="Application">Kiln</metadata>\n'
+                    ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n'
+                    " <resources>\n"
+                )
+                for k, (volume, (xs, ys, zs)) in enumerate(placed, start=1):
+                    info = volume.info
+                    model.write(
+                        f' <object id="{k}" type="model" name="{names[k - 1]}">\n'
+                        "  <mesh>\n   <vertices>\n"
+                    )
+                    for x, y, z in zip((xs - cx).tolist(), (ys - cy).tolist(), zs.tolist(), strict=True):
+                        model.write(f'    <vertex x="{x:.6f}" y="{y:.6f}" z="{z:.6f}"/>\n')
+                    model.write("   </vertices>\n   <triangles>\n")
+                    tri = info.tri_idx[:, [0, 2, 1]] if volume.flip else info.tri_idx
+                    paint = [info.signatures[i][2] for i in info.tri_sig.tolist()]
+                    for (a, b, c), state in zip(tri.tolist(), paint, strict=True):
+                        painted = f' paint_color="{_xml_escape(state)}"' if state else ""
+                        model.write(f'    <triangle v1="{a}" v2="{b}" v3="{c}"{painted}/>\n')
+                    model.write("   </triangles>\n  </mesh>\n </object>\n")
+                model.write(f' <object id="{joined_id}" type="model" name="Plate">\n  <components>\n')
+                for k in range(1, len(placed) + 1):
+                    model.write(f'   <component objectid="{k}" transform="{_translation(0.0, 0.0, 0.0)}"/>\n')
+                model.write("  </components>\n </object>\n </resources>\n <build>\n")
+                model.write(f'  <item objectid="{joined_id}" transform="{_translation(cx, cy, 0.0)}"/>\n')
+                model.write(" </build>\n</model>\n")
+            settings = [
+                '<?xml version="1.0" encoding="utf-8"?>',
+                "<config>",
+                f'  <object id="{joined_id}">',
+                '    <metadata key="name"     value="Plate"/>',
+                f'    <metadata key="extruder" value="{placed[0][0].extruder}"/>',
+            ]
+            for k, (volume, _) in enumerate(placed, start=1):
+                settings += [
+                    f'    <part id="{k}" subtype="normal_part">',
+                    f'      <metadata key="name"     value="{names[k - 1]}"/>',
+                    f'      <metadata key="extruder" value="{volume.extruder}"/>',
+                    "    </part>",
+                ]
+            settings += ["  </object>", "</config>"]
+            out.writestr("Metadata/model_settings.config", "\n".join(settings))
+            for member in zf.namelist():
+                low = member.lower()
+                if low in dropped or low.endswith((".model", ".model.rels")) or member.endswith("/"):
+                    continue
+                if as_kiln_plate and low == _PER_LAYER_GCODE:
+                    stops = _layer_stops_only(zf.read(member))
+                    if stops:
+                        out.writestr(member, stops)
+                    continue
+                if as_kiln_plate and not low.endswith((".png", ".jpg", ".jpeg")):
+                    continue
+                out.writestr(member, zf.read(member))
+    return True
+
+
+#: What a per-layer list holds, read as text: no XML reader is handed the
+#: file's own bytes.
+_PLATE_ID = re.compile(r'<plate_info\s+id="(\d{1,3})"\s*/>')
+_LAYER_ENTRY = re.compile(r"<layer\s+([^<>]*?)/>")
+_ENTRY_FIELD = re.compile(r'([a-z_]+)="([^"<>&]*)"')
+_LAYER_MODE = re.compile(r'<mode\s+value="(SingleExtruder|MultiAsSingle|MultiExtruder)"\s*/>')
+#: The entries a copy keeps, by the slicers' own numbering: a color change,
+#: a pause, a change of tool.  An entry that carries G-code of the file's own
+#: is not one of them.
+_STOP_ENTRY_TYPES = frozenset({"0", "1", "2"})
+_STOP_NOTE = re.compile(r"[A-Za-z0-9 .,'()#:+-]{0,40}")
+_STOP_COLOR = re.compile(r"(?:#[0-9A-Fa-f]{6,8})?")
+#: The most stops one copy keeps, over every plate, and the most plates read.
+_MOST_STOPS = 200
+_MOST_STOP_PLATES = 64
+#: The largest per-layer list read; a longer one is not copied.
+_MOST_STOP_LIST_BYTES = 256 * 1024
+
+
+def _plate_blocks(text: str) -> list[str]:
+    """What sits between each plate's opening and closing tag in *text*, in
+    order, read in one pass; at most :data:`_MOST_STOP_PLATES`."""
+    blocks: list[str] = []
+    at = 0
+    while len(blocks) < _MOST_STOP_PLATES:
+        start = text.find("<plate>", at)
+        if start < 0:
+            break
+        end = text.find("</plate>", start)
+        if end < 0:
+            break
+        blocks.append(text[start + len("<plate>"):end])
+        at = end + len("</plate>")
+    return blocks
+
+
+def _layer_stops_only(data: bytes) -> str | None:
+    """The per-layer list in *data* rewritten to hold only the pauses, color
+    changes and tool changes placed at layer heights: each entry's height,
+    kind, extruder, color and a short plain note, in Kiln's own writing.
+    G-code an entry carries, and an entry of any other kind, is left out.
+    ``None`` when nothing is kept."""
+    if len(data) > _MOST_STOP_LIST_BYTES:
+        return None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    plates: list[str] = []
+    kept = 0
+    for block in _plate_blocks(text):
+        if kept >= _MOST_STOPS:
+            break
+        plate_id = _PLATE_ID.search(block)
+        entries: list[str] = []
+        for raw in _LAYER_ENTRY.findall(block):
+            fields = dict(_ENTRY_FIELD.findall(raw))
+            try:
+                top_z = float(fields.get("top_z", ""))
+                extruder = int(fields.get("extruder", "1"))
+            except ValueError:
+                continue
+            if fields.get("type") not in _STOP_ENTRY_TYPES or not 0.0 < top_z < 2000.0 or not 1 <= extruder <= 64:
+                continue
+            color = fields.get("color", "")
+            note = fields.get("extra", "")
+            entries.append(
+                f'<layer top_z="{top_z:g}" type="{fields["type"]}" extruder="{extruder}" '
+                f'color="{color if _STOP_COLOR.fullmatch(color) else ""}" '
+                f'extra="{note if _STOP_NOTE.fullmatch(note) else ""}" gcode=""/>'
+            )
+            kept += 1
+            if kept >= _MOST_STOPS:
+                break
+        if not entries:
+            continue
+        mode = _LAYER_MODE.search(block)
+        plates.append("\n".join([
+            "<plate>", f'<plate_info id="{plate_id.group(1) if plate_id else 1}"/>', *entries,
+            f'<mode value="{mode.group(1) if mode else "SingleExtruder"}"/>', "</plate>",
+        ]))
+    if not plates:
+        return None
+    return "\n".join(['<?xml version="1.0" encoding="utf-8"?>', "<custom_gcodes_per_layer>", *plates, "</custom_gcodes_per_layer>", ""])
+
+
 # ---------------------------------------------------------------------------
 # Painted single-object composer
 # ---------------------------------------------------------------------------
@@ -1575,16 +1890,21 @@ def compose_painted_3mf(
     plate_width: float = 256.0,
     plate_depth: float = 256.0,
     printer_id: str | None = None,
+    color_only: bool = False,
 ) -> dict[str, Any]:
-    """Compose a 3MF of ONE object whose colors vary per triangle."""
+    """Compose a 3MF of ONE object whose colors vary per triangle.
+
+    *color_only* is the caller's word that the colors ARE the look (a
+    picture or regions painted on, not a carved mark's faces): the file then
+    says so (:mod:`kiln.color_only`), its first color as the part."""
     if not triangles:
         return {"success": False, "error": "No triangles to compose"}
     if len(triangle_colors) != len(triangles):
         return {
             "success": False,
             "error": (
-                f"triangle_colors length {len(triangle_colors)} != "
-                f"triangle count {len(triangles)}"
+                f"`triangle_colors` has {len(triangle_colors)} colors for "
+                f"{len(triangles)} triangles; it needs one color per triangle."
             ),
         }
 
@@ -1745,12 +2065,22 @@ def compose_painted_3mf(
             if thumbnail:
                 zf.writestr("Metadata/plate_1.png", thumbnail)
     except Exception as exc:  # noqa: BLE001 — mirror compose_multicolor_3mf
-        return {"success": False, "error": f"Failed to write 3MF archive: {exc}"}
+        return {"success": False, "error": f"Kiln couldn't write the 3MF archive: {_plain_words.said(exc)}.", **_plain_words.detail_field(exc)}
 
     logger.info(
         "compose_painted_3mf: wrote %s (1 object, %d triangles, %d colors)",
         output_path, len(faces), len(palette),
     )
+    # Whether the object is closed, as every door reads it (kiln.mesh_closure):
+    # said only when measured, and what is wrong said when it is not.
+    import numpy as np
+
+    from kiln.mesh_bodies import read_bodies
+    from kiln.mesh_closure import surface_closure
+
+    closure = surface_closure(read_bodies(np.asarray(vertices, dtype=np.float64), np.asarray(faces)))
+    surface = "one watertight object" if closure.manifold else "one object"
+    unclosed = "" if closure.manifold else f"{closure.sentence()}  "
     result: dict[str, Any] = {
         "success": True,
         "output_path": output_path,
@@ -1758,9 +2088,11 @@ def compose_painted_3mf(
         "colors": palette,
         "total_vertices": len(vertices),
         "total_triangles": len(faces),
+        "closure": closure.to_dict(),
         "message": (
-            f"Created painted multicolor 3MF: one watertight object, "
+            f"Created painted multicolor 3MF: {surface}, "
             f"{len(faces):,} triangles across {len(palette)} colors.  "
+            f"{unclosed}"
             "Slicers that support color import (BambuStudio, OrcaSlicer) "
             "will offer to map each color to a filament on open."
             if palette
@@ -1781,6 +2113,9 @@ def compose_painted_3mf(
             f"the {PAINTED_STATE_MAX}-filament native painting limit; they "
             "keep their spec colors but slicers will not auto-paint them."
         )
+    if color_only:
+        # Numbered as the print step reads the file's colors.
+        _say_color_only(result, None)
     return result
 
 
@@ -1791,14 +2126,297 @@ _PAINT_ATTRIBUTE_MARKERS = (b"paint_color", b"mmu_segmentation")
 
 _SIDECAR_EXTRUDER_RE = re.compile(rb'key="extruder"\s+value="(\d+)"')
 
-_ITEM_EXTRUDER_RE = re.compile(rb'slic3rpe:extruder="(\d+)"')
+#: The 3MF materials extension's namespace: its ``colorgroup`` holds a
+#: file's palette.
+_MATERIAL_NS_URI = b"http://schemas.microsoft.com/3dmanufacturing/material/2015/02"
 
-# : One palette entry inside <m:colorgroup>
-_COLORGROUP_COLOR_RE = re.compile(rb"<m:color\s")
+#: The namespace PrusaSlicer's 3MF attributes live in (``extruder`` on a
+#: build item among them).
+_SLIC3RPE_NS_URI = b"http://schemas.slic3r.org/3mf/2017/06"
 
-_COLORGROUP_VALUE_RE = re.compile(
-    rb"""<m:color\s[^>]*?color=["'](\#?[0-9A-Fa-f]{6,8})["']"""
-)
+_NS_PREFIX = rb"[A-Za-z_][\w.\-]{0,63}"
+
+#: Most prefixes read for one namespace: a real file binds one, and a file
+#: binding hundreds would only make every later pattern longer.
+_MOST_PREFIXES = 8
+
+
+def namespace_prefixes(raw: bytes, uri: bytes) -> list[bytes]:
+    """Every prefix *raw* binds to the namespace *uri* (``b""`` for the
+    default namespace), in order.  A prefix is only a name its writer chose:
+    ``m:``, ``ns1:`` and a default namespace bound to one address are one
+    namespace, so a reader matching names as bytes asks this how to spell
+    them."""
+    prefixes: list[bytes] = []
+    binding = re.compile(
+        rb"\bxmlns(?::(" + _NS_PREFIX + rb"))?\s*=\s*[\"']" + re.escape(uri) + rb"[\"']"
+    )
+    for match in binding.finditer(raw):
+        prefix = match.group(1) or b""
+        if prefix not in prefixes:
+            prefixes.append(prefix)
+            if len(prefixes) >= _MOST_PREFIXES:
+                break
+    return prefixes
+
+
+def _prefixes_or_conventional(raw: bytes, uri: bytes, conventional: bytes) -> list[bytes]:
+    """The prefixes *raw* binds to *uri*; with none bound, the prefix files
+    conventionally write it with, which a file that never declares it still
+    means (every slicer reads such a file)."""
+    return namespace_prefixes(raw, uri) or [conventional]
+
+
+def _qualified(prefixes: list[bytes], local: bytes) -> bytes:
+    """A pattern matching *local* under any of *prefixes*."""
+    names = [re.escape(p + b":" + local) if p else re.escape(local) for p in prefixes]
+    return b"(?:" + b"|".join(names) + b")"
+
+
+def _palette_of(raw: bytes) -> tuple[int, list[str]]:
+    """``(entries, colors)`` of the materials palette in one model member:
+    how many ``color`` entries its color groups hold, and each one's
+    ``#RRGGBB`` in file order."""
+    prefixes = _prefixes_or_conventional(raw, _MATERIAL_NS_URI, b"m")
+    tag = _qualified(prefixes, b"color")
+    entries = len(re.findall(rb"<" + tag + rb"\s", raw))
+    values = re.findall(
+        rb"<" + tag + rb"""\s[^<>]{0,4096}?\bcolor=["'](\#?[0-9A-Fa-f]{6,8})["']""", raw,
+    )
+    return entries, ["#" + v.decode("ascii").lstrip("#")[:6].upper() for v in values]
+
+
+def _item_extruders(raw: bytes) -> set[int]:
+    """The extruder each build item of one model member names."""
+    prefixes = _prefixes_or_conventional(raw, _SLIC3RPE_NS_URI, b"slic3rpe")
+    return {
+        int(m)
+        for m in re.findall(_qualified(prefixes, b"extruder") + rb'="(\d+)"', raw)
+    }
+
+
+_HEX_COLOR_RE = re.compile(r"#?([0-9A-Fa-f]{6})(?:[0-9A-Fa-f]{2})?")
+
+
+def _hex_list(value: str | None) -> list[str | None]:
+    """One ``#RRGGBB`` (or ``None`` for an entry that is no color) per
+    entry of a per-filament setting, written ``;``- or ``,``-separated."""
+    out: list[str | None] = []
+    for word in re.split(r"[;,]", str(value or "")):
+        match = _HEX_COLOR_RE.fullmatch(word.strip().strip("\"'"))
+        out.append("#" + match.group(1).upper() if match else None)
+    return out
+
+
+def stated_slot_colors(input_path: str) -> list[str | None]:
+    """The color a 3MF's own saved settings give each filament slot, in
+    slot order, ``None`` for a slot they give none; empty for a file with no
+    saved settings.  PrusaSlicer's ``extruder_colour`` wins where it is set,
+    then ``filament_colour`` (PrusaSlicer, Bambu Studio, OrcaSlicer).  Never
+    raises."""
+    try:
+        from kiln.file_metadata import slicer_settings
+
+        settings = slicer_settings(input_path)
+    except Exception:  # noqa: BLE001 -- a file that cannot be read states no color
+        logger.debug("slot colors of %s not read", input_path, exc_info=True)
+        return []
+    extruder = _hex_list(settings.get("extruder_colour"))  # spelling-ok: slicer key
+    filament = _hex_list(settings.get("filament_colour"))  # spelling-ok: slicer key
+    slots = max(len(extruder), len(filament)) if (any(extruder) or any(filament)) else 0
+    return [
+        (extruder[i] if i < len(extruder) else None) or (filament[i] if i < len(filament) else None)
+        for i in range(slots)
+    ]
+
+
+#: Most triangles of one object read for its color: enough to tell its main
+#: color, and a bound on the scan for a very large mesh.
+_OBJECT_TRIANGLES_READ = 50_000
+
+_CORE = rb"(?:" + _NS_PREFIX + rb":)?"
+_OBJECT_OPEN_RE = re.compile(rb"<" + _CORE + rb"object\b([^<>]{0,4096})>")
+_TRIANGLE_RE = re.compile(rb"<" + _CORE + rb"triangle\b([^<>]{0,4096})>")
+_COMPONENT_RE = re.compile(rb"<" + _CORE + rb"""component\b[^<>]{0,4096}\bobjectid=["'](\d+)["']""")
+_BASEMATERIALS_OPEN_RE = re.compile(rb"<(" + _CORE + rb"basematerials)\b([^<>]{0,4096})>")
+_BASE_COLOR_RE = re.compile(rb"""<""" + _CORE + rb"""base\b[^<>]{0,4096}\bdisplaycolor=["'](\#?[0-9A-Fa-f]{6,8})["']""")
+_ATTR_ID_RE = re.compile(rb"""(?:^|\s)id=["'](\d+)["']""")
+_ATTR_PID_RE = re.compile(rb"""\bpid=["'](\d+)["']""")
+_ATTR_P1_RE = re.compile(rb"""\bp1=["'](\d+)["']""")
+_ATTR_PINDEX_RE = re.compile(rb"""\bpindex=["'](\d+)["']""")
+_SETTINGS_OBJECT_OPEN_RE = re.compile(rb"<(object)\b([^<>]{0,4096})>")
+_SETTINGS_PART_OPEN_RE = re.compile(rb"<(part)\b([^<>]{0,4096})>")
+_BUILD_ITEM_RE = re.compile(rb"<" + _CORE + rb"item\b([^<>]{0,4096})>")
+
+
+def _elements(raw: bytes, opening: re.Pattern[bytes]) -> list[tuple[int | None, bytes]]:
+    """``(id, body)`` of each element *opening* finds in *raw*: its ``id``
+    attribute and the bytes up to its own closing tag.  *opening* captures
+    the element's name as written and then its attributes.  One pass: each
+    closing tag is looked for once, from its opening, and an element left
+    unclosed ends the scan."""
+    found: list[tuple[int | None, bytes]] = []
+    at = 0
+    while True:
+        opened = opening.search(raw, at)
+        if opened is None:
+            return found
+        if opened.group(0).endswith(b"/>"):
+            at = opened.end()
+            continue
+        close = raw.find(b"</" + opened.group(1) + b">", opened.end())
+        if close < 0:
+            return found
+        own_id = _ATTR_ID_RE.search(opened.group(2))
+        found.append((int(own_id.group(1)) if own_id else None, raw[opened.end():close]))
+        at = close
+
+
+def _hex6(value: bytes) -> str:
+    return "#" + value.decode("ascii").lstrip("#")[:6].upper()
+
+
+def _color_groups(raw: bytes) -> dict[int, list[str]]:
+    """Every group of colors one model member defines, by its id: the
+    materials extension's color groups and the core base materials."""
+    groups: dict[int, list[str]] = {}
+    prefixes = _prefixes_or_conventional(raw, _MATERIAL_NS_URI, b"m")
+    if prefixes:
+        group = re.compile(rb"<(" + _qualified(prefixes, b"colorgroup") + rb")\b([^<>]{0,4096})>")
+        color = re.compile(
+            rb"<" + _qualified(prefixes, b"color") + rb"""\s[^<>]{0,4096}?\bcolor=["'](\#?[0-9A-Fa-f]{6,8})["']"""
+        )
+        for gid, body in _elements(raw, group):
+            if gid is not None:
+                groups[gid] = [_hex6(v) for v in color.findall(body)]
+    for gid, body in _elements(raw, _BASEMATERIALS_OPEN_RE):
+        if gid is not None:
+            groups[gid] = [_hex6(v) for v in _BASE_COLOR_RE.findall(body)]
+    return groups
+
+
+def _object_colors(raw: bytes) -> tuple[dict[int, dict[str, int]], dict[int, list[int]]]:
+    """``(colors, components)`` of one model member: per object id, how many
+    of its triangles (up to :data:`_OBJECT_TRIANGLES_READ`) carry each color;
+    and per object id, the objects it places as components."""
+    groups = _color_groups(raw)
+    colors: dict[int, dict[str, int]] = {}
+    components: dict[int, list[int]] = {}
+    opens = list(_OBJECT_OPEN_RE.finditer(raw))
+    for i, opened in enumerate(opens):
+        own_id = _ATTR_ID_RE.search(opened.group(1))
+        if own_id is None:
+            continue
+        oid = int(own_id.group(1))
+        body = raw[opened.end(): opens[i + 1].start() if i + 1 < len(opens) else len(raw)]
+        parts = [int(m) for m in _COMPONENT_RE.findall(body)]
+        if parts:
+            components[oid] = parts
+        default_pid = _ATTR_PID_RE.search(opened.group(1))
+        default_index = _ATTR_PINDEX_RE.search(opened.group(1))
+        counts: dict[str, int] = {}
+        for n, triangle in enumerate(_TRIANGLE_RE.finditer(body)):
+            if n >= _OBJECT_TRIANGLES_READ:
+                break
+            attrs = triangle.group(1)
+            pid = _ATTR_PID_RE.search(attrs) or default_pid
+            index = _ATTR_P1_RE.search(attrs) or (default_index if pid is default_pid else None)
+            if pid is None or index is None:
+                continue
+            group = groups.get(int(pid.group(1))) or []
+            k = int(index.group(1))
+            if k < len(group):
+                counts[group[k]] = counts.get(group[k], 0) + 1
+        if counts:
+            colors[oid] = counts
+    return colors, components
+
+
+def _item_slots(raw: bytes) -> dict[int, int]:
+    """The filament slot each build item of one model member names, by the
+    id of the object it places."""
+    prefixes = _prefixes_or_conventional(raw, _SLIC3RPE_NS_URI, b"slic3rpe")
+    extruder = re.compile(_qualified(prefixes, b"extruder") + rb"""=["'](\d+)["']""")
+    slots: dict[int, int] = {}
+    for item in _BUILD_ITEM_RE.finditer(raw):
+        target = re.search(rb"""\bobjectid=["'](\d+)["']""", item.group(1))
+        named = extruder.search(item.group(1))
+        if target is not None and named is not None:
+            slots.setdefault(int(target.group(1)), int(named.group(1)))
+    return slots
+
+
+def _object_slots(settings_raw: bytes) -> dict[int, int]:
+    """The filament slot each object id is assigned in the file's object
+    settings (``Metadata/model_settings.config``): a part's own setting
+    first, then its object's."""
+    slots: dict[int, int] = {}
+    for oid, body in _elements(settings_raw, _SETTINGS_OBJECT_OPEN_RE):
+        first_part = body.find(b"<part")
+        own = _SIDECAR_EXTRUDER_RE.search(body[: first_part if first_part >= 0 else len(body)])
+        if oid is not None and own is not None:
+            slots.setdefault(oid, int(own.group(1)))
+        for pid, part in _elements(body, _SETTINGS_PART_OPEN_RE):
+            stated = _SIDECAR_EXTRUDER_RE.search(part) or own
+            if pid is not None and stated is not None:
+                slots.setdefault(pid, int(stated.group(1)))
+    return slots
+
+
+_SETTINGS_COLOR_RE = re.compile(rb"""key=["']color["']\s+value=["']\#?([0-9A-Fa-f]{6})(?:[0-9A-Fa-f]{2})?["']""")
+
+
+def _settings_colors(settings_raw: bytes) -> dict[int, str]:
+    """The color the file's object settings give each object or part id
+    (``<metadata key="color">``, written by Kiln and by Bambu Studio)."""
+    colors: dict[int, str] = {}
+    for oid, body in _elements(settings_raw, _SETTINGS_OBJECT_OPEN_RE):
+        first_part = body.find(b"<part")
+        own = _SETTINGS_COLOR_RE.search(body[: first_part if first_part >= 0 else len(body)])
+        if oid is not None and own is not None:
+            colors.setdefault(oid, "#" + own.group(1).decode("ascii").upper())
+        for pid, part in _elements(body, _SETTINGS_PART_OPEN_RE):
+            stated = _SETTINGS_COLOR_RE.search(part) or own
+            if pid is not None and stated is not None:
+                colors.setdefault(pid, "#" + stated.group(1).decode("ascii").upper())
+    return colors
+
+
+def _model_slot_colors(
+    slots: dict[int, int],
+    members: list[tuple[dict[int, dict[str, int]], dict[int, list[int]]]],
+    settings_colors: dict[int, str] | None = None,
+) -> dict[int, str]:
+    """Per filament slot, the color the file's own geometry gives it: the
+    color most triangles of the objects on that slot carry.  *slots* maps
+    object ids to slots; *members* is :func:`_object_colors` of each model
+    member.  A component with no slot of its own is on the slot of the
+    object placing it."""
+    per_slot: dict[int, dict[str, int]] = {}
+    for colors, components in members:
+        placed = dict(slots)
+        for parent, children in components.items():
+            for child in children:
+                if parent in slots:
+                    placed.setdefault(child, slots[parent])
+        for oid, counts in colors.items():
+            slot = placed.get(oid)
+            if slot is None:
+                continue
+            tally = per_slot.setdefault(slot, {})
+            for color, count in counts.items():
+                tally[color] = tally.get(color, 0) + count
+    by_settings: dict[int, dict[str, int]] = {}
+    for oid, color in (settings_colors or {}).items():
+        slot = slots.get(oid)
+        if slot is not None:
+            tally = by_settings.setdefault(slot, {})
+            tally[color] = tally.get(color, 0) + 1
+    for slot, tally in by_settings.items():
+        if not per_slot.get(slot):
+            per_slot[slot] = tally
+    return {slot: max(tally, key=lambda c: tally[c]) for slot, tally in per_slot.items() if tally}
+
 
 _SIDECAR_CONFIG_NAMES = frozenset({
     "metadata/model_settings.config",
@@ -1819,6 +2437,10 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
         paint_states: set[int] = set()
         palette: list[str] = []
         palette_colors = 0
+        object_slots: dict[int, int] = {}
+        settings_colors: dict[int, str] = {}
+        item_slots: dict[int, int] = {}
+        member_colors: list[tuple[dict[int, dict[str, int]], dict[int, list[int]]]] = []
         with UntrustedZipFile(input_path) as zf:
             for member in zf.namelist():
                 low = member.lower()
@@ -1827,11 +2449,15 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
                     extruders.update(
                         int(m) for m in _SIDECAR_EXTRUDER_RE.findall(raw)
                     )
+                    if low == "metadata/model_settings.config":
+                        object_slots = _object_slots(raw)
+                        settings_colors = _settings_colors(raw)
                 elif low.endswith(".model"):
                     raw = zf.read(member)
-                    extruders.update(
-                        int(m) for m in _ITEM_EXTRUDER_RE.findall(raw)
-                    )
+                    extruders.update(_item_extruders(raw))
+                    for oid, slot in _item_slots(raw).items():
+                        item_slots.setdefault(oid, slot)
+                    member_colors.append(_object_colors(raw))
                     for marker in _PAINT_ATTRIBUTE_MARKERS:
                         values = set(
                             re.findall(marker + b'="([^"]*)"', raw)
@@ -1849,13 +2475,8 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
                         if paint_states:
                             paint_attribute = marker.decode()
                         break
-                    palette_colors = max(
-                        palette_colors, len(_COLORGROUP_COLOR_RE.findall(raw)),
-                    )
-                    palette_values = [
-                        "#" + m.decode("ascii").lstrip("#")[:6].upper()
-                        for m in _COLORGROUP_VALUE_RE.findall(raw)
-                    ]
+                    entries, palette_values = _palette_of(raw)
+                    palette_colors = max(palette_colors, entries)
                     if len(palette_values) > len(palette):
                         palette = palette_values
 
@@ -1874,6 +2495,12 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
 
         if palette:
             evidence["palette"] = palette
+        by_geometry = _model_slot_colors({**item_slots, **object_slots}, member_colors, settings_colors)
+        if by_geometry:
+            evidence["slot_colors_by_part"] = {str(k): v for k, v in sorted(by_geometry.items())}
+        stated = stated_slot_colors(input_path)
+        if any(stated):
+            evidence["slot_colors"] = stated
         slots = max(
             max(extruders, default=0),
             max(paint_states, default=0),
@@ -1886,18 +2513,54 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
         return None
 
 
-def multicolor_filament_colors(
-    evidence: dict[str, Any], slots: int,
-) -> list[str]:
-    """One display hex per filament slot, from *evidence*'s palette."""
-    from kiln.threemf_parser import _PAINT_STATE_PALETTE
+#: Where a slot's color came from (:func:`slot_colors`).
+FROM_FILE, FROM_LOADED, NOT_STATED = "file", "loaded", "not_stated"
 
+
+def multicolor_filament_colors(evidence: dict[str, Any], slots: int) -> list[str | None]:
+    """The color the file states for each filament slot, ``None`` for a slot
+    it states none for.  In this order: the file's own saved settings for
+    the slot; the color of the parts the file puts on the slot; an entry of
+    the file's palette no part claims, in palette order."""
+    stated = list(evidence.get("slot_colors") or [])
+    by_part = {int(k): v for k, v in dict(evidence.get("slot_colors_by_part") or {}).items() if v}
     palette = [c for c in (evidence.get("palette") or []) if c]
-    colors: list[str] = []
+    unclaimed = [c for c in palette if c not in by_part.values()] if by_part else palette
+    colors: list[str | None] = []
     for i in range(max(slots, 0)):
-        if i < len(palette):
+        if i < len(stated) and stated[i]:
+            colors.append(stated[i])
+        elif by_part.get(i + 1):
+            colors.append(by_part[i + 1])
+        elif not by_part and i < len(palette):
             colors.append(palette[i])
-            continue
-        r, g, b = _PAINT_STATE_PALETTE[i % len(_PAINT_STATE_PALETTE)]
-        colors.append(f"#{r:02X}{g:02X}{b:02X}")
+        elif by_part and unclaimed:
+            colors.append(unclaimed.pop(0))
+        else:
+            colors.append(None)
     return colors
+
+
+def slot_colors(evidence: dict[str, Any], slots: int) -> list[tuple[str | None, str]]:
+    """``(color, where it came from)`` per filament slot: the file's color
+    (:data:`FROM_FILE`); else what the printer has loaded in that slot, when
+    the slice was told (``evidence["loaded_colors"]``, :data:`FROM_LOADED`);
+    else ``None`` and :data:`NOT_STATED`.  Never a color nobody stated.
+    ``evidence["loaded_colors"]`` may be a reading to make only when a slot
+    needs it (a callable)."""
+    stated = multicolor_filament_colors(evidence, slots)
+    loaded: list[str | None] = []
+    if not all(stated):
+        found = evidence.get("loaded_colors")
+        if callable(found):
+            found = found()
+        loaded = list(found or [])
+    out: list[tuple[str | None, str]] = []
+    for i, color in enumerate(stated):
+        if color:
+            out.append((color, FROM_FILE))
+        elif i < len(loaded) and loaded[i]:
+            out.append((loaded[i], FROM_LOADED))
+        else:
+            out.append((None, NOT_STATED))
+    return out

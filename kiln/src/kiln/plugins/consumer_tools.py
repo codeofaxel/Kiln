@@ -1,8 +1,9 @@
 """Consumer-facing tools plugin (tax, shipping, onboarding).
 
 Provides MCP tools for tax estimation, jurisdiction lookup, donation info,
-consumer onboarding, address validation, material recommendations, price
-estimates, timeline estimates, and shipping country support.
+consumer onboarding, material recommendations, price estimates and timeline
+estimates.  Where an order can ship, and whether its address is complete, is
+answered by Kiln's servers when the order is priced and confirmed.
 
 Migrated from server.py to reduce monolith size.  The original tool
 definitions in server.py remain authoritative until removed; this plugin
@@ -14,6 +15,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.tiers_and_terms import signin_hint_fields
 from kiln.tool_annotations import read_only
 
@@ -76,11 +78,9 @@ class _ConsumerToolsPlugin:
         - tax_jurisdiction_lookup
         - donate_info
         - consumer_onboarding
-        - validate_shipping_address
         - suggest_material_for_order
         - estimate_price
         - estimate_timeline
-        - supported_shipping_countries
     """
 
     @property
@@ -217,7 +217,7 @@ class _ConsumerToolsPlugin:
                     }
                 except Exception as exc:
                     return _error_dict(
-                        f"Preview failed: {exc}",
+                        f"Kiln couldn't make the preview: {_plain_words.said(exc)}.",
                         code="PREVIEW_ERROR",
                     )
 
@@ -231,7 +231,7 @@ class _ConsumerToolsPlugin:
                 )
                 return {"success": True, "tax": result.to_dict()}
             except Exception as exc:
-                return _error_dict(f"Tax calculation failed: {exc}")
+                return _error_dict(f"Kiln couldn't work out the tax: {_plain_words.said(exc)}.")
 
         @mcp.tool(annotations=read_only("List tax regions"))
         def tax_jurisdictions() -> dict:
@@ -258,7 +258,7 @@ class _ConsumerToolsPlugin:
                     "count": len(jurisdictions),
                 }
             except Exception as exc:
-                return _error_dict(f"Failed to list jurisdictions: {exc}")
+                return _error_dict(f"Kiln couldn't list the tax regions: {_plain_words.said(exc)}.")
 
         @mcp.tool(annotations=read_only("Look up a tax region"))
         def tax_jurisdiction_lookup(code: str) -> dict:
@@ -280,11 +280,11 @@ class _ConsumerToolsPlugin:
                 jur = calc.get_jurisdiction(code)
                 if jur is None:
                     return _error_dict(
-                        f"Unknown jurisdiction: {code}. Use tax_jurisdictions to see all supported codes."
+                        f"Kiln doesn't know the tax region {code}. `tax_jurisdictions` lists the ones it knows."
                     )
                 return {"success": True, "jurisdiction": jur.to_dict()}
             except Exception as exc:
-                return _error_dict(f"Jurisdiction lookup failed: {exc}")
+                return _error_dict(f"Kiln couldn't look up the tax region: {_plain_words.said(exc)}.")
 
         @mcp.tool(annotations=read_only("Donation info"))
         def donate_info() -> dict:
@@ -304,7 +304,7 @@ class _ConsumerToolsPlugin:
                 return {"success": True, **get_donation_info()}
             except Exception as exc:
                 _logger.exception("Unexpected error in donate_info")
-                return _error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
         @mcp.tool(annotations=read_only("Onboarding without a printer"))
         def consumer_onboarding() -> dict:
@@ -325,50 +325,7 @@ class _ConsumerToolsPlugin:
                 }
             except Exception as exc:
                 _logger.exception("Unexpected error in consumer_onboarding")
-                return _error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
-
-        @mcp.tool(annotations=read_only("Validate shipping address"))
-        def validate_shipping_address(
-            street: str,
-            city: str,
-            country: str,
-            state: str = "",
-            postal_code: str = "",
-        ) -> dict:
-            """Validate and normalize a shipping address for fulfillment orders.
-
-            Args:
-                street: Street address (e.g. "123 Main St").
-                city: City name.
-                country: ISO 3166-1 alpha-2 country code (e.g. "US", "GB", "DE").
-                state: State/province (recommended for US addresses).
-                postal_code: ZIP/postal code (validated per country format).
-
-            Checks required fields, validates postal codes per country (US ZIP,
-            Canadian postal, UK postcode), and returns warnings for missing optional
-            fields.  Use the ``normalized`` address in the response when placing
-            fulfillment orders.
-            """
-            from kiln.consumer import validate_address
-            from kiln.server import _error_dict
-
-            try:
-                result = validate_address(
-                    {
-                        "street": street,
-                        "city": city,
-                        "state": state,
-                        "postal_code": postal_code,
-                        "country": country,
-                    }
-                )
-                return {
-                    "success": True,
-                    "validation": result.to_dict(),
-                }
-            except Exception as exc:
-                _logger.exception("Unexpected error in validate_shipping_address")
-                return _error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
         @mcp.tool(annotations=read_only("Suggest material for an order"))
         def suggest_material_for_order(
@@ -421,10 +378,10 @@ class _ConsumerToolsPlugin:
                     "recommendation": guide.to_dict(),
                 }
             except ValueError as exc:
-                return _error_dict(str(exc), code="INVALID_INPUT")
+                return _error_dict(_plain_words.sentence(exc), code="INVALID_INPUT")
             except Exception as exc:
                 _logger.exception("Unexpected error in suggest_material_for_order")
-                return _error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
         @mcp.tool(annotations=read_only("Estimate order price"))
         def estimate_price(
@@ -470,10 +427,10 @@ class _ConsumerToolsPlugin:
                     "estimate": result.to_dict(),
                 }
             except ValueError as exc:
-                return _error_dict(str(exc), code="INVALID_INPUT")
+                return _error_dict(_plain_words.sentence(exc), code="INVALID_INPUT")
             except Exception as exc:
                 _logger.exception("Unexpected error in estimate_price")
-                return _error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
         @mcp.tool(annotations=read_only("Estimate order timeline"))
         def estimate_timeline(
@@ -511,28 +468,7 @@ class _ConsumerToolsPlugin:
                 }
             except Exception as exc:
                 _logger.exception("Unexpected error in estimate_timeline")
-                return _error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
-
-        @mcp.tool(annotations=read_only("List shipping countries"))
-        def supported_shipping_countries() -> dict:
-            """List all countries supported for fulfillment shipping.
-
-            Returns ISO country codes and full names for all 23+ countries
-            where Kiln fulfillment providers can ship manufactured parts.
-            """
-            from kiln.consumer import list_supported_countries
-            from kiln.server import _error_dict
-
-            try:
-                countries = list_supported_countries()
-                return {
-                    "success": True,
-                    "countries": countries,
-                    "count": len(countries),
-                }
-            except Exception as exc:
-                _logger.exception("Unexpected error in supported_shipping_countries")
-                return _error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
         _logger.debug("Registered consumer-facing tools")
 

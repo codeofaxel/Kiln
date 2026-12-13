@@ -577,7 +577,7 @@ class TestStructuralRiskDemoteNotDelete:
         demoted = [k for k in free_by if sev[pro_by[k]] > sev[free_by[k]]]
         assert demoted, "expected at least one borderline risk demoted to info"
         assert all(pro_by[k] == "info" for k in demoted)
-        # 4) Free tier behaviour is unchanged (no demotion without an overlay).
+        # 4) Free tier behavior is unchanged (no demotion without an overlay).
         assert all(s != "info" or free_by[k] == "info" for k, s in free_by.items())
 
 
@@ -634,12 +634,10 @@ class TestGenerateImprovementPlan:
         assert "Could not parse" in plan.summary
 
     def test_score_grades(self):
-        """Verify grade boundaries in the scoring logic."""
-        # Simulate by checking the grade assignment directly:
-        # score >= 90 -> A, 80 -> B, 65 -> C, 50 -> D, else F
-        # We can verify through the plan for a solid cube
-        # A cube with 0 risks should score 100/A
-        pass  # Tested via cube_plan_has_score — cube should be high
+        """Grade boundaries in the scoring logic."""
+        # A cube with no risks should get the top score and grade; covered
+        # by cube_plan_has_score.
+        pass  # Tested via cube_plan_has_score
 
     def test_plan_to_dict_roundtrip(self, cube_stl):
         plan = generate_improvement_plan(cube_stl)
@@ -1178,7 +1176,7 @@ class TestStructuralThresholdsTierSeam:
             lambda kind: {},
         )
         risks = analyze_structural_risks(borderline_cantilever_stl)
-        # Behaviour matches free-tier expectations: borderline geometry
+        # Behavior matches free-tier expectations: borderline geometry
         # flagged as insufficient_base.
         assert isinstance(risks, list)
         assert any(r.risk_type == "insufficient_base" for r in risks)

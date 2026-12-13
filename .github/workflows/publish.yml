@@ -103,7 +103,7 @@ jobs:
 
       - name: Download the Mac notification helper
         # actions/download-artifact v8.0.1
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: kiln-notifier-app
           path: notifier-build/
@@ -186,7 +186,7 @@ jobs:
 
       - name: Download built artifacts
         # actions/download-artifact v8.0.1
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: dist-kiln
           path: dist/
@@ -199,7 +199,7 @@ jobs:
       # upload them to the same release under the same filenames.  Both
       # workflows fire on `release: published`, so the two uploads raced
       # and the later one won.  `dir:dist` scans an unopened wheel, which
-      # syft catalogues as nothing, so the empty pair overwrote the real
+      # syft catalogs as nothing, so the empty pair overwrote the real
       # one roughly ten minutes after it landed — and the guard that would
       # have caught it lives in the OTHER workflow, which had already
       # passed on its own correct file.  Measured on v1.3.1: sbom.yml
@@ -229,11 +229,55 @@ jobs:
       # listing them here is what let an empty pair overwrite a good one.
       - name: Upload signing artifacts to the GitHub release
         # softprops/action-gh-release v3.0.2
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60
         with:
           files: |
             dist/*.sigstore
           fail_on_unmatched_files: false
+
+  # The one-line installers, with a checksum, on every release.  The site
+  # serves the same two files at kiln3d.com/install.sh and /install.ps1, and
+  # the checksum lets anyone confirm the copy they ran is this release's.
+  publish-installers:
+    needs: validate-version
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write          # attestations
+      contents: write          # upload assets to the release
+      attestations: write
+    steps:
+      - name: Checkout code
+        # actions/checkout v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Installers install this release
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          TAG="${TAG#v}"
+          grep -qx "KILN_DEFAULT_VERSION=\"$TAG\"" install.sh \
+            || { echo "::error::install.sh does not install $TAG"; exit 1; }
+          grep -q "\$KilnDefaultVersion = \"$TAG\"" install.ps1 \
+            || { echo "::error::install.ps1 does not install $TAG"; exit 1; }
+
+      - name: Checksums
+        run: sha256sum install.sh install.ps1 > SHA256SUMS && cat SHA256SUMS
+
+      - name: Attest build provenance
+        # actions/attest-build-provenance v1.4.4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: |
+            install.sh
+            install.ps1
+
+      - name: Upload installers to the GitHub release
+        # softprops/action-gh-release v3.0.2
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60
+        with:
+          files: |
+            install.sh
+            install.ps1
+            SHA256SUMS
 
   publish-kiln:
     needs: supply-chain-kiln
@@ -244,7 +288,7 @@ jobs:
 
     steps:
       - name: Download kiln artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: dist-kiln
           path: dist/
@@ -297,7 +341,7 @@ jobs:
 
     steps:
       - name: Download octoprint-cli artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: dist-octoprint-cli
           path: dist/
@@ -351,7 +395,7 @@ jobs:
 
     steps:
       - name: Download kiln-print artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: dist-kiln-print
           path: dist/
@@ -370,7 +414,7 @@ jobs:
 
     steps:
       - name: Download kiln-printer artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: dist-kiln-printer
           path: dist/
@@ -459,7 +503,7 @@ jobs:
   # After every PyPI publish job completes, override the
   # `pypa/gh-action-pypi-publish` action's automatic "inactive" status
   # so the repo's Deployments widget shows green ✓ on the `pypi` row
-  # instead of greyed-out "inactive".  The action fires its own
+  # instead of grayed-out "inactive".  The action fires its own
   # success → inactive sequence within ~7 seconds as a one-shot-deploy
   # convention; we post a fresh success last so the widget reflects
   # what actually happened (the publish succeeded).

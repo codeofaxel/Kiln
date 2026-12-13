@@ -92,7 +92,7 @@ def _table() -> dict[str, CommandRules]:
 
 
 def rules_for(printer_id: str | None) -> CommandRules | None:
-    """The rules for the printer *printer_id* names, in any spelling the catalogue knows, or ``None``."""
+    """The rules for the printer *printer_id* names, in any spelling the catalog knows, or ``None``."""
     if not printer_id:
         return None
     table = _table()

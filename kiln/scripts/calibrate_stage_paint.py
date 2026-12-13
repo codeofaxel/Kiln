@@ -1,49 +1,24 @@
 """Check kiln.stage_paint against photographs of the real stage.
 
 Run this whenever ``mesh_viewer.html`` changes its rig (lights, material,
-environment, composer) and the painter must follow.  It requires a
-machine that can run the photograph backend (chrome-headless-shell + a
-cached stage document) — the whole point is to measure the stage, not to
-guess it.
+environment, composer).  It needs a machine that can run the photograph
+backend (chrome-headless-shell and a cached stage document).
 
-NOTHING IS FITTED
------------------
-The painter's constants are transcriptions of the page and of three r160,
-so this script does not produce constants to paste.  It produces two
-verdicts:
+It produces no constants to paste; it prints two verdicts:
 
-1. PHOTOGRAPH AGAINST PAINTING.  The probe sphere is photographed and
+1. PHOTOGRAPH AGAINST PAINTING.  A probe sphere is photographed and
    painted from the same poses, and both images are read at the same
-   surface points.  The residual is reported per tone band, because the
-   failure this exists to catch is a residual that GROWS WITH TONE: that
-   is what an ACES curve the stage does not apply looked like (the
-   brightest band 45-88 levels dark), and what a highlight tinted by the
-   part's colour looked like.
+   surface points.  The residual is reported per tone band; a residual
+   that grows with tone means the painter's tone step or highlight color
+   no longer matches the stage.
 
-2. A FREE FIT, as a transcription check.  Each light term's level is
-   fitted against the photographs and reported as a multiple of its
-   transcribed value; every one should land near 1.00.  One that does not
-   names the term whose transcription has drifted from the page.  The fit
-   sees every sample, highlight cores included: the painter's own bloom
-   is captured from its render of the same pose and added in linear light
-   before the tone step, exactly where the composer adds it, so no region
-   has to be masked out.
+2. A FREE FIT.  Each light term's level is fitted against the photographs
+   and reported as a multiple of its transcribed value.  Every one should
+   land near 1.00; one that does not names the term that has drifted from
+   the page.
 
-METHOD (the sphere probe)
--------------------------
-A sphere shows every camera-facing surface direction in one image, and
-its geometry is analytic, so a single photograph yields thousands of
-(normal, view, tone) samples with no correspondence problem.  Samples
-are placed by FORWARD-projecting points on the sphere through the
-painter's own camera (:func:`kiln.stage_paint._view_projection`) rather
-than by re-deriving a ray per pixel: the two backends are geometrically
-interchangeable by contract, so the painter's projection is the honest
-way to ask which pixel of the photograph a given surface direction
-landed in, and it cannot drift from the code being checked.
-
-Three poses: one from above (tops and walls), one from BELOW (the four
-lights all arrive from above, so a downward face is lit by
-``scene.environment`` alone), and one from the rim light's side.
+The sphere is shot from three poses: from above, from below, and from the
+rim light's side.
 
 Usage:
     python3 kiln/scripts/calibrate_stage_paint.py
@@ -165,9 +140,9 @@ def _bilinear(img: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
 def _samples(label: str):
     """``(normals, views, x_out, y_out, x_int, y_int)`` for one pose.
 
-    The sphere the painter draws is centred on the orbit target with
+    The sphere the painter draws is centered on the orbit target with
     radius ``_RADIUS`` (``try_paint_stage_views`` subtracts the bounding
-    -sphere centre), so a surface direction *u* is the point ``R*u`` and
+    -sphere center), so a surface direction *u* is the point ``R*u`` and
     its own normal.  Projected through the painter's camera at its
     internal resolution, then scaled to the output still.
     """
@@ -198,7 +173,7 @@ def _samples(label: str):
 
 
 def _tone(path: str, x, y) -> np.ndarray:
-    """Luma at continuous image coordinates (a pixel's centre is at +0.5)."""
+    """Luma at continuous image coordinates (a pixel's center is at +0.5)."""
     rgb = np.asarray(Image.open(path).convert("RGB"), float)
     return _bilinear(rgb, x - 0.5, y - 0.5) @ _LUMA
 
@@ -226,8 +201,8 @@ def _apply(p) -> None:
     base = _TRANSCRIBED
     lights = list(base["lights"])
     for i, scale in enumerate((key, rim, graze, graze)):
-        direction, colour, intensity = lights[i]
-        lights[i] = (direction, colour, intensity * scale)
+        direction, color, intensity = lights[i]
+        lights[i] = (direction, color, intensity * scale)
     sp._LIGHTS = tuple(lights)
     sp._AMBIENT = (base["ambient"][0], base["ambient"][1] * ambient)
     sp._ENV_INTENSITY = base["env"] * env

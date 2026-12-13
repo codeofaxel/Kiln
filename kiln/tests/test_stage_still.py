@@ -70,11 +70,11 @@ def cube_stl(tmp_path: Path) -> str:
 
 @pytest.fixture()
 def stage_doc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A stand-in for the CURRENT stage: still mode and colour support.
+    """A stand-in for the CURRENT stage: still mode and color support.
 
     Both markers, because the engine checks for each independently — a
     fixture carrying only the first would quietly exercise the
-    pre-colour fallback instead of the path under test.
+    pre-color fallback instead of the path under test.
     """
     doc = tmp_path / "stage.html"
     doc.write_text(
@@ -181,15 +181,11 @@ def test_blank_guard_rejects_flat_and_accepts_textured(tmp_path: Path) -> None:
     assert not _frame_ok(str(tmp_path / "absent.png"), 64, 64)
 
 
-def test_blank_guard_keeps_a_vivid_dark_colour_on_a_dark_background(
+def test_blank_guard_keeps_a_vivid_dark_color_on_a_dark_background(
     tmp_path: Path,
 ) -> None:
-    """The regression that discarded a perfect red render as 'blank'.
-
-    A saturated red part on the stage's dark background varies hugely in
-    the red channel and barely at all in brightness (measured: 40.4
-    per-channel vs 12.6 luminance).  Graded by luminance it fell under
-    the floor, so asking for a colour silently cost you the stage look.
+    """A saturated single-color part on the stage's dark background is a real
+    render: the blank guard must keep it, not discard it as "blank".
     """
     from PIL import Image
 
@@ -339,21 +335,21 @@ def test_doc_without_still_marker_returns_none(
     )
 
 
-def test_colour_request_against_a_pre_colour_stage_declines(
+def test_color_request_against_a_pre_color_stage_declines(
     cube_stl: str, good_browser: Path, tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Colour support shipped one release after still mode, so a cached
-    stage can support stills and silently ignore the colour — handing
-    back a grey part the caller asked to be red.  A wrong colour is worse
+    """Color support shipped one release after still mode, so a cached
+    stage can support stills and silently ignore the color — handing
+    back a gray part the caller asked to be red.  A wrong color is worse
     than an old look, so that combination declines to OpenSCAD."""
-    doc = tmp_path / "stills_but_no_colour.html"
+    doc = tmp_path / "stills_but_no_color.html"
     doc.write_text(
         "<!doctype html><html><body>__KILN_STILL__</body></html>", encoding="utf-8"
     )
     monkeypatch.setenv("KILN_STAGE_DOC", str(doc))
 
-    # Without a colour it still renders — the stage is not rejected wholesale.
+    # Without a color it still renders — the stage is not rejected wholesale.
     assert try_render_stage_views(
         cube_stl, [("isometric", "3/4")], _ROTATIONS,
         output_dir=str(tmp_path), width=64, height=64,
@@ -398,7 +394,7 @@ def test_happy_path_renders_every_view(
         assert os.path.getsize(v["path"]) > 0
 
     # The browser was pointed at a harness page carrying the still config —
-    # the payload and pose travel as data, never as injected behaviour.
+    # the payload and pose travel as data, never as injected behavior.
     harnesses = [
         h for h in
         (tmp_path / "seen_harnesses.txt").read_text().split("===HARNESS===")
@@ -517,15 +513,18 @@ def test_visualize_model_falls_back_when_stage_declines(
     cube_stl: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The photograph declining no longer means OpenSCAD -- the software
-    painter is next in the chain, and it needs nothing this machine
-    lacks.  OpenSCAD is reached only when the whole family is out."""
+    painter is next in the chain.  The painter reads the stage's look from
+    the stage document Kiln keeps; with none kept on this machine it
+    declines too, and OpenSCAD is reached only when the whole family is out."""
     monkeypatch.setattr(stage_still, "try_render_stage_views", lambda *a, **k: None)
 
+    from kiln import stage_paint
     from kiln.model_visualizer import visualize_model
 
+    painter_can = stage_paint._deps() is not None and stage_paint._look() is not None
     result = visualize_model(cube_stl, angles=["isometric"], output_dir=str(tmp_path))
     if result.get("success"):
-        assert result["renderer"] == "stage_paint"
+        assert result["renderer"] == ("stage_paint" if painter_can else "openscad")
 
     monkeypatch.setenv("KILN_NO_STAGE_STILLS", "1")
     result = visualize_model(cube_stl, angles=["isometric"], output_dir=str(tmp_path / "o"))
@@ -599,7 +598,7 @@ def batch_stage_doc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture()
 def grid_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A fake browser that honours --window-size and tints each tile.
+    """A fake browser that honors --window-size and tints each tile.
 
     Tiles get distinct means (still textured enough for the stddev
     guard), so a crop test can prove the engine cut the RIGHT rectangles

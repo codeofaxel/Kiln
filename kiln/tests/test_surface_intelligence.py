@@ -14,7 +14,7 @@ import pytest
 # ---------------------------------------------------------------------------
 
 def _build_cube_stl(size: float = 10.0) -> bytes:
-    """Return bytes for a binary STL cube centred at (size/2, size/2, size/2).
+    """Return bytes for a binary STL cube centered at (size/2, size/2, size/2).
 
     The cube has 8 vertices and 12 triangles (2 per face).
     Binary STL format: 80-byte header + uint32 tri count + 50 bytes per tri.

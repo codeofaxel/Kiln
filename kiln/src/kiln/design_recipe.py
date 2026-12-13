@@ -16,6 +16,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from kiln.print_lineage import SPEED_BY_HEIGHT_KEY
+from kiln.slicer_estimate import RECORD_KEY as SLICER_ESTIMATE_KEY
+
 _RECIPE_FILENAME = ".kiln_recipe.json"
 
 
@@ -231,11 +234,8 @@ def save_recipe(recipe: DesignRecipe, directory: str) -> str:
 def load_recipe(path: str) -> DesignRecipe:
     """Deserialize a recipe from *path* — a recipe file OR a design directory.
 
-    ``save_recipe`` takes the design *directory* while this took only the
-    file inside it, and that asymmetry made every caller a coin-flip: three
-    sibling tools handed the directory here and raised ``IsADirectoryError``
-    on every call.  Accepting both shapes at the engine ends the class — a
-    directory resolves to its ``.kiln_recipe.json``.
+    Accepts either the design directory or the recipe file, matching
+    ``save_recipe``; a directory resolves to its ``.kiln_recipe.json``.
 
     :raises FileNotFoundError: If *path* does not exist, or is a directory
         with no ``.kiln_recipe.json`` inside it.
@@ -404,9 +404,13 @@ def create_new_version(
     return new
 
 
-#: Provenance keys that tell how ONE version was made.  A new version states
-#: its own or none, and never shows its parent's as its own.
-VERSION_STORY_KEYS = ("tools_used", "change_summary", "source_files", "edit")
+#: Provenance keys that tell how ONE version was made, or what its own slice
+#: says (:data:`kiln.slicer_estimate.RECORD_KEY`) and was made with
+#: (:data:`kiln.print_lineage.SPEED_BY_HEIGHT_KEY`).  A new version states its
+#: own or none, and never shows its parent's as its own.
+VERSION_STORY_KEYS = (
+    "tools_used", "change_summary", "source_files", "edit", SLICER_ESTIMATE_KEY, SPEED_BY_HEIGHT_KEY,
+)
 
 
 #: Provenance keys that describe the part itself: what it is made of, where
@@ -511,8 +515,11 @@ def list_recipe_versions(directory: str) -> list[dict[str, Any]]:
     """List all versioned recipe snapshots in *directory*, sorted by version.
 
     Returns a list of dicts with ``version``, ``path``, ``created``, and
-    ``name`` for each snapshot found.
+    ``name`` for each snapshot found, and ``print_time`` for a version that
+    keeps the slicer's estimate (:func:`kiln.slicer_estimate.estimate_sentence`).
     """
+    from kiln.slicer_estimate import estimate_sentence
+
     results: list[dict[str, Any]] = []
     if not os.path.isdir(directory):
         return results
@@ -521,15 +528,18 @@ def list_recipe_versions(directory: str) -> list[dict[str, Any]]:
             path = os.path.abspath(os.path.join(directory, fname))
             try:
                 recipe = load_recipe(path)
-                results.append({
+                entry = {
                     "version": recipe.version,
                     "path": path,
                     "created": recipe.created,
                     "name": recipe.name,
                     "notes": recipe.notes,
                     "changes": recipe.changes,
-                })
+                }
+                if (print_time := estimate_sentence(recipe.provenance)) is not None:
+                    entry["print_time"] = print_time
+                results.append(entry)
             except Exception:  # noqa: BLE001
-                results.append({"path": path, "error": "failed to parse"})
+                results.append({"path": path, "error": "Kiln couldn't read this version's record."})
     results.sort(key=lambda r: r["version"] if isinstance(r.get("version"), int) else 0)
     return results

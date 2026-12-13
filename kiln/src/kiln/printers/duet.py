@@ -13,6 +13,8 @@ import requests
 from requests.exceptions import ConnectionError as ReqConnectionError
 from requests.exceptions import RequestException, Timeout
 
+from kiln import plain_words as _plain_words
+from kiln.printers import read_back
 from kiln.printers.base import (
     DEFAULT_LOAD_LENGTH_MM,
     DEFAULT_PURGE_LENGTH_MM,
@@ -29,6 +31,8 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    may_send_again,
+    not_sent_again,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
@@ -37,11 +41,18 @@ logger = logging.getLogger(__name__)
 
 # HTTP status codes eligible for automatic retry
 _RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({502, 503, 504})
+#: Requests that make the board act although they are sent as reads.
+_ACTING_PATHS: frozenset[str] = frozenset({"/rr_gcode", "/rr_delete", "/rr_move", "/rr_mkdir"})
+#: An upload rewinds its file before each try and only stores it, so it may be sent again.
+_RESENDABLE_PATHS: frozenset[str] = frozenset({"/rr_upload"})
 
 _MAX_HOTEND_TEMP: float = 500.0
 _MAX_BED_TEMP: float = 200.0
 
 _GCODE_DIR: str = "0:/gcodes"
+
+# How much of a print file one read from the board's answer takes
+_READ_CHUNK_BYTES: int = 64 * 1024
 
 # How long cancel_print waits for a pause to take effect before giving up
 _PAUSE_SETTLE_TIMEOUT_S: float = 15.0
@@ -110,6 +121,17 @@ def _qualify(file_name: str) -> str:
     return f"{_GCODE_DIR}/{name}"
 
 
+def _printed_path(file_name: str) -> str:
+    """The absolute path ``M32`` opens for *file_name*: a name with no
+    leading ``/`` and no volume such as ``0:`` is inside the G-code folder,
+    while ``rr_download`` would take it from the volume root, so a read
+    names the absolute path to land on the file a print would open."""
+    target = _qualify(file_name)
+    if target.startswith("/") or (len(target) > 1 and target[0].isdigit() and target[1] == ":"):
+        return target
+    return f"{_GCODE_DIR}/{target}"
+
+
 def _parse_rrf_datetime(value: Any) -> int | None:
     """Convert an RRF ISO8601-like timestamp to a Unix timestamp."""
     if not isinstance(value, str) or not value:
@@ -118,6 +140,13 @@ def _parse_rrf_datetime(value: Any) -> int | None:
         return int(datetime.fromisoformat(value).replace(tzinfo=timezone.utc).timestamp())
     except ValueError:
         return None
+
+
+def _acts(method: str, path: str) -> bool:
+    """Whether a request to the board may make it act."""
+    if path in _RESENDABLE_PATHS:
+        return False
+    return path in _ACTING_PATHS or method.upper() != "GET"
 
 
 class DuetAdapter(PrinterAdapter):
@@ -210,13 +239,13 @@ class DuetAdapter(PrinterAdapter):
             )
         except (Timeout, ReqConnectionError) as exc:
             raise PrinterError(
-                f"Could not connect to the Duet board at {self._host}. "
+                f"Kiln couldn't connect to the Duet board at {self._host}. "
                 "Check the address and that the board is powered and on the network.",
                 cause=exc,
             ) from exc
         except RequestException as exc:
             raise PrinterError(
-                f"Request error connecting to {self._host}: {exc}",
+                f"Kiln couldn't connect to {self._host}: {_plain_words.said(exc)}.",
                 cause=exc,
             ) from exc
 
@@ -267,8 +296,13 @@ class DuetAdapter(PrinterAdapter):
         params: dict[str, Any] | None = None,
         data: Any = None,
         headers: dict[str, str] | None = None,
+        stream: bool = False,
     ) -> requests.Response:
-        """Execute an HTTP request with retry and transparent re-authentication."""
+        """Execute an HTTP request with retry and transparent re-authentication.
+
+        With *stream* the body of a successful answer is left unread for
+        the caller, who closes the response.
+        """
         self._ensure_session()
 
         url = self._url(path)
@@ -277,6 +311,7 @@ class DuetAdapter(PrinterAdapter):
         attempt = 0
 
         while attempt < self._retries:
+            cause: Exception | None = None
             try:
                 if hasattr(data, "seek"):
                     data.seek(0)  # type: ignore[union-attr]
@@ -288,6 +323,7 @@ class DuetAdapter(PrinterAdapter):
                     data=data,
                     headers=headers,
                     timeout=self._timeout,
+                    stream=stream,
                 )
 
                 if response.ok:
@@ -296,6 +332,7 @@ class DuetAdapter(PrinterAdapter):
                 if response.status_code == 401 and not reauthed:
                     # Session expired -- re-authenticate and replay
                     logger.debug("Duet session expired on %s; reconnecting", path)
+                    response.close()
                     self._connected = False
                     reauthed = True
                     self._connect()
@@ -307,52 +344,52 @@ class DuetAdapter(PrinterAdapter):
                         body += " (truncated)"
                     sc = response.status_code
                     if sc == 401:
-                        hint = (
-                            " Re-authentication did not restore the session. Check the "
-                            "machine password (M551 in config.g). Retry with `get_state()`."
+                        said = (
+                            "The Duet board didn't accept Kiln's password, even after signing in "
+                            "again. Check the board's password (M551 in config.g)."
                         )
                     elif sc == 404:
-                        hint = (
-                            " Endpoint or file not found. Verify with `list_files()`;"
-                            " very old RepRapFirmware builds may not serve this request."
+                        said = (
+                            "The Duet board doesn't have what Kiln asked for: the file may not be "
+                            "there (check with `printer_files`), or the firmware is too old for it."
                         )
                     else:
-                        hint = " Retry with `get_state()` to check printer status."
-                    error = PrinterError(
-                        f"Duet returned HTTP {sc} for {method} {path}: {body}.{hint}",
-                    )
+                        said = "The Duet board didn't complete the request. Check `printer_status`, then try again."
+                    error = PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}")
                     error.status_code = sc  # type: ignore[attr-defined]
                     raise error
 
                 # Retryable HTTP status -- fall through to backoff
+                response.close()
                 last_exc = PrinterError(
-                    f"Duet returned HTTP {response.status_code} "
-                    f"for {method} {path} "
-                    f"(attempt {attempt + 1}/{self._retries}). "
-                    f"The board may be busy or low on memory. "
-                    f"Retry with `get_state()`."
+                    "The Duet board isn't answering right now; it may be busy or low on memory. Try again in a moment.",
+                    detail=f"HTTP {response.status_code} on {method} {path} (try {attempt + 1} of {self._retries})",
                 )
 
             except Timeout as exc:
+                cause = exc
                 last_exc = PrinterError(
-                    f"{method} {path} timed out after {self._timeout}s. "
-                    f"Printer may be offline or overloaded. "
-                    f"(attempt {attempt + 1}/{self._retries})",
+                    f"The printer took longer than {self._timeout:g}s to answer. It may be off or busy.",
                     cause=exc,
+                    detail=f"{method} {path} (try {attempt + 1} of {self._retries})",
                 )
             except ReqConnectionError as exc:
+                cause = exc
                 last_exc = PrinterError(
-                    f"Could not connect to the Duet board at {self._host} "
-                    f"(attempt {attempt + 1}/{self._retries})",
+                    f"Kiln couldn't reach the Duet board at {self._host}.",
                     cause=exc,
+                    detail=f"try {attempt + 1} of {self._retries}",
                 )
             except RequestException as exc:
                 raise PrinterError(
-                    f"Request error for {method} {path}: {exc}. "
-                    f"Cannot reach the Duet board at {self._host}. "
-                    f"Check network connectivity. Retry with `get_state()`.",
+                    f"Kiln couldn't reach the Duet board at {self._host}: {_plain_words.said(exc)}. "
+                    "Check the network.",
                     cause=exc,
+                    detail=f"{method} {path}",
                 ) from exc
+
+            if not may_send_again(method, cause, acts=_acts(method, path)):
+                raise not_sent_again(last_exc) from cause
 
             attempt += 1
 
@@ -370,7 +407,7 @@ class DuetAdapter(PrinterAdapter):
                 time.sleep(backoff)
 
         if last_exc is None:  # pragma: no cover - defensive
-            last_exc = PrinterError(f"{method} {path} failed with no recorded cause.")
+            last_exc = PrinterError("The request to the Duet board didn't finish.", detail=f"{method} {path}: no recorded cause")
         raise last_exc
 
     def _get_json(self, path: str, **kwargs: Any) -> dict[str, Any]:
@@ -380,11 +417,12 @@ class DuetAdapter(PrinterAdapter):
             body = response.json()
         except ValueError as exc:
             raise PrinterError(
-                f"Invalid JSON in response from GET {path}",
+                "The printer sent back a reply Kiln couldn't read.",
                 cause=exc,
+                detail=f"invalid JSON from GET {path}",
             ) from exc
         if not isinstance(body, dict):
-            raise PrinterError(f"Unexpected non-object JSON in response from GET {path}")
+            raise PrinterError("The printer sent back a reply Kiln couldn't use.", detail=f"non-object JSON from GET {path}")
         return body
 
     # ------------------------------------------------------------------
@@ -424,12 +462,11 @@ class DuetAdapter(PrinterAdapter):
             if self._is_access_failure(exc):
                 raise
             raise PrinterError(
-                f"{self._host} answered, but neither the RepRapFirmware object model "
-                "(rr_model) nor the legacy status endpoint (rr_status) responded. "
-                "This does not look like a Duet / RepRapFirmware controller -- check "
-                "the address, and that you have not pointed Kiln at a different "
-                "printer's web interface.",
+                f"{self._host} answered, but not the way a Duet (RepRapFirmware) board "
+                "does. Check the address, and that Kiln isn't pointed at a different "
+                "printer's web page.",
                 cause=exc,
+                detail="neither rr_model nor rr_status answered",
             ) from exc
 
         self._rrf_generation = 2
@@ -853,10 +890,58 @@ class DuetAdapter(PrinterAdapter):
         body = self._get_json("/rr_delete", params={"name": target})
         if body.get("err") != 0:
             raise PrinterError(
-                f"Could not delete {target} from the printer. It may not exist, or "
-                "may be the file currently being printed. Check `list_files()`."
+                f"Kiln couldn't delete {target} from the printer. It may not exist, or "
+                "may be the file currently being printed. Check it with `printer_files`."
             )
         return True
+
+    # ------------------------------------------------------------------
+    # PrinterAdapter -- reading a print file back
+    # ------------------------------------------------------------------
+
+    def read_print_file(self, file_name: str) -> bytes | None:
+        """The board's own copy of *file_name*, from ``rr_download`` at the
+        path ``M32`` opens (:func:`_printed_path`), through this adapter's
+        session and its password and key.  An answer in JSON is the board's
+        error reply, never the file."""
+        target = _printed_path(file_name)
+        try:
+            response = self._request("GET", "/rr_download", params={"name": target}, stream=True)
+        except PrinterError as exc:
+            if getattr(exc, "status_code", None) == 404:
+                raise read_back.read_failed(file_name, f"the printer has no file at {target}") from exc
+            raise read_back.read_failed(file_name, exc) from exc
+        try:
+            if "json" in response.headers.get("Content-Type", "").lower():
+                raise read_back.read_failed(file_name, "the printer answered with an error instead of the file")
+            cap = read_back.READ_BACK_CAP_BYTES
+            announced = response.headers.get("Content-Length", "")
+            if announced.isdigit() and int(announced) > cap:
+                raise read_back.too_big(file_name, cap)
+            return read_back.collect_capped(response.iter_content(chunk_size=_READ_CHUNK_BYTES), file_name, cap)
+        except RequestException as exc:
+            raise read_back.read_failed(file_name, exc) from exc
+        finally:
+            response.close()
+
+    def print_file_identity(self, file_name: str) -> tuple[int | None, int | None] | None:
+        """``(size, time stamp)`` of *file_name* from ``rr_fileinfo``, the
+        board's one-file information call, for the path ``M32`` opens;
+        either part ``None`` when the board leaves it out, ``None`` when it
+        reports neither or does not answer."""
+        try:
+            info = self._get_json("/rr_fileinfo", params={"name": _printed_path(file_name)})
+        except Exception as exc:  # noqa: BLE001 -- an unread identity is no identity
+            logger.debug("rr_fileinfo for %s not read: %s", file_name, type(exc).__name__)
+            return None
+        if info.get("err") != 0:
+            return None
+        raw_size = info.get("size")
+        size = raw_size if isinstance(raw_size, int) and not isinstance(raw_size, bool) and raw_size >= 0 else None
+        stamp = read_back.unix_time(info.get("lastModified"))
+        if size is None and stamp is None:
+            return None
+        return size, stamp
 
     # ------------------------------------------------------------------
     # PrinterAdapter -- print control
@@ -892,7 +977,7 @@ class DuetAdapter(PrinterAdapter):
                     "The print did not reach a paused state within "
                     f"{int(_PAUSE_SETTLE_TIMEOUT_S)}s, so it was not cancelled. "
                     "RepRapFirmware only cancels a paused job. The printer may be "
-                    "running a long pause macro -- check `get_state()` and retry."
+                    "running a long pause routine; check `printer_status`, then try again."
                 )
 
         self._run_gcode("M0")
@@ -954,7 +1039,7 @@ class DuetAdapter(PrinterAdapter):
         return PrintResult(
             success=True,
             message=(
-                "Sent M999 to reset the board. Re-read printer_status to "
+                "Sent M999 to reset the board. Re-read `printer_status` to "
                 "confirm it came back ready."
             ),
         )

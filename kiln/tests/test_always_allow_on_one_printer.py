@@ -152,7 +152,7 @@ def _install_result_line() -> None:
         _result_line_installed = True
 
 
-def _png(width: int = 640, height: int = 480, grey: int = 128) -> bytes:
+def _png(width: int = 640, height: int = 480, gray: int = 128) -> bytes:
     """A real PNG the snapshot screen accepts: big enough, mid-bright, and
     varied enough not to read as a blank frame."""
     import struct
@@ -162,7 +162,7 @@ def _png(width: int = 640, height: int = 480, grey: int = 128) -> bytes:
     for y in range(height):
         row = b"\x00"
         for x in range(width):
-            v = (grey + ((x * 7 + y * 13) % 90)) % 256
+            v = (gray + ((x * 7 + y * 13) % 90)) % 256
             row += bytes((v, v, v))
         rows += row
 
@@ -330,11 +330,13 @@ def _gcode(tmp_path: pathlib.Path, name: str = "part.gcode") -> str:
     return str(path)
 
 
-def _previewed(path: str) -> str:
-    """The SAW half, on record the way an agent puts it there."""
+def _previewed(path: str, printer_name: str | None = "garage") -> str:
+    """The SAW half, on record the way an agent puts it there, for the file
+    Kiln sent to the printer under that name."""
     preview_evidence.record("stage", path, via="panel_fetch")
     out = server.issue_preview_token(path, door="stage")
     assert out["success"], out
+    _sent(path, printer_name)
     return out["token"]
 
 
@@ -368,8 +370,18 @@ def _start(tmp_path: pathlib.Path, *, printer_name: str | None = "garage", previ
     if printer_name is not None:
         arguments["printer_name"] = printer_name
     if previewed:
-        arguments["preview_token"] = _previewed(_gcode(tmp_path))
+        arguments["preview_token"] = _previewed(_gcode(tmp_path), printer_name)
     return _call("start_print", **arguments)
+
+
+def _sent(path: str, printer_name: str | None) -> None:
+    """The file on the printer is the one that was shown: Kiln sent it there
+    under that name, the way a door does before it starts a file by name."""
+    registry = server._get_registry()
+    for name in (printer_name, "garage"):
+        if name and name in registry.list_names():
+            registry.get(name).upload_file(path)
+            return
 
 
 def _always_entries() -> list[consent_windows.Window]:
@@ -589,7 +601,7 @@ class TestNoOtherDoor:
         ],
     )
     def test_a_record_with_no_end_that_the_writer_did_not_write_is_closed(self, garage, tmp_path, row):
-        """An entry dropped into the file: no end is honoured only as the
+        """An entry dropped into the file: no end is honored only as the
         whole of what the terminal door writes.  A/B: with the door check
         removed from ``Window.from_dict`` the first three rows start the
         print."""
@@ -610,7 +622,7 @@ class TestNoOtherDoor:
 
     def test_the_whole_record_is_what_the_writer_writes(self, garage, tmp_path, no_rate_limit):
         """The control for the test above: the same hand-written row with
-        nothing changed IS honoured — so each row there is refused for the
+        nothing changed IS honored — so each row there is refused for the
         one thing it changed, not because hand-written rows never work."""
         record = {
             "id": "w_handmade", "set_by": "os_user:someone", "set_at": time.time(), "until": None,
@@ -729,10 +741,9 @@ class TestAPrintUnderIt:
         assert out["success"] is False, out
 
     def test_the_line_never_says_started_for_a_start_the_adapter_turned_away(self, garage, at_terminal):
-        """Seen live: the adapter's safety gate refused a file, the tool's
-        result still read ``accepted`` (the printer had not been heard from
-        since), and the line said "Started without asking".  The line now
-        says started only when the adapter did."""
+        """The result line says started only when the adapter accepted the
+        start; a start its safety gate refused never reads as "Started
+        without asking", whatever the printer's last status says."""
         import types
 
         _turn_on()
@@ -1953,7 +1964,7 @@ class TestFromTheAccountPage:
     def test_a_status_read_makes_the_copy_without_asking_about_cameras(self, account, monkeypatch):
         """Status shows always allow turned on from the account page before
         any print.  Making that copy looks through no camera and asks no
-        catalogue: what it says about the bed is decided at its first start.
+        catalog: what it says about the bed is decided at its first start.
         A/B: with the copy deciding it when it is made this fails — a status
         read fetches a picture."""
         printer = _CameraPrinter("SERIAL-A")
@@ -2040,6 +2051,44 @@ class TestFromTheAccountPage:
 
         assert asyncio.run(_through_the_door()) is None
         assert _always_entries() == [] and self._sent(account, RECORD) == []
+
+    @pytest.mark.parametrize("seen", ["more than the part on record", "a verdict Kiln does not know"])
+    def test_a_bed_no_eyes_vouch_for_gives_no_yes_and_reports_no_start(self, account, monkeypatch, seen):
+        """The account's door reads the look the way every other door does:
+        a bed seen holding more than the part on record, or a verdict it
+        does not know, is no yes, and no start is reported."""
+        from kiln import bridge_client, plate_state
+
+        printer = _CameraPrinter("SERIAL-A")
+        server._get_registry().register("garage", printer)
+        consent_windows.mirror_account_always(
+            grant_id=GRANT, printer_name="garage", set_by="account:uid-1", set_at=ISSUED,
+        )
+        self._accepts_starts(account)
+        if seen == "more than the part on record":
+            plate_state.mark_occupied(
+                printer, plate_state.PlateJob(file="jar_v2.gcode.3mf", footprint_mm=[20.0, 20.0, 80.0, 80.0], max_z_mm=42.0),
+            )
+            _call("look_at_plate", printer_name="garage")
+            _call("look_at_plate", printer_name="garage", seen="occupied")
+        else:
+            monkeypatch.setattr(
+                consent_windows, "look_at_bed", lambda name: plate_state.UnaskedStartLook("seen_sideways", "printer"),
+            )
+        answer = bridge_client.AccountAnswer(
+            allowed=True, kind=bridge_client.KIND_MACHINE_ALWAYS, id=GRANT, grantor="account:uid-1", issued_at=ISSUED,
+        )
+
+        async def _through_the_door():
+            token = await server._consent_from_account_always(
+                "start_print", "part.gcode", "garage", "garage", "ab" * 32, answer,
+            )
+            if token is not None:
+                print_consent.reset_consent(token)
+            return token
+
+        assert asyncio.run(_through_the_door()) is None
+        assert self._sent(account, RECORD) == [] and printer.started == []
 
     def test_the_bed_is_looked_at_and_the_start_is_reported_once(self, account, at_terminal, tmp_path, no_rate_limit):
         printer = _CameraPrinter("SERIAL-A")
@@ -2169,7 +2218,8 @@ class TestItIsPro:
         result = _kiln("consent", "window", "--always", "--printer", "garage", typed="y\ngarage")
         said = _said(result)
         assert result.exit_code != 0
-        assert "CONSENT_PRO_REQUIRED" in said and "Kiln Pro" in said and "--for 2h" in said
+        # A person reads the sentence; the refusal's code is for a script.
+        assert "Kiln Pro" in said and "--for 2h" in said
         assert "Does garage have a camera" not in said and "Type the printer's name" not in said
         assert [w for w in consent_windows.live_windows() if w.always] == []
 

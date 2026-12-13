@@ -2,19 +2,13 @@
 
 ``kiln signin`` / ``kiln pair`` write ``~/.kiln/auth_tokens.json`` with a
 Supabase access token that expires roughly an hour later, plus the
-refresh token that can mint a successor.  Every consumer that read the
-file raw (tier checks, usage recording, hosted pro-tool calls) went
-dark at expiry until the user happened to sign in again — the hosted
-API rejects the stale bearer and the caller degrades to free tier with
-no hint why.
+refresh token that can mint a successor.
 
-This module closes that loop.  :func:`resolve_session_bearer` returns a
-token that is *currently* valid whenever one can be had: it checks the
-JWT ``exp`` locally (no network on the fast path) and, within
-``refresh_margin_s`` of expiry, exchanges the refresh token through
-``POST /api/auth/refresh`` on the Kiln API — the server-side proxy that
-already exists for exactly this — then persists the rotated pair
-atomically.  Callers get an explicit state instead of a silent dud:
+:func:`resolve_session_bearer` returns a token that is *currently* valid
+whenever one can be had: it checks the JWT ``exp`` locally (no network on
+the fast path) and, within ``refresh_margin_s`` of expiry, exchanges the
+refresh token through ``POST /api/auth/refresh`` on the Kiln API, then
+persists the rotated pair atomically.  Callers get an explicit state:
 
     ``live``          token valid beyond the margin; nothing touched.
     ``refreshed``     new pair minted and persisted; token is fresh.
@@ -23,7 +17,7 @@ atomically.  Callers get an explicit state instead of a silent dud:
     ``needs_signin``  the refresh token was rejected — the session is
                       revoked or too stale to save.  ``token`` is empty
                       and ``detail`` carries the re-signin instruction.
-                      Persisted, and honoured before the clock: a revoked
+                      Persisted, and honored before the clock: a revoked
                       session's access token can read valid for an hour.
     ``signed_out``    no session file / no access token at all.
 
@@ -32,15 +26,13 @@ path cannot judge; ``verify=True`` settles it with a single exchange
 (see :func:`resolve_session_bearer`).
 
 Concurrency: several kiln processes (MCP server, usage recorder, CLI)
-may hit the margin at once, and Supabase rotates refresh tokens on use,
-so two racing refreshes could invalidate each other.  A file lock next
-to the token file serializes the exchange per machine, and the winner's
-re-read short-circuits the losers (double-checked locking).  Supabase's
-own reuse-grace window covers cross-machine races.
+may hit the margin at once.  A file lock next to the token file
+serializes the exchange per machine, and a process that waited re-reads
+the file before exchanging.
 
-Failure backoff: when the refresh endpoint is unreachable we remember
-the failure for ``_REFRESH_RETRY_INTERVAL_S`` and skip re-attempts, so
-an offline machine doesn't pay a network timeout on every tool call.
+Failure backoff: when the refresh endpoint is unreachable the failure is
+remembered for ``_REFRESH_RETRY_INTERVAL_S`` and re-attempts are skipped
+until then.
 
 Machine credentials.  A computer signed in by current Kiln holds a
 credential Kiln issued to it (``"credential": "machine"`` in the token
@@ -66,9 +58,11 @@ import os
 import stat
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from kiln.api_device import client_headers
 from kiln.cli_command import kiln_command
 
 logger = logging.getLogger(__name__)
@@ -103,15 +97,13 @@ LICENSE_KEYS_RETIRED = (
     "run `kiln signin`, or sign in on kiln3d.com."
 )
 
-# Refresh when the access token has less than this long to live.  Access
-# tokens live ~3600 s; a 300 s margin means one refresh per hour of use
-# while never handing out a token that could expire mid-request.
+# Refresh when the access token has less than this long to live, so a
+# token handed out does not expire mid-request.
 DEFAULT_REFRESH_MARGIN_S = 300.0
 
 # After a *network* failure (endpoint unreachable / 5xx), don't
 # re-attempt the exchange for this long — return ``degraded`` fast.
-# Process-local: N processes each pay one timeout before backing off,
-# which is the cost of not putting shared state on disk for a hint.
+# Process-local: each process backs off on its own.
 _REFRESH_RETRY_INTERVAL_S = 60.0
 _last_network_failure_monotonic: float | None = None
 # The MCP server calls this from request threads; guard the hint so a
@@ -165,16 +157,88 @@ def _read_tokens() -> dict:
         return {}
 
 
+#: Windows refuses to replace or remove a file another process has open, and
+#: every Kiln process reads this one; the step is tried again for up to half a
+#: second before it is said to have failed.
+_REPLACE_TRIES = 10
+_REPLACE_RETRY_S = 0.05
+
+#: Said inside a sentence (``kiln.plain_words.said``), so it starts in lower
+#: case and has no full stop.
+_RIVAL_RENEWING = "another Kiln on this computer is renewing the sign-in"
+
+
+def _while_busy(step: Callable[[], object]) -> None:
+    """Run *step*, trying again while the file it touches is busy."""
+    for attempt in range(_REPLACE_TRIES):
+        try:
+            step()
+            return
+        except PermissionError:
+            if attempt == _REPLACE_TRIES - 1:
+                raise
+            time.sleep(_REPLACE_RETRY_S)
+
+
 def _write_tokens(data: dict) -> None:
     """Atomic + 0600, per-process temp name so concurrent writers never
-    collide on the intermediate file."""
+    collide on the intermediate file.  Raises :class:`OSError` when the file
+    cannot be written or replaced, leaving no temp file behind."""
     path = _tokens_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_suffix(f".tmp{os.getpid()}")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
-    with contextlib.suppress(OSError):
-        os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)
-    tmp.replace(path)
+    try:
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+        with contextlib.suppress(OSError):
+            os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)
+        _while_busy(lambda: tmp.replace(path))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def update_tokens(change: Callable[[dict], dict | None]) -> dict:
+    """Apply *change* to the saved sign-in as it is on disk now, under the
+    renewal lock, and save what it returns (``None`` saves nothing).
+
+    Every save of the sign-in other than the renewal goes through here, a new
+    sign-in included, so none can put back a sign-in another process renewed
+    meanwhile, and a renewal running elsewhere finishes before a new sign-in
+    replaces it.  Returns what is on file afterwards.  Raises
+    :class:`OSError` when it cannot be saved, and :class:`TimeoutError`
+    without saving while another process still holds the lock after the
+    whole wait: that process is renewing, and a write now could put back the
+    pair it is replacing."""
+    with _refresh_lock() as rival_renewing:
+        stored = _read_tokens()
+        changed = change(dict(stored))
+        if changed is None:
+            return stored
+        if rival_renewing:
+            raise TimeoutError(f"{_RIVAL_RENEWING}, so this change was not saved")
+        _write_tokens(changed)
+        return changed
+
+
+def remove_tokens() -> bool:
+    """Remove the saved sign-in under the renewal lock, so a renewal running
+    in another process finishes first instead of writing it back afterwards.
+
+    ``True`` when there was a sign-in to remove.  Raises :class:`OSError`
+    when it cannot be removed, and :class:`TimeoutError` without removing it
+    while another process still holds the lock after the whole wait."""
+    path = _tokens_path()
+    with _refresh_lock() as rival_renewing:
+        if not path.exists():
+            return False
+        if rival_renewing:
+            raise TimeoutError(f"{_RIVAL_RENEWING}, so it was not removed")
+        try:
+            _while_busy(path.unlink)
+        except FileNotFoundError:
+            return False
+        return True
 
 
 def _jwt_exp(token: str) -> float | None:
@@ -207,12 +271,12 @@ def _refresh_lock():
 
     An advisory lock on a sibling lockfile through
     :func:`kiln.file_lock.exclusive_file_lock`: ``flock`` on POSIX and a
-    byte-range lock on Windows, where there is no ``fcntl`` and the first
-    draft silently held nothing -- every Kiln process at the margin (MCP
-    server, bridge daemon, CLI) exchanged the same refresh token at once,
-    which is the reuse Supabase answers by ending the whole session.  On
-    filesystems where no lock can be taken this degrades to a no-op --
-    Supabase's refresh reuse-grace window still absorbs the rare race.
+    byte-range lock on Windows, so only one Kiln process (MCP server, bridge
+    daemon, CLI) exchanges a given refresh token at a time.  On filesystems
+    where no lock can be taken this degrades to a no-op.
+
+    The block receives ``True`` when another process still held the lock
+    after the whole wait, so is renewing now; ``False`` otherwise.
     """
     from kiln.file_lock import DEFAULT_WINDOWS_WAIT_S, exclusive_file_lock
 
@@ -221,14 +285,17 @@ def _refresh_lock():
         lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     except OSError:
-        yield
+        yield False
         return
     try:
         # The bound is comfortably past one refresh exchange
         # (``_HTTP_TIMEOUT_S``), so a Windows waiter normally finds the
         # winner's pair on its re-read rather than going ahead without it.
-        with exclusive_file_lock(fd, timeout=DEFAULT_WINDOWS_WAIT_S):
-            yield
+        started = time.monotonic()
+        with exclusive_file_lock(fd, timeout=DEFAULT_WINDOWS_WAIT_S) as held:
+            # Not taken after the whole wait: another process holds it, and
+            # is renewing.  A lock this filesystem cannot take fails at once.
+            yield (not held) and time.monotonic() - started >= DEFAULT_WINDOWS_WAIT_S * 0.9
     finally:
         os.close(fd)
 
@@ -250,6 +317,7 @@ def _post_refresh(refresh_token: str) -> tuple[int, dict]:
         resp = requests.post(
             f"{_api_base()}{_REFRESH_ROUTE}",
             json={"refresh_token": refresh_token},
+            headers=client_headers(),
             timeout=_HTTP_TIMEOUT_S,
         )
     except requests.RequestException:
@@ -336,7 +404,7 @@ def _post_json(path: str, body: dict, *, bearer: str = "") -> tuple[int, dict]:
         import requests
     except ImportError:
         return 0, {}
-    headers = {"Authorization": f"Bearer {bearer}"} if bearer else None
+    headers = client_headers({"Authorization": f"Bearer {bearer}"} if bearer else None)
     try:
         resp = requests.post(f"{_api_base()}{path}", json=body, headers=headers, timeout=_HTTP_TIMEOUT_S)
     except requests.RequestException:
@@ -396,14 +464,14 @@ def _rejected_verdict(stored: dict) -> SessionBearer | None:
 
     A refresh the server REJECTED is a settled verdict, not a retriable
     condition — the rejection handler strips the dead refresh token and
-    stamps the file, and every resolve honours the stamp so no later
+    stamps the file, and every resolve honors the stamp so no later
     caller re-pays the doomed exchange.  Without it, every long-lived
     caller (the bridge daemon resolves the bearer on every reconnect)
     re-POSTs the same dead token indefinitely, 401 after 401.
     Only a fresh ``kiln signin`` / ``kiln pair`` — which writes a new
     token file with no stamp — clears it.
 
-    Honoured BEFORE the clock is consulted: the access token beside the
+    Honored BEFORE the clock is consulted: the access token beside the
     stamp may read valid for up to an hour, and the server refuses it on
     every use regardless (a session terminated server-side keeps a JWT
     that says ``exp`` in the future).  Judged by the clock alone, that
@@ -430,15 +498,11 @@ def lapsed_session_token(stored: dict | None = None) -> str:
     """The access token of a session the server has refused for good, or ``""``.
 
     Never a credential: the server refuses it on every use.  It exists for
-    one reader, the bridge's relay handshake, which would otherwise dial in
-    with no bearer at all once the session lapses.  An empty bearer names
-    nobody, so the relay could only call the bridge "offline" and send the
-    person to restart a program that was running fine, every door saying
-    offline for as long as the session stays lapsed.  The dead
-    token still names its account, and the relay believes that name only
-    after Supabase has checked the signature, so it can record "this
-    sign-in lapsed" on the right registration and every door can say
-    ``kiln signin`` instead.
+    one reader, the bridge's relay handshake: the token still names its
+    account, so the relay can record "this sign-in lapsed" on the right
+    registration and every door can say ``kiln signin`` rather than
+    "offline".  The relay believes that name only after Supabase has checked
+    the signature.
 
     Empty unless the persisted ``needs_signin`` verdict is on file: a
     session that can still refresh is handed out by
@@ -456,8 +520,8 @@ def session_rejected(stored: dict | None = None) -> bool:
     The persisted ``needs_signin`` verdict, read from the file alone: no
     clock, no network.  Not "offline" and not "near expiry", both of which
     a refresh can still fix; this is the state only a new sign-in clears.
-    What a sign-in GRANTS is decided elsewhere (the licence manager reads
-    this, and stops honouring a paid tier cached by a session that ended).
+    What a sign-in GRANTS is decided elsewhere (the license manager reads
+    this, and stops honoring a paid tier cached by a session that ended).
     """
     return _rejected_verdict(_read_tokens() if stored is None else stored) is not None
 
@@ -509,15 +573,13 @@ def resolve_session_bearer(
     vouches for — the case the clock cannot see: a session revoked
     server-side (signed out elsewhere, or ended by Supabase's session
     limits) keeps a JWT that reads valid until ``exp`` while every request
-    it makes is refused -- hundreds of relay refusals over a token whose
-    ``exp`` is still well out, and no sign-in hint, because the clock says
-    ``live``.  The exchange either mints a fresh
+    it makes is refused.  The exchange either mints a fresh
     pair (``refreshed`` — the refusal was something else; retry with the
     new token), is rejected (``needs_signin``, persisted so every later
     resolve on this machine says so without a network call), or cannot be
     made (``degraded`` — the stored token stays in play).  One exchange
     per call, under the same cross-process lock as a routine refresh; a
-    rival that verified first is honoured from its re-read, not repeated.
+    rival that verified first is honored from its re-read, not repeated.
     """
     stored = _read_tokens()
     token = str(stored.get("access_token") or "").strip()
@@ -547,9 +609,9 @@ def resolve_session_bearer(
     if _backoff_active():
         return SessionBearer(token=token, state="degraded")
 
-    with _refresh_lock():
+    with _refresh_lock() as rival_renewing:
         # Another process may have acted while we waited on the lock —
-        # re-read, and honour what it found before exchanging anything.
+        # re-read, and honor what it found before exchanging anything.
         stored = _read_tokens()
         if (rejected := _rejected_verdict(stored)) is not None:
             # A rival's exchange was refused: the verdict is on file, and
@@ -557,6 +619,12 @@ def resolve_session_bearer(
             # server nothing it has not already said.
             return rejected
         current = str(stored.get("access_token") or "").strip()
+        if not current:
+            # Signed out while this call waited on the lock: the refresh
+            # token read before it is not renewed back onto this computer.
+            from kiln.tiers_and_terms import signed_out_message
+
+            return SessionBearer(token="", state="signed_out", detail=signed_out_message())
         if verify:
             if current and current != token:
                 # A rival verified (or refreshed) first and the file
@@ -566,6 +634,10 @@ def resolve_session_bearer(
         elif current and _seconds_to_expiry(current) > refresh_margin_s:
             return SessionBearer(token=current, state="live")
         refresh_token = str(stored.get("refresh_token") or "").strip() or refresh_token
+        if rival_renewing:
+            # The holder is exchanging this same refresh token; a second use
+            # ends the session.  The stored token stays in play until its pair lands.
+            return SessionBearer(token=current or token, state="degraded")
 
         status, body = _post_refresh(refresh_token)
 

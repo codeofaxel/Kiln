@@ -153,13 +153,13 @@ def test_the_mesh_is_measurably_further_off_than_the_kernel(plate):
 
 
 def test_units_are_mm_whatever_the_file_declares(tmp_path):
-    """An inch-declared STEP reads back in millimetres.
+    """An inch-declared STEP reads back in millimeters.
 
     Kiln's mesh pipeline INFERS units from overall size elsewhere; for CAD
     that guess is unnecessary, and this pins why.  Note what the header says:
     the base unit is still ``SI_UNIT(.MILLI.,.METRE.)`` with the inch layered
     on as a ``CONVERSION_BASED_UNIT``, so a text scan for ``SI_UNIT`` would
-    call this an inch part millimetres.  Nothing reads it that way.
+    call this an inch part millimeters.  Nothing reads it that way.
     """
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
     from OCP.Interface import Interface_Static
@@ -184,7 +184,7 @@ def test_units_are_mm_whatever_the_file_declares(tmp_path):
 
     text = path.read_text(errors="replace")
     assert "CONVERSION_BASED_UNIT('INCH'" in text.replace(" ", "")
-    assert "SI_UNIT(.MILLI.,.METRE.)" in text  # the trap, pinned
+    assert "SI_UNIT(.MILLI.,.METRE.)" in text  # the trap, pinned; spelling-ok: STEP keyword
 
     exact = read_exact_geometry(str(path))
 
@@ -287,28 +287,9 @@ def test_the_cache_returns_the_same_measurement(plate):
 
 
 def test_two_backends_mesh_one_file_differently(tmp_path, monkeypatch):
-    """The measurement the design rests on, taken with two REAL converters.
-
-    A 150 mm sphere, written once, converted by each installed backend.  The
-    two disagree on density by more than an order of magnitude -- one object,
-    one file, two meshes.  The exact read is unmoved by any of it, which is
-    the whole point.
-
-    A score difference between the two copies would be a defect: collapsed
-    facets are dropped at the conversion's door
-    (kiln.cad_kernel.drop_collapsed_facets), so both copies are closed and
-    this sphere scores the same either way.  The two converters cut one solid
-    into very different meshes, so any number read off the mesh is a number
-    about Kiln's copy (test_the_score_moves_when_only_the_tessellation_does
-    holds that the score still moves with density).
-
-    Asserted as a relationship rather than as fixed numbers: the specific
-    figures depend on the backends a machine has, and a test that pinned them
-    would break on a tuning change without telling anyone anything true.
-
-    Skips without FreeCAD rather than failing — one backend cannot measure a
-    two-backend claim, and a test that quietly passes on one would be
-    asserting nothing.
+    """A 150 mm sphere, written once, converted by each installed backend:
+    the exact read is the same whichever backend meshed it, and both copies
+    score the same.  Skips without FreeCAD.
     """
     import subprocess
 
@@ -528,10 +509,8 @@ def test_the_report_survives_a_machine_with_no_kernel(plate, monkeypatch):
 
 
 def test_a_surface_model_says_no_solid_without_calling_it_unprintable(tmp_path):
-    """Measured twice in this repo: a STEP with zero solids tessellates
-    watertight to the solid's own volume, because STL carries no topology
-    and vertex welding closes it.  So the note reports what the FILE said
-    and leaves printability to the mesh layer."""
+    """A STEP with zero solids is reported as such: the note states what
+    the file declared and leaves printability to the mesh layer."""
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
     from OCP.BRep import BRep_Builder
     from OCP.STEPControl import STEPControl_StepModelType, STEPControl_Writer

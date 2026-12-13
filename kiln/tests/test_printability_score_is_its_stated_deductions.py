@@ -54,8 +54,8 @@ def _parts() -> dict[str, tuple[str, object]]:
             _box((10, 10, 20), (90, 100, 10)), _box((10, 10, 20), (140, 100, 10)),
             _box((60, 10, 4), (115, 100, 22)),
         ])),
-        # The same beam made one solid with its posts: a slicer will likely
-        # bridge its 30 mm, so it is charged as a bridge, by its span.
+        # The same beam made one solid with its posts: the bridging check
+        # charges it.
         "fused_bridge": ("PLA", trimesh.boolean.union([
             _box((10, 10, 20), (90, 100, 10)), _box((10, 10, 20), (130, 100, 10)),
             _box((50, 10, 5), (110, 100, 22.5)),
@@ -94,6 +94,7 @@ def _in_process(report) -> dict:
     out = report.to_dict()
     out["score"] = report.score
     out["stop_deduction"] = report.stop_deduction
+    out["check_deduction"] = report.check_deduction
     for key in _CHARGED:
         check = getattr(report, key, None)
         if check is not None and isinstance(out.get(key), dict):
@@ -114,6 +115,9 @@ def test_the_score_is_100_less_what_its_blocks_state(reports, name):
     # nozzle) is charged by the floor as well, and the report states that
     # charge too, so the sum still accounts for every point.
     stated["hard stops"] = report["stop_deduction"]
+    # A check the report names (the column: expected to come off the bed)
+    # holds the score under the printable line, and that charge is stated.
+    stated["a check due"] = report["check_deduction"]
     assert report["score"] == max(0, min(100, 100 + sum(stated.values()))), stated
 
 
@@ -126,12 +130,8 @@ def test_every_charged_block_states_its_share(reports, name):
 
 
 def test_every_kind_of_charge_is_exercised(reports):
-    """Without this the sum could hold only because nothing was charged.
-
-    ``overhangs`` is not among them: the underside it finds
-    is charged once, by area, on ``supports``, and its own block states 0.
-    The fused bridge keeps ``bridging`` charged (a long bridge the support
-    area did not pay for)."""
+    """The named checks each charge a deduction on their geometries, so the
+    sum is not met only because nothing was charged."""
     charged = {key for report in reports.values() for key, points in _stated(report).items() if points < 0}
     assert {"thin_walls", "bridging", "bed_adhesion", "supports", "warping", "thermal_stress"} <= charged
     assert all(report["overhangs"]["score_deduction"] == 0 for report in reports.values())

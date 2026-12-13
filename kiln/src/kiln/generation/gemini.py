@@ -36,7 +36,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 import uuid
@@ -44,6 +43,7 @@ from typing import Any
 
 import requests
 
+from kiln import plain_words as _plain_words
 from kiln.curve_resolution import AGENT_ADVICE, apply_rule
 from kiln.generation.base import (
     GenerationAuthError,
@@ -62,7 +62,6 @@ _GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 _DEFAULT_MODEL = os.environ.get("KILN_GEMINI_MODEL", "").strip() or "gemini-2.5-flash"
 _FALLBACK_MODEL = "gemini-2.5-flash"  # Always available on free tier
 _REQUEST_TIMEOUT = 180  # Thinking models need more time than standard models
-_MACOS_APP_PATH = "/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD" if sys.platform == "darwin" else ""
 
 _MAX_RETRIES = 3
 _RETRY_BACKOFF_BASE = 2.0  # seconds: 2, 4, 8
@@ -306,34 +305,13 @@ _SUPPORTED_IMAGE_TYPES = {
 
 
 def _find_openscad(explicit_path: str | None = None) -> str:
-    """Locate the OpenSCAD binary.
+    """The OpenSCAD every make uses (:func:`kiln.generation.openscad._find_openscad`).
 
-    :param explicit_path: If provided, verify it exists and is executable.
-    :returns: Absolute path to the OpenSCAD binary.
-    :raises GenerationError: If no binary is found.
+    :raises GenerationError: when no OpenSCAD on this computer will run.
     """
-    if explicit_path:
-        if os.path.isfile(explicit_path) and os.access(explicit_path, os.X_OK):
-            return explicit_path
-        raise GenerationError(
-            f"OpenSCAD binary not found at {explicit_path}",
-            code="OPENSCAD_NOT_FOUND",
-        )
+    from kiln.generation.openscad import _find_openscad as find_for_make
 
-    which = shutil.which("openscad")
-    if which:
-        return which
-
-    if _MACOS_APP_PATH and os.path.isfile(_MACOS_APP_PATH) and os.access(_MACOS_APP_PATH, os.X_OK):
-        return _MACOS_APP_PATH
-
-    raise GenerationError(
-        "OpenSCAD not found. Gemini Deep Think requires OpenSCAD to compile generated code.\n"
-        "  Linux/WSL: apt install openscad\n"
-        "  macOS: brew install openscad\n"
-        "  Or download from https://openscad.org",
-        code="OPENSCAD_NOT_FOUND",
-    )
+    return find_for_make(explicit_path)
 
 
 def _extract_openscad_code(text: str) -> str:
@@ -435,8 +413,31 @@ def _encode_image_file(path: str) -> dict[str, Any]:
             code="UNSUPPORTED_IMAGE_FORMAT",
         )
 
+    from kiln.photo_privacy import (
+        NOT_CLEANED_CODE,
+        PictureNotCleaned,
+        not_cleaned_sentence,
+        picture_kind,
+        without_hidden_details,
+    )
+
     with open(path, "rb") as fh:
-        data = base64.standard_b64encode(fh.read()).decode("ascii")
+        raw = fh.read()
+    # A picture leaves this computer without the details hidden in its file
+    # (where it was taken, the camera); one whose details cannot be removed
+    # is not sent at all.
+    try:
+        clean = without_hidden_details(raw, name=os.path.basename(path))
+    except PictureNotCleaned as refused:
+        raise GenerationError(
+            not_cleaned_sentence(refused.name, so="Kiln did not send it to Gemini",
+                                 then="Save it as a JPEG or PNG and try again with that file."),
+            code=NOT_CLEANED_CODE,
+        ) from None
+    mime_type = {
+        "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp", "svg": "image/svg+xml",
+    }.get(picture_kind(clean) or "", mime_type)
+    data = base64.standard_b64encode(clean).decode("ascii")
 
     return {"inlineData": {"mimeType": mime_type, "data": data}}
 
@@ -456,7 +457,7 @@ class GeminiDeepThinkProvider(GenerationProvider):
     :param compile_timeout: Max OpenSCAD compilation time in seconds.
     """
 
-    #: The code Gemini writes is in millimetres (its system prompt says so).
+    #: The code Gemini writes is in millimeters (its system prompt says so).
     sets_real_size = True
 
     def __init__(
@@ -470,7 +471,7 @@ class GeminiDeepThinkProvider(GenerationProvider):
         self._api_key = api_key or os.environ.get("KILN_GEMINI_API_KEY", "")
         if not self._api_key:
             raise GenerationAuthError(
-                "Gemini API key required.  Set KILN_GEMINI_API_KEY or pass api_key.",
+                "Gemini API key required.  Set KILN_GEMINI_API_KEY or pass `api_key`.",
                 code="AUTH_REQUIRED",
             )
         self._model = model
@@ -587,7 +588,7 @@ class GeminiDeepThinkProvider(GenerationProvider):
                 progress=0,
                 created_at=time.time(),
                 format=format,
-                error=f"Gemini API call failed: {exc}",
+                error=f"The request to Gemini didn't go through: {_plain_words.said(exc)}.",
             )
             records.put(JobRecord.from_job(job))
             return job
@@ -810,7 +811,7 @@ class GeminiDeepThinkProvider(GenerationProvider):
                 session=self._session,
             )
         except Exception as exc:
-            logger.warning("Visual verify: failed to initialise verifier: %s", exc)
+            logger.warning("Visual verify: failed to initialize verifier: %s", exc)
             return compile_result
 
         for verify_attempt in range(self._MAX_VERIFY_RETRIES + 1):
@@ -1028,7 +1029,7 @@ class GeminiDeepThinkProvider(GenerationProvider):
             if last_error:
                 raise last_error
             raise GenerationError(
-                "All Gemini models failed.",
+                "None of the Gemini models Kiln tried could make it.",
                 code="ALL_MODELS_FAILED",
             )
 
@@ -1165,7 +1166,7 @@ class GeminiDeepThinkProvider(GenerationProvider):
                     return job
                 except OSError as exc:
                     raise GenerationError(
-                        f"Failed to run OpenSCAD: {exc}",
+                        f"Kiln couldn't run OpenSCAD: {_plain_words.said(exc)}.",
                         code="OPENSCAD_EXEC_ERROR",
                     ) from exc
             finally:
@@ -1258,7 +1259,7 @@ class GeminiDeepThinkProvider(GenerationProvider):
                 )
             except requests.ConnectionError:
                 raise GenerationError(
-                    "Could not connect to Gemini API.",
+                    "Kiln couldn't reach Gemini.",
                     code="CONNECTION_ERROR",
                 ) from None
             except requests.Timeout:

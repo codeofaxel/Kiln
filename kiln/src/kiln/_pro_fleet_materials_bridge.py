@@ -6,8 +6,10 @@ machines -- the totals over all of them, which printer holds a material,
 which printer takes each job, which spool moves where, when each material
 runs out -- is Kiln Business (https://kiln3d.com/pricing) and is answered by
 kiln-pro from the rows this install sends: its spools, what each printer has
-loaded, its completed prints, the jobs asked about.  Nothing else is sent
-and nothing is kept on Kiln's servers.
+loaded, its prints (for the spool question, every print Kiln started here
+with its printer, ending, times and the plastic its row says it used), the
+jobs asked about.  Nothing else is sent and nothing is kept on Kiln's
+servers.
 
 Asked in one of two places, in order:
 
@@ -43,9 +45,11 @@ def fleet_answer(
     rows: dict[str, Any],
     params: dict[str, Any],
     feature: str,
+    remedy: str = "Ask about one printer for its own answer",
 ) -> tuple[Any, dict[str, Any] | None]:
     """``(answer, None)`` from kiln-pro, or ``(None, refusal)`` worded for
-    the door to return as it is."""
+    the door to return as it is; *remedy* is what the person can still do
+    when the answer does not come."""
     local = _local(question, rows, params)
     if local is not None:
         answer, miss = local
@@ -53,17 +57,17 @@ def fleet_answer(
         answer, miss = _served(question, rows, params)
     if miss is None:
         return answer, None
-    return None, _miss_refusal(feature, miss)
+    return None, _miss_refusal(feature, miss, remedy)
 
 
-def _miss_refusal(feature: str, miss: Miss) -> dict[str, Any]:
+def _miss_refusal(feature: str, miss: Miss, remedy: str) -> dict[str, Any]:
     text = sentence(
         miss,
         feature="servers",
         on_the_line=f"{feature} answers across your machines on Kiln's servers",
         cannot="get that answer",
         wont="has no cross-machine answer for you",
-        safe_remedy="Ask about one printer for its own answer",
+        safe_remedy=remedy,
         then="ask again",
     )
     return {
@@ -75,8 +79,8 @@ def _miss_refusal(feature: str, miss: Miss) -> dict[str, Any]:
     }
 
 
-#: The one question answered with a single record; every other is a list.
-_RECORD_QUESTIONS = frozenset({"forecast"})
+#: The questions answered with a single record; every other is a list.
+_RECORD_QUESTIONS = frozenset({"forecast", "spools"})
 
 
 def _read(question: str, answer: Any) -> tuple[Any, Miss | None]:

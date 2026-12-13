@@ -2,7 +2,7 @@
 
 A model reads a tool's input schema to decide what to pass.  A parameter
 with no ``description`` there is a name and a type and nothing else, so the
-model guesses (a printer's name or its id, millimetres or metres), and a
+model guesses (a printer's name or its id, millimeters or meters), and a
 directory grading the server marks the tool incomplete.
 
 The descriptions live in the docstrings, in an ``Args:`` block or

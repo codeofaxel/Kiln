@@ -280,8 +280,8 @@ class TestUpdatePartColor:
 
     def test_update_color(self):
         recipe = _sample_recipe()
-        updated = update_part_color(recipe, "body", "grey")
-        assert updated.parts[0].color == "grey"
+        updated = update_part_color(recipe, "body", "gray")
+        assert updated.parts[0].color == "gray"
         # Original unchanged (deep copy)
         assert recipe.parts[0].color == "white"
 
@@ -533,7 +533,7 @@ class TestProvenanceFields:
         parent.provenance = {"tools_used": ["rembg"], "material": "PLA"}
         parent.stl_path = "/tmp/v1.stl"
         parent_path = save_recipe(parent, str(tmp_path))
-        new = create_new_version(parent, parent_path, changes={"body.color": "white -> grey"})
+        new = create_new_version(parent, parent_path, changes={"body.color": "white -> gray"})
         # The design's history is carried forward
         assert new.design_id == "ash-coaster"
         assert new.prompt == "embossed portrait"
@@ -550,7 +550,7 @@ class TestProvenanceFields:
         parent.provenance = {"material": {"name": "PLA", "colors": ["white"]}}
         parent_path = save_recipe(parent, str(tmp_path))
         new = create_new_version(parent, parent_path)
-        new.provenance["material"]["colors"].append("grey")
+        new.provenance["material"]["colors"].append("gray")
         assert parent.provenance["material"]["colors"] == ["white"]
 
 

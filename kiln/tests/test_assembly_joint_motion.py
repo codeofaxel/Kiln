@@ -66,7 +66,7 @@ def test_motion_round_trips_through_the_assembly_record():
     assert motion is not None
     assert motion.kind == "hinge"
     assert motion.axis_point_mm == (0.0, 40.0, 12.0)
-    assert motion.axis_direction == (1.0, 0.0, 0.0)  # normalised on the way in
+    assert motion.axis_direction == (1.0, 0.0, 0.0)  # normalized on the way in
     assert (motion.range_min, motion.range_max) == (0.0, 110.0)
     assert motion.range_unit == "deg"
     assert motion.mating == "pin_in_bore"
@@ -107,7 +107,7 @@ def test_a_named_gap_class_is_kept():
     assert _hinge(mating="  ").mating == "pin_in_bore"
 
 
-def test_the_direction_is_normalised_to_unit_length():
+def test_the_direction_is_normalized_to_unit_length():
     motion = _hinge(axis_direction=(3.0, 4.0, 0.0))
     assert motion.axis_direction == pytest.approx((0.6, 0.8, 0.0))
     assert math.isclose(math.hypot(*motion.axis_direction), 1.0)
@@ -210,7 +210,7 @@ def test_the_tool_reports_a_bad_motion_instead_of_recording_it(tools):
         motion="{not json",
     )
     assert broken_json["success"] is False
-    assert "Invalid motion JSON" in broken_json["error"]
+    assert "couldn't read `motion`" in broken_json["error"]
 
     bad_kind = tools["add_assembly_interface"](
         assembly_json=_assembly_json(), part_a_id="box", part_b_id="lid",
@@ -224,7 +224,7 @@ def test_the_tool_reports_a_bad_motion_instead_of_recording_it(tools):
         assembly_json=_assembly_json(), part_a_id="box", part_b_id="lid",
         fastener="{not json",
     )
-    assert "Invalid fastener JSON" in bad_fastener["error"]
+    assert "couldn't read `fastener`" in bad_fastener["error"]
 
 
 # ---------------------------------------------------------------------------

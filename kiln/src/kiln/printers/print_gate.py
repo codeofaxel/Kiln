@@ -6,8 +6,10 @@ import contextlib
 import logging
 import os
 import re
+from contextvars import ContextVar
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.nozzle_size_check import MISMATCH_CODE as NOZZLE_SIZE_MISMATCH
 from kiln.printer_model_check import MISMATCH_CODE as PRINTER_MODEL_MISMATCH
 from kiln.tiers_and_terms import plan_offer, upgrade_nudge_block
@@ -15,11 +17,6 @@ from kiln.untrusted_zip import UntrustedZipFile
 
 _logger = logging.getLogger(__name__)
 
-
-def _base_read_print_file() -> Any:
-    from kiln.printers.base import PrinterAdapter
-
-    return PrinterAdapter.read_print_file
 
 # bed_fit error codes that mean "we couldn't be sure" — these SOFT-PASS.
 _SOFT_FIT_CODES = frozenset({"BBOX_UNKNOWN", "VOLUME_UNKNOWN", "UNKNOWN_FILE"})
@@ -32,13 +29,13 @@ def _classify_file(job_path: str) -> str:
     low = job_path.lower()
     if low.endswith(".3mf"):  # covers .gcode.3mf and plain .3mf
         return "threemf"
-    if low.endswith((".gcode", ".gco", ".g")):
+    if low.endswith((".gcode", ".gco", ".g", ".bgcode")):
         return "gcode"
     return "mesh"
 
 
 def _fit_verdict(
-    job_path: str, printer_id: str | None, *, bed: Any = None,
+    job_path: str, printer_id: str | None, *, bed: Any = None, plate_number: int | None = None,
 ) -> tuple[bool, str | None, str | None, dict[str, Any] | None]:
     """Geometry-fit half."""
     try:
@@ -49,7 +46,7 @@ def _fit_verdict(
     kind = _classify_file(job_path)
     try:
         if kind == "threemf":
-            r = bed_fit.validate_3mf_for_printer(job_path, printer_id, bed=bed)
+            r = bed_fit.validate_3mf_for_printer(job_path, printer_id, bed=bed, plate_number=plate_number)
         elif kind == "gcode":
             r = bed_fit.validate_gcode_for_printer(job_path, printer_id, bed=bed)
         else:
@@ -308,13 +305,15 @@ def evaluate_pre_print_gate(
     *,
     material_id: str | None = None,
     allow_oversize: bool = False,
+    plate_number: int | None = None,
 ) -> dict[str, Any]:
-    """Deterministic 'is this print physically possible?' verdict."""
+    """Deterministic 'is this print physically possible?' verdict, of plate
+    *plate_number* of a sliced 3MF (every plate when none is named)."""
     if not job_path or not os.path.isfile(job_path):
         return {"ok": True, "blocked": False, "reason": "no local job to inspect — soft-pass"}
 
     # Fit and temperature only
-    fit_blocked, fit_code, fit_msg, fit_detail = _fit_verdict(job_path, printer_id)
+    fit_blocked, fit_code, fit_msg, fit_detail = _fit_verdict(job_path, printer_id, plate_number=plate_number)
     temp_blocked, temp_code, temp_msg = _temp_verdict(printer_id, material_id)
 
     if not (fit_blocked or temp_blocked):
@@ -464,43 +463,43 @@ _READ_BACK_ATTEMPTS = 2
 
 
 def _fetch_printer_copy(adapter: Any, file_name: str) -> str | None:
-    """Read *file_name* back from the printer into a temp file."""
-    reader = getattr(adapter, "read_print_file", None)
-    if not callable(reader):
-        return None
-    if getattr(reader, "__func__", None) is _base_read_print_file():
+    """Read *file_name* back from the printer into a temp file this start
+    owns, through the one reader every check shares
+    (:func:`kiln.printer_copy.copy_from_printer`), so a file the printer
+    reports unchanged since an earlier read this session is not sent twice.
+    ``None`` when the printer cannot hand it back; :class:`_ReadBackFailed`
+    when it can and did not, after one retry."""
+    from kiln.printer_copy import CANNOT_READ_BACK, can_read_back, copy_from_printer
+
+    if not can_read_back(adapter):
         return None  # the base default: this backend has no read-back at all
-    last: str = ""
-    data: bytes | None = None
+    last = ""
+    copy = None
     for attempt in range(_READ_BACK_ATTEMPTS):
-        try:
-            data = reader(file_name)
-        except Exception as exc:  # noqa: BLE001 -- the cause goes in the refusal
-            last = str(exc)
-            _logger.debug(
-                "print_gate: read-back of %s failed (attempt %d/%d): %s",
-                file_name, attempt + 1, _READ_BACK_ATTEMPTS, exc,
-            )
-            continue
-        if data is None:
+        copy = copy_from_printer(adapter, file_name)
+        if copy.how == CANNOT_READ_BACK:
             return None  # the backend says it cannot read this one back
-        if data:
+        if copy.path:
             break
-        last = "the printer returned an empty file"
-    else:
+        last = copy.why or last
+        _logger.debug(
+            "print_gate: read-back of %s failed (attempt %d/%d): %s",
+            file_name, attempt + 1, _READ_BACK_ATTEMPTS, last,
+        )
+    if copy is None or not copy.path:
         raise _ReadBackFailed(last or "the printer returned an empty file")
-    if not data:
-        raise _ReadBackFailed(last or "the printer returned an empty file")
+    import shutil
     import tempfile
 
     low = str(file_name).lower()
     suffix = ".gcode.3mf" if low.endswith(".gcode.3mf") else os.path.splitext(low)[1] or ".gcode"
     try:
         with tempfile.NamedTemporaryFile(prefix="kiln-printer-copy-", suffix=suffix, delete=False) as fh:
-            fh.write(data)
+            with open(copy.path, "rb") as src:
+                shutil.copyfileobj(src, fh)
             return fh.name
     except OSError as exc:
-        raise _ReadBackFailed(f"could not stage the printer's copy locally: {exc}") from exc
+        raise _ReadBackFailed(f"Kiln couldn't make a copy of the printer's file on this computer: {_plain_words.said(exc)}.") from exc
 
 
 def _resolve_material(kwargs: dict[str, Any]) -> str | None:
@@ -657,7 +656,7 @@ def _peer_states(registry: Any, this_machine: str) -> dict[str, Any]:
 def _read_back_refusal(
     file_name: str, printer_id: str | None, cause: str, override: bool,
 ) -> dict[str, Any] | None:
-    """The verdict for a file Kiln could not read back: refuse, or honour the single-use human override the way every other block does."""
+    """The verdict for a file Kiln could not read back: refuse, or honor the single-use human override the way every other block does."""
     name = os.path.basename(str(file_name))
     reason = (
         f"Could not verify {name} before starting it: Kiln reads a file back from "
@@ -716,11 +715,12 @@ def _plate_scan_verdict(
 
 def _nozzle_size_verdict(
     adapter: Any, job_path: str, file_name: str, printer_id: str | None, override: bool,
+    plate_number: int | None = None,
 ) -> dict[str, Any] | None:
     """The verdict when the file and the printer state different nozzle sizes (:func:`kiln.nozzle_size_check.check_nozzle_size`), or ``None``."""
     from kiln.nozzle_size_check import check_nozzle_size
 
-    check = check_nozzle_size(adapter, job_path)
+    check = check_nozzle_size(adapter, job_path, plate_number)
     if not check.refuses:
         return None
     reason = check.sentence(os.path.basename(str(file_name)))
@@ -759,6 +759,18 @@ def _bed_was_unknown(verdict: dict[str, Any]) -> bool:
     return isinstance(fit, dict) and fit.get("error_code") == "VOLUME_UNKNOWN"
 
 
+def _size_was_unread(verdict: dict[str, Any]) -> bool:
+    """Whether the fit half could not read the file's size at all."""
+    fit = verdict.get("fit")
+    return isinstance(fit, dict) and fit.get("error_code") == "BBOX_UNKNOWN"
+
+
+def _size_unread_words() -> str:
+    from kiln.printers.bed_fit import MOVES_UNREAD
+
+    return MOVES_UNREAD
+
+
 def _bed_the_printer_states(adapter: Any, printer_id: str | None) -> tuple[str, str, Any] | None:
     """A bed the printer itself gives Kiln when the model it was set up as has none, as ``(the printer id."""
     try:
@@ -774,10 +786,10 @@ def _bed_the_printer_states(adapter: Any, printer_id: str | None) -> tuple[str, 
         return None
     try:
         from kiln.catalog_keys import GENERIC_ROWS, printer_key_candidates
-        from kiln.printers.bed_fit import PrinterBed, catalogue_printer_id
+        from kiln.printers.bed_fit import PrinterBed, catalog_printer_id
 
-        if catalogue_printer_id(printer_id) is not None:
-            return None  # a catalogue printer's bed is the catalogue's to give
+        if catalog_printer_id(printer_id) is not None:
+            return None  # a catalog printer's bed is the catalog's to give
         limits = adapter.read_machine_limits()
         volume = ((limits or {}).get("profile") or {}).get("build_volume")
         if not volume:
@@ -795,14 +807,35 @@ def _bed_the_printer_states(adapter: Any, printer_id: str | None) -> tuple[str, 
         return None
 
 
+def _learn_kit_size(adapter: Any, printer_id: str | None) -> None:
+    """A printer built in several sizes reads its own limits off its own
+    configuration before its part is judged, unless it already said them:
+    a size its owner chose is the maker's stock one, and the printer may
+    have been set up to reach further."""
+    try:
+        from kiln.printers import kit_bed
+        from kiln.printers.bed_fit import catalog_printer_id, kit_beds
+        from kiln.safety_profiles import BED_FROM_PRINTER
+
+        row = catalog_printer_id(printer_id) if printer_id else None
+        if not row or not kit_beds(row):
+            return
+        held = kit_bed.bed_of(kit_bed.config_name_of(adapter) or row, row)
+        if held is None or held[1] != BED_FROM_PRINTER:
+            kit_bed.learn_from_printer(adapter, row)
+    except Exception:  # noqa: BLE001 -- unread, the part is judged against the smallest size
+        _logger.debug("print_gate: the printer's size was not read", exc_info=True)
+
+
 def _unknown_bed_verdict(
     adapter: Any, job_path: str, file_name: str, printer_id: str | None, override: bool,
+    plate_number: int | None = None,
 ) -> dict[str, Any] | None:
     """The verdict for a start whose printer has no bed Kiln knows, or ``None`` to let the start through."""
     stated = _bed_the_printer_states(adapter, printer_id)
     if stated is not None:
         judged_as, how, bed = stated
-        blocked, code, msg, detail = _fit_verdict(job_path, judged_as, bed=bed)
+        blocked, code, msg, detail = _fit_verdict(job_path, judged_as, bed=bed, plate_number=plate_number)
         if (detail or {}).get("error_code") != "VOLUME_UNKNOWN":
             if not blocked:
                 return {"ok": True, "blocked": False, "reason": "pre-print gate passed", "fit": detail}
@@ -855,7 +888,7 @@ def _unknown_bed_verdict(
 
 
 def _printer_model_verdict(
-    adapter: Any, job_path: str, file_name: str, override: bool,
+    adapter: Any, job_path: str, file_name: str, override: bool, plate_number: int | None = None,
 ) -> dict[str, Any] | None:
     """The verdict when the printer reports itself as another model than it was set up as."""
     from kiln.printer_model_check import check_printer_model
@@ -863,7 +896,7 @@ def _printer_model_verdict(
     check = check_printer_model(adapter)
     if check.status != "differs":
         return None
-    blocked, _code, fit_msg, fit_detail = _fit_verdict(job_path, check.reported_row)
+    blocked, _code, fit_msg, fit_detail = _fit_verdict(job_path, check.reported_row, plate_number=plate_number)
     if not blocked:
         return None
     name = getattr(adapter, "_kiln_registered_name", None)
@@ -910,8 +943,8 @@ FILAMENT_SLOTS_CODE = "FILAMENTS_EXCEED_SLOTS"
 
 CHUTE_MISMATCH_CODE = "COLOR_CHANGE_CHUTE_MISMATCH"
 
-_COLOUR_CHANGE_SCAN_BYTES = 64 * 1024 * 1024
-_COLOUR_CHANGE_LINE_BYTES = 4096
+_COLOR_CHANGE_SCAN_BYTES = 64 * 1024 * 1024
+_COLOR_CHANGE_LINE_BYTES = 4096
 
 #: Two chute positions within this are the same chute.
 _CHUTE_MATCH_MM = 0.5
@@ -919,15 +952,90 @@ _CHUTE_MATCH_MM = 0.5
 _PAIRING_CODES = frozenset({NOZZLE_SIZE_MISMATCH, FILAMENT_SLOTS_CODE, CHUTE_MISMATCH_CODE, PRINTER_MODEL_MISMATCH})
 
 
-def _plate_number(kwargs: dict[str, Any]) -> int:
-    try:
-        return max(1, int(kwargs.get("plate_number") or 1))
-    except (TypeError, ValueError):
+#: The code a start carries when its plate number is not a plate number.
+PLATE_NUMBER_REFUSED = "PLATE_NUMBER_REFUSED"
+
+#: The code a start carries when the file holds no plate the printer would
+#: print under the number asked for, or two members that could be it.
+PLATE_NOT_IN_FILE = "PLATE_NOT_IN_FILE"
+
+
+class PlateNumberError(ValueError):
+    """A plate number that is not one; its message is written to be shown."""
+
+
+def printed_plate_number(kwargs: dict[str, Any]) -> int:
+    """The plate a start prints, the one value every gate, reader and printer
+    command uses: ``plate_number`` as given, 1 when none is.
+
+    :raises PlateNumberError: in plain words, for anything but a whole number from 1 up.
+    """
+    value = kwargs.get("plate_number")
+    if value is None:
         return 1
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise PlateNumberError(
+            f"The plate to print has to be a whole number from 1 up, the plate's number as the slicer "
+            f"shows it; {value!r} is not one, so nothing was started."
+        )
+    return value
 
 
-def _plate_colours(job_path: str, plate_number: int) -> list[str]:
-    """The colours a sliced plate declares for the filaments it uses, read from its own."""
+def _plate_number(kwargs: dict[str, Any]) -> int:
+    return printed_plate_number(kwargs)
+
+
+def _printed_plate_verdict(job_path: str, file_name: str, plate_number: int) -> dict[str, Any] | None:
+    """A refusal when the sliced 3MF at *job_path* holds G-code but not the
+    member the printer asks for plate *plate_number*, or holds two members
+    that could answer to it, or cannot be opened or that plate read;
+    ``None`` for anything else.  The printer would fail on a missing plate,
+    or print a plate no check has read."""
+    if not str(job_path).lower().endswith(".3mf"):
+        return None
+    from kiln.gcode import _MAX_SCAN_BYTES
+    from kiln.gcode_metadata import plate_gcode_member, plate_gcode_members, plate_member_ambiguous, read_member_text
+    from kiln.untrusted_zip import UntrustedZipFile
+
+    name = os.path.basename(str(file_name))
+    try:
+        with UntrustedZipFile(job_path) as zf:
+            if not any(n.lower().endswith(".gcode") for n in zf.namelist()):
+                return None
+            ambiguous = plate_member_ambiguous(zf, plate_number)
+            plates = [number for number, _ in plate_gcode_members(zf)]
+            member = plate_gcode_member(zf, plate_number)
+            if member is not None:
+                # Every check after this one reads this plate: it has to be readable.
+                read_member_text(zf, member, _MAX_SCAN_BYTES)
+    except Exception as exc:  # noqa: BLE001 -- an archive Kiln cannot read is never passed unchecked
+        _logger.debug("print_gate: %s could not be read as a print file", name, exc_info=True)
+        return {
+            "ok": False, "blocked": True, "code": PLATE_NOT_IN_FILE,
+            "reason": (
+                f"Kiln could not read {name}, so none of its checks could run and it was not started: "
+                "the printer cannot be trusted with a file Kiln cannot read. Slice or export it again."
+            ),
+            "detail": _plain_words.detail_of(exc),
+        }
+    if plate_number in plates:
+        return None
+    if ambiguous:
+        reason = (
+            f"{name} holds more than one file that could be plate {plate_number}, so Kiln cannot tell which "
+            "one the printer would print; it was not started. Save the project again from its slicer."
+        )
+    else:
+        listed = ", ".join(str(n) for n in plates) or "none Kiln can read"
+        reason = (
+            f"{name} has no plate {plate_number} (its plates: {listed}), so the printer would have nothing "
+            "to print, or another plate than the one checked; it was not started. Name one of its plates."
+        )
+    return {"ok": False, "blocked": True, "code": PLATE_NOT_IN_FILE, "reason": reason}
+
+
+def _plate_colors(job_path: str, plate_number: int) -> list[str]:
+    """The colors a sliced plate declares for the filaments it uses, read from its own."""
     from kiln.printers.bambu_3mf import _declared_filament_colors
 
     try:
@@ -938,16 +1046,18 @@ def _plate_colours(job_path: str, plate_number: int) -> list[str]:
     return _declared_filament_colors(text) or []
 
 
-def _kiln_colour_change_chute(job_path: str) -> tuple[float | None, float | None] | None:
-    """Where the first colour change Kiln wrote into this plate sends the head to purge, as ``(x, y)``."""
+def _kiln_color_change_chute(
+    job_path: str, plate_number: int | None = None,
+) -> tuple[float | None, float | None] | None:
+    """Where the first color change Kiln wrote into plate *plate_number* (or the only plate) sends the head to purge, as ``(x, y)``."""
     from kiln.gcode import axis_value
-    from kiln.gcode_metadata import sliced_gcode_member, unpacks_in_chunks
-    from kiln.printers.bambu_3mf import KILN_COLOUR_CHANGE_NOTE
+    from kiln.gcode_metadata import plate_gcode_member, unpacks_in_chunks
+    from kiln.printers.bambu_3mf import KILN_COLOR_CHANGE_NOTE
 
-    note = KILN_COLOUR_CHANGE_NOTE.encode("ascii")
+    note = KILN_COLOR_CHANGE_NOTE.encode("ascii")
     try:
         with UntrustedZipFile(job_path) as zf:
-            member = sliced_gcode_member(zf)
+            member = plate_gcode_member(zf, plate_number)
             if member is None:
                 return None
             info = zf.getinfo(member)
@@ -956,8 +1066,8 @@ def _kiln_colour_change_chute(job_path: str) -> tuple[float | None, float | None
             with zf.open(info) as fh:
                 in_block = False
                 read = 0
-                while read < _COLOUR_CHANGE_SCAN_BYTES:
-                    line = fh.readline(_COLOUR_CHANGE_LINE_BYTES)
+                while read < _COLOR_CHANGE_SCAN_BYTES:
+                    line = fh.readline(_COLOR_CHANGE_LINE_BYTES)
                     if not line:
                         return None
                     read += len(line)
@@ -973,7 +1083,7 @@ def _kiln_colour_change_chute(job_path: str) -> tuple[float | None, float | None
                         if x is not None or y is not None:
                             return (x, y)
     except Exception:  # noqa: BLE001 -- an archive Kiln cannot read is not judged here
-        _logger.debug("print_gate: colour-change scan skipped for %s", job_path, exc_info=True)
+        _logger.debug("print_gate: color-change scan skipped for %s", job_path, exc_info=True)
     return None
 
 
@@ -988,18 +1098,27 @@ def _chute_words(point: tuple[float | None, float | None]) -> str:
     return " ".join(f"{axis}{value:g}" for axis, value in zip("XY", point, strict=True) if value is not None)
 
 
-def _chute_verdict(adapter: Any, job_path: str, name: str) -> dict[str, Any] | None:
-    """Refuse a plate whose Kiln colour change purges at a chute this printer does not have there."""
+def _chute_verdict(
+    adapter: Any, job_path: str, name: str, plate_number: int | None = None,
+) -> dict[str, Any] | None:
+    """Refuse a plate whose Kiln color change purges at a chute this printer does not have there.
+
+    Plate *plate_number* is judged; with none named, every plate, the first
+    that purges elsewhere answering."""
     declared = _declared_model(adapter)
     if not declared:
         return None
-    found = _kiln_colour_change_chute(job_path)
-    if found is None:
-        return None
     from kiln.printers.bambu_3mf import flush_station_for
+    from kiln.printers.bed_fit import _plates_to_judge
 
     station = flush_station_for(declared)
-    if station is not None and _same_chute(found, station):
+    found = None
+    for plate in _plates_to_judge(job_path, plate_number):
+        here = _kiln_color_change_chute(job_path, plate)
+        if here is not None and not (station is not None and _same_chute(here, station)):
+            found = here
+            break
+    if found is None:
         return None
     from kiln.printers.bed_fit import get_printer_display_name
 
@@ -1014,23 +1133,23 @@ def _chute_verdict(adapter: Any, job_path: str, name: str) -> dict[str, Any] | N
         "blocked": True,
         "code": CHUTE_MISMATCH_CODE,
         "reason": (
-            f"{name} changes colour with a block Kiln wrote for another printer: before each "
+            f"{name} changes color with a block Kiln wrote for another printer: before each "
             f"purge it sends the head to {_chute_words(found)}, where that printer's waste "
             f"chute is. This printer is set up as a {printer}, and {where}, so Kiln did not "
             f"start it here. Print it on the printer it was sliced for, or slice it again for "
-            f"the {printer} in a single colour."
+            f"the {printer} in a single color."
         ),
         "chute_in_file": list(found),
         "suggestions": [
             "Print it on the printer it was sliced for.",
-            f"Or slice it again for the {printer} in a single colour.",
+            f"Or slice it again for the {printer} in a single color.",
         ],
     }
 
 
-def _slots_verdict(adapter: Any, name: str, colours: list[str]) -> dict[str, Any] | None:
+def _slots_verdict(adapter: Any, name: str, colors: list[str]) -> dict[str, Any] | None:
     """Refuse a plate that uses more filaments than the filament unit Kiln drives on this printer has slots."""
-    needed = len(colours)
+    needed = len(colors)
     if needed < 2:
         return None
     try:
@@ -1049,15 +1168,15 @@ def _slots_verdict(adapter: Any, name: str, colours: list[str]) -> dict[str, Any
         "reason": (
             f"{name} uses {needed} filaments, and this printer's {unit.label} has {slots} slots, "
             "so it cannot load them all at once. Kiln did not start it. Slice it again with "
-            f"{slots} filaments or fewer (parts in the same colour can share one filament), or "
-            "split the parts across plates by colour and print each plate with its filaments loaded."
+            f"{slots} filaments or fewer (parts in the same color can share one filament), or "
+            "split the parts across plates by color and print each plate with its filaments loaded."
         ),
         "filaments": needed,
         "slots": slots,
         "multi_material": unit.to_dict(),
         "suggestions": [
-            f"Slice it again with {slots} filaments or fewer; parts in the same colour can share one.",
-            "Or split the parts across plates by colour, and print each plate with its filaments loaded.",
+            f"Slice it again with {slots} filaments or fewer; parts in the same color can share one.",
+            "Or split the parts across plates by color, and print each plate with its filaments loaded.",
         ],
     }
 
@@ -1068,11 +1187,11 @@ def _filament_path_verdict(
     """The plate against this printer's filament path, or ``None``."""
     if not str(job_path).lower().endswith(".3mf"):
         return None
-    colours = _plate_colours(job_path, _plate_number(kwargs))
-    if len(colours) < 2:
+    colors = _plate_colors(job_path, _plate_number(kwargs))
+    if len(colors) < 2:
         return None
     name = os.path.basename(str(file_name)) or os.path.basename(str(job_path))
-    return _chute_verdict(adapter, job_path, name) or _slots_verdict(adapter, name, colours)
+    return _chute_verdict(adapter, job_path, name, _plate_number(kwargs)) or _slots_verdict(adapter, name, colors)
 
 
 # ---------------------------------------------------------------------------
@@ -1129,17 +1248,21 @@ def same_bed_machine_id(adapter: Any) -> str:
     return registered if isinstance(registered, str) and registered else ""
 
 
-def _gcode_head(path: str, max_lines: int) -> list[str] | None:
-    """The first *max_lines* of the job's gcode text, or ``None`` if unreadable."""
+def _gcode_head(path: str, max_lines: int, plate_number: int | None = None) -> list[str] | None:
+    """The first *max_lines* of the job's gcode text, or ``None`` if unreadable.
+
+    A sliced 3MF is read as plate *plate_number*; with none named, as its
+    only plate, and not at all when it holds several: a header found on one
+    plate is never taken as another's."""
     low = path.lower()
     try:
         if low.endswith(".3mf"):
 
             from kiln.gcode import _MAX_SCAN_BYTES
-            from kiln.gcode_metadata import read_member_text, sliced_gcode_member
+            from kiln.gcode_metadata import plate_gcode_member, read_member_text
 
             with UntrustedZipFile(path) as zf:
-                member = sliced_gcode_member(zf)
+                member = plate_gcode_member(zf, plate_number)
                 if member is None:
                     return None
                 text = read_member_text(zf, member, _MAX_SCAN_BYTES)
@@ -1155,9 +1278,9 @@ def _gcode_head(path: str, max_lines: int) -> list[str] | None:
         return None
 
 
-def read_same_bed_contract(path: str) -> dict[str, str] | None:
-    """The ``; key: value`` lines of the same-bed safe-startup header, or ``None`` when the file carries no such header at all."""
-    head = _gcode_head(path, _SAME_BED_HEADER_MAX_LINES)
+def read_same_bed_contract(path: str, plate_number: int | None = None) -> dict[str, str] | None:
+    """The ``; key: value`` lines of the same-bed safe-startup header (of plate *plate_number* of a sliced 3MF), or ``None`` when the file carries no such header at all."""
+    head = _gcode_head(path, _SAME_BED_HEADER_MAX_LINES, plate_number)
     if not head:
         return None
     start = next(
@@ -1181,13 +1304,15 @@ def read_same_bed_contract(path: str) -> dict[str, str] | None:
     return fields
 
 
-def read_quiet_start_contract(path: str) -> dict[str, str] | None:
-    """The ``; key: value`` lines of Kiln's quiet-start header, or ``None`` when the file carries no such header."""
-    return _read_contract(path, QUIET_START_HEADER_START, QUIET_START_HEADER_END)
+def read_quiet_start_contract(path: str, plate_number: int | None = None) -> dict[str, str] | None:
+    """The ``; key: value`` lines of Kiln's quiet-start header (of plate *plate_number* of a sliced 3MF), or ``None`` when the file carries no such header."""
+    return _read_contract(path, QUIET_START_HEADER_START, QUIET_START_HEADER_END, plate_number)
 
 
-def _read_contract(path: str, start_marker: str, end_marker: str) -> dict[str, str] | None:
-    head = _gcode_head(path, _SAME_BED_HEADER_MAX_LINES)
+def _read_contract(
+    path: str, start_marker: str, end_marker: str, plate_number: int | None = None,
+) -> dict[str, str] | None:
+    head = _gcode_head(path, _SAME_BED_HEADER_MAX_LINES, plate_number)
     if not head:
         return None
     start = next(
@@ -1213,7 +1338,7 @@ def _read_contract(path: str, start_marker: str, end_marker: str) -> dict[str, s
 def evaluate_quiet_start(adapter: Any, job_path: str, kwargs: dict[str, Any] | None = None) -> dict[str, Any]:
     """Judge a quiet-start file against the machine and the plate, live."""
     name = os.path.basename(str(job_path))
-    contract = read_quiet_start_contract(job_path)
+    contract = read_quiet_start_contract(job_path, _plate_number(kwargs or {}))
     machine = same_bed_machine_id(adapter)
     verdict: dict[str, Any] = {
         "ok": False, "blocked": True, "accepted": False, "code": None, "condition": None, "reason": "",
@@ -1292,7 +1417,7 @@ def evaluate_quiet_start(adapter: Any, job_path: str, kwargs: dict[str, Any] | N
     except Exception as exc:  # noqa: BLE001
         return refuse(
             "QUIET_START_STATE_READ_FAILED", "printer_state",
-            f"could not read the printer's state before the quiet start ({exc}); try again in a moment.",
+            f"could not read the printer's state before the quiet start ({_plain_words.said(exc)}); try again in a moment.",
         )
     from kiln.printers.base import PrinterStatus, effective_state_of
 
@@ -1310,7 +1435,7 @@ def evaluate_quiet_start(adapter: Any, job_path: str, kwargs: dict[str, Any] | N
     except Exception as exc:  # noqa: BLE001
         return refuse(
             "QUIET_START_HOMED_READ_FAILED", "homed_axes",
-            f"could not read which axes are homed from the printer ({exc}); try again in a moment.",
+            f"could not read which axes are homed from the printer ({_plain_words.said(exc)}); try again in a moment.",
         )
     try:
         field = adapter.homed_axes_field()
@@ -1395,10 +1520,10 @@ def _latch_status(printer_name: str) -> dict[str, Any] | None:
         return None
 
 
-def evaluate_same_bed_retry(adapter: Any, job_path: str) -> dict[str, Any]:
-    """Judge a no-homing file as a same-bed retry, against the machine, live."""
+def evaluate_same_bed_retry(adapter: Any, job_path: str, plate_number: int | None = None) -> dict[str, Any]:
+    """Judge a no-homing file (plate *plate_number* of a sliced 3MF) as a same-bed retry, against the machine, live."""
     name = os.path.basename(str(job_path))
-    contract = read_same_bed_contract(job_path)
+    contract = read_same_bed_contract(job_path, plate_number)
     machine = same_bed_machine_id(adapter)
     verdict: dict[str, Any] = {
         "ok": False,
@@ -1484,7 +1609,7 @@ def evaluate_same_bed_retry(adapter: Any, job_path: str) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         return refuse(
             "SAME_BED_RETRY_STATE_READ_FAILED", "printer_state",
-            f"could not read the printer's state before the retry ({exc}); "
+            f"could not read the printer's state before the retry ({_plain_words.said(exc)}); "
             f"retry in a moment, or reslice and print normally.",
         )
     from kiln.printers.base import PrinterStatus, effective_state_of
@@ -1505,7 +1630,7 @@ def evaluate_same_bed_retry(adapter: Any, job_path: str) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         return refuse(
             "SAME_BED_RETRY_HOMED_READ_FAILED", "homed_axes",
-            f"could not read which axes are homed from the printer ({exc}); "
+            f"could not read which axes are homed from the printer ({_plain_words.said(exc)}); "
             f"retry in a moment, or reslice and print normally.",
         )
     try:
@@ -1575,16 +1700,17 @@ def _same_bed_or_original(
     original: dict[str, Any],
     printer_id: str | None,
     material_id: str | None,
+    plate_number: int | None = None,
 ) -> dict[str, Any]:
-    """A no-homing block, re-judged as a same-bed retry when the file claims to be one; every other file gets *original* back untouched."""
-    if read_same_bed_contract(job_path) is None:
+    """A no-homing block, re-judged as a same-bed retry when the file (plate *plate_number*) claims to be one; every other file gets *original* back untouched."""
+    if read_same_bed_contract(job_path, plate_number) is None:
         return original
     temp_blocked, temp_code, temp_msg = _temp_verdict(printer_id, material_id)
     if temp_blocked:
         block = dict(original)
         block.update(code=temp_code, reason=temp_msg, suggestions=_suggestions(None, temp_code))
         return block
-    verdict = evaluate_same_bed_retry(adapter, job_path)
+    verdict = evaluate_same_bed_retry(adapter, job_path, plate_number)
     if verdict.get("accepted"):
         return {
             "ok": True,
@@ -1606,10 +1732,154 @@ def _same_bed_or_original(
     }
 
 
+#: What a start of a printer's own file lacked for the printer's screen, said
+#: on the start's result (:func:`unfinished_note`).  Lives as long as the call.
+_UNFINISHED: ContextVar[str] = ContextVar("kiln_print_gate_unfinished", default="")
+#: Set for a start whose file's size could not be read, in the size check's words.
+_SIZE_UNCHECKED: ContextVar[str] = ContextVar("kiln_print_gate_size_unchecked", default="")
+#: Set for a call whose person chose to print the file as it is.
+_AS_IT_IS: ContextVar[bool] = ContextVar("kiln_print_gate_as_it_is", default=False)
+
+#: The one gcode_problems finding the printer itself acts on: a screen that
+#: refuses a file without its preview.  The rest only fill the screen.
+_PRINTER_REFUSES = "no screen preview"
+
+
+def unfinished_note() -> str:
+    """The sentences a start carries about its file, or ``""``: that its size
+    was not checked against the printer, when it could not be read; what it
+    lacked for the printer's screen (a preview picture, the filament it uses)."""
+    return " ".join(note for note in (_SIZE_UNCHECKED.get(), _UNFINISHED.get()) if note)
+
+
+#: Set for a call whose person chose to print a file of several colors in
+#: the one color it was sliced for (:func:`answer_one_color`).
+_ONE_COLOR: ContextVar[bool] = ContextVar("kiln_print_gate_one_color", default=False)
+
+#: A file of several colors sliced into fewer, started with nobody saying
+#: to print it that way.
+COLORS_FLATTENED_CODE = "COLORS_FLATTENED"
+
+
+def answer_one_color(use_ams: Any) -> None:
+    """The feed a door was given, read as the person's answer to the
+    colors-flattened hold: an explicit false (``use_ams`` false, ``--no-ams``)
+    is their word to print in one color, so such a file prints as it was
+    sliced and the print's record says they agreed
+    (:func:`_colors_flattened_verdict`); a true or "auto" is a choice of
+    feed, not of one color, and answers nothing.  Every door that takes a
+    feed calls this before the start, so its own feed is the answer: a
+    later call's true or "auto" takes back an earlier false."""
+    _ONE_COLOR.set(use_ams is False or str(use_ams).lower().strip() in ("false", "no", "off", "0"))
+
+
+def _colors_flattened_verdict(job_path: str, file_name: str, plate_number: int | None) -> dict[str, Any] | None:
+    """Hold a file whose own note says its colors were folded together
+    (:data:`kiln.slicer.COLORS_FLATTENED_LINE`), unless the person chose to
+    print it so; ``None`` otherwise.  Never raises."""
+    try:
+        from kiln.slicer import NOTE_HEAD_LINES, colors_flattened_note
+
+        note = colors_flattened_note(_gcode_head(job_path, NOTE_HEAD_LINES, plate_number) or [])
+        if note is None:
+            return None
+        if _ONE_COLOR.get():
+            # One answer, one start: it is used up by the start it answered.
+            _ONE_COLOR.set(False)
+            from kiln.print_lineage import _note_on_record
+
+            _note_on_record(job_path, "colors_flattened", {**note, "agreed": True})
+            return None
+        name = os.path.basename(str(file_name)) or os.path.basename(str(job_path))
+        printed = "one color" if note["printed"] <= 1 else f"{note['printed']} colors"
+        return {
+            "ok": False,
+            "blocked": True,
+            "code": COLORS_FLATTENED_CODE,
+            "reason": (
+                f"{name} has {note['in_file']} colors and was sliced to print in {printed}. Kiln did not "
+                "start it. To print it in one color anyway, start it again with `use_ams` set to false "
+                "(`--no-ams` at the command line); or split the parts across plates by color, and print each "
+                "plate with its filament loaded."
+            ),
+            "colors_in_file": note["in_file"],
+            "printed_in": note["printed"],
+            "suggestions": [
+                "Print it in one color: start it again with `use_ams` set to false (`--no-ams` at the command line).",
+                "Or split the parts across plates by color, and print each plate with its filament loaded.",
+            ],
+        }
+    except Exception:  # noqa: BLE001 -- a check that cannot read the file holds nothing
+        _logger.debug("colors-flattened check not made", exc_info=True)
+        return None
+
+
+def print_as_it_is() -> None:
+    """The person chose to print this call's file without what its screen
+    lacks, so the start says nothing more about it."""
+    _AS_IT_IS.set(True)
+
+
+def screen_gaps(adapter: Any, path: str, file_name: str) -> tuple[list[str], bool]:
+    """``(what the file lacks for the printer's screen, in words; whether the
+    printer refuses the file without it)``.  Empty when it lacks nothing."""
+    from kiln.printers.gcode_complete import declared_model_for_adapter, family_for_adapter, gcode_problems
+
+    problems = gcode_problems(
+        path, family_for_adapter(adapter), name=str(file_name or ""), printer_model=declared_model_for_adapter(adapter),
+    )
+    missing = []
+    if any(p.startswith(("no preview", _PRINTER_REFUSES)) for p in problems):
+        missing.append("preview picture")
+    if any(p.startswith(("no weight", "no length")) for p in problems):
+        missing.append("filament amount")
+    return missing, any(p.startswith(_PRINTER_REFUSES) for p in problems)
+
+
+def finished_copy(adapter: Any, path: str, file_name: str) -> str | None:
+    """A copy of *path* named like *file_name*, with what the printer's screen
+    reads added and every move unchanged, or ``None`` when it cannot be made
+    whole (:func:`kiln.printers.gcode_complete.finish_copy`)."""
+    from kiln.printers.gcode_complete import finish_copy
+
+    target, _said = finish_copy(adapter, path, file_name)
+    if target is None:
+        return None
+    return None if screen_gaps(adapter, target, file_name)[0] else target
+
+
+def _note_unfinished(adapter: Any, fetched: str, file_name: str) -> None:
+    """Say what the printer's own file lacks for its screen, with a finished
+    copy to send back, unless the person chose to print it as it is."""
+    missing, _refused = screen_gaps(adapter, fetched, file_name)
+    if not missing or _AS_IT_IS.get():
+        return
+    from kiln.quoted_text import fence
+
+    name = fence(os.path.basename(str(file_name))) if file_name else "the file"
+    said = (
+        f"{name} on the printer has no {' or '.join(missing)} for the printer's own screen; "
+        "the print itself is not affected."
+    )
+    if copy := finished_copy(adapter, fetched, file_name):
+        said += (
+            f" Kiln made a copy with the {' and '.join(missing)} added and every move unchanged: {copy}. "
+            f"To fix it on the printer, send that copy with `upload_file` once this print has finished; "
+            f"it replaces {name} there."
+        )
+    _UNFINISHED.set(said)
+
+
 def run_adapter_gate(
     adapter: Any, file_name: str, kwargs: dict[str, Any], *, keep: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Universal print-time backstop, called from ``PrinterAdapter.start_print``."""
+    _UNFINISHED.set("")
+    _SIZE_UNCHECKED.set("")
+    try:
+        plate_number = printed_plate_number(kwargs)
+    except ValueError as exc:
+        return {"ok": False, "blocked": True, "code": PLATE_NUMBER_REFUSED, "reason": _plain_words.sentence(exc)}
     if _is_resume_print(file_name, kwargs, adapter=adapter):
         return None
 
@@ -1626,26 +1896,34 @@ def run_adapter_gate(
         except _ReadBackFailed as exc:
             return _read_back_refusal(file_name, printer_id, str(exc), override)
     inspected = job if job is not None else fetched
+    if inspected and (missing := _printed_plate_verdict(inspected, file_name, plate_number)):
+        return missing
     from kiln.hardware_stops import stage as _stage_hardware_plan
 
     _stage_hardware_plan(adapter, file_name, inspected)
     material_id = _resolve_material(kwargs)
-    if inspected and read_quiet_start_contract(inspected) is not None:
+    if inspected and read_quiet_start_contract(inspected, plate_number) is not None:
         quiet = evaluate_quiet_start(adapter, inspected, kwargs)
         if quiet.get("blocked"):
             return {
                 "ok": False, "blocked": True, "code": quiet["code"], "reason": quiet["reason"],
                 "condition": quiet["condition"], "homed_evidence": quiet["homed_evidence"], "quiet_start": quiet,
             }
+    _learn_kit_size(adapter, printer_id)
+    from kiln.printers.kit_bed import config_name_of, judging
+    from kiln.printers.start_macros import judged_on
+
     try:
-        verdict = evaluate_pre_print_gate(
-            inspected,
-            printer_id,
-            material_id=material_id,
-            allow_oversize=override,
-        )
+        with judging(config_name_of(adapter)), judged_on(adapter):
+            verdict = evaluate_pre_print_gate(
+                inspected,
+                printer_id,
+                material_id=material_id,
+                allow_oversize=override,
+                plate_number=plate_number,
+            )
         if inspected and verdict.get("blocked") and verdict.get("code") == "NO_HOMING_SEQUENCE":
-            verdict = _same_bed_or_original(adapter, inspected, verdict, printer_id, material_id)
+            verdict = _same_bed_or_original(adapter, inspected, verdict, printer_id, material_id, plate_number)
         if inspected and not verdict.get("blocked"):
             scanned = _plate_scan_verdict(adapter, inspected, file_name, printer_id, _plate_number(kwargs))
             if scanned is not None:
@@ -1673,6 +1951,12 @@ def run_adapter_gate(
                 fetched, family_for_adapter(adapter), name=str(file_name or ""),
                 printer_model=declared_model_for_adapter(adapter),
             )
+            # The printer's own file starts when it lacks only what the screen
+            # shows; a screen that refuses such a file still refuses it here.
+            if problems and not any(p.startswith(_PRINTER_REFUSES) for p in problems):
+                with contextlib.suppress(Exception):
+                    _note_unfinished(adapter, fetched, file_name)
+                problems = []
             if problems:
                 verdict = {
                     "blocked": True,
@@ -1681,8 +1965,10 @@ def run_adapter_gate(
                         + "; ".join(problems) + "."
                     ),
                 }
+        if inspected and not verdict.get("blocked") and _size_was_unread(verdict):
+            _SIZE_UNCHECKED.set(str(verdict["fit"].get("error_message") or "") or _size_unread_words())
         if inspected and not verdict.get("blocked") and _bed_was_unknown(verdict):
-            judged = _unknown_bed_verdict(adapter, inspected, file_name, printer_id, override)
+            judged = _unknown_bed_verdict(adapter, inspected, file_name, printer_id, override, plate_number)
             if judged is not None and (judged.get("blocked") or not verdict.get("overridden")):
                 verdict = judged
             elif judged is not None:
@@ -1692,11 +1978,17 @@ def run_adapter_gate(
             if paired is not None:
                 verdict = paired
         if inspected and not verdict.get("blocked"):
-            sized = _nozzle_size_verdict(adapter, inspected, file_name, printer_id, override)
+            folded = _colors_flattened_verdict(inspected, file_name, plate_number)
+            if folded is not None:
+                verdict = folded
+        if inspected and not verdict.get("blocked"):
+            sized = _nozzle_size_verdict(
+                adapter, inspected, file_name, printer_id, override, _plate_number(kwargs)
+            )
             if sized is not None:
                 verdict = sized
         if inspected and not verdict.get("blocked"):
-            disagrees = _printer_model_verdict(adapter, inspected, file_name, override)
+            disagrees = _printer_model_verdict(adapter, inspected, file_name, override, plate_number)
             if disagrees is not None:
                 verdict = disagrees
     finally:

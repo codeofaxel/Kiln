@@ -26,6 +26,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from kiln import plain_words as _plain_words
+
 logger = logging.getLogger(__name__)
 
 #: How often the printer is asked which layer it is on.
@@ -55,6 +57,9 @@ class RunState:
     segments: tuple[Segment, ...]
     printer_name: str | None
     watching: Any = None  # the job identity the run was started on
+    #: Each segment is set as asked even past the melt limit: the person
+    #: chose to when starting this run.  Never carried to another run.
+    past_the_melt_limit: bool = False
     applied: list[tuple[int, int]] = field(default_factory=list)  # (layer, percent)
     active_segment: int | None = None
     error: str | None = None
@@ -83,20 +88,30 @@ def parse_segments(schedule: Any) -> tuple[Segment, ...]:
     out: list[Segment] = []
     for index, entry in enumerate(schedule):
         if not isinstance(entry, dict):
-            raise ScheduleRefused(f"segment {index} is not a mapping")
+            raise ScheduleRefused(
+                f"Step {index + 1} of the schedule needs `from_layer`, `to_layer` and `speed_percent`."
+            )
         try:
             seg = Segment(int(entry["from_layer"]), int(entry["to_layer"]), int(entry["speed_percent"]))
         except (KeyError, TypeError, ValueError) as exc:
-            raise ScheduleRefused(f"segment {index}: from_layer, to_layer and speed_percent must be integers ({exc})") from exc
+            raise ScheduleRefused(
+                f"Step {index + 1} needs whole numbers for `from_layer`, `to_layer` and `speed_percent`."
+            ) from exc
         if isinstance(entry.get("speed_percent"), bool) or seg.from_layer < 0 or seg.to_layer < seg.from_layer:
-            raise ScheduleRefused(f"segment {index}: layers must be non-negative and from_layer <= to_layer")
+            raise ScheduleRefused(
+                f"In step {index + 1}, the layers can't be negative and `from_layer` can't be above `to_layer`."
+            )
         if not 10 <= seg.speed_percent <= 300:
-            raise ScheduleRefused(f"segment {index}: speed_percent {seg.speed_percent} is outside 10-300")
+            raise ScheduleRefused(
+                f"Step {index + 1} asks for {seg.speed_percent}% speed; Kiln allows 10% to 300%."
+            )
         out.append(seg)
     out.sort(key=lambda s: s.from_layer)
     for a, b in zip(out, out[1:], strict=False):
         if b.from_layer <= a.to_layer:
-            raise ScheduleRefused(f"segments overlap at layer {b.from_layer}")
+            raise ScheduleRefused(
+                f"Two steps both cover layer {b.from_layer}. Each layer can belong to only one step."
+            )
     return tuple(out)
 
 
@@ -129,6 +144,35 @@ def set_speed(adapter: Any, percent: int) -> Any:
     if takes_presets(adapter):
         return adapter.set_speed_profile(nearest_preset(percent))
     return adapter.send_gcode([f"M220 S{percent}"])
+
+
+def floor_schedule(
+    adapter: Any, schedule: Any, *, past_the_melt_limit: bool = False,
+) -> tuple[list[dict[str, int]], list[Any]]:
+    """*schedule* with each segment's speed-up lowered to what the running
+    print's file lets the nozzle melt on that segment's own layers
+    (:func:`kiln.live_speed_floor.judge`), and the judgements made; with
+    *past_the_melt_limit* each is kept as asked and judged only to say what
+    it costs.  Raises :class:`ScheduleRefused` for a schedule that is not
+    well formed."""
+    from kiln.live_speed_floor import judge, judging_layers
+    from kiln.live_speed_floor import past_the_melt_limit as past
+
+    presets = takes_presets(adapter)
+    out: list[dict[str, int]] = []
+    judgements: list[Any] = []
+    for segment in parse_segments(schedule):
+        percent = segment.speed_percent
+        if percent > 100:
+            preset = nearest_preset(percent) if presets else None
+            asked = PRESET_PERCENT[preset] if preset else percent
+            with judging_layers(segment.from_layer, segment.to_layer), past(past_the_melt_limit):
+                verdict = judge(adapter, asked, preset=preset)
+            judgements.append(verdict)
+            if verdict.lowered:
+                percent = verdict.allowed
+        out.append({"from_layer": segment.from_layer, "to_layer": segment.to_layer, "speed_percent": percent})
+    return out, judgements
 
 
 def _identity(job: Any) -> Any:
@@ -166,14 +210,18 @@ def _tick(run: RunState, adapter: Any) -> bool:
     index = segment_for(run.segments, int(layer))
     if index is None or index == run.active_segment:
         return True
-    percent = run.segments[index].speed_percent
+    segment = run.segments[index]
+    percent = segment.speed_percent
     try:
-        verdict = set_speed(adapter, percent)
+        from kiln.live_speed_floor import judging_layers, past_the_melt_limit
+
+        with judging_layers(segment.from_layer, segment.to_layer), past_the_melt_limit(run.past_the_melt_limit):
+            verdict = set_speed(adapter, percent)
     except Exception as exc:  # noqa: BLE001 — said, and the next poll tries the next segment
-        run.error = f"could not set {percent}% at layer {layer}: {type(exc).__name__}: {exc}"
+        run.error = f"Kiln couldn't set the speed to {percent}% at layer {layer}: {_plain_words.said(exc)}."
         return True
     if getattr(verdict, "ok", True) is False:
-        run.error = f"the printer refused {percent}% at layer {layer}"
+        run.error = f"The printer refused {percent}% at layer {layer}."
         return True
     run.active_segment = index
     run.applied.append((int(layer), percent))
@@ -187,7 +235,7 @@ def _loop(run: RunState, resolve: Callable[[], Any], poll_s: float) -> None:
             if not _tick(run, adapter):
                 break
         except Exception as exc:  # noqa: BLE001 — the printer is asked again next time
-            run.error = f"{type(exc).__name__}: {exc}"
+            run.error = _plain_words.sentence(exc)
         run.stop.wait(poll_s)
     if run.ended is None:
         run.ended = "stopped" if run.stop.is_set() else run.error or "stopped"
@@ -199,6 +247,7 @@ def start(
     *,
     printer_name: str | None = None,
     poll_s: float = POLL_INTERVAL_S,
+    past_the_melt_limit: bool = False,
 ) -> RunState:
     """Start running *schedule* against the printer *resolve* returns, in a
     daemon thread.  Refuses (``ScheduleRefused``) a schedule that is not
@@ -208,7 +257,14 @@ def start(
     adapter = resolve()
     if _state_word(adapter) in _ENDED:
         raise ScheduleRefused("the printer is not printing, so there is nothing to pace")
-    run = RunState(segments=segments, printer_name=printer_name, watching=_identity(adapter.get_job()))
+    run = RunState(
+        segments=segments, printer_name=printer_name, watching=_identity(adapter.get_job()),
+        past_the_melt_limit=bool(past_the_melt_limit),
+    )
+    if any(segment.speed_percent != 100 for segment in segments):
+        from kiln.ran_as_sliced import SPEED_CHANGED, note
+
+        note(adapter, SPEED_CHANGED)
     run.thread = threading.Thread(
         target=_loop, args=(run, resolve, poll_s), daemon=True, name="kiln-speed-schedule",
     )
@@ -230,6 +286,7 @@ __all__ = [
     "RunState",
     "ScheduleRefused",
     "Segment",
+    "floor_schedule",
     "nearest_preset",
     "parse_segments",
     "segment_for",

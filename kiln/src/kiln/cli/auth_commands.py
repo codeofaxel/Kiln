@@ -52,7 +52,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import stat
 import sys
 import time
 from pathlib import Path
@@ -61,6 +60,9 @@ from typing import Any
 import click
 
 from kiln import run_program
+from kiln.api_device import client_headers
+from kiln.plan_proof import proof_fields as _plan_proof_fields
+from kiln.served_answer import read_refusal
 
 
 # Default API base — override with ``KILN_API_URL`` for local dev.
@@ -92,15 +94,14 @@ def _tokens_path() -> Path:
 
 
 def _write_tokens(data: dict[str, Any]) -> None:
-    """Atomic + 0600.  Create the directory with 0700 perms first so
-    we never leave an intermediate mode-wide-open file on disk."""
-    path = _tokens_path()
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
-    with contextlib.suppress(OSError):
-        os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)  # 0600
-    tmp.replace(path)
+    """Save *data* as this computer's whole sign-in, replacing what is on
+    file: atomic, 0600, and under the renewal lock
+    (:func:`kiln.auth_session.update_tokens`), so a renewal running in
+    another Kiln process finishes first instead of writing the old sign-in
+    back over this one.  Raises :class:`OSError` when it cannot be saved."""
+    from kiln.auth_session import update_tokens
+
+    update_tokens(lambda _on_file: dict(data))
 
 
 def _record_signin_stage(stage: str) -> None:
@@ -156,12 +157,12 @@ def _complete_signin(data: dict[str, Any], *, door: str = "other") -> None:
         record_limits_nudge_conversion()
     except Exception:  # noqa: BLE001 -- a sign-in never fails over its counter
         pass
-    # And in THIS process the catalogue bridge forgets the signed-out misses,
+    # And in THIS process the catalog bridge forgets the signed-out misses,
     # so the next ask for a printer's record goes to the servers at once
     # rather than after its retry wait -- the in-chat door (kiln_signin_poll)
     # ends here in the same process that will now answer for the printers.
     try:
-        from kiln._pro_catalogue_bridge import forget
+        from kiln._pro_catalog_bridge import forget
 
         forget()
     except Exception:  # noqa: BLE001
@@ -200,10 +201,12 @@ def _read_tokens() -> dict[str, Any]:
 
 
 def _delete_tokens() -> bool:
-    path = _tokens_path()
-    if not path.exists():
+    """Remove this computer's sign-in under the renewal lock; ``True`` when
+    there was one.  Raises :class:`OSError` when it cannot be removed."""
+    from kiln.auth_session import remove_tokens
+
+    if not remove_tokens():
         return False
-    path.unlink()
     # Served motion plans are kept for the signed-in account; they leave
     # with it, so the next account on this machine starts with none.
     try:
@@ -253,7 +256,7 @@ def _http_post(
             "Install with `pip install requests`."
         ) from exc
 
-    headers = {"User-Agent": f"kiln-cli/{_cli_version()}"}
+    headers = client_headers({"User-Agent": f"kiln-cli/{_cli_version()}"})
     if bearer:
         headers["Authorization"] = f"Bearer {bearer}"
 
@@ -266,7 +269,7 @@ def _http_post(
         )
     except requests.exceptions.ConnectionError as exc:
         raise _ApiUnavailable(
-            f"Could not reach Kiln API at {_api_base()} — is the server up?"
+            f"Kiln couldn't reach its servers at {_api_base()}. Check your connection and try again."
         ) from exc
     except requests.exceptions.Timeout as exc:
         raise _ApiUnavailable(
@@ -278,8 +281,7 @@ def _http_post(
         # Windows), a protocol hiccup -- is the same kind of passing
         # trouble, and must never surface as a raw traceback mid-poll.
         raise _ApiUnavailable(
-            f"Connection to {_api_base()} dropped mid-request "
-            f"({exc.__class__.__name__})."
+            f"The connection to {_api_base()} dropped before Kiln got an answer."
         ) from exc
 
     if bearer and resp.status_code == 401:
@@ -289,8 +291,8 @@ def _http_post(
         # continue to signal success/failure via the JSON body — hiding
         # that under a blanket 401 branch would break the login flow.
         raise click.ClickException(
-            "Your session is not accepted by the Kiln API (HTTP 401). "
-            "Run `kiln signin` to refresh, then retry."
+            "Kiln's servers didn't accept your sign-in. "
+            "Run `kiln signin` to sign in again, then retry."
         )
     if resp.status_code >= 500:
         raise _ApiUnavailable(
@@ -301,7 +303,7 @@ def _http_post(
         return resp.json()
     except ValueError as exc:
         raise click.ClickException(
-            f"Kiln API returned non-JSON for {path}: {resp.text[:200]}"
+            "Kiln's servers sent back a reply Kiln couldn't read. Try again in a moment."
         ) from exc
 
 
@@ -311,13 +313,13 @@ def _http_get(path: str, *, bearer: str | None = None, timeout: float = 10.0) ->
     except ImportError as exc:  # pragma: no cover
         raise click.ClickException("The `requests` package is required.") from exc
 
-    headers = {"User-Agent": f"kiln-cli/{_cli_version()}"}
+    headers = client_headers({"User-Agent": f"kiln-cli/{_cli_version()}"})
     if bearer:
         headers["Authorization"] = f"Bearer {bearer}"
     try:
         resp = requests.get(f"{_api_base()}{path}", headers=headers, timeout=timeout)
     except requests.exceptions.ConnectionError as exc:
-        raise click.ClickException(f"Could not reach {_api_base()}.") from exc
+        raise click.ClickException(f"Kiln couldn't reach {_api_base()}.") from exc
     try:
         return resp.status_code, resp.json()
     except ValueError:
@@ -337,7 +339,33 @@ def _cli_version() -> str:
 # ═════════════════════════════════════════════════════════════════════
 
 
+#: What a free account adds, shown by ``kiln signin --offer`` (the installer
+#: asks with it).  The number of cloud designs is the free allowance kiln-pro
+#: enforces; a kiln-pro test keeps them equal.
+SIGNIN_OFFER = """\
+  A free Kiln account adds:
+    - 3 designs in the cloud, each with its full history: branch, merge,
+      go back to any version, on any computer
+    - Kiln knows your exact printer: its real limits, safe moves, and
+      warnings while it prints
+    - Watch your printer from the web: camera, progress, pause and stop
+  Free forever. Sign in with Google, Apple or GitHub, in your browser."""
+
+
+def _person_at_terminal() -> bool:
+    """True when someone can answer: a terminal on both ends."""
+    try:
+        return sys.stdin.isatty() and sys.stderr.isatty()
+    except Exception:
+        return False
+
+
 @click.command("signin")
+@click.option(
+    "--offer", is_flag=True, default=False,
+    help="Say what a free account adds and ask first. Does nothing when "
+         "already signed in, or with no one at the terminal to ask.",
+)
 @click.option(
     "--no-browser", is_flag=True, default=False,
     help="Don't open the browser automatically. Print the URL and wait.",
@@ -355,7 +383,7 @@ def _cli_version() -> str:
     # flag set stays {--no-browser, --timeout}.
     "--provider", "provider", default=None, hidden=True,
 )
-def auth_login(no_browser: bool, timeout: int, provider: str | None) -> None:
+def auth_login(no_browser: bool, timeout: int, provider: str | None, offer: bool = False) -> None:
     """Sign in to your Kiln account via OAuth (Google / Apple / GitHub).
 
     This is KILN ACCOUNT AUTHENTICATION — use this to log in to the
@@ -377,6 +405,20 @@ def auth_login(no_browser: bool, timeout: int, provider: str | None) -> None:
     # to run.  No other command is named: none on a plain install links an
     # identity today, and a pointer to a command the person lacks is worse
     # than none (tests/test_auth_commands.py pins it).
+    if offer:
+        from kiln.cli.install_mcp import _is_signed_in
+
+        if _is_signed_in():
+            click.echo("  Signed in to Kiln.")
+            return
+        if not _person_at_terminal():
+            click.echo("  Sign in any time with: kiln signin")
+            return
+        click.echo(SIGNIN_OFFER)
+        if not click.confirm("  Sign in now?", default=True):
+            click.echo("  Skipped. Sign in any time with: kiln signin")
+            return
+
     if provider is not None:
         click.echo(
             "`--provider` isn't an option for `kiln login` (that's account "
@@ -401,7 +443,7 @@ def auth_login(no_browser: bool, timeout: int, provider: str | None) -> None:
     if not start.get("success"):
         _record_signin_stage("start_failed")
         raise click.ClickException(
-            start.get("error") or "Could not start the sign-in flow."
+            read_refusal(start).words("Could not start the sign-in flow.")
         )
     _record_signin_stage("started_cli")
 
@@ -489,7 +531,7 @@ def auth_login(no_browser: bool, timeout: int, provider: str | None) -> None:
                     click.echo("\r" + " " * 60 + "\r", nl=False, err=True)
                 _record_signin_stage("poll_unreachable")
                 raise click.ClickException(
-                    "Could not reach Kiln's servers for about two minutes, so this "
+                    "Kiln couldn't reach Kiln's servers for about two minutes, so this "
                     "sign-in was abandoned. Check your connection and run "
                     "`kiln signin` again."
                 ) from exc
@@ -574,11 +616,12 @@ def auth_login(no_browser: bool, timeout: int, provider: str | None) -> None:
             "auth_uid": result.get("auth_uid") or "",
             "tier": tier,
             "has_entitlement": bool(result.get("has_entitlement")),
+            **_plan_proof_fields(result),
             "signed_in_at": int(time.time()),
             **credential_fields(result),
         }, door="cli")
         # Final confirmation on stdout (not stderr) so ``kiln login
-        # | tail -1`` captures it.  Ember-coloured checkmark +
+        # | tail -1`` captures it.  Ember-colored checkmark +
         # lowercase "you're in" matches the workshop's signin copy
         # and the /auth/device page's h1 — three surfaces, one voice.
         click.echo(f"\u2713 You\u2019re in \u2014 {email} ({tier}).")
@@ -617,7 +660,15 @@ def auth_logout() -> None:
     removed = False
     if holds_machine_credential(tokens):
         removed = revoke_machine_credential()
-    if _delete_tokens():
+    try:
+        deleted = _delete_tokens()
+    except OSError as exc:
+        from kiln.plain_words import said
+
+        raise click.ClickException(
+            f"This computer is still signed in: {said(exc)}. Run `kiln signout` again in a moment."
+        ) from exc
+    if deleted:
         if removed:
             click.echo("Signed out. This computer was removed from your Kiln account.")
         elif holds_machine_credential(tokens):
@@ -679,7 +730,7 @@ def auth_whoami(as_json: bool) -> None:
         )
     if code >= 400 or not body.get("success"):
         raise click.ClickException(
-            body.get("error") or f"whoami failed (HTTP {code})"
+            read_refusal(body).words(f"whoami failed (HTTP {code})")
         )
 
     email = str(body.get("email") or "")
@@ -692,17 +743,37 @@ def auth_whoami(as_json: bool) -> None:
     # immediately after ``kiln whoami`` instead of waiting for its own
     # 24h auto-refresh.  Useful right after a Stripe upgrade: run
     # ``kiln whoami``, then every local tool sees the new tier.
-    # Read only now: another Kiln process may have renewed the sign-in while
-    # the server answered, and writing back a copy read before the call would
-    # put the superseded secret on disk.  The next renewal would present it,
-    # which the server reads as this computer's sign-in in use in two places.
-    tokens = _read_tokens()
-    if str(tokens.get("tier") or "").lower() != tier or not tokens.get("signed_in_at"):
+    # Applied to the file as it is under the renewal lock: another Kiln
+    # process may renew the sign-in at any moment, and writing back a copy
+    # read outside the lock would put the superseded secret on disk.  The
+    # next renewal would present it, which the server reads as this
+    # computer's sign-in in use in two places.
+    proof = _plan_proof_fields(body)
+
+    def _with_the_tier(tokens: dict[str, Any]) -> dict[str, Any] | None:
+        if not str(tokens.get("access_token") or "").strip():
+            return None
+        stale_proof = proof and tokens.get("plan_proof") != proof["plan_proof"]
+        if (
+            str(tokens.get("tier") or "").lower() == tier
+            and tokens.get("signed_in_at")
+            and not stale_proof
+        ):
+            return None
         tokens["tier"] = tier
         tokens["signed_in_at"] = int(time.time())
+        tokens.pop("plan_proof", None)
+        tokens.update(proof)
         if email:
             tokens["email"] = email
-        _write_tokens(tokens)
+        return tokens
+
+    from kiln.auth_session import update_tokens
+
+    # The answer below stands whether or not the copy on this computer could
+    # be brought up to date; the next plan check saves it.
+    with contextlib.suppress(OSError):
+        update_tokens(_with_the_tier)
 
     if as_json:
         click.echo(json.dumps(body, indent=2, sort_keys=True))
@@ -791,7 +862,7 @@ def _hostname_label() -> str:
 # malicious client that sets CLAUDE_DESKTOP_SESSION to impersonate a
 # Claude Desktop row is defeated by /settings/agent's Revoke button —
 # the user sees their OWN list and kicks off anything they don't
-# recognise.  We just need the labels to be *usually correct* so the
+# recognize.  We just need the labels to be *usually correct* so the
 # list is useful in the common case.
 
 # Public map for testing — so test_auth_commands.py can assert the
@@ -968,7 +1039,7 @@ def _resolve_client_name(explicit: str | None) -> str:
     circuits both the detection and the TTY prompt.
     """
     if explicit is not None:
-        # User said what they wanted; honour it verbatim, just tidy
+        # User said what they wanted; honor it verbatim, just tidy
         # the visible characters + cap length.  No prompt, no sniff.
         cleaned = "".join(c for c in str(explicit)[:40] if c.isprintable()).strip()
         return cleaned
@@ -1055,7 +1126,7 @@ def auth_pair(code: str, client: str | None) -> None:
         # human ``error`` so we can print tailored next-step guidance
         # without string-sniffing the error message.
         reason = str(resp.get("code") or "").lower()
-        msg = resp.get("error") or "Pairing failed."
+        msg = read_refusal(resp).words("Pairing failed.")
         if reason in ("not_found", "expired"):
             raise click.ClickException(
                 f"{msg}\n\n  Get a fresh code at app.kiln3d.com/connect."
@@ -1081,10 +1152,10 @@ def auth_pair(code: str, client: str | None) -> None:
     auth_uid = str(resp.get("auth_uid") or "")
     if not access_token:
         raise click.ClickException(
-            "Pairing claim succeeded but the server response carried no "
-            "access_token.  Nothing was written locally.  This is a "
-            "server-side bug — please retry with a fresh code from "
-            "app.kiln3d.com/connect, and if it persists: adam@kiln3d.com."
+            "Pairing went through, but Kiln's servers didn't send back a "
+            "sign-in, so nothing was saved on this computer.  The problem is "
+            "on Kiln's side: get a fresh code from app.kiln3d.com/connect and "
+            "try again, and if it happens again, email adam@kiln3d.com."
         )
 
     email = str(resp.get("email") or "")
@@ -1096,6 +1167,7 @@ def auth_pair(code: str, client: str | None) -> None:
         "auth_uid": auth_uid,
         "tier": tier,
         "has_entitlement": bool(resp.get("has_entitlement")),
+        **_plan_proof_fields(resp),
         "signed_in_at": int(time.time()),
         **credential_fields(resp),
     }, door="pair")
@@ -1114,11 +1186,9 @@ def auth_pair(code: str, client: str | None) -> None:
         smoke_status = 0  # network / unexpected — skip the warning
     if smoke_status == 401:
         click.echo(
-            "  ⚠ Tokens written, but /api/auth/whoami rejected them "
-            "(HTTP 401).  Tools may still work if the gate accepts this "
-            "token shape — verify with a real call.  If every tool "
-            "fails: adam@kiln3d.com (server-side issuer/validator "
-            "mismatch).",
+            "  ⚠ You're signed in, but Kiln's servers didn't accept the "
+            "new sign-in when Kiln checked it.  Tools may still work, so "
+            "try one.  If every tool fails, email adam@kiln3d.com.",
             err=True,
         )
     elif smoke_status and smoke_status >= 400:
@@ -1235,7 +1305,7 @@ def auth_link(as_json: bool, client: str | None) -> None:
     )
 
     if not body.get("success"):
-        raise click.ClickException(body.get("error") or "Could not mint a link code.")
+        raise click.ClickException(read_refusal(body).words("Could not mint a link code."))
 
     code = str(body.get("code") or "")
     expires_at = str(body.get("expires_at") or "")

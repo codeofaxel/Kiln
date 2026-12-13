@@ -3,15 +3,10 @@
 Several stores remember the pid of the process that holds something -- the
 printer reservation, a cool-down marker, the bridge daemon's state file, the
 ingest service's pidfile, the ending-watch pidfile -- and each decides what a
-dead holder means for itself.  Every one of them used to ask the question in
-its own words, and on Windows most of them could not ask at all: the POSIX
-idiom ``os.kill(pid, 0)`` is not a probe there (signal 0 is ``CTRL_C_EVENT``
-and any other signal is ``TerminateProcess``), so three sites answered
-"alive" unconditionally and a dead holder kept the printer until its
-reservation ran out, thirty minutes later.  Two sites carried a correct
-``OpenProcess`` probe, one of them reading access-denied as dead.  This
-module owns the mechanics once so a caller can never again pick a primitive
-its platform lacks, in the same spirit as :mod:`kiln.file_lock`.
+dead holder means for itself.  This module is the one place that asks
+whether that process is alive, on every platform, in the same spirit as
+:mod:`kiln.file_lock`.  On Windows ``os.kill(pid, 0)`` is not a probe:
+signal 0 is ``CTRL_C_EVENT`` and any other signal is ``TerminateProcess``.
 
 The bound, on every platform: a pid that was reused by another program reads
 as alive.  Callers must therefore keep their own age limit on whatever a pid

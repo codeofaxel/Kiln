@@ -87,10 +87,9 @@ class TestLifecycle:
         assert not wd.is_running
 
     def test_stop_does_not_wait_out_the_poll_doze(self) -> None:
-        """stop() sits on the server's SIGTERM path; a loop dozing in a
-        plain ``time.sleep(poll_interval)`` that nothing can wake stalls
-        shutdown ~50s with the default 30s poll (measured live).  The
-        doze must be interruptible."""
+        """stop() sits on the server's SIGTERM path, so the wait between
+        ticks wakes as soon as stop() is called rather than sleeping out the
+        poll interval."""
         import time as _time
 
         wd = _make_watchdog(poll_interval=30.0)

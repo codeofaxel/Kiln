@@ -1,21 +1,16 @@
 """Every door that starts a print, read from the source, and whether it is gated.
 
-A consent rule wired into some of the commands that start prints is not a
-rule: the agent that does not want to render a preview calls a different
-command.  The rule is only as good as the list of doors it covers, and a
-list kept by hand is the same bug wearing a different hat — the CLI's
-``print`` command was not on it, and a test print went to the machine with
-nobody shown a preview.
-
-So the list is not kept by hand.  This module walks the source and finds
-every place a print can be started or queued to start later:
+A consent rule covers only the doors it is wired into, and a list kept by
+hand drifts out of date as new start paths are added.  So this module
+walks the source and finds every place a print can be started or queued to
+start later:
 
 * a call to ``<something>.start_print(...)`` — the adapter, the machine;
 * a call that puts a job into the queue the scheduler drains
   (``submit``, ``submit_result``, ``submit_job_result``, ``save_job``);
 * a call to ``<something>.send_gcode(...)`` — raw words to the firmware,
-  which can start a file on the printer (``M23``/``M24``, ``M32``) around
-  every other door.
+  which can start a file on the printer (``M23``/``M24``, ``M32``) or run
+  one as a macro (``M98``) around every other door.
 
 For the first two, it asks whether the function containing the call — or a
 function enclosing that one, for the closures the pipelines and watchers
@@ -27,9 +22,7 @@ itself.  A door that has none of these is BYPASSING, unless it is named
 below with the reason it is allowed to be.
 
 ``kiln doctor`` prints the verdict; a test fails on any bypassing door, so a
-new start path is refused by CI until it takes the gate.  Same discipline as
-``test_every_door_aims``: read the source, so a door added next year is
-covered without anyone remembering this file exists.  The adapter template
+new start path is refused by CI until it takes the gate.  The adapter template
 in ``kiln.printers.base`` is the backstop at run time; this is the one that
 says so before anything runs.
 """
@@ -51,6 +44,7 @@ _MODULE_GLOBS = (
     "scheduler.py",
     "job_splitter.py",
     "bed_leveling.py",
+    "level_bed.py",
     "emergency.py",
     "plugins/*.py",
     "cli/*.py",
@@ -59,7 +53,7 @@ _MODULE_GLOBS = (
 #: A call by one of these names is a door.
 _START_CALLS = frozenset({"start_print"})
 _QUEUE_CALLS = frozenset({"submit", "submit_result", "submit_job_result", "save_job"})
-_RAW_CALLS = frozenset({"send_gcode"})
+_RAW_CALLS = frozenset({"send_gcode", "ask_printer"})
 
 #: A raw send is cleared by the validator that refuses print-start words.
 RAW_GATE_HELPERS = frozenset({
@@ -67,6 +61,7 @@ RAW_GATE_HELPERS = frozenset({
     "validate_gcode",
     "validate_gcode_for_printer",
     "_validate_gcode_impl",
+    "leveling_command_refusal",
 })
 
 #: The words the validator refuses; a fixed literal send is judged against
@@ -99,9 +94,6 @@ EXEMPT: dict[tuple[str, str], str] = {
     ),
     ("server.py", "set_temperature"): (
         "raw send of the heater-off setpoints it builds itself (M104 S0, M140 S0)"
-    ),
-    ("bed_leveling.py", "trigger_level"): (
-        "raw send of the one leveling command chosen from a fixed table"
     ),
     ("emergency.py", "_send_emergency_gcode"): (
         "raw send of the emergency stop sequence; nothing here starts a print"
@@ -211,8 +203,11 @@ def _static_text(node: ast.AST) -> str | None:
 
 def _fixed_commands_are_not_a_start(node: ast.Call) -> bool:
     """True when every command in the call is a literal whose word is
-    known and is not a print start.  A variable, or an unparseable word,
-    is not vouched for."""
+    known and is not a print start, nor a file run or restarted that the
+    validator refuses.  A variable, or an unparseable word, is not vouched
+    for."""
+    from kiln.gcode import _runs_a_file_unseen
+
     if not node.args:
         return False
     arg = node.args[0]
@@ -226,7 +221,8 @@ def _fixed_commands_are_not_a_start(node: ast.Call) -> bool:
         m = _CMD_WORD.match(text)
         if m is None:
             return False
-        if f"{m.group(1).upper()}{int(m.group(2))}" in PRINT_START_WORDS:
+        word = f"{m.group(1).upper()}{int(m.group(2))}"
+        if word in PRINT_START_WORDS or _runs_a_file_unseen(word, text) is not None:
             return False
     return True
 

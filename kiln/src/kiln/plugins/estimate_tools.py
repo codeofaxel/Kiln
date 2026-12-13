@@ -19,6 +19,7 @@ import logging
 import os
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.tool_annotations import read_only
 
 _logger = logging.getLogger(__name__)
@@ -102,7 +103,7 @@ def _estimate_slice(input_path: str, **kwargs: Any) -> tuple[Any, dict | None, d
     """
     from kiln.plugins.slicer_tools import _placed_slice
 
-    result, err, info = _placed_slice(input_path, **kwargs)
+    result, err, info = _placed_slice(input_path, finish=False, **kwargs)
     placement_info = info.get("placement") if isinstance(info, dict) else None
     code = (err.get("error") or {}).get("code") if isinstance(err, dict) else None
     # Judged by the refusal's own code, never by which gate ran last: the
@@ -118,7 +119,7 @@ def _estimate_slice(input_path: str, **kwargs: Any) -> tuple[Any, dict | None, d
     )
     if not plate_refused:
         return result, err, info
-    result, err, info = _placed_slice(input_path, plate_gate=False, **kwargs)
+    result, err, info = _placed_slice(input_path, plate_gate=False, finish=False, **kwargs)
     if err is None:
         info["plate_note"] = EMPTY_PLATE_ESTIMATE_NOTE
     return result, err, info
@@ -162,6 +163,10 @@ class _EstimateToolsPlugin:
             printer_name: str | None = None,
             placement: str | list[float] | None = None,
             plate_number: int | None = None,
+            soft_nozzle_confirmed: bool = False,
+            mixed_nozzle_experiment: bool = False,
+            filament_map: list[int] | None = None,
+            speed_by_height: list[dict[str, Any]] | str | None = None,
         ) -> dict:
             """Primary estimation tool — slice a 3D model and return time, filament, cost, and printability analysis.
 
@@ -180,6 +185,24 @@ class _EstimateToolsPlugin:
             filament will I use?" before committing to a print job.
 
             Args:
+                speed_by_height: The person's own speeds for height ranges of the part, only when they ask
+                    for them: a list like ``[{"from_mm": 0, "to_mm": 6, "percent": 50}, {"from_mm": 6,
+                    "speed_mm_s": 120}]`` (millimeters up from the plate; ``to_mm`` left out means to the
+                    top; one speed per range), or ``"kiln"`` to have Kiln choose them from the part's shape
+                    (Kiln Pro).  ``slice_model`` says what is read back and what is refused.
+                mixed_nozzle_experiment: The person has said yes, for this print, to a slice refused
+                    with ``MULTI_NOZZLE_MIXED_SIZES`` (nozzles of different sizes at once, an
+                    experiment). Only on their yes, each time; ``slice_model`` says what follows.
+                soft_nozzle_confirmed: The owner has said to print anyway a
+                    slice refused with ``ABRASIVE_ON_SOFT_NOZZLE`` (an
+                    abrasive filament through a nozzle on record that is not
+                    wear-resistant).  Only on their word, never on your own
+                    judgement.
+                filament_map: Only for a printer with more than one nozzle:
+                    the nozzle (1 for the first) each filament prints from,
+                    one number per filament in filament order.  Leave unset
+                    to let the slicer choose; a map that does not fit is
+                    refused before slicing, as ``slice_model`` refuses it.
                 plate_number: Which plate to estimate of a slicer project that
                     holds several plates (1 for the first).  Leave unset for
                     any other file.  A several-plate project with none named
@@ -202,7 +225,7 @@ class _EstimateToolsPlugin:
                     the job on that machine rather than on the default.
                 placement: Where the part goes when the plate still holds the
                     last print: ``[x, y]`` in mm (the part's footprint
-                    origin), a named region (``"front-left"``, ``"centre"``,
+                    origin), a named region (``"front-left"``, ``"center"``,
                     ``"back-right"``, …), or ``"keep"``.  An estimate never
                     refuses because of the plate: when the plate still holds
                     the last print and no safe spot is named, the estimate is
@@ -219,7 +242,7 @@ class _EstimateToolsPlugin:
             from kiln.gcode_metadata import extract_metadata
             from kiln.plugins.slicer_tools import plate_choice_refusal
             from kiln.printability import analyze_printability
-            from kiln.slicer import ProjectPlateError, SlicerError, SlicerNotFoundError
+            from kiln.slicer import ProjectPlateError, SlicerError, SlicerNotFoundError, owner_asks
 
             try:
                 # 1. Resolve the slicer profile
@@ -246,6 +269,9 @@ class _EstimateToolsPlugin:
                     printer_name=printer_name, placement=placement,
                     profile_path=effective_profile, auto_center=True,
                     material=material or None, plate_number=plate_number,
+                    **owner_asks(
+                        soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
+                    ),
                 )
                 if slice_err is not None:
                     return slice_err
@@ -334,7 +360,7 @@ class _EstimateToolsPlugin:
                 # the result (``printability_note``), never skipped quietly.
                 from kiln.step_import import is_step_file
 
-                analysed_path = sinfo.get("effective_input") or input_path
+                analyzed_path = sinfo.get("effective_input") or input_path
                 printability_dict: dict[str, Any] | None = None
                 verdict_key: str | None = None
                 verdict_text: str | None = None
@@ -351,7 +377,7 @@ class _EstimateToolsPlugin:
                     # The printer and filament this estimate is FOR, so
                     # the report, its brim decision and the slice agree.
                     report = analyze_printability(
-                        analysed_path,
+                        analyzed_path,
                         material=mat_upper,
                         printer_id=effective_printer_id or printer_id or None,
                     )
@@ -367,7 +393,7 @@ class _EstimateToolsPlugin:
                     # has said the brim decision; it is not said twice.
                     held_down = _footing(report)
                     brim_said = bool(held_down) and held_down in (verdict_text or "")
-                    if is_step_file(analysed_path):
+                    if is_step_file(analyzed_path):
                         printability_note = STEP_PRINTABILITY_NOTE
 
                     # 6. Adhesion: the report's own decision, the one
@@ -433,7 +459,7 @@ class _EstimateToolsPlugin:
                 return plate_choice_refusal(exc)
             except SlicerNotFoundError as exc:
                 return _srv._error_dict(
-                    f"Failed to slice model: {exc}. Ensure PrusaSlicer or OrcaSlicer is installed.",
+                    f"Kiln couldn't slice the model: {_plain_words.said(exc)}",
                     code="SLICER_NOT_FOUND",
                 )
             except SlicerError as exc:
@@ -446,7 +472,7 @@ class _EstimateToolsPlugin:
                 # alone.  Said once: a part the check calls ready keeps the
                 # slicer's words as the message.
                 failed = _srv._error_dict(
-                    f"Failed to slice model: {exc}",
+                    f"Kiln couldn't slice the model: {_plain_words.said(exc)}.",
                     code=getattr(exc, "code", "SLICER_ERROR"),
                 )
                 try:
@@ -463,13 +489,13 @@ class _EstimateToolsPlugin:
                 return failed
             except FileNotFoundError as exc:
                 return _srv._error_dict(
-                    f"Failed to slice model: {exc}",
+                    f"Kiln couldn't slice the model: {_plain_words.said(exc)}.",
                     code="FILE_NOT_FOUND",
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in slice_and_estimate")
                 return _srv._error_dict(
-                    f"Unexpected error in slice_and_estimate: {exc}",
+                    f"Kiln couldn't slice and estimate the model: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -484,6 +510,7 @@ class _EstimateToolsPlugin:
             electricity_rate: float = 0.12,
             printer_wattage: float = 200.0,
             printer_id: str = "",
+            plate_number: int | None = None,
         ) -> dict:
             """Estimate the cost of a print job from a G-code file (already-sliced only).
 
@@ -513,6 +540,9 @@ class _EstimateToolsPlugin:
                 printer_wattage: Printer power consumption in watts (default 200).
                 printer_id: Optional registered printer the print is for;
                     passed on with the file when kiln-pro is asked.
+                plate_number: For a sliced 3MF of several plates, the plate to
+                    price (1 for the first).  Omit to price every plate
+                    together; ``covers`` then says "all N plates".
             """
             import kiln.server as _srv
 
@@ -522,24 +552,25 @@ class _EstimateToolsPlugin:
                     material=material or None,
                     electricity_rate=electricity_rate,
                     printer_wattage=printer_wattage,
+                    plate_number=plate_number,
                 )
                 data = estimate.to_dict()
                 from kiln._pro_cost_bridge import attach_cost_intelligence
 
-                attach_cost_intelligence(data, file_path, printer_id=printer_id or "")
+                attach_cost_intelligence(data, file_path, printer_id=printer_id or "", plate_number=plate_number)
                 # The slicer's time as the printer really prints it.
                 from kiln.learned_print_time import attach_learned_time
 
                 attach_learned_time(data, printer_id or None)
                 return {"success": True, "estimate": data}
             except FileNotFoundError as exc:
-                return _srv._error_dict(f"Failed to estimate cost: {exc}", code="FILE_NOT_FOUND")
+                return _srv._error_dict(f"Kiln couldn't estimate the cost: {_plain_words.said(exc)}.", code="FILE_NOT_FOUND")
             except ValueError as exc:
-                return _srv._error_dict(f"Failed to estimate cost: {exc}", code="INVALID_ARGS")
+                return _srv._error_dict(f"Kiln couldn't estimate the cost: {_plain_words.said(exc)}.", code="INVALID_ARGS")
             except Exception as exc:
                 _logger.exception("Unexpected error in estimate_cost")
                 return _srv._error_dict(
-                    f"Unexpected error in estimate_cost: {exc}", code="INTERNAL_ERROR"
+                    f"Kiln couldn't estimate the cost: {_plain_words.said(exc)}.", code="INTERNAL_ERROR"
                 )
 
         # ------------------------------------------------------------------
@@ -555,6 +586,9 @@ class _EstimateToolsPlugin:
             material: str = "",
             placement: str | list[float] | None = None,
             plate_number: int | None = None,
+            soft_nozzle_confirmed: bool = False,
+            mixed_nozzle_experiment: bool = False,
+            filament_map: list[int] | None = None,
         ) -> dict:
             """Estimate print time and filament usage for a model.
 
@@ -590,10 +624,23 @@ class _EstimateToolsPlugin:
                 plates: ask the user which plate, then pass it.
             :param placement: Where the part goes when the plate still holds
                 the last print: ``[x, y]`` in mm, a named region
-                (``"front-left"``, ``"centre"``, …) or ``"keep"``.  An
+                (``"front-left"``, ``"center"``, …) or ``"keep"``.  An
                 estimate never refuses because of the plate: with no safe
                 spot named the estimate is for the part on an empty plate
                 and ``plate_note`` says so.  Not read for a ``.gcode`` input.
+            :param mixed_nozzle_experiment: The person has said yes, for this print, to a slice
+                refused with ``MULTI_NOZZLE_MIXED_SIZES`` (nozzles of different sizes at once, an
+                experiment). Only on their yes, each time; ``slice_model`` says what follows.
+            :param soft_nozzle_confirmed: The owner has said to print anyway a
+                slice refused with ``ABRASIVE_ON_SOFT_NOZZLE`` (an abrasive
+                filament through a nozzle on record that is not
+                wear-resistant).  Only on their word, never on your own
+                judgement.
+            :param filament_map: Only for a printer with more than one nozzle:
+                the nozzle (1 for the first) each filament prints from, one
+                number per filament in filament order.  Leave unset to let the
+                slicer choose; a map that does not fit is refused before
+                slicing, as ``slice_model`` refuses it.
             """
             import kiln.server as _srv
             if err := _srv._check_auth("slicer"):
@@ -615,7 +662,7 @@ class _EstimateToolsPlugin:
                 # the same shared step as every slice door, never refusing
                 # because of the plate (_estimate_slice).
                 from kiln.plugins.slicer_tools import _attach_placement
-                from kiln.slicer import estimates_for_result
+                from kiln.slicer import estimates_for_result, owner_asks
 
                 resolved_profile = profile or None
                 if not resolved_profile and printer_id:
@@ -630,6 +677,7 @@ class _EstimateToolsPlugin:
                     placement=placement, profile_path=resolved_profile,
                     slicer_path=slicer_path or None, material=material or None,
                     plate_number=plate_number,
+                    **owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
                 )
                 if slice_err is not None:
                     return slice_err
@@ -645,7 +693,7 @@ class _EstimateToolsPlugin:
                     from kiln.plugins.slicer_tools import plate_choice_refusal
 
                     return plate_choice_refusal(exc)
-                return _srv._error_dict(f"Print estimation failed: {exc}", code="ESTIMATE_ERROR")
+                return _srv._error_dict(f"Kiln couldn't estimate the print: {_plain_words.said(exc)}.", code="ESTIMATE_ERROR")
 
         # ------------------------------------------------------------------
         # estimate_material_cost
@@ -654,7 +702,7 @@ class _EstimateToolsPlugin:
         @mcp.tool(annotations=read_only("Estimate material cost"))
         def estimate_material_cost(
             file_path: str,
-            material: str = "pla",
+            material: str = "",
             infill_pct: float = 20.0,
             wall_layers: int = 3,
             cost_per_kg: float = 0.0,
@@ -674,7 +722,7 @@ class _EstimateToolsPlugin:
             carbon_fiber_pla.
 
             :param file_path: Path to mesh file (.stl, .obj, or .glb).
-            :param material: Material type (default "pla").
+            :param material: The plastic the cost is for. Name it: called without one, Kiln asks which and works nothing out.
             :param infill_pct: Interior fill percentage 0-100 (default 20).
             :param wall_layers: Number of perimeter shells (default 3).
             :param cost_per_kg: Override material cost in $/kg (0 = use default).
@@ -682,6 +730,10 @@ class _EstimateToolsPlugin:
                 nozzle of the only printer it knows of, else its default.
             :returns: Dict with weight, filament length, cost, and ``nozzle``.
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             import kiln.server as _srv
 
             try:
@@ -704,7 +756,7 @@ class _EstimateToolsPlugin:
                     "nozzle": nozzle.to_dict(),
                 }
             except Exception as exc:
-                return _srv._error_dict(f"Cost estimation failed: {exc}")
+                return _srv._error_dict(f"Kiln couldn't estimate the cost: {_plain_words.said(exc)}.")
 
         # ------------------------------------------------------------------
         # estimate_print_progress
@@ -772,7 +824,9 @@ class _EstimateToolsPlugin:
                 out: dict[str, Any] = {"success": True, "progress": estimate.to_dict()}
                 if jd.get("print_time_left_seconds") is not None:
                     out["printer_time_left_seconds"] = jd["print_time_left_seconds"]
-                left = learned_time_left(outcome_printer_name(adapter), float(elapsed))
+                left = learned_time_left(
+                    outcome_printer_name(adapter), float(elapsed), jd.get("print_time_left_seconds"),
+                )
                 if left:
                     out["learned_time_left"] = left
                     out["message"] = left["said"]
@@ -780,7 +834,7 @@ class _EstimateToolsPlugin:
             except Exception as exc:
                 _logger.exception("Error in estimate_print_progress")
                 return _srv._error_dict(
-                    f"Failed to estimate print progress: {exc}", code="PROGRESS_ERROR"
+                    f"Kiln couldn't estimate the print progress: {_plain_words.said(exc)}.", code="PROGRESS_ERROR"
                 )
 
         # ------------------------------------------------------------------
@@ -805,6 +859,7 @@ class _EstimateToolsPlugin:
             tool_changer_addon: str = "",
             electricity_rate: float = 0.12,
             printer_wattage: float = 200.0,
+            filament_map: list[int] | None = None,
         ) -> dict:
             """Estimate print time, cost, and filament usage BEFORE generating a model.
 
@@ -862,6 +917,10 @@ class _EstimateToolsPlugin:
                 Use ``list_multi_material_addons`` to see all options.
             :param electricity_rate: Cost per kWh in USD (default 0.12).
             :param printer_wattage: Printer power in watts (default 200).
+            :param filament_map: Only for a printer with more than one nozzle:
+                the nozzle (1 for the first) each material prints from, in
+                material order.  The estimate then times moves between
+                nozzles and filament swaps apart.
             """
             import json as _json
 
@@ -889,10 +948,11 @@ class _EstimateToolsPlugin:
                 eff_infill: float | None = None if infill_percent < 0 else infill_percent
                 eff_layer: float | None = layer_height_mm if layer_height_mm > 0 else None
                 eff_printer: str | None = printer_id if printer_id else None
-                from kiln.assumed_nozzle import assumed_nozzle
+                from kiln.assumed_nozzle import assumed_nozzle, recorded_positions
 
                 nozzle = assumed_nozzle(eff_printer, stated=nozzle_mm, or_only_printer=True)
                 nozzle_mm = nozzle.diameter_mm
+                fitted = recorded_positions(nozzle.printer_id)
                 eff_addon: str | None = tool_changer_addon if tool_changer_addon.strip() else None
 
                 # Parse template overrides
@@ -916,12 +976,14 @@ class _EstimateToolsPlugin:
                         tool_changer_addon=eff_addon,
                         electricity_rate=electricity_rate,
                         printer_wattage=printer_wattage,
+                        filament_map=filament_map,
+                        fitted_positions=fitted,
                     )
                 else:
                     if width_mm <= 0 or depth_mm <= 0 or height_mm <= 0:
                         return _srv._error_dict(
-                            "Provide positive width_mm/depth_mm/height_mm "
-                            "or a template_id.",
+                            "Give `width_mm`, `depth_mm` and `height_mm` "
+                            "(each above 0), or a `template_id`.",
                             code="MISSING_DIMENSIONS",
                         )
                     est = estimate_from_dimensions(
@@ -939,6 +1001,8 @@ class _EstimateToolsPlugin:
                         tool_changer_addon=eff_addon,
                         electricity_rate=electricity_rate,
                         printer_wattage=printer_wattage,
+                        filament_map=filament_map,
+                        fitted_positions=fitted,
                     )
 
                 # Build human-readable summary
@@ -971,11 +1035,11 @@ class _EstimateToolsPlugin:
                 }
 
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="INVALID_INPUT")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_INPUT")
             except Exception as exc:
                 _logger.exception("Unexpected error in estimate_before_design")
                 return _srv._error_dict(
-                    f"Unexpected error: {exc}", code="INTERNAL_ERROR"
+                    _plain_words.sentence(exc), code="INTERNAL_ERROR"
                 )
 
         # ------------------------------------------------------------------
@@ -1019,13 +1083,13 @@ class _EstimateToolsPlugin:
                     "message": (
                         f"{len(addons)} add-on(s) available"
                         + (f" for {printer_id}" if eff_printer else "")
-                        + ". Pass the 'id' as tool_changer_addon in estimate_before_design."
+                        + ". To use one, pass its `id` as `tool_changer_addon` to `estimate_before_design`."
                     ),
                 }
             except Exception as exc:
                 _logger.exception("Error in list_multi_material_addons")
                 return _srv._error_dict(
-                    f"Failed to list add-ons: {exc}", code="INTERNAL_ERROR"
+                    f"Kiln couldn't list the add-ons: {_plain_words.said(exc)}.", code="INTERNAL_ERROR"
                 )
 
         _logger.debug("Registered estimate tools")

@@ -12,6 +12,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kiln import plain_words as _plain_words
+from kiln.generic_limits import OVERHANG_UNSUPPORTED_DEG
 from kiln.plugins.slicer_tools import plate_choice_refusal
 from kiln.project_plates import PlateChoiceError
 from kiln.tool_annotations import destructive, read_only
@@ -48,7 +50,7 @@ class _PrintabilityToolsPlugin:
             build_volume_x: float | None = None,
             build_volume_y: float | None = None,
             build_volume_z: float | None = None,
-            material: str = "pla",
+            material: str = "",
             printer_id: str = "",
             plate_number: int | None = None,
         ) -> dict:
@@ -65,7 +67,9 @@ class _PrintabilityToolsPlugin:
 
             Pass ``material`` (and ``printer_id`` when a printer is
             registered) so the warping, thermal-stress, and adhesion checks
-            run against the actual filament instead of generic PLA defaults.
+            run against the actual filament.  With no ``material`` named the
+            part is checked with general figures, no one plastic's, the report
+            carries no warping, weight or cost, and ``no_plastic_named`` says so.
             On the free tier those checks use conservative safe-floor
             thresholds; with Kiln Pro they are tuned to the specific
             material and printer.
@@ -92,11 +96,15 @@ class _PrintabilityToolsPlugin:
                     supports are needed.  Leave unset for the material's own
                     limit (45 when none is known) — the value every other
                     tool that reports this score uses, so the numbers agree.
-                build_volume_x: Optional build volume X dimension in mm.
-                build_volume_y: Optional build volume Y dimension in mm.
-                build_volume_z: Optional build volume Z dimension in mm.
+                build_volume_x: Bed X size in mm, used only when no printer
+                    is on record for this person; with one on record the
+                    part is checked against that printer's bed and this
+                    size is only mentioned.  ``bed_used`` says which bed
+                    the check used.
+                build_volume_y: Bed Y size in mm (see ``build_volume_x``).
+                build_volume_z: Bed Z size in mm (see ``build_volume_x``).
                 material: Material ID for warping / thermal-stress / adhesion
-                    analysis (default ``"pla"``).
+                    analysis.  Left empty, no plastic is assumed.
                 printer_id: Optional registered printer whose real geometry
                     and calibration should inform the analysis.
                 plate_number: For a slicer project with several plates,
@@ -108,25 +116,33 @@ class _PrintabilityToolsPlugin:
             from kiln.printability import analyze_printability as _analyze
 
             try:
-                build_volume = None
+                typed_bed = None
                 if build_volume_x is not None and build_volume_y is not None and build_volume_z is not None:
-                    build_volume = (build_volume_x, build_volume_y, build_volume_z)
+                    typed_bed = (build_volume_x, build_volume_y, build_volume_z)
+                # The bed the part is held to is the one kiln.assumed_bed picks.
+                from kiln.assumed_bed import REPLY_KEY, assumed_bed, volume3
+
+                bed = assumed_bed(printer_id or None, stated=typed_bed)
+                build_volume = volume3(bed)
 
                 # No printer named: the only printer Kiln knows of stands
                 # in for the nozzle, and the report says so.
                 from kiln.assumed_nozzle import assumed_nozzle
 
                 nozzle = assumed_nozzle(printer_id or None, stated=nozzle_diameter, or_only_printer=True)
-                report = _analyze(
-                    file_path,
-                    nozzle_diameter=nozzle.diameter_mm,
-                    layer_height=layer_height,
-                    max_overhang_angle=max_overhang_angle,
-                    build_volume=build_volume,
-                    material=material,
-                    printer_id=printer_id or None,
-                    plate_number=plate_number,
-                )
+                from kiln.named_plastic import JUDGED_FOR_ANY, NOT_NAMED_KEY, judged_for_any_plastic, named
+
+                with judged_for_any_plastic(material) as plastic:
+                    report = _analyze(
+                        file_path,
+                        nozzle_diameter=nozzle.diameter_mm,
+                        layer_height=layer_height,
+                        max_overhang_angle=max_overhang_angle,
+                        build_volume=build_volume,
+                        material=plastic,
+                        printer_id=printer_id or None,
+                        plate_number=plate_number,
+                    )
                 # Which nozzle the check ran for, said beside the verdict.
                 if getattr(report, "nozzle", None) is not None:
                     report.nozzle = nozzle.to_dict()
@@ -148,16 +164,29 @@ class _PrintabilityToolsPlugin:
                 plate_note = below_plate_note(
                     getattr(getattr(report, "placement", None), "below_plate_mm", None)
                 )
+                dims = getattr(report, "dimensions_mm", None) or {}
+                span = (
+                    (dims.get("width_mm"), dims.get("depth_mm"), dims.get("height_mm"))
+                    if all(isinstance(dims.get(k), (int, float)) for k in ("width_mm", "depth_mm", "height_mm"))
+                    else None
+                )
+                bed_lead = bed.lead(span)
+                bed_note = " ".join(s for s in (bed.sentence(), bed.stated_line(span)) if s)
                 resp: dict[str, Any] = {
                     "success": True,
                     "verdict": verdict_key,
                     "report": report.to_dict(),
                     "message": (
-                        verdict_text
+                        (f"{bed_lead}  " if bed_lead else "")
+                        + verdict_text
                         + (f"  {plate_note}" if plate_note else "")
                         + (f"  {nozzle_note}" if nozzle_note else "")
+                        + (f"  {bed_note}" if bed_note else "")
                     ),
+                    REPLY_KEY: bed.to_dict(span),
                 }
+                if not named(material):
+                    resp[NOT_NAMED_KEY] = JUDGED_FOR_ANY
 
                 # The widest of the fastener-advice seams: this one
                 # reaches ANY mesh, however it was made.  The trigger is
@@ -215,13 +244,13 @@ class _PrintabilityToolsPlugin:
                 return plate_choice_refusal(exc)
             except ValueError as exc:
                 return _srv._error_dict(
-                    f"Failed to analyze printability: {exc}",
+                    f"Kiln couldn't analyze the printability: {_plain_words.said(exc)}.",
                     code="VALIDATION_ERROR",
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in analyze_printability")
                 return _srv._error_dict(
-                    f"Unexpected error in analyze_printability: {exc}",
+                    f"Kiln couldn't check whether the model will print well: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -261,16 +290,17 @@ class _PrintabilityToolsPlugin:
                 return err
 
             # STEP in, mesh out — the one shared door, never a per-tool
-            # branch, so the CAD format engineering customers actually send
-            # works here instead of failing several layers down.
+            # branch, so a STEP file works here.
             from kiln.step_import import resolve_mesh_input
 
+            _given = file_path
             file_path, _conversion, _refusal = resolve_mesh_input(file_path)
             if _refusal:
                 return _refusal
 
             import kiln.server as _srv
             from kiln.auto_orient import (
+                _build_rotation_matrix,
                 _kiln_pro_ranking_note,
                 apply_orientation,
                 describe_orientation_change,
@@ -298,8 +328,22 @@ class _PrintabilityToolsPlugin:
                 note = _kiln_pro_ranking_note()
                 if note:
                     resp["upgrade_hint"] = note
+                # Kiln Pro's order, which the plan includes, did not arrive:
+                # the cause on every miss, in words once a session.
+                if result.ranking_miss is not None:
+                    from kiln import _pro_orientation_bridge, served_public
+                    from kiln.served_answer import fields
+
+                    resp.update(fields(result.ranking_miss))
+                    if served_public.first_this_session("auto_orient_model:kiln_pro_order"):
+                        resp.setdefault("warnings", []).append(
+                            _pro_orientation_bridge.miss_note(result.ranking_miss)
+                        )
 
                 if apply:
+                    from kiln.cad_follow import watch
+
+                    watched = watch(file_path, given=_given)
                     oriented_path = apply_orientation(
                         file_path,
                         result.best.rotation_x,
@@ -308,25 +352,31 @@ class _PrintabilityToolsPlugin:
                         output_path=output_path,
                     )
                     resp["oriented_file"] = oriented_path
+                    resp.update(watched.follow(
+                        oriented_path,
+                        turn=_build_rotation_matrix(
+                            result.best.rotation_x, result.best.rotation_y, result.best.rotation_z,
+                        ),
+                    ))
                     resp["message"] += f"  Reoriented file: {oriented_path}"
 
                 return resp
             except ValueError as exc:
                 return _srv._error_dict(
-                    f"Failed to auto-orient model: {exc}",
+                    f"Kiln couldn't orient the model: {_plain_words.said(exc)}.",
                     code="VALIDATION_ERROR",
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in auto_orient_model")
                 return _srv._error_dict(
-                    f"Unexpected error in auto_orient_model: {exc}",
+                    f"Kiln couldn't find the best way to lay the model on the bed: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
         @mcp.tool(annotations=read_only("Estimate supports"))
         def estimate_supports(
             file_path: str,
-            max_overhang_angle: float = 45.0,
+            max_overhang_angle: float = OVERHANG_UNSUPPORTED_DEG,
             plate_number: int | None = None,
         ) -> dict:
             """Estimate support volume for a 3D model.
@@ -345,8 +395,7 @@ class _PrintabilityToolsPlugin:
                     none named is refused with the list of its plates.
             """
             # STEP in, mesh out — the one shared door, never a per-tool
-            # branch, so the CAD format engineering customers actually send
-            # works here instead of failing several layers down.
+            # branch, so a STEP file works here.
             from kiln.step_import import resolve_mesh_input
 
             file_path, _conversion, _refusal = resolve_mesh_input(file_path)
@@ -373,20 +422,20 @@ class _PrintabilityToolsPlugin:
                 return plate_choice_refusal(exc)
             except ValueError as exc:
                 return _srv._error_dict(
-                    f"Failed to estimate supports: {exc}",
+                    f"Kiln couldn't estimate the supports: {_plain_words.said(exc)}.",
                     code="VALIDATION_ERROR",
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in estimate_supports")
                 return _srv._error_dict(
-                    f"Unexpected error in estimate_supports: {exc}",
+                    f"Kiln couldn't estimate the supports: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
         @mcp.tool(annotations=read_only("Recommend adhesion settings"))
         def recommend_adhesion_settings(
             model_path: str,
-            material: str = "PLA",
+            material: str = "",
             printer_id: str | None = None,
         ) -> dict:
             """Recommend brim/raft settings for a 3D model based on geometry + material.
@@ -400,9 +449,14 @@ class _PrintabilityToolsPlugin:
                 model_path: Path to an STL or OBJ mesh file.
                 material: Filament material (e.g. ``"PLA"``, ``"ABS"``,
                     ``"PETG"``).  Affects warp risk calculation.
+                    Name it: called without one, Kiln asks which and works nothing out.
                 printer_id: Optional printer model ID (e.g. ``"bambu_a1"``).
                     Used to detect bed-slinger printers that need wider brims.
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             import kiln.server as _srv
             from kiln.printability import (
                 analyze_printability as _analyze,
@@ -421,7 +475,7 @@ class _PrintabilityToolsPlugin:
                     return {
                         "success": True,
                         "recommendation": None,
-                        "message": "Could not analyze bed adhesion for this model.",
+                        "message": "Kiln couldn't analyze the bed adhesion for this model.",
                     }
                 return {
                     "success": True,
@@ -430,13 +484,13 @@ class _PrintabilityToolsPlugin:
                 }
             except ValueError as exc:
                 return _srv._error_dict(
-                    f"Failed to analyze adhesion: {exc}",
+                    f"Kiln couldn't analyze the adhesion: {_plain_words.said(exc)}.",
                     code="VALIDATION_ERROR",
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in recommend_adhesion_settings")
                 return _srv._error_dict(
-                    f"Unexpected error in recommend_adhesion_settings: {exc}",
+                    f"Kiln couldn't recommend the adhesion settings: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -489,7 +543,7 @@ class _PrintabilityToolsPlugin:
 
                         report = _analyze(
                             model_path,
-                            material=material or "pla",
+                            material=material or None,
                             printer_id=printer_id or None,
                         )
                         model_analysis = report.to_dict()
@@ -497,10 +551,8 @@ class _PrintabilityToolsPlugin:
                         _logger.debug("Could not analyze model: %s", exc)
 
                 # 3. Signals, gathered the one way every diagnosis door
-                # gathers them — with the intelligence of the machine being
-                # diagnosed: an aimed call fell back to the default
-                # printer's model, so a second machine's failure was read
-                # against another printer's enclosure and failure modes.
+                # gathers them, with the intelligence of the machine being
+                # diagnosed (the aimed printer, never the default).
                 effective_pid = _srv._resolve_printer_profile_id(printer_id, printer_name)
                 signals = collect_failure_signals(
                     state=state,
@@ -534,7 +586,7 @@ class _PrintabilityToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in diagnose_print_failure_live")
                 return _srv._error_dict(
-                    f"Unexpected error in diagnose_print_failure_live: {exc}",
+                    f"Kiln couldn't look into the print problem: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 

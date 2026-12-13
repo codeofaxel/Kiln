@@ -1,11 +1,7 @@
 """Shared supersampling (SSAA) helpers for OpenSCAD preview renders.
 
-OpenSCAD's OpenGL ``--preview`` applies little to no antialiasing, so an
-image rendered at the requested resolution has visibly jagged, soft
-edges — the "pixely" look. Rendering at an integer multiple of the
-target size and downscaling with a Lanczos filter averages several
-source pixels into each output pixel, producing crisp, anti-aliased
-previews.
+Renders at an integer multiple of the target size and downscales with a
+Lanczos filter, for anti-aliased previews.
 
 Every OpenSCAD preview surface in Kiln routes through these two helpers
 so a single knob governs them all:
@@ -15,14 +11,12 @@ so a single knob governs them all:
 - ``multicolor_3mf`` — printer-LCD plate thumbnails
 - ``generation.openscad`` — the compile-a-SCAD generation preview
 
-Kiln's pure-Python ``colored_renderer`` already supersamples at a
-matching 2× default (``render_colored_mesh(..., supersample=2)``); this
-module brings the OpenSCAD-backed renders to the same quality bar.
+Kiln's pure-Python ``colored_renderer`` uses a matching 2× default
+(``render_colored_mesh(..., supersample=2)``).
 
-Cost scales with the square of the factor in *render pixels*, but real
-wall-clock grows far less because OpenSCAD's geometry compile is fixed
-and only rasterization scales — the default 2× measured ~+40% per view.
-Tune with ``KILN_PREVIEW_SUPERSAMPLE`` (1 disables; capped at 4).
+Cost scales with the square of the factor in render pixels; only
+rasterization scales, not the geometry compile.  Tune with
+``KILN_PREVIEW_SUPERSAMPLE`` (1 disables; capped at 4).
 """
 
 from __future__ import annotations

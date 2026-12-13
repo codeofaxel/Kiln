@@ -82,7 +82,7 @@ class DesignVersion:
     version_number: int = 1
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialise to a plain dict suitable for JSON output."""
+        """Serialize to a plain dict suitable for JSON output."""
         d = asdict(self)
         # Drop None provenance/fingerprint/diff to keep output clean
         for key in ("provenance", "mesh_fingerprint", "mesh_diff"):
@@ -127,7 +127,7 @@ def _locked(method: Any) -> Any:
 class DesignVersionStore:
     """SQLite-backed store for design version history.
 
-    Thread-safe: all database mutations are serialised through a
+    Thread-safe: all database mutations are serialized through a
     :class:`threading.Lock`.
 
     :param db_path: Path to the SQLite database file.  Defaults to

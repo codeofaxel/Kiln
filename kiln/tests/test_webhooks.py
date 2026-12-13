@@ -453,7 +453,7 @@ class TestHMACSignature:
 # ---------------------------------------------------------------------------
 
 class TestDeliveryRetries:
-    """Tests for retry behaviour on delivery failures."""
+    """Tests for retry behavior on delivery failures."""
 
     def test_success_on_first_attempt(self):
         bus = EventBus()
@@ -964,7 +964,7 @@ class TestPayloadCorrectness:
 # ---------------------------------------------------------------------------
 
 class TestDirectDeliver:
-    """Tests using _deliver directly for deterministic behaviour."""
+    """Tests using _deliver directly for deterministic behavior."""
 
     def test_deliver_success(self):
         mgr = _make_manager(max_retries=1)

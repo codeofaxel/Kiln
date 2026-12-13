@@ -2,7 +2,7 @@
 
 One machine answers to several ids: the server registers the active printer
 as ``default`` AND under its config name; the model id (``bambu_a1``) is how
-the catalogue and most agents refer to it; a person may call it ``kitchen``.
+the catalog and most agents refer to it; a person may call it ``kitchen``.
 A record keyed by whichever id the caller used can only be found again by
 that id -- unless every id resolves to the same machine first.
 

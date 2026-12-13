@@ -65,7 +65,7 @@ class TestWriteConfigFilePermissions:
 
 
 class TestCheckFilePermissions:
-    """Tests for _check_file_permissions warning behaviour."""
+    """Tests for _check_file_permissions warning behavior."""
 
     def test_no_warning_for_0600(self, tmp_path: Path, caplog) -> None:
         path = tmp_path / "config.yaml"

@@ -38,7 +38,7 @@ from kiln.print_consent import (
 
 logger = logging.getLogger(__name__)
 
-#: Formats the visualiser can draw.  Everything else is described, not shown.
+#: Formats the visualizer can draw.  Everything else is described, not shown.
 _RENDERABLE = (".stl", ".3mf", ".obj", ".scad")
 
 
@@ -48,6 +48,16 @@ def _person_is_present() -> bool:
     from kiln.consent_windows import person_at_terminal
 
     return person_at_terminal()
+
+
+def _sha256_of_local(path: str) -> str:
+    """The sha256 of the local file a terminal yes is given for, or ``""``."""
+    try:
+        from kiln.resume_provenance import file_sha256
+
+        return file_sha256(path) or ""
+    except Exception:  # noqa: BLE001 -- unreadable bytes are named by no yes
+        return ""
 
 
 def _audit(tool: str, action: str, details: dict[str, Any]) -> None:
@@ -91,6 +101,7 @@ def confirm_print_at_terminal(
     printer_name: str | None = None,
     json_mode: bool = False,
     preview_token: str | None = None,
+    material: str | None = None,
 ) -> bool:
     """Ask the person at this terminal.  ``True`` on a yes (clearance granted),
     ``False`` when nobody is here to ask.  Exits the command on a no.
@@ -111,6 +122,25 @@ def confirm_print_at_terminal(
 
     name = os.path.basename(file_path) or file_path
     where = f" on {printer_name}" if printer_name else ""
+    # What the print itself is, as the approval dialog says it.
+    from kiln.print_consent import row_label, what_the_print_is
+    from kiln.server import _approval_judged_for
+
+    judged = _approval_judged_for({"material": material or ""}, printer_name)
+    for row, said in what_the_print_is(name, file_path, **judged).items():
+        click.echo(f"{row_label(row)}: {said}")
+    # A recovery onto the part still on the plate: what to check, and the
+    # plate as the camera sees it now, before the question.
+    from kiln.plate_state import recovery_look
+
+    recovery = recovery_look(name, printer_name=printer_name)
+    if recovery is not None:
+        click.echo(f"{row_label('part_on_the_plate')}: {recovery.for_the_person()}")
+        if recovery.offer.snapshot_path:
+            try:
+                click.launch(recovery.offer.snapshot_path)
+            except Exception as exc:  # noqa: BLE001 — the path is printed either way
+                logger.debug("could not open the picture of the plate: %s", exc)
     images: list[str] = []
     viewer_url: str | None = None
     if preview_token:
@@ -169,6 +199,7 @@ def confirm_print_at_terminal(
         PrintConsent(
             tool=tool, file_name=file_path, printer_name=printer_name,
             source=SOURCE_TERMINAL, door=door, identity=local_identity(),
+            file_sha256=_sha256_of_local(file_path),
         )
     )
     from kiln.server import _preview_gate_error

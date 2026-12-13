@@ -32,7 +32,7 @@ def _preview_gate_off(monkeypatch):
     Every command that starts a print now requires a preview token (see
     test_every_door_aims.py, which is where the gate itself is tested).
     These tests exercise override merging, material detection and latch
-    behaviour, so they take the same bypass CI does rather than each
+    behavior, so they take the same bypass CI does rather than each
     growing a token they have no opinion about.
     """
     monkeypatch.setenv("KILN_SKIP_PREVIEW_GATE", "1")

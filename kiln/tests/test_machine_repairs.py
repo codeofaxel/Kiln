@@ -1,8 +1,8 @@
 """A printer's condition, as the person says it, and what it does at every door.
 
 ``set_machine_repair`` records two states on a machine's own record --
-``needed`` (out of routing until repaired; a start still runs, with a
-warning) and ``done`` (repaired; prints before it stop counting against the
+``needed`` (out of routing and the queue until repaired; a person's own
+start still runs, with a warning) and ``done`` (repaired; prints before it stop counting against the
 machine) -- and ``clear`` takes the latest mark back.  One engine
 (:mod:`kiln.machine_repairs`) behind every door, keyed by the same machine
 fingerprint the print row carries.  Pinned here:
@@ -19,8 +19,9 @@ fingerprint the print row carries.  Pinned here:
   attaches nothing;
 * the doors: the tool, the CLI command and the start template all read
   the one engine -- the tool and the command answer in the same shape, a
-  start on a printer marked needs repair runs with one warning sentence
-  and is never refused;
+  person's own start on a printer marked needs repair runs with one warning
+  sentence (a start nobody asked for in that moment is refused:
+  ``test_no_unattended_start_on_a_printer_marked_needs_repair.py``);
 * the wire: ``route_print_job`` sends the block to the served router and
   nothing name-shaped with it.
 
@@ -103,7 +104,7 @@ class TestTheRecord:
         needed = pr.mark(a, "needed", note="clicking on the X axis", db=db)
         assert needed["recorded"] is True and needed["status"] == "needed" and needed["kind"] is None
         assert needed["condition"]["state"] == "needs_repair" and needed["condition"]["since"] == needed["marked_at"]
-        assert "out of routing" in needed["next"] and "still runs" in needed["next"]
+        assert "out of service" in needed["next"] and "still runs" in needed["next"]
 
         done = pr.mark(a, "done", kind="belts", db=db)
         assert done["status"] == "done" and done["kind"] == "belts" and done["reset"] == {"prints_before": 0, "versions_affected": 0}

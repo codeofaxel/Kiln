@@ -13,24 +13,14 @@ Import server-API names from here, never from ``mcp.server.fastmcp`` or
 ``mcp.server.mcpserver`` directly — this module is the only place in
 either repo that knows which SDK is installed.
 
-``mcp.server.fastmcp`` does not merely move under SDK 2, it stops existing,
-so a direct import of it is an ImportError on every install that resolves
-``mcp>=1.0`` to the 2.x major.  A module that imported ``FunctionResource``
-from that path inside a registration wrapped in ``except Exception`` would
-lose the whole 3D stage quietly — ``install()`` returning every flag False
-and logging one warning.  That is why ``FunctionResource`` lives here, and
-why ``tests/test_mcp_compat_is_the_only_door.py`` fails any new direct
-import rather than trusting the next author to remember this paragraph.
+``mcp.server.fastmcp`` does not exist under SDK 2, so ``FunctionResource``
+is imported from here too, and ``tests/test_mcp_compat_is_the_only_door.py``
+fails any new direct import.
 
-The host capability read lives here too (``client_capabilities``), because
-the majors disagree about where the request context IS: 1.x parks it on the
-lowlevel server (``request_context``), and SDK 2 removed that attribute
-outright and passes a ``ServerRequestContext`` as the handler's first
-argument instead.  Reading the 1.x attribute directly raises on SDK 2,
-and a caught raise reads as "the host declared nothing" — so
-``host_renders_apps`` would always be False and geometry never attached,
-even with the resource registered and the token hook installed.
-``wrap_call_tool_result`` hands the handler's ctx
+The host capability read lives here too (``client_capabilities``): 1.x
+keeps the request context on the lowlevel server (``request_context``),
+and SDK 2 passes a ``ServerRequestContext`` as the handler's first
+argument instead.  ``wrap_call_tool_result`` hands the handler's ctx
 down to the mutate callback so the stage can ask about the caller that is
 actually on the wire.
 """
@@ -382,10 +372,13 @@ def _min_human_answer_s() -> float:
 #: What :func:`ask_user_yes_or_no` answers with.
 ASKED_YES = "yes"
 ASKED_NO = "no"
+ASKED_UNSURE = "unsure"
 ASKED_UNAVAILABLE = "unavailable"
 
 
-async def ask_user_yes_or_no(ctx: Any, message: str, *, title: str, yes: str, no: str) -> str:
+async def ask_user_yes_or_no(
+    ctx: Any, message: str, *, title: str, yes: str, no: str, unsure: str | None = None,
+) -> str:
     """Put one yes-or-no question to the person through the host's dialog.
 
     The same channel :func:`ask_user_to_confirm` uses -- the server asks
@@ -397,16 +390,21 @@ async def ask_user_yes_or_no(ctx: Any, message: str, *, title: str, yes: str, no
     no is :data:`ASKED_NO`; a question that could not be put, an answer
     not on the form, or a yes faster than a person reads is
     :data:`ASKED_UNAVAILABLE` -- never a yes.  The default answer is no,
-    so a reflexive accept confirms nothing.
+    so a reflexive accept confirms nothing.  With *unsure* the form offers
+    a third answer, returned as :data:`ASKED_UNSURE`.
     """
     try:
         from pydantic import BaseModel, Field, create_model
 
+        values, names = [ASKED_YES, ASKED_NO], [yes, no]
+        if unsure:
+            values.append(ASKED_UNSURE)
+            names.append(unsure)
         form = create_model(
             title, __base__=BaseModel,
             answer=(str, Field(
                 default=ASKED_NO, description="Your answer.",
-                json_schema_extra={"enum": [ASKED_YES, ASKED_NO], "enumNames": [yes, no]},
+                json_schema_extra={"enum": values, "enumNames": names},
             )),
         )
         form.__doc__ = "Kiln is asking you, not your assistant."
@@ -430,6 +428,8 @@ async def ask_user_yes_or_no(ctx: Any, message: str, *, title: str, yes: str, no
     picked = data.get("answer") if isinstance(data, dict) else getattr(data, "answer", None)
     if picked == ASKED_NO:
         return ASKED_NO
+    if unsure and picked == ASKED_UNSURE:
+        return ASKED_UNSURE
     if picked != ASKED_YES or time.monotonic() - started < _min_human_answer_s():
         return ASKED_UNAVAILABLE
     return ASKED_YES
@@ -439,7 +439,7 @@ async def ask_user_to_confirm(
     ctx: Any, message: str, *, offer_window: bool = True, offer_fleet: bool = False,
 ):
     """Ask the person whether this print may start — and, where a standing
-    window can be honoured, for how long and where prints may start
+    window can be honored, for how long and where prints may start
     without asking.  Returns a :class:`kiln.print_consent.DialogAnswer`.
 
     The form and the parser are ``kiln.print_consent``'s
@@ -470,7 +470,7 @@ async def ask_user_to_confirm(
         schema = dialog_form(offer_window=offer_window, offer_fleet=offer_fleet)
     except Exception as exc:  # noqa: BLE001 — no pydantic, no elicitation
         _logger.debug("Could not build the confirmation form: %s", exc)
-        return DialogAnswer("unavailable", f"form_unavailable:{type(exc).__name__}")
+        return DialogAnswer("unavailable", detail=f"form_unavailable:{type(exc).__name__}")
 
     asked = message
     for last_try in (False, True):
@@ -479,7 +479,7 @@ async def ask_user_to_confirm(
             result = await ctx.elicit(message=asked, schema=schema)
         except Exception as exc:  # noqa: BLE001 — a host that cannot answer is not an error
             _logger.debug("Could not ask the user for confirmation: %s", exc)
-            return DialogAnswer("unavailable", f"{type(exc).__name__}")
+            return DialogAnswer("unavailable", detail=type(exc).__name__)
         elapsed = time.monotonic() - started
         data = getattr(result, "data", None)
         if data is None:
@@ -572,7 +572,7 @@ def _call_tool_args(source: Any) -> dict | None:
 
 
 def _adapt_mutator(mutate: Any) -> Any:
-    """Normalise a mutator to the 4-arg calling convention.
+    """Normalize a mutator to the 4-arg calling convention.
 
     Mutators predate the ``arguments`` parameter and are registered by
     other modules (and potentially other packages), so the chain accepts
@@ -894,26 +894,14 @@ def wrap_list_tools_result(mcp: Any, mutate: Any) -> bool:
 # ---------------------------------------------------------------------------
 # A restart that keeps the connection
 # ---------------------------------------------------------------------------
-#
-# ``restart_server`` re-execs over the running process, and ``os.execve``
-# keeps the stdio pipe: the host sees no disconnect and never repeats the
-# ``initialize`` handshake, so its next request lands on a fresh process
-# that has not been initialized.  Both SDK majors refuse that with the
-# JSON-RPC boilerplate "Invalid request parameters", which reads as a bad
-# argument: an agent blames a parameter it passed and drops it.  The refused
-# state never clears on its own: the same call retried on the same
-# connection is refused again (reproduced against a real ``kiln serve`` and
-# ``restart_server``).
-#
-# The handshake belongs to the pipe, not to the process: the host made it,
-# once, with this connection.  So the process that owns the pipe records it
-# (the client's ``initialize`` params and the negotiated version),
-# ``restart_server`` hands it to the process it execs, and that process
-# takes it up on the first request — as if it had answered ``initialize``
-# itself, capabilities included, so a host that can put a consent dialog in
-# front of the person still can.  A request that arrives before any
-# handshake and with none handed down is still refused, in words that name
-# the restart when there was one.  One place for both majors, like
+# ``restart_server`` re-execs over the running process and keeps the stdio
+# pipe, so the host does not repeat ``initialize``.  The process that owns
+# the pipe records the handshake (the client's ``initialize`` params and the
+# negotiated version), ``restart_server`` hands it to the process it execs,
+# and that process takes it up on the first request, capabilities included.
+# A request with no handshake made or handed down is refused, in words that
+# name the restart when there was one.  The server installs this once at
+# startup, for both SDK majors.
 # everything else in this module; the server installs it once at startup.
 
 #: Set in the environment ``restart_server`` hands its child (an ISO time),

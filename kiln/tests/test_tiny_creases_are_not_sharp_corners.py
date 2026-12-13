@@ -1,7 +1,7 @@
 """An inside corner shorter than a printed line is not a sharp corner.
 
 Where two rounds of different size meet, the CAD leaves a crease a fraction
-of a millimetre long with a steep turn across it.  A printed corner is never
+of a millimeter long with a steep turn across it.  A printed corner is never
 sharper than the bead that forms it, so the structural analysis does not
 report a crease shorter than a printed bead as a sharp inside corner to
 round.

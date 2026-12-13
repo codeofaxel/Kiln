@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.gcode import (
     FIRST_PSEUDO_TOOL,
     GCODE_NUMBER,
@@ -29,7 +30,9 @@ from kiln.gcode import (
     slicer_filament_types,
     slicer_nozzle_diameters,
     slicer_print_time,
+    states_several_nozzles,
 )
+from kiln.slicer import SlicerError
 from kiln.untrusted_zip import UntrustedZipFile
 
 logger = logging.getLogger(__name__)
@@ -72,11 +75,11 @@ _MODEL_START_GCODE_FILES: dict[tuple[str, str], str] = {
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 _MODEL_FLUSH_STATION: dict[str, tuple[float | None, float | None]] = {
-    # Run on the owner's A1 Combo; ``None`` in Y keeps the head's own row.
+    # Where the AMS block takes the head to flush, (x, y); ``None`` keeps the head on that axis.
     "bambu_a1": (-48.2, None),
 }
 
-KILN_COLOUR_CHANGE_NOTE = "; AMS switch to filament"
+KILN_COLOR_CHANGE_NOTE = "; AMS switch to filament"
 
 
 _MODEL_END_GCODE_FILES: dict[str, str] = {
@@ -317,8 +320,14 @@ def _load_model_template(filename: str) -> str:
 
 
 def _normalize_model(printer_model: str | None) -> str:
-    """Normalize a declared printer model id for registry lookup."""
-    return (printer_model or "").strip().lower()
+    """Normalize a declared printer model id for registry lookup.  A Bambu
+    model named without its maker ("x1c") reads as that model's id."""
+    model = (printer_model or "").strip().lower()
+    if model and not model.startswith("bambu_") and (
+        f"bambu_{model}" in _MODEL_END_GCODE_FILES or f"bambu_{model}" in OWN_START_FROM_MAKER_SLICER
+    ):
+        return f"bambu_{model}"
+    return model
 
 
 def _nozzle_key(nozzle_diameter: float | str | None) -> str:
@@ -367,6 +376,62 @@ def start_sequence_motion(
     return motion or None
 
 
+#: Printers whose start and end are written by their maker's slicer, on the
+#: person's computer, with the slice: Kiln holds none for them.
+OWN_START_FROM_MAKER_SLICER: frozenset[str] = frozenset({"bambu_p3c"})
+
+
+def holds_own_sequences(printer_model: str | None) -> bool | None:
+    """Whether Kiln holds a start and an end of this Bambu printer's own.
+    ``None`` for no model, or one that is not a Bambu printer's id."""
+    model = _normalize_model(printer_model)
+    if not model.startswith("bambu_"):
+        return None
+    return model in _MODEL_END_GCODE_FILES and any(m == model for m, _n in _MODEL_START_GCODE_FILES)
+
+
+class NoOwnSequenceError(SlicerError, ValueError):
+    """A print for a named Bambu printer that Kiln will not package: Kiln
+    holds no start or end sequence of that printer's own, and one printer is
+    never started or finished on another's.  ``code`` is the door's error
+    code."""
+
+    code = "NO_OWN_START_SEQUENCE"
+
+
+def _no_own_sequence(model: str) -> NoOwnSequenceError:
+    return NoOwnSequenceError(
+        f"Kiln has not packaged this print, because it has no start routine of this printer's own "
+        f"(`{model}`) and it never starts one printer on another's. Nothing was sent to the printer. "
+        "Slice the part again with Bambu Studio installed and up to date, and Kiln sends the file "
+        "Bambu Studio makes, which carries the printer's own start."
+    )
+
+
+class NoPrinterModelError(SlicerError, ValueError):
+    """A print for a Bambu printer whose model Kiln does not know, which
+    Kiln will not package: one printer is never started or finished on
+    another's sequence.  ``code`` is the door's error code."""
+
+    code = "NO_PRINTER_MODEL"
+
+
+def model_for_print_file(declared: str | None, from_serial: str | None) -> str:
+    """The printer model a print file is packaged for: the one *declared*
+    for the printer, else the one its serial number names (*from_serial*).
+
+    :raises NoPrinterModelError: neither is known.
+    """
+    model = str(declared or "").strip() or str(from_serial or "").strip()
+    if not model:
+        raise NoPrinterModelError(
+            "Kiln has not packaged this print, because it doesn't know which Bambu Lab model this "
+            "printer is and it never starts one printer on another's routine. Nothing was sent to "
+            "the printer. Tell Kiln the model with the `set_printer_model` tool, then send the print again."
+        )
+    return model
+
+
 def _start_gcode_choice(
     printer_model: str | None,
     nozzle_diameter: float | str | None = 0.4,
@@ -391,16 +456,8 @@ def _start_gcode_choice(
             )
         return _load_model_template(_MODEL_START_GCODE_FILES[(model, captured)]), model, captured
 
-    if model and ("start", model, nozzle) not in _fallback_warned:
-        _fallback_warned.add(("start", model, nozzle))
-        logger.warning(
-            "No start gcode for %s at a %s nozzle (no start sequence is captured for %s) — "
-            "using the Bambu A1 sequence, which is flavoured for the A1: its bed coordinates, "
-            "purge and calibration moves, including moves to negative X with the soft "
-            "endstops disabled.  The print will be wrapped and can start, but the startup "
-            "sequence is not this model's own.",
-            model, nozzle or "unknown", model,
-        )
+    if model:
+        raise _no_own_sequence(model)
     return _load_a1_start_gcode(), "bambu_a1", "0.4"
 
 
@@ -430,12 +487,8 @@ def _select_end_gcode(printer_model: str | None) -> tuple[str, str]:
     if filename is not None:
         return _load_model_template(filename), model
 
-    if model and ("end", model) not in _fallback_warned:
-        _fallback_warned.add(("end", model))
-        logger.warning(
-            "No end gcode template for %s — using the Bambu A1 end sequence.",
-            model,
-        )
+    if model:
+        raise _no_own_sequence(model)
     return _load_model_template(_MODEL_END_GCODE_FILES["bambu_a1"]), "bambu_a1"
 
 
@@ -499,6 +552,13 @@ def bambu_filament_type(word: str | None) -> str:
         return _FALLBACK_FILAMENT_TYPE
     if text in BAMBU_FILAMENT_TYPES:
         return text
+    # A fiber-filled filament named in words keeps its fill when Bambu has a
+    # type for it ("Carbon Fiber Nylon" is PA-CF, "Nylon CF" too).
+    fill = "CF" if re.search(r"\bCARBON\b|\bCF\b", text) else "GF" if re.search(r"\bGLASS\b|\bGF\b", text) else ""
+    if fill:
+        for token in re.findall(r"[A-Z0-9]+", text.replace("NYLON", "PA")):
+            if f"{token}-{fill}" in BAMBU_FILAMENT_TYPES:
+                return f"{token}-{fill}"
     try:
         from kiln.slicer_filament import material_density
 
@@ -811,7 +871,7 @@ _KILN_SPIRAL_MODE = False
 _KILN_PRINT_SEQUENCE = "by layer"
 
 def _bed_center(printer_model: str) -> tuple[float, float] | None:
-    """Bed centre ``(x, y)`` in mm for a DECLARED model, or ``None`` if unknown."""
+    """Bed center ``(x, y)`` in mm for a DECLARED model, or ``None`` if unknown."""
     from kiln.printers.bed_fit import build_volume_exact
 
     volume = build_volume_exact(_normalize_model(printer_model))
@@ -821,18 +881,18 @@ def _bed_center(printer_model: str) -> tuple[float, float] | None:
 
 
 def _no_bed_on_record(printer_model: str | None) -> str:
-    """Why this model has no bed centre, as a sentence that names the fix."""
+    """Why this model has no bed center, as a sentence that names the fix."""
     model = _normalize_model(printer_model) if printer_model else ""
-    from kiln.printers.bed_fit import catalogue_printer_id, no_bed_reason
+    from kiln.printers.bed_fit import catalog_printer_id, no_bed_reason
 
-    listed = catalogue_printer_id(model) if model else None
+    listed = catalog_printer_id(model) if model else None
     if listed is None:
         return (
-            f"Kiln's catalogue has no row for {model or 'this printer'!r}, so it has no bed "
-            "centre to build the file's end sequence around and will not guess one."
+            f"Kiln's catalog has no row for {model or 'this printer'!r}, so it has no bed "
+            "center to build the file's end sequence around and will not guess one."
         )
     # The same sentence every bed door says, with what this door needs it for.
-    return no_bed_reason(listed, instead=None, needed_for="take the centre of, for the file's end sequence")
+    return no_bed_reason(listed, instead=None, needed_for="take the center of, for the file's end sequence")
 
 
 def _format_template_number(value: float) -> str:
@@ -853,7 +913,7 @@ def _eval_template_expr(expr: str, variables: dict[str, Any]) -> Any:
     try:
         tree = ast.parse(py_expr, mode="eval")
     except SyntaxError as exc:
-        msg = f"Cannot parse gcode template expression {expr!r}: {exc}"
+        msg = f"Cannot parse gcode template expression {expr!r}: {_plain_words.said(exc)}"
         raise ValueError(msg) from exc
 
     def visit(node: ast.AST) -> Any:
@@ -1020,14 +1080,14 @@ def _expand_end_template(template: str, variables: dict[str, Any]) -> str:
 
 
 def _machine_top_mm(printer_model: str | None) -> float | None:
-    """How high this machine's Z goes, from the public catalogue: the firmware's own travel limit where it is on record, else the build volume's height."""
+    """How high this machine's Z goes, from the public catalog: the firmware's own travel limit where it is on record, else the build volume's height."""
     if not printer_model:
         return None
     from kiln.printers.bed_fit import _load_printer_intelligence, _printer_id_candidates, get_build_volume
 
-    catalogue = _load_printer_intelligence()
+    catalog = _load_printer_intelligence()
     for candidate in _printer_id_candidates(_normalize_model(printer_model)):
-        entry = catalogue.get(candidate)
+        entry = catalog.get(candidate)
         if not isinstance(entry, dict):
             continue
         motion = entry.get("motion")
@@ -1120,8 +1180,8 @@ def _count_layers(gcode_body: str) -> int:
 
 _GCODE_TOOL_SELECT_RE = re.compile(r"^T(\d+)\b", re.MULTILINE)
 
-_GCODE_FILAMENT_COLOUR_RE = re.compile(
-    r"^;\s*filament_colour\s*=\s*(.+)$", re.MULTILINE,
+_GCODE_FILAMENT_COLOR_RE = re.compile(
+    r"^;\s*filament_colour\s*=\s*(.+)$", re.MULTILINE,  # spelling-ok: slicer key
 )
 
 _GCODE_FILAMENT_DENSITY_RE = re.compile(
@@ -1255,6 +1315,30 @@ def _slice_info_knows_its_weight(slice_info: str) -> bool:
         return False
 
 
+_SLICE_INFO_PLATE_RE = re.compile(r"<plate>.*?</plate>", re.S)
+_SLICE_INFO_INDEX_RE = re.compile(r'(<metadata\s+key="index"\s+value=")([^"]*)(")')
+_SLICE_INFO_PREDICTION_RE = re.compile(r'[ \t]*<metadata\s+key="prediction"\s+value="[^"]*"\s*/>[ \t]*\r?\n?')
+
+
+def _one_plate_untimed(slice_info: str, plate_number: int) -> str | None:
+    """*slice_info* holding plate *plate_number*'s entry alone, numbered 1
+    and with no predicted time, or ``None`` when it has no such entry."""
+    blocks = list(_SLICE_INFO_PLATE_RE.finditer(slice_info))
+    chosen = None
+    for block in blocks:
+        index = _SLICE_INFO_INDEX_RE.search(block.group(0))
+        if index is not None and index.group(2).strip() == str(plate_number):
+            chosen = block
+            break
+    if chosen is None and plate_number == 1 and len(blocks) == 1 and not _SLICE_INFO_INDEX_RE.search(blocks[0].group(0)):
+        chosen = blocks[0]
+    if chosen is None:
+        return None
+    kept = _SLICE_INFO_INDEX_RE.sub(r"\g<1>1\g<3>", chosen.group(0), count=1)
+    kept = _SLICE_INFO_PREDICTION_RE.sub("", kept)
+    return slice_info[: blocks[0].start()] + kept + slice_info[blocks[-1].end():]
+
+
 def _fill_slice_info_usage(slice_info: str, usage: FilamentUsage) -> str:
     """Write *usage* where the printer's screen reads it, touching nothing else."""
     out = _SLICE_INFO_WEIGHT_RE.sub(
@@ -1305,7 +1389,7 @@ def _declared_filaments_in_gcode(
             return []
         return (values + [filler] * count)[:count]
 
-    colors = _fit(_declared(_GCODE_FILAMENT_COLOUR_RE), "#FFFFFF")
+    colors = _fit(_declared(_GCODE_FILAMENT_COLOR_RE), "#FFFFFF")
     types = _fit([t or "PLA" for t in slicer_filament_types(gcode_body)], "PLA")
     return count, colors, types
 
@@ -1316,13 +1400,25 @@ def _find_max_z(gcode_body: str) -> float:
     return max(float(z) for z in z_heights) if z_heights else 10.0
 
 
+#: The firmware's layer notice, as a slicer writes it from a printer's own
+#: per-layer routine: ``M991 S0 P<n>``, the layer counted from 0.
+_LAYER_NOTICE = re.compile(r"^M991 S0 P\d+\b")
+#: The layer the printer's screen shows: ``M73 L<n>``, counted from 1.
+_SCREEN_LAYER = re.compile(r"^M73 L\d+\b")
+
+
 def _postprocess_prusa_body(
     gcode_body: str,
     *,
     total_layers: int,
     est_time_sec: int,
 ) -> str:
-    """Post-process PrusaSlicer gcode body for Bambu firmware compatibility."""
+    """Post-process a sliced gcode body for Bambu firmware compatibility.
+
+    Every layer gets Kiln's progress line (``M73 P R``).  It also gets its
+    screen layer (``M73 L``, from 1) and the firmware's layer notice
+    (``M991 S0 P``, from 0), unless the body already writes its own notice.
+    """
     body_lines = gcode_body.split("\n")
 
     _skip_prefixes = (
@@ -1347,6 +1443,7 @@ def _postprocess_prusa_body(
         else:
             cleaned.append(line)
 
+    own_notice = any(_LAYER_NOTICE.match(line.strip()) for line in cleaned)
     layer_num = 0
     processed: list[str] = []
     for line in cleaned:
@@ -1354,12 +1451,13 @@ def _postprocess_prusa_body(
         if LAYER_CHANGE_LINE.match(stripped):
             layer_num += 1
             processed.append(line)
-            processed.append(
-                f"; layer num/total_layer_count: {layer_num}/{total_layers}"
-            )
-            processed.append("; update layer progress")
-            processed.append(f"M73 L{layer_num}")
-            processed.append("M991 S0 P0 ;notify layer change")
+            if not own_notice:
+                processed.append(
+                    f"; layer num/total_layer_count: {layer_num}/{total_layers}"
+                )
+                processed.append("; update layer progress")
+                processed.append(f"M73 L{layer_num}")
+                processed.append(f"M991 S0 P{layer_num - 1} ;notify layer change")
             pct = min(int(layer_num * 100 / total_layers), 99)
             remaining_sec = max(
                 60, int((total_layers - layer_num) * est_time_sec / total_layers)
@@ -1368,6 +1466,8 @@ def _postprocess_prusa_body(
             processed.append(f"M73 P{pct} R{remaining_min}")
             continue
         if stripped.startswith("M73 ") or stripped == "M73":
+            if own_notice and _SCREEN_LAYER.match(stripped):
+                processed.append(line)
             continue
         processed.append(line)
 
@@ -1436,7 +1536,7 @@ def _wrap_tool_changes(
                 if lift_floor_mm is not None and here_z is not None:
                     lifted = max(float(lift_floor_mm), here_z + 3.0)
                     result.append(f"G1 Z{lifted:.2f} F600  ; Kiln: lift clear of everything on the plate before the cutter")
-                result.append(f"M620 S{n}A   {KILN_COLOUR_CHANGE_NOTE} {n}")
+                result.append(f"M620 S{n}A   {KILN_COLOR_CHANGE_NOTE} {n}")
                 result.append("    M1002 gcode_claim_action : 4")
                 result.append("    M400")
                 result.append("    M1002 set_filament_type:UNKNOWN")
@@ -1448,7 +1548,7 @@ def _wrap_tool_changes(
                         f"this print changes filament and Kiln has no waste chute on record for "
                         f"{_normalize_model(printer_model)}, so it will not write the file: the AMS block has "
                         "to purge somewhere off the plate, and sending the head to another model's chute is "
-                        "how a head meets a frame. Slice this one in a single colour, or print it on a model "
+                        "how a head meets a frame. Slice this one in a single color, or print it on a model "
                         f"whose chute has been run and watched ({', '.join(sorted(_MODEL_FLUSH_STATION))}).",
                     )
                 result.append(f"    T{n}")
@@ -1547,11 +1647,11 @@ def _build_slice_info(
     for i in range(num_filaments):
         ftype = types[i] if i < len(types) else filament_type
         fcolor = colors[i] if i < len(colors) else filament_color
-        metres = (used_mm[i] if i < len(used_mm) else 0.0) / 1000.0
+        meters = (used_mm[i] if i < len(used_mm) else 0.0) / 1000.0
         grams = used_g[i] if i < len(used_g) else 0.0
         filament_entries.append(
             f'    <filament id="{i + 1}" tray_info_idx="GFL99" type="{ftype}" '
-            f'color="{fcolor}" used_m="{metres:.2f}" used_g="{grams:.2f}" '
+            f'color="{fcolor}" used_m="{meters:.2f}" used_g="{grams:.2f}" '
             f'used_for_object="true" used_for_support="false" group_id="0" '
             f'nozzle_diameter="{nozzle_diameter:.2f}" volume_type="Standard"/>'
         )
@@ -1906,7 +2006,7 @@ def _declared_plate_colors(zf: zipfile.ZipFile) -> list[str]:
 
 
 def _archive_is_painted(zf: zipfile.ZipFile) -> bool:
-    """Whether the model itself carries colour: a palette or a paint channel."""
+    """Whether the model itself carries color: a palette or a paint channel."""
     try:
         from kiln.threemf_parser import _scan_color_constructs
 
@@ -1924,7 +2024,7 @@ def bambu_archive_problems(path: str | os.PathLike[str], *, name: str | None = N
     try:
         zf = UntrustedZipFile(str(p))
     except (OSError, zipfile.BadZipFile) as exc:
-        return [f"{p.name} is not a readable 3MF archive ({exc})"]
+        return [f"{p.name} is not a readable 3MF archive ({_plain_words.said(exc)})"]
     with zf:
         names = set(zf.namelist())
         if "Metadata/plate_1.gcode" not in names:
@@ -1959,7 +2059,7 @@ def bambu_archive_problems(path: str | os.PathLike[str], *, name: str | None = N
                 witnessed = False
         if not witnessed:
             problems.append(
-                "the preview is not on record as drawn in the plate's declared colours "
+                "the preview is not on record as drawn in the plate's declared colors "
                 f"({', '.join(colors) or 'none declared'})"
             )
         # The tile also shows the print's weight
@@ -1982,13 +2082,13 @@ def bambu_archive_problems(path: str | os.PathLike[str], *, name: str | None = N
 
 
 def _archive_triangles(path: str, colors: list[str]) -> list[Any]:
-    """The archive's own model, coloured as the archive declares."""
+    """The archive's own model, colored as the archive declares."""
     from kiln.threemf_parser import parse_colored_3mf
 
     mesh = parse_colored_3mf(path)
     triangles = list(mesh.triangles)
     if not mesh.colors_found and colors:
-        # One declared colour and an unpainted model: the whole plate is it.
+        # One declared color and an unpainted model: the whole plate is it.
         h = colors[0].lstrip("#")
         rgb = tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
         triangles = [dataclasses.replace(t, color=rgb) for t in triangles]
@@ -2181,7 +2281,16 @@ def build_bambu_3mf(
     quiet_start: dict[str, Any] | None = None,
     lift_floor_mm: float | None = None,
 ) -> Bambu3MFResult:
-    """Build a Bambu-compatible 3MF from PrusaSlicer gcode body."""
+    """Build a Bambu-compatible 3MF from PrusaSlicer gcode body.
+
+    Raises :class:`MultiNozzlePackageError` for a body that puts a filament
+    on a nozzle beyond the first (:func:`multi_nozzle_print_package`).
+    """
+    if states_several_nozzles(gcode_body):
+        raise MultiNozzlePackageError(
+            f"{MULTI_NOZZLE_NOT_PACKAGED}: Kiln packages a file sliced for one nozzle only; send the "
+            "print package made with the slice."
+        )
     if settings is None:
         settings = BambuPrintSettings()
     if quiet_start is not None:
@@ -2195,6 +2304,7 @@ def build_bambu_3mf(
         from kiln.plate_state import PRINT_AROUND_SENTENCE
 
         raise ValueError(PRINT_AROUND_SENTENCE)
+    typed = bool(settings.filament_type or settings.filament_types or slicer_filament_types(gcode_body))
     settings = resolve_settings_from_gcode(settings, gcode_body)
 
     if settings.num_filaments <= 1:
@@ -2211,6 +2321,11 @@ def build_bambu_3mf(
                 "Gcode declares %d filaments (%s) — wrapping as multicolor.",
                 count, ", ".join(colors) if colors else "no colors declared",
             )
+
+    if typed:
+        from kiln.maker_slicer import refuse_package_plate
+
+        refuse_package_plate(printer_model, settings.get_filament_types(), settings.bed_type)
 
     # Analyze the gcode body.
     total_layers = _count_layers(gcode_body)
@@ -2483,6 +2598,167 @@ def build_bambu_3mf(
     )
 
 
+# ---------------------------------------------------------------------------
+# A slice for more than one nozzle travels in the slicer's own print package
+# ---------------------------------------------------------------------------
+
+
+class MultiNozzlePackageError(SlicerError, ValueError):
+    """A file sliced for more than one nozzle that Kiln will not send to a
+    Bambu printer: Kiln packages only a file sliced for one nozzle, and the
+    print package the slicer made with this one is missing or is not one the
+    printer can start.  ``code`` is the door's error code."""
+
+    code = "MULTI_NOZZLE_NOT_PACKAGED"
+
+
+#: How every :class:`MultiNozzlePackageError` begins.
+MULTI_NOZZLE_NOT_PACKAGED = (
+    "This file was sliced for more than one nozzle and Kiln has not packaged it for the printer, "
+    "so it is not ready to upload or start"
+)
+
+_PLATE_GCODE = "Metadata/plate_1.gcode"
+_PLATE_GCODE_MD5 = "Metadata/plate_1.gcode.md5"
+_FILAMENT_CHANGE_LINE = re.compile(r"^T(\d+)(?:\s|$)")
+_CHANGE_ROUTINE_OPENS = re.compile(r"^M620 S\d")
+_CHANGE_ROUTINE_CLOSES = re.compile(r"^M621 S\d")
+
+
+def print_package_path_for(gcode_path: str | os.PathLike[str]) -> str:
+    """Where the print package made with the slice at *gcode_path* is kept:
+    beside it, as ``<name>.gcode.3mf``."""
+    return str(gcode_path).rsplit(".", 1)[0] + ".gcode.3mf"
+
+
+def _package_plate(package_path: str) -> tuple[bytes | None, str | None]:
+    """The plate G-code a package holds and the checksum it states for it;
+    ``None`` for what it does not hold or cannot be read."""
+    try:
+        with UntrustedZipFile(package_path) as zf:
+            names = set(zf.namelist())
+            plate = zf.read(_PLATE_GCODE) if _PLATE_GCODE in names else None
+            digest = (
+                zf.read(_PLATE_GCODE_MD5).decode("ascii", errors="replace").strip()
+                if _PLATE_GCODE_MD5 in names else None
+            )
+    except (OSError, ValueError, zipfile.BadZipFile):
+        return None, None
+    return plate, digest
+
+
+def keep_slicer_package(made_path: str, gcode_path: str) -> str:
+    """Keep the slicer's package *made_path* at :func:`print_package_path_for`
+    with the file at *gcode_path* as its plate and a matching checksum; every
+    other entry as the slicer wrote it.  Returns where it was kept.
+
+    Raises :class:`MultiNozzlePackageError` when it holds no sliced plate.
+    """
+    gcode = Path(gcode_path).read_bytes()
+    plate, stated = _package_plate(made_path)
+    if plate is None:
+        raise MultiNozzlePackageError(f"{MULTI_NOZZLE_NOT_PACKAGED}: the slicer's package holds no sliced plate.")
+    digest = hashlib.md5(gcode).hexdigest()  # noqa: S324 -- the printer's own checksum
+    if stated and stated.isupper():
+        digest = digest.upper()
+    kept = print_package_path_for(gcode_path)
+    tmp = kept + ".keeping"
+    with UntrustedZipFile(made_path) as src, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            if item.filename == _PLATE_GCODE:
+                dst.writestr(item, gcode)
+            elif item.filename == _PLATE_GCODE_MD5:
+                dst.writestr(item, digest)
+            else:
+                dst.writestr(item, src.read(item.filename))
+    os.replace(tmp, kept)
+    return kept
+
+
+def _changes_outside_routine(gcode: str) -> bool:
+    """Whether *gcode* changes filament anywhere outside the printer's
+    filament-change routine."""
+    inside = False
+    for raw in gcode.splitlines():
+        code = raw.split(";", 1)[0].strip()
+        if _CHANGE_ROUTINE_OPENS.match(code):
+            inside = True
+        elif _CHANGE_ROUTINE_CLOSES.match(code):
+            inside = False
+        else:
+            found = _FILAMENT_CHANGE_LINE.match(code)
+            if found and int(found.group(1)) < FIRST_PSEUDO_TOOL and not inside:
+                return True
+    return False
+
+
+def print_package_problems(package_path: str, gcode_path: str) -> list[str]:
+    """Why the package at *package_path* must not go to the printer as the
+    print of the file at *gcode_path*; empty when it may.  It must hold that
+    file byte for byte with a matching checksum, home before its first print
+    move, and change filament only inside the filament-change routine.
+    """
+    plate, stated = _package_plate(package_path)
+    if plate is None:
+        return ["the slicer's package holds no sliced plate"]
+    try:
+        gcode = Path(gcode_path).read_bytes()
+    except OSError:
+        return ["the sliced file it was made with cannot be read"]
+    if plate != gcode:
+        return ["the slicer's package holds a different slice from this file"]
+    problems: list[str] = []
+    if (stated or "").lower() != hashlib.md5(plate).hexdigest():  # noqa: S324
+        problems.append("the package's checksum does not match its plate")
+    from kiln.printers.bed_fit import check_gcode_has_homing
+
+    homing = check_gcode_has_homing(package_path, source="3mf")
+    if not homing.get("ok") or homing.get("error_code") == "UNKNOWN_FILE":
+        problems.append("the slicer's file would start printing without homing the printer first")
+    if _changes_outside_routine(plate.decode("utf-8", errors="replace")):
+        problems.append("the slicer's file changes filament outside the printer's filament-change routine")
+    return problems
+
+
+def multi_nozzle_print_package(
+    gcode_path: str,
+    *,
+    quiet_start: dict[str, Any] | None = None,
+    lift_floor_mm: float | None = None,
+    resume_mode: bool = False,
+) -> str | None:
+    """The package to send for a file sliced for more than one nozzle
+    (:func:`keep_slicer_package`); ``None`` for one sliced for one nozzle.
+
+    Raises :class:`MultiNozzlePackageError` when a start of Kiln's own is
+    asked for, no package was made with the file, or it has a problem.
+    """
+    from kiln.gcode import file_states_several_nozzles
+
+    package = print_package_path_for(gcode_path)
+    several = file_states_several_nozzles(gcode_path)
+    if not several and not os.path.isfile(package):
+        return None
+    gcode = Path(gcode_path).read_bytes()
+    made_with_it = os.path.isfile(package) and _package_plate(package)[0] == gcode
+    if not (made_with_it or several):
+        return None
+    if quiet_start is not None or lift_floor_mm is not None or resume_mode:
+        raise MultiNozzlePackageError(
+            f"{MULTI_NOZZLE_NOT_PACKAGED}: it starts the way the slicer wrote it, and this print "
+            "needs a start of Kiln's own (a part already on the plate, or a resume)."
+        )
+    if not made_with_it:
+        raise MultiNozzlePackageError(
+            f"{MULTI_NOZZLE_NOT_PACKAGED}: no print package was made with this slice. Slice it again "
+            "with Bambu Studio and send the package the slice makes."
+        )
+    problems = print_package_problems(package, gcode_path)
+    if problems:
+        raise MultiNozzlePackageError(f"{MULTI_NOZZLE_NOT_PACKAGED}: {problems[0]}.")
+    return package
+
+
 def repackage_gcode_as_bambu_3mf(
     gcode_path: str,
     output_path: str,
@@ -2490,8 +2766,14 @@ def repackage_gcode_as_bambu_3mf(
     source_3mf_path: str | None = None,
     stl_paths: list[str] | None = None,
     estimated_time_minutes: int = 0,
+    taken_from_plate: int | None = None,
 ) -> str:
-    """Wrap already-Bambu gcode in a minimal 3MF container."""
+    """Wrap already-Bambu gcode in a minimal 3MF container.
+
+    *taken_from_plate* names the plate of *source_3mf_path* the G-code was
+    taken out of: its metadata is copied, and its slice record keeps that
+    plate alone, with no print time and the G-code's own filament.
+    """
     abs_path = os.path.abspath(gcode_path)
     if not os.path.isfile(abs_path):
         raise FileNotFoundError(f"Gcode file not found: {abs_path}")
@@ -2512,8 +2794,9 @@ def repackage_gcode_as_bambu_3mf(
                     ):
                         thumbnails[name] = zf.read(name)
                 # Copy plate metadata for accurate printer display
-                if "Metadata/plate_1.json" in zf.namelist():
-                    plate_json = zf.read("Metadata/plate_1.json").decode(
+                plate_meta = f"Metadata/plate_{taken_from_plate or 1}.json"
+                if plate_meta in zf.namelist():
+                    plate_json = zf.read(plate_meta).decode(
                         "utf-8", errors="replace"
                     )
                 if "Metadata/slice_info.config" in zf.namelist():
@@ -2530,7 +2813,14 @@ def repackage_gcode_as_bambu_3mf(
         thumbnails = _stl_thumbnail_set(stl_paths, plate_json)
         rendered_here = bool(thumbnails)
 
-    if slice_info and estimated_time_minutes > 0:
+    if slice_info and taken_from_plate is not None:
+        slice_info = _one_plate_untimed(slice_info, taken_from_plate)
+        if slice_info:
+            slice_info = _fill_slice_info_usage(
+                slice_info,
+                filament_usage_from_gcode(gcode_bytes.decode("utf-8", errors="replace")),
+            )
+    elif slice_info and estimated_time_minutes > 0:
         prediction_sec = estimated_time_minutes * 60 + _BAMBU_STARTUP_OVERHEAD_SEC
         slice_info = re.sub(
             r'(<metadata\s+key="prediction"\s+value=")(\d+)(")',

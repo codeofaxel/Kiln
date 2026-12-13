@@ -69,6 +69,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
 import os
 import stat
 import time
@@ -78,7 +79,9 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.cli_command import kiln_command
+from kiln.served_answer import read_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +102,13 @@ _HASH_CHUNK = 1024 * 1024
 #: carried, and the value; Kiln's answer carries the same pair when it did.
 _MESH_TRANSPORT = "mesh_transport"
 _BY_FINGERPRINT = "by_sha256"
+#: The field of a push's request that says whose id this Kiln keeps a branch
+#: under, and the answer it gives: the account's.
+_BRANCH_IDS = "branch_ids"
+_ACCOUNTS = "account"
+#: The code of the account's refusal of a push whose branch name another
+#: live branch of the design has there.
+_NAME_TAKEN = "BRANCH_NAME_TAKEN"
 #: The longest wait on the API's request rate one model's fetch sits out
 #: (seconds), and how many times it waits for the same model.  A longer wait
 #: is an allowance for the day: said, never sat out.
@@ -110,6 +120,21 @@ CLOUD_REQUEST_LIMIT = 128 * 1024 * 1024
 #: The field the "which models do you keep" question asks for each model's
 #: notes with, and the field the answer lists them in.
 _MODEL_NOTES = "notes"
+
+#: How the "which models do you keep" question asks for the largest model the
+#: account keeps, and where the answer states it: ``{"max_bytes": ...,
+#: "keeps_record": True}``.  The limit is the account's to state; this
+#: computer holds no copy of it.
+_MODEL_LIMIT = "model_limit"
+
+#: How a push names a version whose model stays on this computer because it
+#: is past that limit: ``{"sha256": ..., "bytes": ...}`` on the version, and
+#: no model named.  The account keeps the version's record without the file.
+_STAYS_HERE = "model_stays_here"
+
+#: The account's note, inside a version's recipe, on a version it keeps
+#: without its model: ``{"sha256", "bytes", "limit_bytes"}``.
+_NOT_KEPT = "model_not_kept"
 
 _DESIGN_KEYS = ("design_id",)
 _ARTIFACT_KEY = "artifact_id"
@@ -751,27 +776,23 @@ def _request(
             }
         from kiln.signin_offer import FIELD, history_offer
 
-        answer = {
+        said = signed_out_message()
+        block = history_offer(tool)
+        refusal = {
             "status": "error",
             "success": False,
-            "error": signed_out_message(),
+            "error": f"{block['message']} {said}" if block is not None else said,
             "code": "KILN_ACCOUNT_NOT_PAIRED",
             "tool": tool,
             "why": "signed_out",
             **signin_hint_fields(),
         }
-        block = history_offer(tool)
         if block is not None:
-            answer["error"] = f"{block['message']} {answer['error']}"
-            answer[FIELD] = block
-        return answer
-    try:
-        from kiln.version_check import _current_version
+            refusal[FIELD] = block
+        return refusal
+    from kiln.api_device import client_headers
 
-        version = _current_version()
-    except Exception:  # noqa: BLE001 — a header is never worth failing over
-        version = ""
-    headers = {"Authorization": f"Bearer {bearer}", "X-Kiln-Client-Version": version}
+    headers = client_headers({"Authorization": f"Bearer {bearer}"})
     sent: dict[str, Any] = {"json": body}
     if content is not None:
         sent = {"content": content}
@@ -989,7 +1010,7 @@ def _send_recipes(tool: str, design_id: str, rows: list[dict[str, Any]]) -> dict
     if answer.get("status") == "error":
         return {
             "sent": 0,
-            "error": answer.get("error") or "Kiln's servers did not keep them.",
+            "error": read_refusal(answer).words("Kiln's servers did not keep them."),
             "code": answer.get("code"),
             "note": "The branch is in your Kiln account; its proven recipes are not, so run the push again later.",
         }
@@ -1004,7 +1025,7 @@ def _bring_recipes(tool: str, design_id: str, vault: Any) -> dict[str, Any]:
     answer = _request(tool, "GET", f"/api/cloud/designs/{_quote(design_id)}/proven")
     if answer.get("status") == "error":
         return {
-            "error": answer.get("error") or "Kiln's servers did not answer.",
+            "error": read_refusal(answer).words("Kiln's servers did not answer."),
             "code": answer.get("code"),
             "note": "The design is here; its proven recipes are not, so pull again later.",
         }
@@ -1012,7 +1033,10 @@ def _bring_recipes(tool: str, design_id: str, vault: Any) -> dict[str, Any]:
     return {"in_account": len(rows), "files_changed": vault.merge_proven_rows(design_id, rows)}
 
 
-def push(tool: str, design_id: str, branch_id: str | None = None, *, make_room_for: str | None = None, vault: Any = None) -> dict[str, Any]:
+def push(
+    tool: str, design_id: str, branch_id: str | None = None, *, make_room_for: str | None = None,
+    vault: Any = None, _names_settled: bool = False,
+) -> dict[str, Any]:
     """Send one branch of this computer's history, and the design's proven
     recipes, to the person's Kiln account.
 
@@ -1041,13 +1065,24 @@ def push(tool: str, design_id: str, branch_id: str | None = None, *, make_room_f
             return locked
         recipes = vault.proven_rows(design_id)
         vault.sync_from_library(design_id)
-        branch = vault.branch(branch_id) if branch_id else vault.branch_named(design_id, "main")
+        if branch_id:
+            branch = vault.branch(branch_id)
+        else:
+            # The main this computer's saves continue, when it holds more
+            # than one branch of that name.
+            saving = vault.checked_out(design_id)
+            branch = saving if (saving or {}).get("name") == "main" else vault.branch_named(design_id, "main")
         if branch is None or branch.get("design_id") != design_id:
             return _refused(tool, "BRANCH_NOT_FOUND", f"No branch {branch_id or 'main'} of {design_id} on this computer.")
         members = vault.memberships(branch["branch_id"])
         held_here = vault.version_ids(design_id)
         versions, sidecars = [], []
         meshes: dict[str, Path] = {}
+        # Models in the design's folder that this computer's history does
+        # not keep (each is larger than it keeps): never sent, and said.
+        left_out: dict[str, Path] = {}
+        from kiln.history_vault import _design_folder, library_mesh_not_kept
+
         for m in members:
             v = vault.version(m["version_id"])
             if v is None:
@@ -1057,6 +1092,8 @@ def push(tool: str, design_id: str, branch_id: str | None = None, *, make_room_f
             if mesh is not None:
                 meshes[v["version_id"]] = mesh
                 recipe["stl_path"] = mesh.name
+            elif (big := library_mesh_not_kept(_design_folder(design_id), recipe.get("stl_path"))) is not None:
+                left_out[v["version_id"]] = big
             versions.append({
                 "version_id": v["version_id"],
                 "parent_version_id": v["parent_version_id"],
@@ -1067,7 +1104,7 @@ def push(tool: str, design_id: str, branch_id: str | None = None, *, make_room_f
         if own:
             vault.close()
     from kiln import design_tie
-    from kiln.history_vault import _design_folder, _without_local_paths
+    from kiln.history_vault import _without_local_paths
 
     body = {
         "branch": branch,
@@ -1078,10 +1115,12 @@ def push(tool: str, design_id: str, branch_id: str | None = None, *, make_room_f
         # synced with none: Kiln's servers refuse a push into another design,
         # or into one sharing no version with it, before they keep anything.
         **design_tie.push_fields(_design_folder(design_id), held_here, design_id=design_id),
+        # This Kiln keeps a branch under the id the account gives it.
+        _BRANCH_IDS: _ACCOUNTS,
     }
     if make_room_for:
         body["make_room_for"] = make_room_for
-    refused, listed = _send_models(tool, body, meshes, design_id=design_id)
+    refused, listed, stayed = _send_models(tool, body, meshes, design_id=design_id, left_out=left_out)
     if refused is not None:
         return refused
     _carry_notes(body, meshes, listed)
@@ -1089,19 +1128,59 @@ def push(tool: str, design_id: str, branch_id: str | None = None, *, make_room_f
     if answer.get("http_status") == design_tie.REFUSED_STATUS and _judged_push(body):
         # Nothing was kept there and nothing changes here.
         return _push_refusal(tool, design_id, body, answer)
-    if _diverged(answer):
-        out = _keep_as_this_computers(tool, design_id, branch, body, answer, vault=None if own else vault)
+    if answer.get("code") == _NAME_TAKEN and not _names_settled:
+        # The account keeps another branch under this name.  When that
+        # branch is one this computer has since renamed or retired, the
+        # account hears of that first, and the push is sent once more.
+        told = _tell_of_rename(
+            tool, design_id, branch, answer.get("held_by"), answer.get("held_head"), None if own else vault,
+        )
+        if told:
+            return push(
+                tool, design_id, branch["branch_id"], make_room_for=make_room_for,
+                vault=None if own else vault, _names_settled=True,
+            )
+    if _diverged(answer) or _name_taken(answer):
+        # The account's branch moved on, or another branch there holds this
+        # name: either way this computer's work is kept as a copy of its own.
+        out = _keep_as_this_computers(
+            tool, design_id, branch, body, answer, vault=None if own else vault, taken=_name_taken(answer),
+        )
         if out.get("status") == "error":
             return out
     elif answer.get("status") == "error":
         return answer
     else:
-        out = {"status": "success", "push": answer, "design_id": design_id, "branch_id": branch["branch_id"]}
+        kept_as = _branch_kept_as(design_id, branch["branch_id"], answer, None if own else vault)
+        out = {"status": "success", "push": answer, "design_id": design_id, "branch_id": kept_as}
+        if answer.get("behind"):
+            # The account's branch is ahead of this computer's: nothing was
+            # sent, and the answer never reads as a save.
+            pull = kiln_command("cloud pull", design_id)
+            out["behind"] = True
+            out["said"] = (
+                f"Nothing was sent: {branch.get('name') or 'main'} of {design_id} in your Kiln account is "
+                f"ahead of this computer's. Run `{pull}` to bring it here."
+            )
         made_room = answer.get("made_room") if isinstance(answer, dict) else None
         if isinstance(made_room, dict) and made_room.get("note"):
             # Which of their designs was archived to make room, said at the
             # top of the answer so an agent tells the person what moved.
             out["made_room"] = made_room
+    if stayed and not out.get("behind"):
+        # Said once: which version went as a record, its size, the limit,
+        # and where its model is.
+        out["models_stayed_here"] = _said_models_stayed(body, stayed)
+        out["said_models"] = " ".join(out["models_stayed_here"])
+        offers = _slim_offers(stayed)
+        if offers:
+            # The account's offer of a slimmer copy, said once; a model too
+            # detailed to slim there is told the way out, and offered nothing.
+            callable_offers = [o for o in offers if not o.get("withheld")]
+            if callable_offers:
+                out["slim_offers"] = callable_offers
+            for sentence in dict.fromkeys(o["said"] for o in offers):
+                out["said_models"] += " " + sentence
     # The numbers the account gave the versions it now holds, taken here;
     # the proven recipes are read after, so each goes to the account under
     # its version's number there.
@@ -1135,6 +1214,43 @@ def push(tool: str, design_id: str, branch_id: str | None = None, *, make_room_f
     return out
 
 
+def _tell_of_rename(
+    tool: str, design_id: str, pushed: dict[str, Any], held_by: Any, held_head: Any, vault: Any,
+) -> bool:
+    """Tell the account that the branch it keeps under the pushed branch's
+    name has been renamed or retired on this computer; whether it took that.
+
+    Only the branch's name and whether it is retired are sent, on the head
+    the account already holds: none of its versions here are pushed.  A
+    branch this computer does not have, or has under that same live name,
+    is another branch, and nothing is sent.
+    """
+    if not isinstance(held_by, str) or not held_by or held_by == pushed.get("branch_id"):
+        return False
+    with _opened(vault) as v:
+        other = v.branch(held_by)
+    if other is None or other.get("design_id") != design_id or other.get("branch_id") != held_by:
+        return False
+    if other.get("name") == pushed.get("name") and other.get("status") != "retired":
+        return False
+    answer = _request(
+        tool, "POST", f"/api/cloud/designs/{_quote(design_id)}/branches/push",
+        {"branch": {**other, "head_version_id": held_head}, "versions": [], "memberships": [],
+         "provenance_sidecars": [], _BRANCH_IDS: _ACCOUNTS},
+    )
+    return answer.get("status") != "error"
+
+
+def _branch_kept_as(design_id: str, sent_id: str, answer: dict[str, Any], vault: Any) -> str:
+    """The id the account keeps the pushed branch under; when it is not the
+    id sent, the branch here is kept under it from now on."""
+    kept = answer.get("branch_id")
+    if not isinstance(kept, str) or not kept or kept == sent_id:
+        return sent_id
+    with _opened(vault) as v:
+        return kept if v.take_account_branch_id(design_id, sent_id, kept) else sent_id
+
+
 def _judged_push(body: dict[str, Any]) -> bool:
     """Whether a push's request carries what Kiln's servers judge its design by."""
     from kiln import design_tie
@@ -1163,6 +1279,12 @@ def _diverged(answer: dict[str, Any]) -> bool:
     )
 
 
+def _name_taken(answer: dict[str, Any]) -> bool:
+    """Whether a push was refused because another branch of the design, in
+    the account, holds the pushed branch's name."""
+    return answer.get("status") == "error" and answer.get("code") == _NAME_TAKEN
+
+
 def _plan_refusal(answer: dict[str, Any]) -> bool:
     """Whether a refusal is the person's plan not including what was asked."""
     code = str(answer.get("code") or "")
@@ -1179,10 +1301,12 @@ def _own_branch_id(branch_id: str, computer: str) -> str:
 
 def _keep_as_this_computers(
     tool: str, design_id: str, branch: dict[str, Any], body: dict[str, Any], refused: dict[str, Any],
-    *, vault: Any = None,
+    *, vault: Any = None, taken: bool = False,
 ) -> dict[str, Any]:
     """Keep this computer's versions of a branch the account moved on, as
     ``<branch>@<computer>``: a branch of their own, the moved one untouched.
+    With *taken*, the account holds another branch under this name (made
+    elsewhere), and the copy is kept the same way; that branch is untouched.
 
     A refusal of the plan's (a design the plan does not keep) leaves the
     server's own answer (*refused*) as it was; nothing is recorded here
@@ -1194,9 +1318,11 @@ def _keep_as_this_computers(
         name = str(branch.get("name") or "main")
         if name.endswith(f"@{computer}"):
             return refused
-        own_id = _own_branch_id(branch["branch_id"], computer)
         own_name = f"{name}@{computer}"
-        before = v.branch(own_id) or {}
+        # The copy this computer already keeps under that name, by whichever
+        # id it is kept under; else a new one.
+        before = v.branch_named(design_id, own_name) or {}
+        own_id = before.get("branch_id") or _own_branch_id(branch["branch_id"], computer)
     own = {
         **branch,
         "branch_id": own_id,
@@ -1214,9 +1340,32 @@ def _keep_as_this_computers(
     if answer.get("status") == "error":
         if _plan_refusal(answer):
             return refused
-        return {**refused, "kept_as_refused": {"code": answer.get("code"), "error": answer.get("error")}}
+        return {**refused, "kept_as_refused": {"code": answer.get("code"), "error": read_refusal(answer).words()}}
+    kept_id = answer.get("branch_id")
+    if isinstance(kept_id, str) and kept_id and kept_id != own_id:
+        # The account keeps this computer's copy under an id of its own.
+        own, own_id = {**own, "branch_id": kept_id}, kept_id
+        members = [{**m, "branch_id": kept_id} for m in members]
     with _opened(vault) as v:
         v.keep_branch_copy(own, members)
+    if taken:
+        return {
+            "status": "success",
+            "push": answer,
+            "design_id": design_id,
+            "branch_id": own_id,
+            "kept_as": own_name,
+            "name_taken": {
+                "branch": name,
+                "branch_id": branch["branch_id"],
+                "held_by": refused.get("held_by"),
+            },
+            "said": (
+                f"Your Kiln account already keeps another branch named {name} in {design_id}, made "
+                f"elsewhere, so Kiln kept this computer's work there as {own_name} and replaced nothing. "
+                f"Nothing was merged."
+            ),
+        }
     pull_cmd = kiln_command("cloud pull", design_id, *(() if name == "main" else ("--branch", name)))
     check = kiln_command("merge check", design_id, own_name, name)
     run = kiln_command("merge run", design_id, own_name, name)
@@ -1258,7 +1407,8 @@ def _carry_models(body: dict[str, Any], meshes: dict[str, Path]) -> None:
 
 def _send_models(
     tool: str, body: dict[str, Any], meshes: dict[str, Path], *, design_id: str = "",
-) -> tuple[dict[str, Any] | None, dict[str, dict[str, str]] | None]:
+    left_out: dict[str, Path] | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, dict[str, str]] | None, dict[str, dict[str, Any]]]:
     """Put each model a push uses in the person's account once, by fingerprint.
 
     Asks which of them the account keeps, sends only the missing ones, one a
@@ -1269,11 +1419,20 @@ def _send_models(
     folder's tie when *body* does, so a folder synced with a different
     design is refused before any model is sent (:mod:`kiln.design_tie`).
 
-    Returns ``(refusal, listed)``: *refusal* is ``None`` when the push may
-    go, or the answer to give when a model was not kept (nothing is pushed
-    then).  *listed* is the account's notes, ``{sha256: {suffix:
+    A model past the largest the account keeps (the account says how large,
+    in its answer) is not sent: its version goes as a record without the
+    model (:data:`_STAYS_HERE`), and the rest of the branch goes as usual.
+    So does a version whose model is in the design's folder and not in this
+    computer's history (*left_out*), when the account states its limit.
+
+    Returns ``(refusal, listed, stayed)``: *refusal* is ``None`` when the
+    push may go, or the answer to give when a model was not kept (nothing is
+    pushed then).  *listed* is the account's notes, ``{sha256: {suffix:
     fingerprint}}``, or ``None`` when any answer listed none (or the models
-    went inside *body*): then no note is carried.
+    went inside *body*): then no note is carried.  *stayed* is ``{version_id:
+    {"bytes", "limit_bytes", "path", "offer"}}`` for each version sent
+    without its model: its size, the limit, where its file is, and the
+    account's offer of a slimmer copy when its answer made one.
     """
     shas: dict[str, str] = {}
     for version_id, mesh in meshes.items():
@@ -1283,36 +1442,52 @@ def _send_models(
             return _refused(
                 tool, "MODEL_UNREADABLE",
                 f"Kiln could not read the model of version {version_id} on this computer "
-                f"({exc}), so nothing was pushed.",
-            ), None
+                f"({_plain_words.said(exc)}), so nothing was pushed.",
+            ), None, {}
     from kiln import design_tie
 
     wanted = sorted(set(shas.values()))
     kept: set[str] = set()
     listed: dict[str, dict[str, str]] | None = {}
+    limit = 0
+    offer: dict[str, str] = {}
+    # Asked even with no model to send, when one was left out of this
+    # computer's history: the answer states the account's limit.
+    asks = range(0, max(len(wanted), 1 if left_out else 0), _MAX_FINGERPRINTS_ASKED)
     tied = (
         {"design_id": design_id, **{k: body[k] for k in (design_tie.KEY_FIELD, design_tie.LINE_FIELD, design_tie.HISTORY_FIELD) if k in body}}
         if design_id and _judged_push(body) else {}
     )
-    for start in range(0, len(wanted), _MAX_FINGERPRINTS_ASKED):
+    for start in asks:
         answer = _request(
             tool, "POST", "/api/cloud/meshes/stored",
-            {"sha256s": wanted[start:start + _MAX_FINGERPRINTS_ASKED], _MODEL_NOTES: True, **tied},
+            {"sha256s": wanted[start:start + _MAX_FINGERPRINTS_ASKED], _MODEL_NOTES: True, _MODEL_LIMIT: True, **tied},
         )
         if tied and answer.get("http_status") == design_tie.REFUSED_STATUS:
-            return _push_refusal(tool, design_id, body, answer), None
+            return _push_refusal(tool, design_id, body, answer), None, {}
         if answer.get("status") == "error" and answer.get("http_status") not in (404, 405):
-            return answer, None
+            return answer, None, {}
         stored = answer.get("stored")
         if not isinstance(stored, list):
             _carry_models(body, meshes)
-            return None, None
+            return None, None, {}
         kept |= {s for s in stored if isinstance(s, str)}
         batch = _notes_listed(answer)
         listed = None if batch is None or listed is None else {**listed, **batch}
+        limit = _model_limit(answer) or limit
+        offer = _slim_offer(answer) or offer
+    stayed: dict[str, dict[str, Any]] = {}
     for version_id, sha in shas.items():
         if sha in kept:
             continue
+        if limit:
+            try:
+                size = meshes[version_id].stat().st_size
+            except OSError:
+                size = 0
+            if size > limit:
+                stayed[version_id] = {"bytes": size, "limit_bytes": limit, "path": str(meshes[version_id]), "offer": offer}
+                continue
         answer = _request(tool, "PUT", f"/api/cloud/meshes/{sha}", content=meshes[version_id].read_bytes())
         if answer.get("status") == "error":
             return {
@@ -1320,14 +1495,145 @@ def _send_models(
                 "version_id": version_id,
                 "error": (
                     f"The model of version {version_id} was not kept in your Kiln account, so "
-                    f"nothing was pushed: {answer.get('error') or 'Kiln did not say why.'}"
+                    f"nothing was pushed: {read_refusal(answer).words('Kiln did not say why.')}"
                 ),
-            }, None
+            }, None, {}
         kept.add(sha)
+    for version_id, path in (left_out or {}).items():
+        if not limit or version_id in shas:
+            continue
+        try:
+            size = path.stat().st_size
+            if size > limit:
+                shas[version_id] = _file_sha256(path)
+                stayed[version_id] = {"bytes": size, "limit_bytes": limit, "path": str(path), "offer": offer}
+        except OSError:
+            continue
     for version in body["versions"]:
-        if version["version_id"] in shas:
-            version["mesh_sha256"] = shas[version["version_id"]]
-    return None, listed
+        version_id = version["version_id"]
+        if version_id in stayed:
+            version[_STAYS_HERE] = {"sha256": shas[version_id], "bytes": stayed[version_id]["bytes"]}
+        elif version_id in shas:
+            version["mesh_sha256"] = shas[version_id]
+    return None, listed, stayed
+
+
+def _model_limit(answer: dict[str, Any]) -> int:
+    """The largest model the account keeps, in bytes, when its answer states
+    one and says it keeps a version past it as a record; else ``0``."""
+    said = answer.get(_MODEL_LIMIT)
+    if not isinstance(said, dict) or said.get("keeps_record") is not True:
+        return 0
+    most = said.get("max_bytes")
+    return most if isinstance(most, int) and not isinstance(most, bool) and most > 0 else 0
+
+
+def _slim_offer(answer: dict[str, Any]) -> dict[str, str]:
+    """The offer the account makes for a model past its limit: its sentence,
+    the tool that does it and the parameter that names a size, each as the
+    account worded it; ``{}`` when its answer makes none."""
+    said = answer.get(_MODEL_LIMIT)
+    offer = said.get("offer") if isinstance(said, dict) else None
+    if not isinstance(offer, dict):
+        return {}
+    wanted = {key: offer.get(key) for key in ("said", "tool", "size_param")}
+    if not all(isinstance(v, str) and v for v in wanted.values()):
+        return {}
+    most, instead = offer.get("max_triangles"), offer.get("too_detailed_said")
+    if isinstance(most, int) and not isinstance(most, bool) and most > 0 and isinstance(instead, str) and instead:
+        wanted.update(max_triangles=most, too_detailed_said=instead)
+    return wanted
+
+
+def _stated_triangles(path: str) -> int | None:
+    """The triangle count a binary STL states in its header, when its size
+    agrees; ``None`` for any other file."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(84)
+        count = int.from_bytes(head[80:84], "little") if len(head) == 84 else -1
+        return count if count >= 0 and 84 + 50 * count == os.path.getsize(path) else None
+    except OSError:
+        return None
+
+
+def _slim_offers(stayed: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """The one call that makes a slimmer copy, for each model that stayed
+    here, when the account offered one.  Shown first, saved on a yes."""
+    offers = []
+    for version_id, fact in stayed.items():
+        offer = fact.get("offer") or {}
+        if not offer:
+            continue
+        most = offer.get("max_triangles")
+        count = _stated_triangles(fact["path"]) if most else None
+        if count is not None and count > most:
+            # More detail than the account's servers slim at once: the way
+            # out is said instead, and no call is offered that would refuse.
+            offers.append({"version_id": version_id, "said": offer["too_detailed_said"], "withheld": "too_detailed"})
+            continue
+        offers.append({
+            "version_id": version_id,
+            "said": offer["said"],
+            "tool": offer["tool"],
+            "arguments": {
+                "file_path": fact["path"],
+                offer["size_param"]: round(fact["limit_bytes"] / (1024 * 1024), 1),
+            },
+            "needs_your_yes": True,
+        })
+    return offers
+
+
+def _megabytes(size: int) -> str:
+    """*size* bytes in megabytes, rounded up to a tenth."""
+    return f"{math.ceil(size / (1024 * 1024) * 10) / 10:.1f}"
+
+
+def _version_label(recipe: Any, version_id: Any) -> str:
+    number = recipe.get("version") if isinstance(recipe, dict) else None
+    if isinstance(number, int) and not isinstance(number, bool) and number > 0:
+        return f"version {number}"
+    return f"version {str(version_id)[:12]}"
+
+
+def _said_models_stayed(body: dict[str, Any], stayed: dict[str, dict[str, int]]) -> list[str]:
+    """One sentence for each version a push sent without its model."""
+    recipes = {s["version_id"]: s.get("recipe_dict") for s in body.get("provenance_sidecars") or []}
+    said = []
+    for version_id, fact in stayed.items():
+        label = _version_label(recipes.get(version_id), version_id)
+        said.append(
+            f"The model of {label} is {_megabytes(fact['bytes'])} MB and your Kiln account keeps "
+            f"models of up to {fact['limit_bytes'] // (1024 * 1024)} MB, so {label} went to your "
+            "account as a record without its model. The model stays on this computer; a pull or "
+            "clone on another computer brings the record and says the same. Everything else on "
+            "the branch was pushed."
+        )
+    return said
+
+
+def _said_models_elsewhere(answer: dict[str, Any]) -> list[str]:
+    """One sentence for each version an answer brought as a record without
+    its model: the model is on the computer that made it."""
+    said = []
+    for sidecar in answer.get("provenance_sidecars") or []:
+        recipe = sidecar.get("recipe_dict") if isinstance(sidecar, dict) else None
+        note = recipe.get(_NOT_KEPT) if isinstance(recipe, dict) else None
+        size = note.get("bytes") if isinstance(note, dict) else None
+        if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+            continue
+        limit = note.get("limit_bytes")
+        kept_up_to = (
+            f", which keeps models of up to {limit // (1024 * 1024)} MB"
+            if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else ""
+        )
+        said.append(
+            f"The model of {_version_label(recipe, sidecar.get('version_id'))} ({_megabytes(size)} MB) "
+            f"is not in your Kiln account{kept_up_to}. It is kept on the computer it was made on; "
+            "its record is here without the model."
+        )
+    return said
 
 
 def _notes_listed(answer: dict[str, Any]) -> dict[str, dict[str, str]] | None:
@@ -1403,6 +1709,12 @@ def pull(
 ) -> dict[str, Any]:
     """Bring one branch of the person's Kiln account, and the design's proven
     recipes, onto this computer."""
+    from kiln.history_vault import _main_branch_id
+
+    if branch_id == _main_branch_id(design_id):
+        # The id this computer makes for ``main`` before the account has
+        # given one: the account knows the branch by its name.
+        branch_id, branch_name = None, branch_name or "main"
     if not branch_id and not branch_name:
         branch_name = "main"
     body = {"branch_id": branch_id, "branch_name": branch_name, "since_version_id": since_version_id}
@@ -1488,7 +1800,7 @@ def _bring_here(tool: str, design_id: str, ask: Any, vault: Any, *, doing: str) 
         except NumbersNotTaken as exc:
             # Nothing was laid down: a pulled version is never filed beside a
             # version here that still holds its number.
-            return {"status": "error", "code": "NUMBERS_NOT_TAKEN", "error": str(exc), "design_id": design_id}
+            return {"status": "error", "code": "NUMBERS_NOT_TAKEN", "error": _plain_words.sentence(exc), "design_id": design_id, **_plain_words.detail_field(exc)}
         tie = design_tie.keep(verdict)
         notes = _bring_notes(tool, answer, carried, vault)
         recipes = _bring_recipes(tool, design_id, vault)
@@ -1503,11 +1815,41 @@ def _bring_here(tool: str, design_id: str, ask: Any, vault: Any, *, doing: str) 
         out["tie"] = tie
         if tie.get("said"):
             out["said_tie"] = tie["said"]
+    kept_heads = (applied.get("heads_kept_here") or {}) if isinstance(applied, dict) else {}
+    followed = (applied.get("heads_followed_here") or {}) if isinstance(applied, dict) else {}
+    said_heads = [_said_head_kept(design_id, name, why) for name, why in sorted(kept_heads.items())]
+    said_heads += [
+        f"{name} of {design_id} now follows your Kiln account. This computer's own versions are on "
+        f"{copy}: nothing was merged or lost."
+        for name, copy in sorted(followed.items())
+    ]
+    if said_heads:
+        out["said_heads"] = " ".join(said_heads)
     if models is not None:
         out["models"] = models
     if notes:
         out["notes"] = notes
+    elsewhere = _said_models_elsewhere(answer)
+    if elsewhere:
+        out["models_kept_elsewhere"] = elsewhere
+        out["said_models"] = " ".join(elsewhere)
     return out
+
+
+def _said_head_kept(design_id: str, name: str, why: str) -> str:
+    """What a person is told when a pull left a branch here where it was."""
+    if why == "went another way":
+        push = kiln_command("cloud push", design_id)
+        pull = kiln_command("cloud pull", design_id)
+        return (
+            f"{name} of {design_id} on this computer and in your Kiln account went different ways, so "
+            f"it stayed as it is here and nothing was merged. Run `{push}` first: your account keeps "
+            f"this computer's work as a branch of its own. Then `{pull}` brings the account's {name} here."
+        )
+    return (
+        f"{name} of {design_id} on this computer has versions your Kiln account does not, so it stayed "
+        "on them. Push the branch to send them."
+    )
 
 
 def _notes_carried(answer: dict[str, Any]) -> dict[str, dict[str, bytes]]:
@@ -1603,7 +1945,7 @@ def _bring_notes(
         if batch is None:
             if said.get("status") == "error" and said.get("http_status") not in (404, 405):
                 logger.warning("history: the notes beside the pulled models were not asked for: %s",
-                               said.get("error") or said.get("code"))
+                               read_refusal(said).said or read_refusal(said).code)
             return None
         listed.update(batch)
     fetched, left = 0, 0
@@ -1621,7 +1963,7 @@ def _bring_notes(
             ):
                 left += 1
                 logger.warning("history: the %s note of model %s stays in the account: %s",
-                               suffix, sha[:12], got.get("error") or got.get("code") or "it does not name the model")
+                               suffix, sha[:12], read_refusal(got).words("it does not name the model"))
                 continue
             fetched += 1
     return {"fetched": fetched, "left_in_account": left}
@@ -1675,7 +2017,7 @@ def _fetch_models(tool: str, answer: dict[str, Any], vault: Any) -> dict[str, An
                 "version_id": version_id,
                 "error": (
                     f"The model of version {version_id} could not be brought from your Kiln "
-                    f"account, so nothing was pulled: {got.get('error') or 'Kiln did not say why.'}"
+                    f"account, so nothing was pulled: {read_refusal(got).words('Kiln did not say why.')}"
                 ),
             }
         data = got["content"]
@@ -1801,6 +2143,12 @@ _PREFS_WAIT_S = 10.0
 _OFFER_KEY = "auto_push_offered"
 #: The saved version of a design at which the offer is made.
 _OFFER_AT_VERSIONS = 3
+#: What the account says about keeping a design there, when it has something
+#: to say to this person (``account_save_offer`` in the prefs answer): the
+#: words are the servers', carried as sent.
+_SAVE_OFFER_FIELD = "account_save_offer"
+#: Kept here once this computer has said it, so it is said once.
+_SAVE_OFFER_KEY = "account_save_offered"
 #: What an automatic push is, to the push it runs.
 _AUTO_PUSH_TOOL = "cloud_push_branch"
 #: Turning it on asks for the person's second factor, which only the account
@@ -1832,6 +2180,9 @@ def _read_prefs(vault: Any, *, fresh: bool = False) -> tuple[dict[str, Any] | No
         "can_auto_backup": answer.get("can_auto_backup") if isinstance(answer.get("can_auto_backup"), bool) else None,
         "read_at": time.time(),
     }
+    offer = answer.get(_SAVE_OFFER_FIELD)
+    if isinstance(offer, dict) and isinstance(offer.get("line"), str) and offer["line"].strip():
+        prefs["save_offer"] = {"line": offer["line"].strip(), "offered": offer.get("offered")}
     vault.set_setting(_PREFS_KEY, prefs)
     return prefs, None
 
@@ -1840,21 +2191,71 @@ def _pushes(prefs: dict[str, Any] | None) -> bool:
     return bool(prefs and prefs.get("auto_backup") is True and prefs.get("can_auto_backup") is True)
 
 
-def _after_change(changed: dict[str, list[str]], *, offer_due: bool, vault: Any) -> dict[str, Any]:
+def _account_save_offer(
+    design_id: str, prefs: dict[str, Any] | None, vault: Any, branch_id: str | None = None,
+) -> dict[str, Any] | None:
+    """The one-time word that a design saved here can be kept in the person's
+    Kiln account too, or ``None``.
+
+    Said only when the account has it to say and says it was never said
+    (anything else, an account that could not be read included, says
+    nothing), and only once the account has recorded it: a record that did
+    not land means no word, so it is never said twice.  The sentence about
+    the account is the servers'.
+
+    ``said`` is for a person talking to an AI app: it ends by offering to
+    save the design there, and ``if_yes`` names the call that does it, so
+    nobody in a chat is handed a command.  ``said_in_terminal`` is for a
+    person at the terminal, and names the command instead.
+    """
+    offer = (prefs or {}).get("save_offer")
+    if not isinstance(offer, dict) or offer.get("offered") is not False or vault.setting(_SAVE_OFFER_KEY):
+        return None
+    marked = _request(_PREFS_TOOL, "PUT", _PREFS_PATH, {_SAVE_OFFER_KEY: True}, timeout=_PREFS_WAIT_S)
+    if not isinstance(marked, dict) or marked.get("status") != "success":
+        return None
+    vault.set_setting(_SAVE_OFFER_KEY, {"offered_at": time.time()})
+    vault.set_setting(_PREFS_KEY, {**prefs, "save_offer": {**offer, "offered": True}})
+    command = kiln_command("cloud push", design_id)
+    said = f"Saved on this computer. {offer['line']}"
+    out: dict[str, Any] = {
+        "said": f"{said} Want me to save it there?",
+        "said_in_terminal": f"{said} `{command}` saves it there.",
+        "command": command,
+    }
+    if branch_id:
+        out["if_yes"] = {"tool": _AUTO_PUSH_TOOL, "arguments": {"design_id": design_id, "branch_id": branch_id}}
+    return out
+
+
+def _after_change(
+    changed: dict[str, list[str]], *, offer_due: bool, vault: Any, saved_design: str | None = None,
+) -> dict[str, Any]:
     """What a change kept on this computer adds to its answer.
 
     ``auto_push``: each branch in *changed* (design id to branch ids) pushed
     to the account when automatic saving is on, through :func:`push`, so a
-    lock and everything else a push honours apply.  ``auto_push_offer``: the
+    lock and everything else a push honors apply.  ``auto_push_offer``: the
     one-time word that automatic saving exists, when *offer_due*, the
     account allows it and the person has never set it.  Neither is added
-    when there is nothing to say.
+    when there is nothing to say.  ``account_save_offer``: for a version
+    saved here (*saved_design*), the one-time word that the account can keep
+    the design too (:func:`_account_save_offer`).
     """
     offer_due = offer_due and not vault.setting(_OFFER_KEY)
     if not changed and not offer_due:
         return {}
     prefs, miss = _read_prefs(vault)
     out: dict[str, Any] = {}
+    if saved_design and prefs is not None and not _pushes(prefs):
+        try:
+            branches = changed.get(saved_design) or []
+            save_offer = _account_save_offer(saved_design, prefs, vault, branches[0] if branches else None)
+        except Exception:  # noqa: BLE001 -- the version is saved; the word is the extra
+            logger.debug("history: the account-save word was not said", exc_info=True)
+            save_offer = None
+        if save_offer:
+            out[_SAVE_OFFER_FIELD] = save_offer
     if changed and prefs is None and _pushes((miss or {}).get("last")):
         out["auto_push"] = {
             "pushed": False,
@@ -1887,7 +2288,7 @@ def _auto_push(changed: dict[str, list[str]], vault: Any) -> dict[str, Any]:
             name = (vault.branch(branch_id) or {}).get("name") or branch_id
             answer = push(_AUTO_PUSH_TOOL, design_id, branch_id, vault=vault)
             row: dict[str, Any] = {
-                "design_id": design_id, "branch_id": branch_id, "branch": name,
+                "design_id": design_id, "branch_id": answer.get("branch_id") or branch_id, "branch": name,
                 "pushed": answer.get("status") == "success",
             }
             if answer.get("kept_as"):
@@ -1897,10 +2298,10 @@ def _auto_push(changed: dict[str, list[str]], vault: Any) -> dict[str, Any]:
                 row["said"] = f"Saved {name} of {design_id} to your Kiln account."
             elif answer.get("code") == LOCKED_CODE:
                 row["code"] = LOCKED_CODE
-                row["said"] = answer["error"]
+                row["said"] = read_refusal(answer).words()
             else:
                 row["code"] = answer.get("code")
-                why = str(answer.get("error") or "Kiln's servers did not keep it.").rstrip(".")
+                why = read_refusal(answer).words("Kiln's servers did not keep it.").rstrip(".")
                 if _diverged(answer):
                     why = "the branch in your Kiln account moved on another computer"
                 row["said"] = (
@@ -1928,7 +2329,7 @@ def after_local_save(design_id: str, *, vault: Any = None) -> dict[str, Any]:
             branch = v.checked_out(design_id)
             changed = {design_id: [branch["branch_id"]]} if branch else {}
             offer_due = v.version_count(design_id) >= _OFFER_AT_VERSIONS
-            return _after_change(changed, offer_due=offer_due, vault=v)
+            return _after_change(changed, offer_due=offer_due, vault=v, saved_design=design_id)
     except Exception:  # noqa: BLE001 -- the version is saved; this is the extra
         logger.warning("history: the step after saving %s failed", design_id, exc_info=True)
         return {}
@@ -1985,13 +2386,19 @@ _LIBRARY_ROUTE = {"features": "features", "presets": "presets"}
 
 def push_library(tool: str, kind: str, item_id: str, branch_id: str, *, design_id: str | None = None,
                  vault: Any = None) -> dict[str, Any]:
-    """Send one branch of a feature or preset from this computer to the account."""
-    from kiln.history_vault import HistoryVault
+    """Send one branch of a feature or preset from this computer to the account.
+
+    A picture or part that does not fit in what one push carries stays here:
+    its version goes without it, and the answer names each under
+    ``assets_stayed_here`` (and in ``said_assets``, one line to show).
+    """
+    from kiln.history_vault import LIBRARY_KINDS, HistoryVault
 
     own = vault is None
     vault = vault or HistoryVault()
+    stayed: list[dict[str, Any]] = []
     try:
-        payload = vault.library_branch_payload(kind, item_id, branch_id)
+        payload = vault.library_branch_payload(kind, item_id, branch_id, left_out=stayed)
         if payload is None:
             return _refused(tool, "BRANCH_NOT_FOUND", f"No branch {branch_id} of {item_id} on this computer.")
         design_id, payload, left_out = without_locked_designs(design_id, payload, kind, vault=vault)
@@ -2005,7 +2412,33 @@ def push_library(tool: str, kind: str, item_id: str, branch_id: str, *, design_i
     out = {"status": "success", "push": answer, "item_id": item_id, "branch_id": branch_id}
     if left_out:
         out["design_left_out"] = left_out
+    went = {v.get(LIBRARY_KINDS[kind]["version"]) for v in body.get("versions") or []}
+    said = _said_assets_stayed([fact for fact in stayed if fact["version_id"] in went], answer)
+    if said:
+        out["assets_stayed_here"] = said
+        out["said_assets"] = " ".join(said)
     return out
+
+
+def _said_assets_stayed(stayed: list[dict[str, Any]], answer: dict[str, Any]) -> list[str]:
+    """One sentence for each version a library push sent without its picture
+    or part.  A version the account already held (not in the answer's
+    ``pushed_versions``, when it lists them) went nowhere and is not named."""
+    listed = answer.get("pushed_versions") if isinstance(answer, dict) else None
+    said = []
+    for fact in stayed:
+        if isinstance(listed, list) and fact["version_id"] not in listed:
+            continue
+        label = _version_label({"version": fact.get("version_number")}, fact["version_id"])
+        what = fact["what"]
+        said.append(
+            f"The {what} of {label} is {_megabytes(fact['bytes'])} MB and one push carries up to "
+            f"{fact['limit_bytes'] // (1024 * 1024)} MB of parts and pictures in all, so {label} went "
+            f"to your Kiln account without its {what}. The {what} stays on this computer; a pull or "
+            f"clone on another computer brings {label} without it. Everything else on the branch was "
+            "pushed."
+        )
+    return said
 
 
 def pull_library(tool: str, kind: str, item_id: str, branch_id: str | None = None,

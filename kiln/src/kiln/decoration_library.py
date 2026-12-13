@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from kiln.plain_words import listed as _listed
 from kiln.text_fonts import resolve_text_font
 
 _logger = logging.getLogger(__name__)
@@ -50,7 +51,7 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
     "text": {"depth_mm": 0.4, "mode": "deboss", "image_style": "auto"},
     "procedural_texture": {"depth_mm": 0.0, "mode": "multicolor", "image_style": "auto"},
     "ai_texture": {"depth_mm": 0.0, "mode": "multicolor", "image_style": "auto"},
-    # A single-color physical relief (no colour split) — the real carve
+    # A single-color physical relief (no color split) — the real carve
     # depth lives in the decoration's own texture_params, so this is only
     # the "nobody's ever printed this one before" fallback; 1.2mm/deboss
     # mirrors apply_geometric_texture's own catalog default for every
@@ -382,7 +383,7 @@ def save_decoration(
     if content_type not in _VALID_CONTENT_TYPES:
         raise ValueError(
             f"Invalid content_type '{content_type}'; "
-            f"must be one of {sorted(_VALID_CONTENT_TYPES)}"
+            f"must be one of {_listed(sorted(_VALID_CONTENT_TYPES))}"
         )
     if not source_path and not content_path and not content_data:
         raise ValueError(
@@ -686,7 +687,8 @@ def _replay_note(answer: dict[str, Any]) -> dict[str, Any]:
     not replayed: the plan, said once, or why the servers did not answer."""
     from kiln.served_answer import classify_answer, clause, fields
 
-    if str(answer.get("code") or "") == "TIER_REQUIRED":
+    miss = classify_answer(answer)
+    if miss is not None and miss.code == "TIER_REQUIRED":
         note: dict[str, Any] = {
             "note": (
                 "Used the standard settings. Kiln Pro replays the settings "
@@ -696,7 +698,6 @@ def _replay_note(answer: dict[str, Any]) -> dict[str, Any]:
         if answer.get("upgrade_url"):
             note["upgrade_url"] = answer["upgrade_url"]
         return note
-    miss = classify_answer(answer)
     if miss is None:
         return {}
     return {

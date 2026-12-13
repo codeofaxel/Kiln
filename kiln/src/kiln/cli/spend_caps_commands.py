@@ -45,6 +45,7 @@ from kiln.cli.auth_commands import (
     _http_get,
     _http_post,
 )
+from kiln.cli.output import NO_SENTENCE, said_to_a_person
 
 # Where the user toggles the opt-in flag — printed in every "opt-in
 # off" error message so they know exactly where to go next.
@@ -78,8 +79,8 @@ def _require_signin_bearer() -> str:
 
 def _http_post_authed(path: str, body: dict[str, Any]) -> dict[str, Any]:
     """POST authed; never throws on 4xx — returns the JSON envelope so
-    we can pattern-match on ``error`` (OPT_IN_REQUIRED / RATE_LIMITED /
-    below_floor / etc.)."""
+    its refusal's code (OPT_IN_REQUIRED / RATE_LIMITED / below_floor / etc.)
+    can be read (:func:`kiln.served_answer.read_refusal`)."""
     bearer = _require_signin_bearer()
     return _http_post(path, body, bearer=bearer)
 
@@ -101,8 +102,13 @@ def _surface_envelope_error(resp: dict[str, Any], default: str) -> click.ClickEx
     """Map a non-success REST envelope to a click.ClickException with
     a human-friendly message that calls out OPT_IN_REQUIRED /
     RATE_LIMITED specially."""
-    code = str(resp.get("error") or "ERROR").upper()
-    msg = resp.get("message") or resp.get("error") or default
+    from kiln.served_answer import read_refusal
+
+    # The refusal's code word decides; a person reads its sentence, or the
+    # command's own.
+    refusal = read_refusal(resp)
+    code = (refusal.code or "ERROR").upper()
+    msg = said_to_a_person(refusal.words(default))
     if code == "OPT_IN_REQUIRED":
         url = resp.get("enable_url") or _ENABLE_URL
         return click.ClickException(
@@ -134,14 +140,18 @@ def _surface_envelope_error(resp: dict[str, Any], default: str) -> click.ClickEx
             "details, and write to adam@kiln3d.com if it wasn't you."
         )
     if code == "BELOW_FLOOR":
-        cap = resp.get("cap") or "?"
-        floor = resp.get("floor_cents")
+        which = {"per_order": "per-order cap", "monthly": "monthly cap"}.get(str(resp.get("cap") or ""), "cap")
+        try:
+            floor = f" of ${int(resp.get('floor_cents')) / 100:,.0f}"
+        except (TypeError, ValueError):
+            floor = ""
         return click.ClickException(
-            f"That value is below the protective floor.  cap={cap}, "
-            f"floor_cents={floor}.  You can RAISE caps; you cannot "
-            "LOWER them below the default ($500 / $2,000)."
+            f"That's below the lowest your {which} can go{floor}. You can raise "
+            "a cap, but not set it below its default ($500 per order, $2,000 a month)."
         )
-    return click.ClickException(f"{msg}  (code={code})")
+    if msg == NO_SENTENCE:
+        msg = default
+    return click.ClickException(msg)
 
 
 # ---------------------------------------------------------------------------
@@ -182,8 +192,9 @@ def cmd_show(as_json: bool) -> None:
             "Session expired.  Run `kiln signin` to sign in again."
         )
     if code >= 400 or not body.get("success"):
+        loaded = said_to_a_person(body.get("message"))
         raise click.ClickException(
-            body.get("error") or f"Could not load spend caps (HTTP {code})."
+            loaded if loaded != NO_SENTENCE else "Kiln couldn't load your spend caps just now. Try again in a moment."
         )
     if as_json:
         click.echo(json.dumps(body, indent=2, sort_keys=True))
@@ -358,7 +369,7 @@ def cmd_approve_order(order_id: str, max_dollars: float) -> None:
     order_id = (order_id or "").strip()
     if not order_id or max_dollars <= 0:
         raise click.ClickException(
-            "Need a non-empty <order_id> and --max > 0."
+            "Give the order id and a `--max` above 0."
         )
 
     resp = _http_post_authed(

@@ -24,6 +24,7 @@ import logging
 import os
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.tool_annotations import destructive, read_only
 
 _logger = logging.getLogger(__name__)
@@ -39,7 +40,14 @@ def run_home(*, axes: str = "XYZ", printer_name: str | None = None, action: str 
     """The one door every surface calls -- for both verbs."""
     import kiln.server as _srv
     from kiln.hotend_safety import MOLTEN_FILAMENT_WARNING
-    from kiln.printers.base import HomingUnsupported, ModelDeclarationRequired, PlateClearRequired, PrinterError
+    from kiln.printer_model_check import MISMATCH_CODE
+    from kiln.printers.base import (
+        HomingUnsupported,
+        ModelDeclarationRequired,
+        PlateClearRequired,
+        PrinterError,
+        PrinterModelDisagrees,
+    )
     from kiln.registry import PrinterNotFoundError
 
     tool_name = "park_head" if action == "park" else "home_axes"
@@ -68,30 +76,48 @@ def run_home(*, axes: str = "XYZ", printer_name: str | None = None, action: str 
         if not result.success:
             code = f"{action.upper()}_FAULT" if result.error_code else f"{action.upper()}_FAILED"
             return _srv._error_dict(result.message, code=code, extra={action: payload})
+        if action == "park" and not options.get("plan_only"):
+            # The lesson offer for this printer's resting spot, where one
+            # applies.
+            from kiln import bench
+
+            payload.update(bench.offer_fields(adapter, [action], "motion_park"))
         return payload
     except PlateClearRequired as exc:
         return _srv._error_dict(
-            str(exc), code="PLATE_CLEAR_REQUIRED",
+            _plain_words.sentence(exc), code="PLATE_CLEAR_REQUIRED",
             extra={"outcome": "failed", "snapshot_path": exc.snapshot_path, "plate_clear_required": True},
         )
     except ModelDeclarationRequired as exc:
         return _srv._error_dict(
-            str(exc), code="PRINTER_MODEL_REQUIRED",
-            extra={"outcome": "failed", "printer_model_required": True},
+            _plain_words.sentence(exc), code="PRINTER_MODEL_REQUIRED",
+            extra={"outcome": "failed", "printer_model_required": True, **_learn(adapter, action)},
         )
+    except PrinterModelDisagrees as exc:
+        return _srv._error_dict(str(exc), code=MISMATCH_CODE, extra={"outcome": "failed"})
     except HomingUnsupported as exc:
         # Why there was no plan (offline, signed out, unanswered, refused)
         # rides beside the sentence, never inside it.
         why = getattr(exc, "why_fields", None)
         return _srv._error_dict(
-            str(exc), code="UNSUPPORTED",
-            extra={"outcome": "failed", **(why if isinstance(why, dict) else {})},
+            _plain_words.sentence(exc), code="UNSUPPORTED",
+            extra={"outcome": "failed", **(why if isinstance(why, dict) else {}), **_learn(adapter, action)},
         )
     except (PrinterError, RuntimeError) as exc:
-        return _srv._error_dict(f"Failed to {action}: {exc}", extra={"outcome": "failed"})
+        return _srv._error_dict(f"Kiln couldn't {action}: {_plain_words.said(exc)}.", extra={"outcome": "failed"})
     except Exception as exc:
         _logger.exception("Unexpected error in %s", tool_name)
-        return _srv._error_dict(f"Unexpected error in {tool_name}: {exc}", code="INTERNAL_ERROR")
+        return _srv._error_dict(f"Kiln couldn't {action}: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
+
+
+def _learn(adapter: Any, action: str) -> dict[str, Any]:
+    """The one offer of a lesson that can teach what refused *action*
+    (:func:`kiln.bench.offer_fields`), or ``{}``: a home or a park is
+    offered as a walk only when Kiln has one on offer for this printer and
+    move; otherwise the refusal stands as it is."""
+    from kiln import bench
+
+    return bench.offer_fields(adapter, [action], "motion_refusal")
 
 
 def _gated(tool_name: str, args: dict[str, Any]) -> dict[str, Any] | None:
@@ -125,24 +151,21 @@ def home_axes(
     Refused while a print is running, and while one is paused (the head is
     over the part and homing travels).
 
-    Where the connected model's own start-sequence homing is served one plan at a time through Kiln's hosted service for a printer paired to your Kiln sign-in, free, and kept on your machine so it works offline — raise first, home X, Z found the way
-    the maker finds it, park off the plate — it runs that, one described
-    motion at a time.  A bare ``G28`` from an unknown height is exactly the
-    move that family's own sequences avoid, so a Bambu model whose sequence
-    is not served here is refused rather than guessed.  Other backends send
+    Where the connected model's own start-sequence homing is served one plan at a time through Kiln's hosted service for a printer paired to your Kiln sign-in, free, and kept on your machine so it works offline,
+    it runs that, one described motion at a time.  A Bambu model whose
+    sequence is not served here is refused rather than guessed.  Other backends send
     the firmware's own ``G28`` and say so (``sequence_source:
-    "firmware_home_routine"``) -- but only after the catalogue's motion
+    "firmware_home_routine"``) -- but only after the catalog's motion
     record for the declared ``printer_model`` has answered how that routine
     finds Z: on a machine whose Z home presses a probe or the nozzle onto
     the plate (most of them) the tool asks for ``plate_clear`` first, on
     the few whose Z home cannot touch the plate it runs unasked, and with
-    no ``printer_model`` declared, or one the catalogue does not know, it
+    no ``printer_model`` declared, or one the catalog does not know, it
     refuses and says which key to set (code ``PRINTER_MODEL_REQUIRED``).
     Homing X and Y alone never needs the record.  The plan's first step
     says what the person will see -- what descends and where, in the
-    vendor's words -- and whether the routine travels sideways before Z is
-    known; on a Klipper or USB Marlin machine the unit's own config or
-    reports settle the cells the maker left blank, and the plan says so.
+    vendor's words -- and whether the head moves sideways before Z is
+    homed, and names its source.
 
     Branch on ``outcome``: ``confirmed`` (the printer was seen at home),
     ``accepted`` (sent, not refused, not read back — the honest answer on
@@ -199,17 +222,15 @@ def park_head(
     """Move the print head somewhere safe, away from the plate, and leave it there.
 
     The retreat, as distinct from ``home_axes`` (the measurement).  A park
-    NEVER homes Z and never heats: it raises the head the vendor's way,
-    homes X (an endstop -- nothing is touched), and travels to the model's
-    own off-plate spot -- on a Bambu, the position the machine itself
-    flushes at, served one plan at a time through Kiln's hosted service for a printer paired to your Kiln sign-in, free, and kept on your machine so it works offline.  On
+    NEVER homes Z and never heats: it raises the head, homes X, and
+    travels to the model's own off-plate spot -- on a Bambu, served one plan at a time through Kiln's hosted service for a printer paired to your Kiln sign-in, free, and kept on your machine so it works offline.  On
     Marlin, Klipper and RepRapFirmware the firmware's own home position IS
-    the park, chosen by whoever configured the machine -- and the catalogue's
+    the park, chosen by whoever configured the machine -- and the catalog's
     motion record for the declared ``printer_model`` decides how much of it
     is sent: on a machine whose Z home presses a probe or the nozzle onto
     the plate (most of them), park homes X and Y only and leaves Z alone;
     on the few whose Z home cannot touch the plate, the full home.  With no
-    ``printer_model`` declared, or one the catalogue does not know, park
+    ``printer_model`` declared, or one the catalog does not know, park
     refuses and says which key to set (code PRINTER_MODEL_REQUIRED).  A
     Bambu model whose spot is not served here refuses by name rather than
     guessing a coordinate, and says to use the screen's jog controls, Z up
@@ -294,7 +315,7 @@ def run_plate(*, printer_name: str | None = None) -> dict[str, Any]:
         return _plate_answer(adapter, target_name, plate_occupancy(adapter))
     except Exception as exc:
         _logger.exception("Unexpected error in plate status")
-        return _srv._error_dict(f"Unexpected error reading the plate record: {exc}", code="INTERNAL_ERROR")
+        return _srv._error_dict(f"Kiln couldn't finish reading the plate record: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
 
 
 def clear_plate(*, printer_name: str | None = None, note: str = "") -> dict[str, Any]:
@@ -325,7 +346,7 @@ def clear_plate(*, printer_name: str | None = None, note: str = "") -> dict[str,
         return answer
     except Exception as exc:
         _logger.exception("Unexpected error in plate clear")
-        return _srv._error_dict(f"Unexpected error reading the plate record: {exc}", code="INTERNAL_ERROR")
+        return _srv._error_dict(f"Kiln couldn't finish reading the plate record: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
 
 
 def plate_status(printer_name: str | None = None) -> dict[str, Any]:
@@ -342,7 +363,7 @@ def plate_status(printer_name: str | None = None) -> dict[str, Any]:
     camera could settle it.
 
     Why it matters: ``home_axes`` and ``park_head`` start with the vendor's
-    raise and then cross the head's row a few millimetres up -- and a
+    raise and then cross the head's row a few millimeters up -- and a
     collision there raises no fault.  When the record names a part taller
     than that raise, both refuse and say so; a ``clear`` record is what
     lets them stop asking about the row.  A Z home that presses the nozzle
@@ -404,11 +425,18 @@ def look_at_plate(
     describes a part someone took off -- look before you ask a person.
 
     A print held with ``ALWAYS_ALLOW_LOOK_FIRST`` carries a frame the same
-    way: always allow is on for that printer, nobody is being asked, so
-    the bed is looked at first.  Judge that frame here with ``seen`` and
-    start the print again; the picture is kept with the print's record.
-    If you cannot tell, say ``occupied`` -- the person is then the one who
-    says the bed is clear.
+    way: nobody is being asked about it (always allow, or a standing window
+    while the plate record names a part), so the bed is looked at first.  Judge that frame here with ``seen`` and start the print again;
+    the picture is kept with the print's record.  Beside a part on record,
+    ``seen="as_recorded"`` says that part is all that is on the bed.  If
+    you cannot tell, say ``occupied`` -- the person is then the one who
+    decides.
+
+    A recovery held with ``RECOVERY_NEEDS_A_YES`` (a file that picks a
+    stopped print up again on its part) carries a frame too, and that one is
+    for the person: show it to them.  Only their own yes to the print starts
+    it; no answer here does.  ``seen="clear"`` there says the part is gone,
+    and the recovery is dropped: the print starts over from the beginning.
 
     When the PERSON tells you the bed is clear -- typed to you in a chat,
     after a refusal that says a part is on it -- pass their words exactly
@@ -434,7 +462,9 @@ def look_at_plate(
     Args:
         printer_name: Which printer.  Omit for the default one.
         seen: Omit to fetch the picture.  ``"clear"`` or ``"occupied"`` to
-            record what you saw in the picture you were just given.
+            record what you saw in the picture you were just given;
+            ``"as_recorded"`` when the plate record names parts and they
+            are all that is on it.
         person_says: The person's own words that the bed is clear, exactly
             as they typed them.  Not with ``seen``.
 
@@ -457,7 +487,7 @@ def look_at_plate(
         if person_says is not None:
             if seen is not None:
                 return _srv._error_dict(
-                    "Pass seen (what you saw in the picture) or person_says (what the person told you), not both.",
+                    "Pass seen (what you saw in the picture) or `person_says` (what the person told you), not both.",
                     code="INVALID_INPUT",
                 )
             return _record_persons_word(adapter, target_name, str(person_says))
@@ -484,25 +514,35 @@ def look_at_plate(
                     "empty or seen=\"occupied\" if anything is on it. If you cannot tell, say occupied."
                 ),
             }
-            # The picture travels as an image block, never as text.  A real
-            # frame is ~220,000 characters of base64 (a 167 KB A1 frame), and
-            # a host that reads results as text refuses one that size whole --
-            # the record beside it lost too (measured on the monitor door).
-            # A host that cannot open files still sees an image.
+            # The picture travels as an image block, never as text, so the
+            # record beside it always arrives and a host that cannot open
+            # files still sees an image.
             return [answer, _picture(found)]
 
-        if seen not in ("clear", "occupied"):
+        if seen not in plate_state.SEEN_VERDICTS:
             return _srv._error_dict(
-                'seen must be "clear" (nothing on the plate) or "occupied" (something is on it).',
+                '`seen` must be `clear` (nothing on the plate), `occupied` (something is on it), or '
+                '`as_recorded` (only the parts the plate record names).',
                 code="INVALID_INPUT",
             )
+        before = plate_state.read(adapter)
+        if seen == plate_state.SEEN_AS_RECORDED and not (before.occupied and before.jobs):
+            return _srv._error_dict(
+                'The plate record names no part on this plate, so there is nothing to be "as recorded": '
+                'say seen="clear" if the bed is empty, or seen="occupied" if anything is on it.',
+                code="INVALID_INPUT", extra={"plate": before.to_dict()},
+            )
+        # A recovery waiting on the part is dropped by a look that sees the
+        # plate empty (the record no longer holds its part), never started.
+        dropped = plate_state.recoveries_waiting(adapter, before) if seen == plate_state.SEEN_CLEAR else []
         # An agent is calling this tool, so an agent is what did the looking.
         # A person's own statement has its own doors (`kiln plate clear`,
         # plate_clear=true on home_axes or park_head, their words passed as
         # person_says) and is recorded as theirs.
         status = plate_state.mark_from_camera(adapter, seen=seen, judged_by="agent")
         state = plate_state.read(adapter)
-        if status is None or state.status != seen:
+        written = "occupied" if seen == plate_state.SEEN_AS_RECORDED else seen
+        if status is None or state.status != written:
             return _srv._error_dict(
                 "What you saw could not be recorded against this printer: "
                 + (state.note or "the record did not take."),
@@ -511,15 +551,28 @@ def look_at_plate(
         answer: dict[str, Any] = {"success": True, "printer_name": target_name, "plate": state.to_dict()}
         if seen == "clear" and (up := _next_up(target_name)) is not None:
             answer["next_up"] = up
-        if seen == "occupied":
+        if seen == "occupied" and before.occupied and before.jobs:
+            answer["next"] = (
+                f"No print starts beside {before.parts_named()} without the person: the next start asks them. "
+                "If the person tells you the bed is clear, pass their exact words as person_says; do not "
+                "write them yourself."
+            )
+        elif seen == "occupied":
             answer["next"] = (
                 "A print will not start onto this bed. If the person tells you the bed is clear, pass "
                 "their exact words as person_says; do not write them yourself."
             )
+        if seen == plate_state.SEEN_AS_RECORDED:
+            answer["next"] = (
+                f"A print planned beside {state.parts_named()} can start now; any other print waits until the "
+                "plate is cleared."
+            )
+        if dropped:
+            answer["next"] = plate_state.recoveries_dropped_sentence(dropped, before)
         return answer
     except Exception as exc:
         _logger.exception("Unexpected error in look_at_plate")
-        return _srv._error_dict(f"Unexpected error looking at the plate: {exc}", code="INTERNAL_ERROR")
+        return _srv._error_dict(f"Kiln couldn't finish looking at the plate: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
 
 
 def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str, Any]:
@@ -543,7 +596,7 @@ def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str
         return _srv._error_dict(
             f"Kiln's record does not say a part is on {target_name}'s bed, so there is nothing for the "
             "person's word to settle. Before a print starts with nobody asked, the bed is looked at: call "
-            "look_at_plate with no arguments, look at the picture, and say what you see.",
+            "`look_at_plate` with no arguments, look at the picture, and say what you see.",
             code="PLATE_NOTHING_TO_SETTLE", extra={"plate": state.to_dict()},
         )
     answered = plate_state.plate_word_answer()
@@ -554,6 +607,7 @@ def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str
             code="PLATE_WORD_NOT_CONFIRMED", extra={"plate": state.to_dict()},
         )
     direct = answered == plate_state.WORD_CONFIRMED
+    before, dropped = state, plate_state.recoveries_waiting(adapter, state)
     plate_state.mark_clear(
         adapter,
         plate_state.SAID_DIRECTLY if direct else plate_state.SAID_IN_CHAT,
@@ -585,6 +639,9 @@ def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str
         # second start from here would race it.
         answer["next_up"] = up
         answer["next"] = f"The bed is on record as clear. {up['sentence']} Tell the person; do not start it again."
+    if dropped:
+        up_line = f" {answer['next_up']['sentence']} Tell the person; do not start it again." if "next_up" in answer else ""
+        answer["next"] = plate_state.recoveries_dropped_sentence(dropped, before) + up_line
     return answer
 
 

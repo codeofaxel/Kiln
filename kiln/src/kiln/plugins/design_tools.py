@@ -14,9 +14,41 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.tool_annotations import creates, read_only
 
 _logger = logging.getLogger(__name__)
+
+
+def _say_bed(response: dict[str, Any], stl_path: str) -> None:
+    """Say on a compile's reply which bed the part was held to, if any
+    (``bed_used``), and lead with it when the part does not fit that bed.
+    Never raises."""
+    try:
+        from kiln.assumed_bed import REPLY_KEY, assumed_bed
+        from kiln.printers.bed_fit import compute_mesh_bbox
+
+        box = compute_mesh_bbox(stl_path)
+        span = tuple(box[f"{a}_max"] - box[f"{a}_min"] for a in "xyz") if box else None
+        bed = assumed_bed()
+        response[REPLY_KEY] = bed.to_dict(span)
+        misfit = bed.misfit(span)
+        if misfit:
+            response.setdefault("warnings", []).append(misfit)
+            response["message"] = f"{misfit} {response.get('message') or ''}".strip()
+    except Exception:  # noqa: BLE001 -- the compile is returned whatever this does
+        _logger.debug("compile: bed not said", exc_info=True)
+
+
+def _compile_failed(exc: BaseException) -> dict[str, Any]:
+    """The reply for an OpenSCAD compile that failed with *exc*: the
+    sentence for the person, and a code for the agent: the failure's own
+    code when it names one, ``OPENSCAD_COMPILE_ERROR`` when OpenSCAD could
+    not build the model, ``INTERNAL_ERROR`` for anything else."""
+    code = getattr(exc, "code", None)
+    if not isinstance(code, str) or not code:
+        code = "OPENSCAD_COMPILE_ERROR" if isinstance(exc, ValueError) else "INTERNAL_ERROR"
+    return {"success": False, "error": _plain_words.sentence(exc), "code": code, **_plain_words.detail_field(exc)}
 
 
 def _public_template_summary(template: dict[str, Any]) -> dict[str, Any]:
@@ -69,6 +101,29 @@ def _load_figure_miss(material: str, miss: Any) -> dict[str, Any]:
         "success": False,
         "load_checked": False,
         "code": "LOAD_FIGURES_UNAVAILABLE",
+        "error": text,
+        "retryable": miss.no_answer,
+        **served_answer.fields(miss),
+    }
+
+
+def _environment_check_miss(miss: Any) -> dict[str, Any]:
+    """The answer when no environment check came back: the part is unchecked
+    for where it will live, and the reason, never a verdict."""
+    from kiln import served_answer
+
+    text = served_answer.sentence(
+        miss,
+        feature="environment check",
+        on_the_line="The environment check says whether this material suits where the part will live",
+        cannot="make that check",
+        wont="gives no verdict: treat the part as unchecked for that environment, never as recommended",
+        then="ask again",
+    )
+    return {
+        "success": False,
+        "checked": False,
+        "code": "ENVIRONMENT_CHECK_UNAVAILABLE",
         "error": text,
         "retryable": miss.no_answer,
         **served_answer.fields(miss),
@@ -159,7 +214,7 @@ class _DesignToolsPlugin:
                 material: Optional material override (e.g. "petg"). If not
                     provided, the system recommends the best material.
             """
-            from kiln.design_intelligence import get_design_constraints
+            from kiln.design_intelligence import get_design_constraints, with_design_notes_note
 
             try:
                 analysis = get_design_constraints(
@@ -168,12 +223,12 @@ class _DesignToolsPlugin:
                 )
                 result = analysis.to_dict()
                 result["success"] = True
-                return result
+                return with_design_notes_note(result)
             except Exception as exc:
                 _logger.error(
                     "analyze_design_requirements failed: %s", exc, exc_info=True,
                 )
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Build a generation prompt"))
         def build_generation_prompt(
@@ -186,21 +241,20 @@ class _DesignToolsPlugin:
 
             This is the best pre-generation tool for original designs. It takes
             a natural-language idea and appends manufacturing constraints,
-            printer-fit limits, and material guidance so text-to-3D backends
-            receive a prompt grounded in real printability constraints.
+            printer-fit limits, and material guidance, so the design you write
+            is grounded in real printability constraints.
 
-            When provider is specified, the prompt length is optimized for that
-            backend. Use provider="openscad" for maximum constraint injection
-            (100K chars), "meshy" for lean prompts (600 chars), or omit for
-            the default limit.
+            ``provider`` sets the length budget. Use provider="openscad" for
+            the full set of constraints, or omit it for the default limit.
 
             Args:
                 requirements: Natural language description of the desired part.
                 material: Optional material override (e.g. "petg").
                 printer_model: Optional printer model ID (e.g. "bambu_a1").
-                provider: Optional generation provider (e.g. "openscad", "meshy",
-                    "gemini"). Controls prompt length budget.
+                provider: Optional length budget, e.g. "openscad" (the
+                    fullest) or the name of an attached outside service.
             """
+            from kiln.design_intelligence import with_design_notes_note
             from kiln.generation_feedback import enhance_prompt_with_design_intelligence
 
             try:
@@ -210,7 +264,7 @@ class _DesignToolsPlugin:
                     printer_model=printer_model,
                     provider=provider,
                 )
-                return {
+                return with_design_notes_note({
                     "success": True,
                     "prompt": prompt.to_dict(),
                     "message": (
@@ -218,10 +272,10 @@ class _DesignToolsPlugin:
                         f"{len(prompt.constraints_added)} constraints"
                         f"{f' for {provider} provider' if provider else ''}."
                     ),
-                }
+                })
             except Exception as exc:
                 _logger.error("Build generation prompt failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Audit an original design"))
         def audit_original_design(
@@ -234,7 +288,7 @@ class _DesignToolsPlugin:
             build_volume_z: float | None = None,
             nozzle_diameter: float | None = None,
             layer_height: float | None = None,
-            max_overhang_angle: float = 45.0,
+            max_overhang_angle: float | None = None,
         ) -> dict:
             """Run a ruthless audit of an original design before printing.
 
@@ -256,21 +310,26 @@ class _DesignToolsPlugin:
                 requirements: Functional requirements the design must satisfy.
                 material: Optional material constraint (e.g. "petg").
                 printer_model: Optional printer model ID (e.g. "bambu_a1").
-                build_volume_x: Build volume X in mm.  Pass all three of X, Y
-                    and Z to override the printer's build volume; any one
-                    left out means all three are ignored.
-                build_volume_y: Build volume Y in mm.  Pass all three of X, Y
-                    and Z to override the printer's build volume; any one
-                    left out means all three are ignored.
-                build_volume_z: Build volume Z in mm.  Pass all three of X, Y
-                    and Z to override the printer's build volume; any one
-                    left out means all three are ignored.
+                build_volume_x: Build volume X in mm, all three or none.
+                    Used only when no printer is on record and
+                    ``printer_model`` names none Kiln knows; a size given
+                    beside a printer on record is only mentioned.
+                build_volume_y: Build volume Y in mm, all three or none.
+                    Used only when no printer is on record and
+                    ``printer_model`` names none Kiln knows; a size given
+                    beside a printer on record is only mentioned.
+                build_volume_z: Build volume Z in mm, all three or none.
+                    Used only when no printer is on record and
+                    ``printer_model`` names none Kiln knows; a size given
+                    beside a printer on record is only mentioned.
                 nozzle_diameter: Nozzle diameter in mm.  Leave unset for the
                     nozzle Kiln has for ``printer_model``, else the stock
                     size; the report says which it used.
                 layer_height: Layer height in mm.
                 max_overhang_angle: Supportless overhang threshold in degrees.
+                    Left out, the material's own limit.
             """
+            from kiln.design_intelligence import with_design_notes_note
             from kiln.original_design import audit_original_design as _audit
 
             try:
@@ -298,6 +357,9 @@ class _DesignToolsPlugin:
                 )
                 result = audit.to_dict()
                 result["success"] = True
+                from kiln.assumed_bed import REPLY_KEY, assumed_bed
+
+                result[REPLY_KEY] = assumed_bed(printer_model or None, stated=build_volume).to_dict()
                 # The printability verdict leads, and a design that is not
                 # ready says why: the one thing that stops it, or, when no
                 # one thing does, everything that counts against it.
@@ -319,12 +381,15 @@ class _DesignToolsPlugin:
                         r if r.endswith((".", "!", "?")) else f"{r}." for r in rest
                     )
                 result["message"] = f"{said}  {outcome}".strip()
-                return result
+                # The part that was checked goes on the 3D stage beside the
+                # answer; the stage reads the file this key names.
+                result["stage_mesh_path"] = file_path
+                return with_design_notes_note(result)
             except ValueError as exc:
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.error("Original design audit failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Get material design profile"))
         def get_material_design_profile(material: str) -> dict:
@@ -351,7 +416,7 @@ class _DesignToolsPlugin:
                 return result
             except Exception as exc:
                 _logger.error("Material profile failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("List design materials"))
         def list_design_materials() -> dict:
@@ -383,7 +448,7 @@ class _DesignToolsPlugin:
                 }
             except Exception as exc:
                 _logger.error("List materials failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Recommend a design material"))
         def recommend_design_material(
@@ -398,6 +463,13 @@ class _DesignToolsPlugin:
             material considering mechanical needs, environmental exposure,
             printer capabilities, and ease of printing.  Returns the top
             recommendation with reasoning, warnings, and alternatives.
+
+            The pick is Kiln's, asked of Kiln's servers by a signed-in
+            install (any plan).  When no pick comes (offline, signed out, no
+            answer) the reply is basic (``basic: true``): the plastics this
+            printer can melt, unranked, the cautions for this part in
+            ``warnings``, and a ``message`` saying why there is no pick and
+            what fixes it.
 
             **Which material tool to use:**
 
@@ -414,15 +486,19 @@ class _DesignToolsPlugin:
                     drive extruder (needed for TPU).
                 max_hotend_temp_c: Maximum hotend temperature in Celsius.
             """
-            from kiln.design_intelligence import recommend_material_for_design
+            from kiln.design_intelligence import basic_material_answer, material_pick_for_design
 
             try:
-                rec = recommend_material_for_design(
+                rec, miss = material_pick_for_design(
                     requirements,
                     printer_has_enclosure=printer_has_enclosure,
                     printer_has_direct_drive=printer_has_direct_drive,
                     max_hotend_temp_c=max_hotend_temp_c,
                 )
+                if rec is None:
+                    # No pick: the plastics this printer can melt, the
+                    # cautions for this part, and why.
+                    return basic_material_answer(requirements, max_hotend_temp_c, miss)
                 result = rec.to_dict()
                 result["success"] = True
 
@@ -496,6 +572,8 @@ class _DesignToolsPlugin:
                 # kiln-pro is present the per-exposure verdict is layered on.
                 # Advisory only — never asserts skin-safe, never blocks.
                 from kiln.design_intelligence import (
+                    _SKIN_CONTACT_LEAD,
+                    _SKIN_CONTACT_TAIL,
                     get_skin_contact_floor,
                     use_case_implies_skin_contact,
                 )
@@ -532,11 +610,7 @@ class _DesignToolsPlugin:
                             pass
                         result["skin_contact"] = sc
                         result.setdefault("warnings", []).append(
-                            "SKIN CONTACT: no 3D-printed part is skin-safe, "
-                            "hypoallergenic, or biocompatible. "
-                            + (floor.honesty_note or "")
-                            + " For any mouth, eye, broken-skin, piercing, or "
-                            "implant use, see a medical professional."
+                            f"{_SKIN_CONTACT_LEAD} {floor.honesty_note or ''} {_SKIN_CONTACT_TAIL}"
                         )
 
                 # Bonding caveat (reverse-link to the adhesive intelligence),
@@ -581,7 +655,7 @@ class _DesignToolsPlugin:
                 return result
             except Exception as exc:
                 _logger.error("Material recommendation failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Estimate structural load"))
         def estimate_structural_load(
@@ -674,7 +748,7 @@ class _DesignToolsPlugin:
                 return {**estimate, "success": True}
             except Exception as exc:
                 _logger.error("Load estimation failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Check material for an environment"))
         def check_material_environment(
@@ -684,6 +758,18 @@ class _DesignToolsPlugin:
         ) -> dict:
             """Check whether a material is compatible with an environment, and
             optionally whether it meets the rules the part must meet.
+
+            Kiln answers for the one material and the sentence given: a
+            rating for each thing the sentence names (sunlight, water,
+            vibration, wear, heat and cold, chemicals), the warnings that go
+            with them and ``overall_verdict``.  Every caller gets every
+            warning.  A verdict that a chemical is fine is part of Kiln
+            Business; without it the chemical's
+            rating says no warning is on file, ``warnings`` says so once and
+            ``overall_verdict`` is never ``recommended`` on that chemical's
+            account.  When the check cannot be made (offline, signed out, no
+            answer) the reply says why, ``checked`` is false and there is no
+            verdict: the part is unchecked for that environment.
 
             Args:
                 material: Material ID from the design knowledge base.
@@ -697,35 +783,42 @@ class _DesignToolsPlugin:
                     be made, ``rule_checks.checked`` is false and no
                     requirement is called met.
             """
-            from kiln.design_intelligence import check_environment_compatibility
+            from kiln import _pro_environment_bridge as _environment
 
             try:
-                report = check_environment_compatibility(material, environment)
-                if report is None:
+                answer, miss = _environment.check(material, environment)
+                if miss is not None:
+                    if miss.code == _environment.REFUSED_CODE:
+                        return {"success": False, "code": miss.code, "error": miss.detail}
+                    return _environment_check_miss(miss)
+                if not answer.get("known"):
                     return {
                         "success": False,
                         "error": f"Unknown material: {material}. "
                         "Available: pla, petg, abs, tpu, asa, nylon, polycarbonate.",
                     }
-                result = report.to_dict()
+                result = {key: answer[key] for key in _environment.REPLY_KEYS if key in answer}
                 result["success"] = True
-                # The `chemicals` map in this report is coarse per-class
-                # (fuels/solvents/acids…).  Per-reagent cited verdicts are
-                # served one query at a time by check_chemical_resistance
-                # (kiln-pro, locally or via the hosted API) — this surface
-                # carries only the pointer, never the curated matrix.
-                from kiln.tiers_and_terms import plan_offer
-
-                plan = plan_offer("pro", "A cited verdict for a specific reagent").nudge(
-                    "Safety warnings are free; "
-                    "curated verdicts are part of Kiln Pro: "
-                    "https://kiln3d.com/pricing."
-                )
-                result["cited_chemical_resistance"] = (
+                # One chemical at a time, with its reasons, is another door;
+                # this reply carries only the pointer to it.  The plan a
+                # verdict is part of is said by the answer itself when it
+                # holds one back, so it is said here only when it was not.
+                pointer = (
                     "For a specific reagent (diesel, acetone, bleach, vinegar, "
                     "UV …) with a cited verdict and the as-printed caveat, use "
-                    "check_chemical_resistance." + (f" {plan}" if plan else "")
+                    "check_chemical_resistance."
                 )
+                if "chemical_verdicts_gated" not in result:
+                    from kiln.tiers_and_terms import plan_offer
+
+                    plan = plan_offer("business", "A cited verdict for a specific reagent").nudge(
+                        "Safety warnings are free; "
+                        "curated verdicts are part of Kiln Business: "
+                        "https://kiln3d.com/pricing."
+                    )
+                    if plan:
+                        pointer = f"{pointer} {plan}"
+                result["cited_chemical_resistance"] = pointer
                 if requirements:
                     from kiln._pro_material_rules_bridge import rule_checks
 
@@ -737,7 +830,7 @@ class _DesignToolsPlugin:
                     exc,
                     exc_info=True,
                 )
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         def get_printer_design_capabilities(printer_id: str) -> dict:
             """Get the design capability profile for a printer.
@@ -768,7 +861,7 @@ class _DesignToolsPlugin:
                     exc,
                     exc_info=True,
                 )
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         def list_printer_design_profiles() -> dict:
             """List all known printer design capability profiles."""
@@ -787,7 +880,7 @@ class _DesignToolsPlugin:
                     exc,
                     exc_info=True,
                 )
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Get design template info"))
         def get_design_template_info(template: str) -> dict:
@@ -853,7 +946,7 @@ class _DesignToolsPlugin:
                 return result
             except Exception as exc:
                 _logger.error("Design template failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Browse design templates"))
         def list_design_templates_catalog() -> dict:
@@ -898,7 +991,7 @@ class _DesignToolsPlugin:
                 }
             except Exception as exc:
                 _logger.error("List templates failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Find design templates"))
         def find_design_templates(use_case: str) -> dict:
@@ -952,7 +1045,7 @@ class _DesignToolsPlugin:
                 }
             except Exception as exc:
                 _logger.error("Find templates failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Match design requirements"))
         def match_design_requirements(description: str) -> dict:
@@ -970,18 +1063,18 @@ class _DesignToolsPlugin:
                 description: What the object needs to do (e.g. "outdoor
                     hook that holds a heavy hanging planter").
             """
-            from kiln.design_intelligence import match_requirements
+            from kiln.design_intelligence import match_requirements, with_design_notes_note
 
             try:
                 matched = match_requirements(description)
-                return {
+                return with_design_notes_note({
                     "success": True,
                     "matched_requirements": [m.to_dict() for m in matched],
                     "count": len(matched),
-                }
+                })
             except Exception as exc:
                 _logger.error("Match requirements failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
 
         @mcp.tool(annotations=read_only("Validate design against requirements"))
@@ -1018,10 +1111,10 @@ class _DesignToolsPlugin:
                 result["success"] = True
                 return result
             except ValueError as exc:
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.error("Design validation failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
 
         # ── Troubleshooting, compatibility, and diagnostics ──────────────
@@ -1034,7 +1127,7 @@ class _DesignToolsPlugin:
             """Diagnose a 3D printing problem by material and symptom.
 
             Searches the troubleshooting knowledge base for matching issues
-            and returns root causes, prioritised fixes, prevention tips, and
+            and returns root causes, prioritized fixes, prevention tips, and
             storage/drying requirements for that specific symptom.
 
             Use this when a user reports a print failure, quality issue, or
@@ -1080,7 +1173,7 @@ class _DesignToolsPlugin:
                 return out
             except Exception as exc:
                 _logger.error("Troubleshoot failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Check printer material compatibility"))
         def check_printer_material_compatibility(
@@ -1134,10 +1227,19 @@ class _DesignToolsPlugin:
                         out["note"] = reason["line"]
                         if reason.get("why_generic"):
                             out["why_generic"] = reason["why_generic"]
+                            # The miss this note names, set as an answer made
+                            # here carries it, so it is said once.
+                            out["why"] = reason["why_generic"]
+                            out["why_code"] = reason.get("why_code", "")
+                else:
+                    # This printer's verdict without its notes: say why.
+                    from kiln.design_intelligence import compat_notes_note
+
+                    out.update(compat_notes_note(report))
                 return out
             except Exception as exc:
                 _logger.error("Compatibility check failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Post-processing guide"))
         def get_post_processing_guide(
@@ -1148,7 +1250,27 @@ class _DesignToolsPlugin:
 
             Pass ``surface_finish``, ``paint``, ``strengthen``, or the name of
             one listed technique. Omitting ``goal`` returns a compact
-            compatibility overview rather than the complete guide.
+            compatibility overview rather than the complete guide.  Every
+            technique named carries its safety notes, and so does every way
+            of strengthening that carries a caution (annealing, where it is
+            suggested).  Each strengthening method says its effect in words.
+
+            Free on every plan with a Kiln account.  Below Kiln Business a
+            seat gets the full guide for a few distinct plastics a day; past
+            that the answer is ``general: true``: ``techniques`` and
+            ``strengthening_cautions``, each with its safety notes only, and
+            ``message`` saying so and when it renews.  Relay the safety notes
+            whole.
+
+            When Kiln's finishing guide cannot be had (offline, signed out, no
+            answer), the answer is ``basic: true``: ``techniques``, each finish
+            the plastic takes with its safety notes, and ``strengthening_cautions``, each
+            caution about strengthening it (only the one finish named, when
+            ``goal`` names one of them), or ``steps``, one general step with its
+            safety notes for a plastic not listed; and ``message`` saying why
+            the rest of the guide is missing and how to get it.  Relay the
+            safety notes whole and the rest as missing, never as this
+            plastic's full guide.
 
             Args:
                 material: Material ID (e.g. "pla", "abs", "petg", "nylon").
@@ -1156,104 +1278,27 @@ class _DesignToolsPlugin:
                     ``"strengthen"``, or the name of one technique from the
                     overview.  Omit for the compact overview.
             """
-            from kiln.design_intelligence import (
-                find_post_processing_technique as _find_technique,
-            )
-            from kiln.design_intelligence import (
-                get_public_post_processing as _get_pp,
-            )
+            from kiln import _pro_finishing_bridge as finishing
+            from kiln.design_intelligence import _upgrade_hint
+            from kiln.tiers_and_terms import plan_offer
 
             try:
-                guide = _get_pp(material)
-                if guide is None:
-                    return {
-                        "success": False,
-                        "error": f"No post-processing data for '{material}'.",
-                    }
-
-                # A technique is never named without how not to get hurt
-                # doing it, so the overview carries each safety note too.
-                technique_overview = [
-                    {
-                        "name": technique.get("name"),
-                        "difficulty": technique.get("difficulty"),
-                        "safety_notes": technique.get("safety_notes"),
-                    }
-                    for technique in guide.techniques
-                    if isinstance(technique, dict)
-                ]
-                strengthening_overview = [
-                    {
-                        "method": item.get("method"),
-                        "applicable": item.get("applicable"),
-                    }
-                    if isinstance(item, dict)
-                    else {"method": str(item), "applicable": None}
-                    for item in guide.strengthening
-                ]
-
-                if goal is None:
-                    return {
-                        "success": True,
-                        "material": guide.material,
-                        "available_goals": [
-                            "surface_finish",
-                            "paint",
-                            "strengthen",
-                        ],
-                        "techniques": technique_overview,
-                        "paintability": {
-                            "available": guide.paintability is not None,
-                        },
-                        "strengthening": strengthening_overview,
-                        "upgrade_hint": guide.upgrade_hint,
-                    }
-
-                normalized_goal = goal.strip().lower().replace("-", "_").replace(" ", "_")
-                if normalized_goal in {"surface", "finish", "finishing", "surface_finish"}:
-                    answer: Any = {"techniques": guide.techniques}
-                    resolved_goal = "surface_finish"
-                elif normalized_goal in {"paint", "painting", "coat", "coating"}:
-                    answer = {"paintability": guide.paintability}
-                    resolved_goal = "paint"
-                elif normalized_goal in {
-                    "strength",
-                    "strengthen",
-                    "strengthening",
-                    "anneal",
-                    "annealing",
-                }:
-                    answer = {"strengthening": guide.strengthening}
-                    resolved_goal = "strengthen"
-                else:
-                    match = _find_technique(guide.techniques, goal)
-                    if match is None:
-                        names = [
-                            str(item["name"])
-                            for item in technique_overview
-                            if item.get("name")
-                        ]
-                        return {
-                            "success": False,
-                            "error": (
-                                f"Unknown post-processing goal '{goal}'. "
-                                "Use surface_finish, paint, strengthen, or one "
-                                f"of: {', '.join(names)}"
-                            ),
-                        }
-                    answer = {"technique": match}
-                    resolved_goal = str(match.get("name"))
-
-                return {
-                    "success": True,
-                    "material": guide.material,
-                    "goal": resolved_goal,
-                    "answer": answer,
-                    "upgrade_hint": guide.upgrade_hint,
-                }
+                refused = finishing.refusal_for(material, goal)
+                if refused is not None:
+                    return {"success": False, "error": refused}
+                asked = finishing.guide(material, goal)
+                if asked.answer is None:
+                    if asked.error is not None:
+                        return {"success": False, "error": asked.error}
+                    return finishing.basic_guide(asked.miss, material, goal)
+                reply = finishing.reply_from(asked.answer)
+                # The hint rides only for a caller who would buy the plan.
+                if not reply.get("general") and plan_offer("pro", "Checked finishing steps").buying:
+                    reply["upgrade_hint"] = _upgrade_hint("post_processing")
+                return reply
             except Exception as exc:
                 _logger.error("Post-processing guide failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Check multi-material pairing"))
         def check_multi_material_pairing(
@@ -1264,7 +1309,17 @@ class _DesignToolsPlugin:
 
             Returns compatibility (yes/no), interface adhesion quality,
             notes on temperature management, and soluble support dissolution
-            instructions when applicable.
+            instructions when applicable.  A filled filament (carbon, glass,
+            wood or metal) also gets ``hardware_warnings`` saying it needs a
+            hardened nozzle.
+
+            When Kiln's pairing verdict cannot be had (offline, signed out,
+            no answer, refused), the answer is ``basic: true``:
+            ``compatible`` is ``null``, never a yes; ``notes`` says what the
+            two materials' nozzle temperature ranges alone show; ``caution``
+            says why the verdict is missing and how to get it.  Relay it as
+            unjudged.  A material name longer than 64 characters is refused
+            (``code: "INVALID_INPUT"``).
 
             Use this when a user asks "can I print PLA with TPU?" or
             "what support material works with ABS?" or planning any
@@ -1274,8 +1329,13 @@ class _DesignToolsPlugin:
                 material_a: First material (e.g. "pla", "abs").
                 material_b: Second material (e.g. "tpu", "hips", "pva").
             """
+            from kiln._pro_material_pairing_bridge import name_problem
             from kiln.design_intelligence import check_multi_material_compatibility
 
+            problem = name_problem(material_a, material_b)
+            if problem is not None:
+                # Refused before anything is asked; the sentence repeats no name.
+                return {"success": False, "code": "INVALID_INPUT", "error": problem}
             try:
                 report = check_multi_material_compatibility(material_a, material_b)
                 out = report.to_dict()
@@ -1283,7 +1343,7 @@ class _DesignToolsPlugin:
                 return out
             except Exception as exc:
                 _logger.error("Multi-material check failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Print diagnostic"))
         def get_print_diagnostic(
@@ -1302,7 +1362,10 @@ class _DesignToolsPlugin:
 
             Call this FIRST when a user reports any print quality problem.
             It cross-references all knowledge sources so the agent doesn't
-            need to make multiple tool calls.
+            need to make multiple tool calls.  When Kiln's finishing guide
+            cannot be had (offline, signed out, no answer),
+            ``post_processing_tips`` holds one line saying why instead of
+            tips; relay it as missing, never as "no tip applies".
 
             Examples:
                 material="petg", symptom="stringing", printer="ender3"
@@ -1347,14 +1410,14 @@ class _DesignToolsPlugin:
                 return out
             except Exception as exc:
                 _logger.error("Print diagnostic failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         # ── Cost estimation ─────────────────────────────────────────────────
 
         @mcp.tool(annotations=read_only("Estimate print cost"))
         def estimate_print_cost_from_mesh(
             file_path: str,
-            material: str = "pla",
+            material: str = "",
             infill_percent: float = 20.0,
             wall_layers: int = 3,
             layer_height_mm: float = 0.2,
@@ -1377,7 +1440,7 @@ class _DesignToolsPlugin:
             Args:
                 file_path: Path to a mesh (.stl, .obj, .glb, .3mf) or a CAD
                     file (.step, .stp), which is converted automatically.
-                material: Material type (default "pla").
+                material: The plastic the cost is for. Name it: called without one, Kiln asks which and works nothing out.
                 infill_percent: Interior fill percentage 0-100 (default 20).
                 wall_layers: Number of perimeter shells (default 3).
                 layer_height_mm: Layer height in mm (default 0.2).
@@ -1390,6 +1453,10 @@ class _DesignToolsPlugin:
                 electricity_rate: Electricity cost in $/kWh (default 0.12).
                 printer_wattage: Printer power consumption in watts (default 200).
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             from kiln.assumed_nozzle import assumed_nozzle
             from kiln.cost_estimator import CostEstimator
 
@@ -1423,13 +1490,13 @@ class _DesignToolsPlugin:
                 return result
             except FileNotFoundError as exc:
                 _logger.error("Cost estimation file not found: %s", exc)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except ValueError as exc:
                 _logger.error("Cost estimation invalid input: %s", exc)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.error("Cost estimation failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         # ── Parametric OpenSCAD tools ──────────────────────────────────────
 
@@ -1453,6 +1520,7 @@ class _DesignToolsPlugin:
                 material: Optional material override (e.g. "petg").
                 printer_model: Optional printer model ID (e.g. "bambu_a1").
             """
+            from kiln.design_intelligence import with_design_notes_note
             from kiln.generation_feedback import build_parametric_generation_prompt
 
             try:
@@ -1461,17 +1529,17 @@ class _DesignToolsPlugin:
                     material=material,
                     printer_model=printer_model,
                 )
-                return {
+                return with_design_notes_note({
                     "success": True,
                     "prompt": prompt.to_dict(),
                     "message": (
                         f"Built parametric OpenSCAD prompt with "
                         f"{len(prompt.constraints_added)} design constraints."
                     ),
-                }
+                })
             except Exception as exc:
                 _logger.error("Build parametric prompt failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Parse OpenSCAD parameters"))
         def parse_scad_parameters(scad_code: str) -> dict:
@@ -1502,7 +1570,7 @@ class _DesignToolsPlugin:
                 }
             except Exception as exc:
                 _logger.error("Parse SCAD parameters failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Change an OpenSCAD parameter"))
         def update_scad_parameter(
@@ -1533,10 +1601,10 @@ class _DesignToolsPlugin:
                     "message": f"Updated {parameter_name} to {new_value}.",
                 }
             except ValueError as exc:
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.error("Update SCAD parameter failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Validate OpenSCAD parameters"))
         def validate_scad_parameters(
@@ -1571,7 +1639,7 @@ class _DesignToolsPlugin:
                 }
             except Exception as exc:
                 _logger.error("Validate SCAD parameters failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         # ── Library component tools ─────────────────────────────────────
 
@@ -1605,7 +1673,7 @@ class _DesignToolsPlugin:
                 }
             except Exception as exc:
                 _logger.error("List components failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Match design components"))
         def match_design_components(description: str) -> dict:
@@ -1640,7 +1708,7 @@ class _DesignToolsPlugin:
                 }
             except Exception as exc:
                 _logger.error("Match components failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
 
         @mcp.tool(annotations=creates("Compile OpenSCAD"))
@@ -1652,6 +1720,7 @@ class _DesignToolsPlugin:
             goal_id: str = "",
             color: str = "",
             motion: dict | str | None = None,
+            idea: str = "",
         ) -> dict:
             """Compile OpenSCAD code into an STL file.
 
@@ -1687,7 +1756,7 @@ class _DesignToolsPlugin:
             Otherwise the compile is refused and ``error`` lists the
             module's real settings.
 
-            Colour: pass ``color`` (a name such as ``"teal"`` or a hex) when
+            Color: pass ``color`` (a name such as ``"teal"`` or a hex) when
             the user asked for one, and the preview and the 3D stage show
             the part in it.  Left out, a single ``color("...")`` in the
             source is used.  It is how the part is SHOWN; it prints in
@@ -1712,10 +1781,18 @@ class _DesignToolsPlugin:
             it once per session across every tool that can raise it.  Read
             its ``agent_instruction`` before repeating any of it.
 
+            ``bed_used`` says which printer's bed the part was held to, or
+            that it was held to none; a part bigger than that bed is said
+            first in ``message``.
+
             Args:
                 goal_id: The saved goal's id from ``design_session``, so this make
                     is recorded against the goal and checked against it. Empty when
                     there is no goal.
+                idea: What the person asked for, in a short sentence of their own
+                    words (``"a stand that holds my phone upright on the desk"``).
+                    With no ``goal_id``, Kiln keeps it as what the object is, as
+                    ``design_session`` does.  Leave it empty rather than guess.
                 scad_code: Valid OpenSCAD source code (provide this OR scad_path).
                 scad_path: Path to a .scad file (provide this OR scad_code).
                 timeout: Maximum compilation time in seconds (default 300).
@@ -1723,13 +1800,13 @@ class _DesignToolsPlugin:
                     only if they actually said one.  Kiln does NOT read your
                     OpenSCAD looking for screw holes; guessing intent out of
                     geometry would be wrong often. No argument, no advisory.
-                color: The colour the user asked for, shown on the preview and
+                color: The color the user asked for, shown on the preview and
                     the stage (a name or ``#rrggbb``).  Not a print setting.
                 motion: When the part has pieces that move against each other (a
                     hinge, a gearbox, a slider): how it moves, in your source's own
                     part names, so the reply's ``motion`` can say whether it plays
                     and what was found.  ``{"parts": {name: [x, y, z]}}`` gives each
-                    piece a point inside its material (millimetres, as modelled);
+                    piece a point inside its material (millimeters, as modelled);
                     ``"joints"`` lists ``{"parts": [stays, moves], "kind": "hinge" |
                     "slider" | "fixed", "axis_point", "axis_direction", and
                     "range": [lo, hi] or "continuous": true}``; ``"driver"`` names
@@ -1753,11 +1830,11 @@ class _DesignToolsPlugin:
                 code = scad_code
                 if not code and scad_path:
                     if not os.path.isfile(scad_path):
-                        return {"success": False, "error": f"File not found: {scad_path}"}
+                        return {"success": False, "code": "FILE_NOT_FOUND", "error": f"File not found: {scad_path}"}
                     with open(scad_path, encoding="utf-8") as f:
                         code = f.read()
                 if not code:
-                    return {"success": False, "error": "Provide scad_code or scad_path"}
+                    return {"success": False, "code": "INVALID_INPUT", "error": "Give `scad_code` or `scad_path`."}
 
                 build = compile_scad_source(code, timeout=timeout)
                 stl_path = build.stl_path
@@ -1771,6 +1848,12 @@ class _DesignToolsPlugin:
                     response["settings_read"] = build.settings_read
                     response["corrected_scad_code"] = build.corrected_source
                     code = build.corrected_source
+                if build.fast_engine_kept:
+                    # The file is the fast engine's although it left the part
+                    # open: said with the part, with what to do.
+                    response["fast_engine_kept"] = build.fast_engine_kept
+                    response.setdefault("warnings", []).append(build.fast_engine_kept)
+                    response["message"] = f"{response['message']}. {build.fast_engine_kept}"
                 from kiln.curve_resolution import AGENT_ADVICE, own_resolution
 
                 _own = own_resolution(code)
@@ -1787,6 +1870,9 @@ class _DesignToolsPlugin:
                 _osw = openscad_version_warning()
                 if _osw:
                     response["openscad_warning"] = _osw
+                from kiln.openscad_setup import attach_set_up_note
+
+                attach_set_up_note(response)
 
                 # DECLARED intent only.  The caller told us which fastener
                 # this part is for; nothing here parses the source looking
@@ -1834,8 +1920,16 @@ class _DesignToolsPlugin:
                 from kiln.fusion_check import attach_fusion_report
 
                 response = attach_fusion_report(response, stl_path, refuse_floating=True)
-                # The colour the part is SHOWN in: the caller's word first,
-                # else the one colour the source itself names.  Recorded on
+                if response.get("success") is not False:
+                    _say_bed(response, stl_path)
+                # A source in several colors prints in one; a source drawing
+                # a logo is told the path that keeps its colors.
+                from kiln.color_route import steer_compile
+
+                if response.get("success") is not False:
+                    steer_compile(response, code)
+                # The color the part is SHOWN in: the caller's word first,
+                # else the one color the source itself names.  Recorded on
                 # the result in either case, so a stage with no renderer of
                 # its own can still read it.
                 from kiln.declared_color import attach_declared_color
@@ -1855,10 +1949,10 @@ class _DesignToolsPlugin:
                 except ImportError:
                     return response
             except ValueError as exc:
-                return {"success": False, "error": str(exc)}
+                return _compile_failed(exc)
             except Exception as exc:
                 _logger.error("Compile SCAD failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return _compile_failed(exc)
 
         @mcp.tool(annotations=creates("Tweak and compile OpenSCAD"))
         def tweak_and_compile_scad(
@@ -1868,6 +1962,7 @@ class _DesignToolsPlugin:
             material: str | None = None,
             goal_id: str = "",
             color: str = "",
+            idea: str = "",
         ) -> dict:
             """Update a parameter in OpenSCAD code and recompile to STL.
 
@@ -1877,18 +1972,22 @@ class _DesignToolsPlugin:
 
             A tweak that leaves a piece floating with nothing under it is
             refused like a compile is (``code: "FLOATING_PIECES"``, the fix
-            in ``error``).  ``color`` shows the part in the colour the user
+            in ``error``).  ``color`` shows the part in the color the user
             asked for, as on ``compile_scad``.
 
             Args:
                 goal_id: The saved goal's id from ``design_session``, so this make
                     is recorded against the goal and checked against it. Empty when
                     there is no goal.
+                idea: What the person asked for, in a short sentence of their own
+                    words (``"a stand that holds my phone upright on the desk"``).
+                    With no ``goal_id``, Kiln keeps it as what the object is, as
+                    ``design_session`` does.  Leave it empty rather than guess.
                 scad_code: OpenSCAD source code.
                 parameter_name: Variable name to update (e.g. "wall_thickness").
                 new_value: New numeric value.
                 material: Optional material for limit validation (e.g. "pla").
-                color: The colour the user asked for, shown on the preview and
+                color: The color the user asked for, shown on the preview and
                     the stage (a name or ``#rrggbb``).  Not a print setting.
             """
             import kiln.server as _srv
@@ -1910,6 +2009,8 @@ class _DesignToolsPlugin:
                         f"Updated {parameter_name}={new_value}, compiled to STL{suffix}."
                     ),
                 }
+                if result.get("fast_engine_kept"):
+                    response["message"] = f"{response['message']} {result['fast_engine_kept']}"
                 # Same door as compile_scad: a tweak can slide a part to
                 # exact tangency or lift a feature clear of its host.  Judged
                 # BEFORE the goal join, so a refused tweak is not recorded as
@@ -1938,12 +2039,12 @@ class _DesignToolsPlugin:
                 except ImportError:
                     return response
             except ValueError as exc:
-                return {"success": False, "error": str(exc)}
+                return _compile_failed(exc)
             except Exception as exc:
                 _logger.error(
                     "Tweak and compile failed: %s", exc, exc_info=True
                 )
-                return {"success": False, "error": str(exc)}
+                return _compile_failed(exc)
 
         @mcp.tool(annotations=read_only("Analyze OpenSCAD code"))
         def analyze_scad_code(scad_code: str) -> dict:
@@ -1972,7 +2073,7 @@ class _DesignToolsPlugin:
                 _logger.error(
                     "Analyze SCAD failed: %s", exc, exc_info=True
                 )
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Replace an OpenSCAD module"))
         def modify_scad_module(
@@ -2001,12 +2102,12 @@ class _DesignToolsPlugin:
                     "message": f"Replaced module {module_name!r}.",
                 }
             except ValueError as exc:
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.error(
                     "Modify SCAD module failed: %s", exc, exc_info=True
                 )
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Insert into an OpenSCAD module"))
         def insert_into_scad(
@@ -2040,12 +2141,12 @@ class _DesignToolsPlugin:
                     "message": f"Inserted code into module {module_name!r} at {position}.",
                 }
             except ValueError as exc:
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.error(
                     "Insert into SCAD failed: %s", exc, exc_info=True
                 )
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
 
         # ── Design DNA ───────────────────────────────────────────────
@@ -2100,10 +2201,10 @@ class _DesignToolsPlugin:
                     "message": f"Cached design {entry.id} with parametric source.",
                 }
             except (FileNotFoundError, ValueError) as exc:
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.error("cache_design_with_source failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Get design source"))
         def get_design_source(design_id: str) -> dict:
@@ -2139,12 +2240,12 @@ class _DesignToolsPlugin:
                 }
             except Exception as exc:
                 _logger.error("get_design_source failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Analyze warping risk"))
         def analyze_warping_risk(
             file_path: str,
-            material: str = "pla",
+            material: str = "",
             printer_id: str = "",
         ) -> dict:
             """Analyze warping risk for a 3D model based on geometry and material.
@@ -2168,15 +2269,19 @@ class _DesignToolsPlugin:
             Args:
                 file_path: Path to a mesh (.stl, .obj, .glb, .3mf) or a CAD
                     file (.step, .stp), which is converted automatically.
-                material: Material ID (e.g. "pla", "abs", "petg"). Defaults to PLA.
-                    Used to look up thermal warping tendency.
+                material: Material ID (e.g. "pla", "abs", "petg"), used to look up
+                    thermal warping tendency. Name it: called without one, Kiln asks which and works nothing out.
                 printer_id: Optional registered printer whose real geometry
                     and calibration should inform the analysis.
 
             Examples:
                 analyze_warping_risk("/path/to/model.stl", material="abs")
-                analyze_warping_risk("/path/to/plate.stl")  # defaults to PLA
+                analyze_warping_risk("/path/to/plate.stl", material="petg")
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             # STEP in, mesh out — the one shared door, never a per-tool
             # branch, so the CAD format engineering customers actually send
             # works here instead of failing several layers down.
@@ -2215,7 +2320,7 @@ class _DesignToolsPlugin:
                 }
             except Exception as exc:
                 _logger.error("Warping analysis failed: %s", exc, exc_info=True)
-                return {"success": False, "error": str(exc)}
+                return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         # ---------------------------------------------------------------
         # Brand filament profiles
@@ -2360,7 +2465,7 @@ class _DesignToolsPlugin:
             except Exception as exc:
                 _logger.exception("Error in resolve_filament_profile")
                 return _srv._error_dict(
-                    f"Failed to resolve filament: {exc}",
+                    f"Kiln couldn't find the filament: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 

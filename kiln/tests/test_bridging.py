@@ -27,8 +27,7 @@ from kiln.printability import (
 # Minimal STL builder — explicit triangle list, outward normals.
 # A U-channel with a flat roof: two side pillars holding up a ceiling.
 # ``roof_extra`` pads the part vertically so the bridge centroid sits in the
-# LOWER half of the mesh — defeats any residual centroid-fallback noise in
-# the winding heuristic.
+# LOWER half of the mesh.
 # ---------------------------------------------------------------------------
 
 
@@ -109,24 +108,18 @@ def _write_u_channel_stl(
 
 
 # ---------------------------------------------------------------------------
-# Bug regression — bridge length measured as max-XY-bbox-dim,
-# not 3D hypotenuse.
+# Bridge length is the span, not a 3D diagonal.
 # ---------------------------------------------------------------------------
 
 
 class TestBridgeMeasurementSemantic:
-    """Pin the supported-chord semantic: ``max_bridge_length_mm`` is
-    the distance the slicer actually bridges — the shortest chord
-    between opposing supported anchors at the deck's widest point.
-    Slicers pick the bridge direction, so a narrow cavity reports its
-    anchored span, never its depth (an XY-bbox measure) and never
-    the 3D longest edge (a hypotenuse bias)."""
+    """Pin the semantic: ``max_bridge_length_mm`` is the anchored span the
+    filament crosses, never the cavity depth and never a diagonal."""
 
     def test_2mm_bridge_8mm_depth_reports_2mm_span(self, tmp_path):
-        """A 2 mm bridge through an 8 mm-deep cavity must report
-        2.0 mm — the anchored gap the filament crosses.  The XY-bbox
-        era reported 8.0 (the cavity depth, which nothing bridges);
-        the pre-bbox era reported 8.25 (the hypotenuse)."""
+        """A 2 mm bridge through an 8 mm-deep cavity must report 2.0 mm —
+        the anchored gap the filament crosses, not the cavity depth or its
+        diagonal."""
         p = str(tmp_path / "tiny_bridge.stl")
         _write_u_channel_stl(p, span_mm=2.0, depth_mm=8.0)
         r = analyze_printability(p, material="pla")
@@ -201,8 +194,7 @@ class TestPublicBridgingFlag:
 
 
 # ---------------------------------------------------------------------------
-# Pro tier — per-material bridging limits + score-cap carve-out +
-# enclosed-vs-open-frame split.
+# Pro tier — bridging limits supplied by kiln_pro (skipped without it).
 # ---------------------------------------------------------------------------
 
 
@@ -212,7 +204,7 @@ class TestPublicBridgingFlag:
 
 
 class TestBridgeDetectionScope:
-    """Pin the post-coordinated-fix detection scope."""
+    """Pin the detection scope."""
 
     def test_lower_half_bridge_detected(self, tmp_path):
         """Bridges in the lower half of the mesh are detected."""
@@ -225,24 +217,19 @@ class TestBridgeDetectionScope:
     def test_direct_call_without_winding_normalization_detects(
         self, tmp_path,
     ):
-        """``_analyze_bridging`` with ``normalize_winding=False`` is the
-        ground-truth path — used internally by tests to verify the
-        geometry is correct independent of the heuristic pipeline."""
+        """``_analyze_bridging`` with ``normalize_winding=False`` detects the
+        bridge from the geometry as written."""
         p = str(tmp_path / "direct.stl")
         _write_u_channel_stl(p, span_mm=30.0, roof_extra_mm=0.0)
         tris, _ = _parse_mesh(p)
         result = _analyze_bridging(tris, z_min=0.0, normalize_winding=False)
         assert result.bridge_count > 0
-        # XY-bbox-max measurement post-fix
         assert result.max_bridge_length_mm == pytest.approx(30.0, abs=0.05)
 
 
 # ---------------------------------------------------------------------------
-# Connected-component aggregator — arches and multi-region cases.
-# Pre-aggregator behavior: each triangle measured independently, so an
-# arched ceiling reported as N tiny ~edge-length bridges instead of one
-# chord-length bridge.  Post-aggregator: triangles sharing an edge are
-# grouped, each region's XY bbox gives the bridge span.
+# Arches and multi-region cases: an arched ceiling reports one bridge span
+# per connected region, not one per triangle.
 # ---------------------------------------------------------------------------
 
 
@@ -384,15 +371,13 @@ class TestBridgeAggregation:
         tris, _ = _parse_mesh(p)
         result = _analyze_bridging(tris, z_min=0.0, normalize_winding=False)
         assert result.bridge_count > 0
-        # Per-facet would have reported individual edge lengths (~10 mm).
-        # Aggregator reports the apex region span, which is > one facet
-        # edge but < the full chord (sides print as overhangs).
+        # The apex region span: more than one facet edge, less than the
+        # full chord.
         assert result.max_bridge_length_mm > 10.0
         assert result.max_bridge_length_mm < 50.0
 
     def test_flat_bridge_unchanged_by_aggregator(self, tmp_path):
-        """Flat single bridges (2 triangles in 1 region) measure
-        identically before and after aggregation — fix is additive."""
+        """A flat single bridge (2 triangles in 1 region) measures its span."""
         p = str(tmp_path / "flat.stl")
         _write_u_channel_stl(p, span_mm=30.0, depth_mm=8.0)
         r = analyze_printability(p, material="pla")

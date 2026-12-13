@@ -3,11 +3,11 @@ compatibility, calibration guidance, and known failure modes.
 
 The bundled file is a roster and a real printer's spec
 sheet is served per printer, so the curated printers here are the session
-fixture's SYNTHETIC rows (``tests/fixtures/printer_catalogue_test.json``);
+fixture's SYNTHETIC rows (``tests/fixtures/printer_catalog_test.json``);
 the real printers' real spec sheets and recipes are pinned beside the real
-rows, in kiln-pro's ``tests/test_printer_catalogue_numbers.py``.  The tests
+rows, in kiln-pro's ``tests/test_printer_catalog_numbers.py``.  The tests
 that need kiln-pro's curated overlay keep their real ids: the overlay is
-keyed by them, and an install with the overlay has the catalogue too.
+keyed by them, and an install with the overlay has the catalog too.
 
 Covers:
     - get_printer_intel() for curated printers
@@ -35,7 +35,7 @@ from unittest import mock
 
 import pytest
 
-from kiln.data_manifest import PUBLIC_PROFILE_FIELDS
+from kiln.data_manifest import PUBLIC_OPTIONAL_PROFILE_FIELDS, PUBLIC_PROFILE_FIELDS
 from kiln.printer_intelligence import (
     _DATA_FILE,
     FailureMode,
@@ -110,9 +110,9 @@ class TestGetPrinterIntel:
         assert intel.has_enclosure is False
 
     def test_a_roster_printer_whose_record_is_not_held_is_generic(self, signed_out_install) -> None:
-        """A catalogue name with no record here (a signed-out install, on
+        """A catalog name with no record here (a signed-out install, on
         purpose) answers as the generic row; the served path is proved in
-        test_pro_catalogue_bridge."""
+        test_pro_catalog_bridge."""
         intel = get_printer_intel("kilntest_served")
         assert intel.id == "default"
         assert "kilntest_served" in list_intel_profiles()
@@ -128,7 +128,7 @@ class TestGetPrinterIntel:
 
     def test_hyphen_normalization(self) -> None:
         """'Kilntest-Ptfe' normalizes hyphens to underscores and finds its
-        row; a spelling whose normalised form is no key and no prefix of
+        row; a spelling whose normalized form is no key and no prefix of
         one falls back to default."""
         intel = get_printer_intel("Kilntest-Ptfe")
         assert intel.id == "kilntest_ptfe"
@@ -272,7 +272,7 @@ class TestPerCallerEntitlement:
         # The temperatures a caller could hurt a printer with are the floor.
         assert intel.materials["PLA"].hotend == 200
         assert intel.materials["PLA"].bed == 60
-        # Losing the overlay costs depth, never the catalogue.
+        # Losing the overlay costs depth, never the catalog.
         assert "kilntest_ptfe" in list_intel_profiles()
 
     def test_entitlement_is_re_asked_but_the_merge_is_not_repeated(
@@ -329,6 +329,56 @@ class TestListIntelProfiles:
         overrides = get_slicer_speed_overrides("bambu_a2l")
         assert overrides["max_print_speed"] == "187"
         assert overrides["default_acceleration"] == "7000"
+
+
+class TestSpeedFallbackNamesNoModel:
+    """With no printer-specific figure in hand (offline, signed out, a
+    roster printer whose record is not here) the speeds Kiln fills in are
+    its firmware ecosystem's envelope: the same for every printer of that
+    firmware, never a per-model figure."""
+
+    def test_every_roster_printer_gets_its_ecosystems_envelope_or_nothing(self) -> None:
+        import kiln.printer_intelligence as pi
+
+        roster = json.loads(pi._DATA_FILE.read_text(encoding="utf-8"))
+        checked = 0
+        for pid, row in roster.items():
+            if pid.startswith("_") or pid == "default" or not isinstance(row, dict):
+                continue
+            raw = pi._get_raw(pid)
+            if raw and "max_speed_mm_s" in raw:
+                continue  # a row that states its own maximum is the first rule
+            ecosystem = pi._FIRMWARE_SPEED_TYPE.get(pi.roster_firmware(pid) or "")
+            expected = (
+                pi._build_speed_overrides(pi._TYPE_SPEED_DEFAULTS[ecosystem])
+                if ecosystem is not None
+                else {}
+            )
+            assert get_slicer_speed_overrides(pid) == expected, pid
+            checked += 1
+        assert checked >= 50
+
+    def test_two_models_of_one_firmware_get_the_same_speeds(self) -> None:
+        a1_mini = get_slicer_speed_overrides("bambu_a1_mini")
+        assert a1_mini == get_slicer_speed_overrides("bambu_x1c")
+        assert a1_mini == get_slicer_speed_overrides("bambu_h2d")
+        assert get_slicer_speed_overrides("voron_2") == get_slicer_speed_overrides("k1")
+
+    def test_the_slice_door_still_fills_speeds_for_a_printer_with_no_record(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Offline or signed out, the record does not answer and the printer
+        slices with the generic profile; the door still fills its firmware's
+        envelope rather than the generic profile's speeds."""
+        import kiln.server as srv
+        import kiln.slicer_profiles as sp
+
+        generic = sp.get_slicer_profile("default")
+        monkeypatch.setattr(sp, "get_slicer_profile", lambda _pid: generic)
+        fill = srv._speed_fill_for_slice("bambu_x1c", None, caller_profile=False)
+        import kiln.printer_intelligence as pi
+
+        assert fill == pi._build_speed_overrides(pi._TYPE_SPEED_DEFAULTS["bambu"]) != {}
 
 
 # ===================================================================
@@ -511,12 +561,23 @@ class TestPrinterIntelligenceJSON:
                 )
 
     def test_every_roster_row_has_the_exact_public_floor(self) -> None:
-        """A roster row is a name and the motion block, nothing served."""
+        """A roster row is a name and the motion block, nothing served.  A
+        printer built in several sizes also lists them (``kit_beds_mm``):
+        a signed-out bed check cannot judge it without knowing them."""
         raw = json.loads(_DATA_FILE.read_text(encoding="utf-8"))
         roster = {k: v for k, v in raw.items() if not k.startswith("_") and k not in _full_rows(raw)}
         assert roster, "expected roster rows"
         for key, data in roster.items():
-            assert set(data) == PUBLIC_PROFILE_FIELDS, key
+            assert set(data) - PUBLIC_OPTIONAL_PROFILE_FIELDS == PUBLIC_PROFILE_FIELDS, key
+
+    def test_a_list_of_sizes_is_more_than_one_maker_size(self) -> None:
+        raw = json.loads(_DATA_FILE.read_text(encoding="utf-8"))
+        kits = {k: v["kit_beds_mm"] for k, v in raw.items() if isinstance(v, dict) and "kit_beds_mm" in v}
+        assert set(kits) == {"voron_2", "voron_trident", "ratrig_vcore3"}
+        for key, sizes in kits.items():
+            assert len(sizes) > 1, key
+            assert all(len(bed) == 3 and min(bed) > 0 for bed in sizes), key
+            assert len({bed[0] for bed in sizes}) == len(sizes), f"{key}: two sizes share a width"
 
     def test_the_generic_row_carries_the_floor_whole(self) -> None:
         """The one bundled row every install holds with a spec sheet in it."""

@@ -1,32 +1,20 @@
 """What a Bambu print start and a cancel LOOK like, said on every door.
 
-Why this exists.  On a Bambu machine the head makes moves at a start that
-look like a crash to a person standing at it -- the filament cutter firing
-(a hard run into a stop and a clack), a hot flush pushed off the plate edge
-into the purge chute, a Z home by touch on the bare steel behind the plate
--- and a person nobody warned cuts the power.  A print killed over the
-printer's own routine is Kiln's failure to speak, so every door that starts
-or cancels a print says what the next minutes look like BEFORE they happen.
+Every door that starts or cancels a print on a Bambu says what the next
+minutes look like before they happen: one field, ``what_you_will_see``,
+rendered by one helper and attached by every start door (through
+:func:`kiln.print_start_verdict.resolve_print_start`) and by the cancel
+engine, plus the one-line early-stage reading the monitor report carries
+while the start sequence is still running.
 
-What lives here is the MECHANISM, and only that: one field,
-``what_you_will_see``, rendered by one helper and attached by every start
-door (through :func:`kiln.print_start_verdict.resolve_print_start`, which
-every start door already calls) and by the cancel engine; plus the one-line
-early-stage reading the monitor report carries while the start sequence is
-still running.  The per-model, stage-by-stage account -- which move comes
-when on which machine, read from the vendor's own start file -- is curated
-knowledge and lives in kiln-pro (https://kiln3d.com), served free to any
-signed-in user: read in-process where kiln-pro is installed, and asked of
-Kiln's servers one model at a time everywhere else (kept for the session).
-Without it, every Bambu gets the one honest generic line below, which is
-enough to stop a power cut: it names the three moves that read as crashes
-and says they are not.  When the reading could not be asked for, the line
-says why in the shared voice (:mod:`kiln.served_answer`) instead of
-pointing at a sign-in the person already has.
+The per-model, stage-by-stage account is curated knowledge and lives in
+kiln-pro (https://kiln3d.com), served free to any signed-in user: read
+in-process where kiln-pro is installed, and asked of Kiln's servers one
+model at a time everywhere else (kept for the session).  Without it, every
+Bambu gets the generic line below.  When the reading could not be asked
+for, the line says why in the shared voice (:mod:`kiln.served_answer`).
 
-Non-Bambu printers get nothing from this module, on purpose.  The lines are
-about Bambu's start block and nothing else; a Klipper or Prusa owner shown
-"a slam into a hard stop is normal" would be told something false.
+Non-Bambu printers get nothing from this module.
 """
 
 from __future__ import annotations
@@ -67,8 +55,6 @@ __all__ = [
 BAMBU_BACKEND = "bambu"
 
 #: The one line every Bambu gets when the per-model reading is not in reach.
-#: The three moves named are the three that were mistaken for crashes; each
-#: is in the vendor's own start file for the machine it happened on.
 GENERIC_BAMBU_START = (
     "Bambu's own start sequence runs first and makes several moves that look "
     "wrong and are not: a slam into a hard stop with a clack (the filament "
@@ -77,8 +63,7 @@ GENERIC_BAMBU_START = (
     "Kiln's stage-by-stage reading for this model is free with a Kiln sign-in."
 )
 
-#: The cancel line.  Kept generic on purpose -- it names no side of the
-#: machine -- because where the cutter sits differs by family; the located
+#: The cancel line.  Generic: it names no side of the machine; the located
 #: version rides with the per-model reading.
 GENERIC_BAMBU_CANCEL = (
     "Bambu's own cancel routine runs first: expect a hard move and a clack "
@@ -116,8 +101,7 @@ def _declared_model(adapter: Any) -> str:
     The Bambu adapter keeps the config-declared ``printer_model`` on itself
     -- the same value the 3MF wrapper keys its start sequence on -- so the
     reading and the file the printer is actually running agree by
-    construction.  Never inferred from a serial or a firmware string: a
-    guessed model names the wrong start file confidently.
+    construction.  Never inferred from a serial or a firmware string.
     """
     try:
         model = getattr(adapter, "_printer_model", None) or getattr(adapter, "_safety_profile_id", None)
@@ -293,11 +277,10 @@ def start_stage_line(
 ) -> str | None:
     """The monitor report's one line while a Bambu is still in its start block.
 
-    Says which stage the nozzle target suggests when kiln-pro can read it for
-    this model -- a fixed target the vendor's file sets for one stage only
-    (250 C on an A1 is the AMS load and flush, 170 C the nozzle wipe) -- and
-    the generic reassurance otherwise.  ``None`` off Bambu and once the print
-    has left layer 0, so a normal mid-print report is untouched.
+    Says which stage the printer appears to be in when kiln-pro can read it
+    for this model, and the generic reassurance otherwise.  ``None`` off
+    Bambu and once the print has left layer 0, so a normal mid-print report
+    is untouched.
     """
     if not _is_bambu(adapter) or not _early_in_start(layer, completion):
         return None

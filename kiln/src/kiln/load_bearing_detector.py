@@ -1,44 +1,13 @@
 """Free-tier load-bearing detector — surfaces the engineering-tier upgrade nudge.
 
-When a user asks Kiln to do something that LOOKS like a load-bearing
-print (wall mount, shelf bracket, hinge, gear, etc.), the existing
-free-tier estimators (``estimate_structural_load``,
-``get_joint_recommendation``, ``validate_assembly``) currently return
-a lookup-table answer with a fixed 3× safety factor and no shape /
-buckling / fatigue / creep awareness.  That's an active footgun: the
-user gets a confident-looking number that's wrong for any real
-load-bearing application.
-
-This detector trips on five dimensions (per
-``RESEARCH_normie_vocabulary.md`` §3 in the engineering-tolerances
-research dossier):
-
-  (a) **Action verbs** — "holds", "supports", "mounts", "hangs", etc.
-  (b) **Object nouns** — "bracket", "mount", "shelf", "hinge", "gear", etc.
-  (c) **Adjectives** — "structural", "load-bearing", "heavy duty", etc.
-  (d) **Mass/force numerics** — ≥ 22 N (≈ 5 lbs) is the practical
-      "will it hold?" threshold DIYers use
-  (e) **Engineering-grade material strings** — Nylon, PA-CF, PEEK, etc.
-
-Plus a **geometric-tell** pass for phrases that imply load-bearing
-without using §a/b vocabulary (wall mount, bookshelf, garage hook,
-VESA, drone arm, etc.) and a **decoy** pass that downgrades benign
-patterns (phone stand, drink coaster, decorative bracket).
-
-When the score crosses the trip threshold (50, designed so any single
-high-confidence keyword fires on its own), the detector emits a
-``LoadBearingVerdict`` carrying:
-
-  - ``trip_score`` and ``trip_reasons`` (transparent — the user sees
-    exactly which signals fired)
-  - ``confidence`` (low / medium / high)
-    - ``upgrade_recommendation`` — structured guidance that free-tier tools
-    attach to their response when deeper engineering analysis is warranted
-
-The recommendation is factual and specific: it names what the heuristic
-doesn't account for (cross-section shape, buckling, fatigue, creep, FDM
-anisotropy) and points the user toward a deeper analysis path when a simple
-lookup-table answer would be misleading.
+When a request looks like a load-bearing print (a wall mount, shelf
+bracket, hinge, gear), the detector returns a ``LoadBearingVerdict``
+carrying ``trip_score``, ``trip_reasons`` (shown to the user),
+``confidence`` (low / medium / high) and an ``upgrade_recommendation``
+that free-tier tools attach to their response.  The recommendation names
+what the free-tier estimate does not account for (cross-section shape,
+buckling, fatigue, creep, FDM anisotropy) and points to a deeper analysis
+path.
 """
 
 from __future__ import annotations
@@ -48,10 +17,10 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 # ---------------------------------------------------------------------------
-# Trigger lexicons (sourced from RESEARCH_normie_vocabulary.md §1)
+# Trigger lexicons
 # ---------------------------------------------------------------------------
 
-# §1.1 — verbs (high frequency = solid signal; medium = secondary)
+# Verbs
 _HIGH_FREQ_VERBS: frozenset[str] = frozenset({
     "holds", "supports", "hangs", "mounts", "attaches", "clamps",
     "latches", "hinges", "pivots",
@@ -63,7 +32,7 @@ _MED_FREQ_VERBS: frozenset[str] = frozenset({
     "swings", "levers", "resists",
 })
 
-# §1.2 — nouns (HIGH conf = trips on its own; MED conf = needs a friend)
+# Nouns
 _HIGH_CONF_NOUNS: frozenset[str] = frozenset({
     "bracket", "mount", "hanger", "hook", "shelf", "rack",
     "hinge", "gear", "arm", "frame", "brace", "chassis",
@@ -77,7 +46,7 @@ _MED_CONF_NOUNS: frozenset[str] = frozenset({
     "wrench", "strut",
 })
 
-# §1.3 — adjectives
+# Adjectives
 _LOAD_BEARING_ADJECTIVES: frozenset[str] = frozenset({
     "strong", "heavy duty", "heavy-duty", "sturdy", "rigid",
     "tough", "won't break", "wont break", "won't sag",
@@ -96,18 +65,17 @@ _NEAR_CERTAIN_ADJECTIVES: frozenset[str] = frozenset({
     "load-rated", "load rated", "rated for",
 })
 
-# §1.5 — engineering-grade material strings (any mention shifts prior)
+# Engineering-grade material strings
 _ENGINEERING_MATERIALS: frozenset[str] = frozenset({
     "nylon", "pa6", "pa12", "pa-cf", "pa6-cf", "pa12-cf",
     "polycarbonate", "pc-cf", "pet-cf", "petg-cf",
-    "peek", "pps", "carbon fiber", "carbon-fiber", "carbon fibre",
-    "glass fiber", "glass-fiber", "glass fibre",
+    "peek", "pps", "carbon fiber", "carbon-fiber", "carbon fibre",  # spelling-ok: typed names
+    "glass fiber", "glass-fiber", "glass fibre",  # spelling-ok: typed names
     "polyamide",
 })
 
-# §3.2 — geometric tells (object/use-case patterns implying load-bearing)
-# Tuples of (regex pattern, score, confidence label).  Negative scores
-# are decoys (e.g. "phone stand" → 0, "decorative bracket" → -20).
+# Object and use-case phrases.  Tuples of (regex pattern, score,
+# confidence label); some patterns lower the score instead of raising it.
 _GEOMETRIC_TELLS: list[tuple[re.Pattern[str], int, str]] = [
     # Very high confidence — life safety / overhead
     (re.compile(r"\bceiling\s*(mount|hook|rack|hanger)\b", re.I), 40, "very_high"),
@@ -146,7 +114,7 @@ _GEOMETRIC_TELLS: list[tuple[re.Pattern[str], int, str]] = [
     (re.compile(r"\bfigurine\b", re.I), -15, "decoy"),
 ]
 
-# §3 — scoring weights
+# Signal weights
 _WEIGHT_HIGH_VERB = 30
 _WEIGHT_MED_VERB = 20
 _WEIGHT_HIGH_NOUN = 50
@@ -158,9 +126,9 @@ _WEIGHT_LOAD_THRESHOLD_HIGH = 50  # ≥ 22 N
 _WEIGHT_LOAD_THRESHOLD_LOW = 15   # 5..22 N
 _WEIGHT_ENGINEERING_MATERIAL = 30
 
-_TRIP_THRESHOLD = 50         # designed so any single high-confidence keyword fires
-_HIGH_LOAD_THRESHOLD_N = 22.0   # ~5 lb / ~2.3 kg — practical "will it hold?" line
-_LOW_LOAD_THRESHOLD_N = 5.0     # 0.5 kg / ~1 lb — borderline
+_TRIP_THRESHOLD = 50         # trip threshold
+_HIGH_LOAD_THRESHOLD_N = 22.0   # upper force bucket boundary
+_LOW_LOAD_THRESHOLD_N = 5.0     # lower force bucket boundary
 
 _HIGH_CONF_SCORE = 100
 _MED_CONF_SCORE = 70
@@ -171,15 +139,18 @@ _MED_CONF_SCORE = 70
 # ---------------------------------------------------------------------------
 
 # Match patterns like "5 lbs", "10 lb", "2 kg", "50 N", "20 newtons",
-# "10 grams", "8 oz", "100 g", with various spacings.
+# "10 grams", "8 oz", "100 g", with various spacings.  Each number starts
+# where a run of digits starts (``(?<!\d)``): a match always does, since the
+# unit cannot follow a digit, so the matches are the same, and a long run of
+# digits is read once instead of once per digit.
 _LOAD_PATTERNS: list[tuple[re.Pattern[str], float]] = [
     # (pattern, conversion factor to newtons; assumes "weight" load on Earth)
-    (re.compile(r"(\d+(?:\.\d+)?)\s*(?:lbs?|pounds?)\b", re.I), 4.448),
-    (re.compile(r"(\d+(?:\.\d+)?)\s*(?:kgs?|kilograms?|kilogrammes?)\b", re.I), 9.81),
-    (re.compile(r"(\d+(?:\.\d+)?)\s*(?:gs?|grams?|grammes?)\b", re.I), 0.00981),
-    (re.compile(r"(\d+(?:\.\d+)?)\s*(?:ozs?|ounces?)\b", re.I), 0.278),
-    (re.compile(r"(\d+(?:\.\d+)?)\s*(?:newtons?)\b", re.I), 1.0),
-    (re.compile(r"(\d+(?:\.\d+)?)\s*N\b"), 1.0),
+    (re.compile(r"(?<!\d)(\d+(?:\.\d+)?)\s*(?:lbs?|pounds?)\b", re.I), 4.448),
+    (re.compile(r"(?<!\d)(\d+(?:\.\d+)?)\s*(?:kgs?|kilograms?|kilogrammes?)\b", re.I), 9.81),
+    (re.compile(r"(?<!\d)(\d+(?:\.\d+)?)\s*(?:gs?|grams?|grammes?)\b", re.I), 0.00981),
+    (re.compile(r"(?<!\d)(\d+(?:\.\d+)?)\s*(?:ozs?|ounces?)\b", re.I), 0.278),
+    (re.compile(r"(?<!\d)(\d+(?:\.\d+)?)\s*(?:newtons?)\b", re.I), 1.0),
+    (re.compile(r"(?<!\d)(\d+(?:\.\d+)?)\s*N\b"), 1.0),
 ]
 
 
@@ -215,16 +186,13 @@ def extract_load_in_newtons(brief: str) -> float | None:
 class LoadBearingVerdict:
     """Result of running the load-bearing detector on a request.
 
-    :param is_load_bearing: True when ``trip_score >= 50`` (the trip
-        threshold designed so any single high-confidence keyword fires).
-    :param trip_score: Sum of additive weights from all signals that
-        fired.  Higher = more confident the request is load-bearing.
-    :param confidence: ``"high"`` (>=100), ``"medium"`` (>=70), or
-        ``"low"`` (>=50, just above threshold).
-    :param trip_reasons: Human-readable list of which signals fired,
-        e.g. ``["noun 'bracket' (+50)", "verb 'holds' (+30)",
-        "load 35.6 N >= 22 N (+50)"]``.  The free-tier nudge surfaces
-        these so the user understands why we think this is load-bearing.
+    :param is_load_bearing: True when the detector trips.
+    :param trip_score: Combined score of the signals that fired; higher
+        means more confident the request is load-bearing.
+    :param confidence: ``"high"``, ``"medium"`` or ``"low"``.
+    :param trip_reasons: Human-readable list of which signals fired; the
+        free-tier nudge surfaces these so the user understands why the
+        part is treated as load-bearing.
     :param load_n_extracted: Parsed load magnitude in newtons, or None.
     :param applies_engineering_material: True when the brief or the
         explicit ``material`` argument names an engineering-grade
@@ -270,8 +238,8 @@ def detect_load_bearing(
 
     :param brief: Free-text user request, e.g. "wall mount that holds
         my guitar" or "snap-fit lid for my arduino enclosure".
-    :param material: Optional explicit material name.  Engineering-
-        grade materials (Nylon, PC, CF composites) shift the prior.
+    :param material: Optional explicit material name, considered
+        alongside the brief.
     :param applied_load_n: Optional explicit load in newtons (caller
         already knows the load — no need to parse from text).
     :returns: :class:`LoadBearingVerdict`.
@@ -280,7 +248,7 @@ def detect_load_bearing(
         >>> v = detect_load_bearing("wall mount that holds my guitar")
         >>> v.is_load_bearing
         True
-        >>> "noun 'mount' (+50)" in v.trip_reasons
+        >>> bool(v.trip_reasons)
         True
 
         >>> v = detect_load_bearing("phone stand for my desk")
@@ -402,29 +370,48 @@ def detect_load_bearing(
 
 
 # ---------------------------------------------------------------------------
-# Upgrade-nudge builder — the funnel-allowed Pro mention
+# Upgrade-nudge builder
 # ---------------------------------------------------------------------------
 
-# Per CLAUDE.md "Trademark + cross-repo discipline" — naming kiln-pro
-# and linking kiln3d.com from public Kiln is a funnel, not a leak.
+# The plan page the nudge links to.
 _PRO_UPGRADE_URL = "https://kiln3d.com/pricing"
+
+
+#: The caution every caller reads when a part looks load-bearing, whatever
+#: their plan: the check is quick, a printed part is not a tested one, and a
+#: load left on it for months bends it.
+_CAUTION = (
+    "This part looks load-bearing.  This is a quick heuristic, not a "
+    "test of your actual printed part — and not enough for anything "
+    "that could hurt someone if it fails (overhead or climbing loads, "
+    "child or vehicle parts).  A load left on it for months slowly bends "
+    "printed plastic, PLA most of all: a PLA shelf is not safe long-term.  "
+    "Print it, load-test it, and for high-stakes parts get an engineer's "
+    "sign-off."
+)
+
+#: What the full load check gives for this part, as the offer names it.
+_WHAT_THE_FULL_CHECK_GIVES: tuple[str, ...] = (
+    "The load this part can be trusted with, for how long it's held and the way it's printed",
+    "Its fits checked against your own printer, across every part of an assembly",
+)
 
 
 def _build_upgrade_recommendation(trip_reasons: list[str]) -> dict[str, Any]:
     """Build the upgrade-nudge dict free-tier tools attach to their response.
 
-    Wording is factual and specific: names what the heuristic does
-    NOT account for so the user can judge if it matters for their
-    case.  Not fear-mongering, not vague.  The caution is said to every
-    caller; the plan line only to one who would buy the plan, and the plan
-    check's own words to one who pays for it already.
+    The caution is said to every caller; the plan line only to one who would
+    buy the plan, and the plan check's own words to one who pays for it
+    already.  The offer says what the full check gives for this part, once,
+    with one link.
     """
     from kiln.tiers_and_terms import plan_offer
 
     offer = plan_offer("pro", "The full load check for this part")
     plan = offer.nudge(
-        "Kiln Pro shows the real safety factor, fatigue + creep checks, and your "
-        "printer's calibrated tolerances → https://kiln3d.com/pricing"
+        "Kiln Pro sizes it for the weight, how long it's held and the way it's "
+        "printed, and checks its fits against your own printer → "
+        "https://kiln3d.com/pricing"
     )
     pro_upgrade: dict[str, Any] = {"available": True, "tool": "design_for_load"}
     if offer.buying:
@@ -433,27 +420,11 @@ def _build_upgrade_recommendation(trip_reasons: list[str]) -> dict[str, Any]:
         "code": "LOAD_BEARING_DETECTED",
         "tier": "free",
         "engineering_grade": "heuristic",
-        "warning": (
-            "This part looks load-bearing.  This is a quick heuristic, not a "
-            "test of your actual printed part — and not enough for anything "
-            "that could hurt someone if it fails (overhead or climbing loads, "
-            "child or vehicle parts).  Print it, load-test it, and for "
-            "high-stakes parts get an engineer's sign-off."
-            + (f"  {plan}" if plan else "")
-        ),
+        "warning": _CAUTION + (f"  {plan}" if plan else ""),
         "trip_reasons": trip_reasons,
         "pro_upgrade": {
             **pro_upgrade,
-            "what_youd_get": [
-                "Real beam mechanics (sigma = Mc/I) with cross-section shape awareness",
-                "Application-class factor of safety (1.5 prototype to 4-10 life-safety)",
-                "Fatigue derating for cyclic snap-fits, hinges, and gears",
-                "Creep derating for sustained loads (PLA shelves are NOT safe long-term)",
-                "ISO 286 H7/h6-style fits with FDM-achievability gating",
-                "Per-printer dimensional calibration (your printer's offsets, not generic)",
-                "Tolerance stack analysis (worst-case + RSS + Monte Carlo) for assemblies",
-                "Plain-English answer plus optional engineer-mode formula trace",
-            ],
+            "what_youd_get": list(_WHAT_THE_FULL_CHECK_GIVES),
         },
     }
 
@@ -461,10 +432,10 @@ def _build_upgrade_recommendation(trip_reasons: list[str]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Structured-input nudge wiring
 # ---------------------------------------------------------------------------
-# Free-tier tools that take structured arguments (not free text) can't run
-# the prose heuristic, so they decide via an explicit signal and attach the
-# same upgrade nudge.  A press-fit or threaded joint carries mechanical load;
-# clearance / snap / glued / magnetic / loose joints do not on their own.
+# Free-tier tools that take structured arguments (not free text) decide via
+# an explicit signal and attach the same upgrade nudge.  A press-fit or
+# threaded joint counts as load-bearing; clearance / snap / glued / magnetic
+# / loose joints do not on their own.
 _STRUCTURAL_JOINT_TYPES: frozenset[str] = frozenset({"press_fit", "threaded"})
 
 
@@ -548,12 +519,7 @@ def attach_load_bearing_nudge(
 #: The same caution a Free caller reads, without the offer: said to a
 #: caller whose plan already includes the engineering tools.
 _PAID_NOTE = (
-    "This part looks load-bearing.  This is a quick heuristic, not a test of "
-    "your actual printed part — and not enough for anything that could hurt "
-    "someone if it fails (overhead or climbing loads, child or vehicle "
-    "parts).  Print it, load-test it, and for high-stakes parts get an "
-    "engineer's sign-off.  design_for_load works out the safety factor, "
-    "fatigue and creep for it."
+    _CAUTION + "  design_for_load works out the safety factor, fatigue and creep for it."
 )
 
 

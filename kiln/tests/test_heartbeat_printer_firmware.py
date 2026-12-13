@@ -3,9 +3,7 @@
 The daily heartbeat carries, for every registered printer that reports
 one, the firmware version it runs -- version text only, cleaned to a
 short label -- through the one accessor every backend answers from what
-it already holds (``reported_firmware_version``).  The point: a maker's
-published code is read for one version, and the machines may run
-another; the MK4's record was once read from a version no MK4 ships.
+it already holds (``reported_firmware_version``).
 """
 
 from __future__ import annotations

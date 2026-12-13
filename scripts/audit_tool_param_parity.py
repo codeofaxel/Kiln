@@ -60,6 +60,11 @@ WATCH_PARAMS: frozenset[str] = frozenset({"material", "printer_id"})
 # An entry that stops matching a real finding fails the run as STALE —
 # remove it when the door gains the param.
 PARAM_PARITY_EXEMPT: dict[tuple[str, str], str] = {
+    ("multi_color_copies", "printer_id"):
+        "tool resolves printer_id to plate_width/plate_depth itself "
+        "(kiln.assumed_bed: the printer named, else the one Kiln works "
+        "with, else the default plate) -- the engine's printer_id is an "
+        "alternative route that refuses an unknown model instead",
     ("auto_arrange_parts_on_plate", "printer_id"):
         "tool resolves printer_id to plate_width/plate_depth itself "
         "(_resolve_tool_build_volume) — the engine's printer_id is an "
@@ -160,9 +165,7 @@ def audit_tool(
 
     # (engine, param) -> did ANY call in this tool forward the param?
     # One tool may call one engine twice: the tuned path, plus a deliberate
-    # fallback that drops the axis (multi_color_copies arranges on the
-    # default plate when printer_id is not a known model, rather than
-    # refusing the print).  The axis is reachable through the door as long
+    # fallback that drops the axis.  The axis is reachable through the door as long
     # as one call carries it, so the verdict is per (engine, param) — never
     # per call site, which would report a fallback as a missing seam.
     forwarded_by: dict[tuple[str, str], bool] = {}

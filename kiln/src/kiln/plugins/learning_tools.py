@@ -17,6 +17,7 @@ import os
 import time
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.failure_vocabulary import (
     AUTO_CLASSIFY_MIN_CONFIDENCE as _AUTO_CLASSIFY_MIN_CONFIDENCE,
 )
@@ -73,9 +74,8 @@ def _machine_identity(printer_name: str | None) -> dict[str, Any]:
 
 
 def _valid_determined_by() -> frozenset[str]:
-    # Read from the store, never copied: a value the store accepts that the
-    # door refused (or the reverse) is how a whole source of endings goes
-    # quietly missing.
+    # Read from the store, never copied, so the door and the store accept
+    # the same values.
     from kiln.persistence import KilnDB
 
     return KilnDB.VALID_DETERMINED_BY
@@ -216,19 +216,16 @@ def _material_from_printer(printer_name: str | None) -> str | None:
         if not isinstance(ams, dict):
             return None
 
-        # Tray ids are the printer's own (unit * 4 + slot on a chained unit,
-        # the unit id on an AMS HT; 254 the external spool), resolved to the
-        # unit's own slot before matching.
+        # Tray ids are the printer's own, resolved to the unit's own slot
+        # before matching.
         loaded = _loaded_ams_trays(ams)
         feeding_id, _source = _report_feeding(ams)
         if _is_external_spool(feeding_id):
             return None
         active = _feeding_tray(feeding_id)
         if active is None and str(ams.get("feeding_source") or "") != "extruder":
-            # After a print the feeding tray reads 255 and tray_pre names the
-            # one that ran it -- the field this door, which records outcomes,
-            # legitimately wants -- unless the report's own feeding field
-            # already answered.
+            # No feeding tray reported: the tray the unit names as the one
+            # that ran the print, when it is loaded.
             for field in ("active_tray", "tray_pre", "tray_tar"):
                 candidate = _feeding_tray(ams.get(field))
                 if candidate is not None and _find_tray(loaded, *candidate) is not None:
@@ -260,21 +257,10 @@ def _resolve_material_type(
 ) -> str | None:
     """Backfill ``material_type`` for an outcome that arrived without one.
 
-    Mirrors the printer/file backfill: the primary capture path (the
-    terminal-state hook) knows the printer, the job, and the file, and
-    nothing else — so every auto-recorded row saved ``material_type=None``
-    and the material dimension of the learning loop never saw the prints it
-    was built to learn from.
-
-    Source order, strongest first: what the JOB declared (print history, then
-    the queue job), then what the PRINTER currently holds.  The live reading
-    is only consulted for an ``observed`` outcome — a live process watched
-    this print end, so the spool in the machine is the spool that just ran.
-    For a record arriving after the fact (``inferred`` on reconnect, or a
-    user settling last week's unknown row) today's spool is not evidence
-    about that print, and stamping it on would be a guess wearing a fact's
-    clothes.  ``None`` is the honest answer there, and an honest absence is
-    exactly what the per-material reads filter out.
+    Source order: what the JOB declared (print history, then the queue
+    job), then, for an ``observed`` outcome only, what the PRINTER
+    currently holds.  A record arriving after the fact gets ``None`` rather
+    than today's spool.
     """
     from_job = _material_from_job(job_record, job_id)
     if from_job:
@@ -292,7 +278,7 @@ def _clear_print_note(job_id: str, outcome: str, notes: str | None) -> dict:
 
     if notes:
         return _srv._error_dict(
-            "Send clear_note to delete a note, or notes to write one, not both.",
+            "Send `clear_note` to delete a note, or `notes` to write one, not both.",
             code="VALIDATION_ERROR",
         )
     db = get_db()
@@ -315,6 +301,39 @@ def _clear_print_note(job_id: str, outcome: str, notes: str | None) -> dict:
     except Exception:  # noqa: BLE001 -- the next push carries it
         _logger.debug("outcome courier not offered the delete", exc_info=True)
     return {"success": True, "job_id": job_id, "outcome": outcome, "note_cleared": True}
+
+
+def _forget_prints(job_id: str, design_id: str | None) -> dict:
+    """``record_print_outcome(forget=True)``: delete one print, or with
+    ``job_id="all"`` every print of *design_id*, from this computer's history,
+    and ask the person's Kiln account to forget it too."""
+    import kiln.server as _srv
+    from kiln.persistence import get_db
+
+    every = (job_id or "").strip().lower() == "all"
+    if every and not (design_id or "").strip():
+        return _srv._error_dict(
+            'To forget every print of a design, send `job_id="all"` with its `design_id`.',
+            code="VALIDATION_ERROR",
+        )
+    db = get_db()
+    gone = db.forget_prints(design_id=design_id.strip()) if every else db.forget_prints(job_id=job_id)
+    if not gone and not every:
+        return _srv._error_dict(f"No print {job_id!r} is recorded on this computer.", code="NOT_FOUND")
+    try:
+        from kiln import outcome_courier
+
+        outcome_courier.push_soon()
+    except Exception:  # noqa: BLE001 -- the next push carries it
+        _logger.debug("outcome courier not offered the forget", exc_info=True)
+    return {
+        "success": True,
+        "forgotten": gone,
+        "message": (
+            f"Forgot {gone} print{'s' if gone != 1 else ''} on this computer; your Kiln account "
+            "forgets them the next time this computer reaches it."
+        ),
+    }
 
 
 def _ending_asked(job_id: str, outcome: str) -> dict:
@@ -389,6 +408,14 @@ def _printer_question(printer_name: str) -> dict | None:
     return listed(printer_name)
 
 
+def _after_print_questions(printer_name: str) -> list[dict]:
+    """The questions prints that came out on *printer_name* owe the person
+    (:mod:`kiln.after_print_question`), each given once."""
+    from kiln.after_print_question import listed
+
+    return listed(printer_name)
+
+
 def _repair_windows() -> dict:
     """This computer's needs-repair windows, or none when they cannot be read."""
     try:
@@ -417,6 +444,14 @@ def _print_and_repairs(row_id: int) -> dict:
         "started_at": row.get("created_at"),
         "repair_windows": _repair_windows(),
     }
+
+
+def _with_plastic_said(row: dict) -> dict:
+    """*row* with ``material_used`` (how much plastic the print used, in
+    words: :func:`kiln.material_used.with_material_used`) when its row says."""
+    from kiln.material_used import with_material_used
+
+    return with_material_used(row, row)
 
 
 def _with_ending_said(rows: list[dict]) -> list[dict]:
@@ -465,6 +500,7 @@ def record_print_outcome(
     note_by: str | None = None,
     clear_note: bool = False,
     ending_asked: bool = False,
+    forget: bool = False,
 ) -> dict:
     """Record the outcome of a print for cross-printer learning.
 
@@ -519,6 +555,11 @@ def record_print_outcome(
             ending the person reported, ``"agent"`` for one you observed
             or saw; a hook's auto-recorded string carries no label.
         clear_note: Delete the note on this print, when the person asks.
+        forget: Delete this print from the person's history, on this
+            computer and in their Kiln account, when they ask ("forget this
+            print").  With ``job_id="all"`` and ``design_id``, every print
+            of that design is forgotten.  ``outcome`` is not checked.  It
+            cannot be undone.
             Send the print's ``job_id`` and the ``outcome`` it is recorded
             with (the call is refused if that is not its ending, so the
             wrong print is never changed); nothing else is recorded and the
@@ -569,17 +610,10 @@ def record_print_outcome(
             wasn't watching RESOLVES its pending row in place rather
             than duplicating it.
         print_error: Optional raw firmware error code the print tripped
-            (Bambu HMS, e.g. ``50348044``).  Stored as EVIDENCE and kept
-            deliberately separate from ``failure_mode``, which is a
-            VERDICT: a print the user CANCELLED carries whatever code the
-            abort tripped and no failure_mode at all, because a deliberate
-            stop is not a machine failure but the firmware's complaint
-            still happened and is worth keeping.  A single machine cannot
-            characterise a fault from codes like these — what predicts one
-            sticking is a question for many printers — so the code is
-            captured now against the day there are enough of them to ask.
-            ``0`` and unset both store NULL; a backend with no such code
-            simply omits it.
+            (Bambu HMS, e.g. ``50348044``).  Stored as evidence, separate
+            from ``failure_mode`` (a verdict): a cancelled print keeps the
+            code it tripped and no failure_mode.  ``0`` and unset both
+            store NULL; a backend with no such code omits it.
         version_id: Optional — the design version that was printed.  A
             print started from a kept design already carries it (the
             start stamps it); pass it here when recording a print Kiln
@@ -593,6 +627,8 @@ def record_print_outcome(
 
     if err := _srv._check_auth("learning"):
         return err
+    if forget:
+        return _forget_prints(job_id, design_id)
 
     # --- Validate enums ---
     if outcome not in _VALID_OUTCOMES:
@@ -602,12 +638,12 @@ def record_print_outcome(
         )
     if quality_grade and quality_grade not in _VALID_QUALITY_GRADES:
         return _srv._error_dict(
-            f"Invalid quality_grade {quality_grade!r}. Must be one of: {', '.join(sorted(_VALID_QUALITY_GRADES))}",
+            f"Kiln doesn't know the `quality_grade` {quality_grade!r}. Use one of: {', '.join(sorted(_VALID_QUALITY_GRADES))}.",
             code="VALIDATION_ERROR",
         )
     if determined_by and determined_by not in _valid_determined_by():
         return _srv._error_dict(
-            f"Invalid determined_by {determined_by!r}. Must be one of: {', '.join(sorted(_valid_determined_by()))}",
+            f"Kiln doesn't know the `determined_by` {determined_by!r}. Use one of: {', '.join(sorted(_valid_determined_by()))}.",
             code="VALIDATION_ERROR",
         )
     if clear_note:
@@ -625,17 +661,14 @@ def record_print_outcome(
 
     if note_by is not None and note_by not in NOTE_BY:
         return _srv._error_dict(
-            f"Invalid note_by {note_by!r}. Must be one of: {', '.join(NOTE_BY)}",
+            f"Kiln doesn't know the `note_by` {note_by!r}. Use one of: {', '.join(NOTE_BY)}.",
             code="VALIDATION_ERROR",
         )
     if note_by is None and notes and not auto_recorded:
         note_by = "person" if determined_by == "user_reported" else "agent"
 
-    # A code that cannot be grouped is not evidence of anything, and this
-    # column's whole purpose is to be grouped.  Rejected here rather than
-    # blanked, because a caller that meant to file a code deserves to hear
-    # that it did not land; the storage layer still blanks junk on its own,
-    # since the auto-record hook must never raise into a print's ending.
+    # A code that is not a whole number is refused here, so the caller hears
+    # that it did not land; the storage layer also blanks junk on its own.
     if print_error is not None:
         try:
             if isinstance(print_error, bool):
@@ -643,8 +676,8 @@ def record_print_outcome(
             print_error = int(print_error)
         except (TypeError, ValueError):
             return _srv._error_dict(
-                f"Invalid print_error {print_error!r} — expected a firmware "
-                "error code as an integer.",
+                f"`print_error` must be the printer's error code as a whole number, "
+                f"not {print_error!r}.",
                 code="VALIDATION_ERROR",
             )
 
@@ -661,7 +694,7 @@ def record_print_outcome(
 
     if failure_mode and failure_mode not in _VALID_FAILURE_MODES:
         return _srv._error_dict(
-            f"Invalid failure_mode {failure_mode!r}. Must be one of: {', '.join(sorted(_VALID_FAILURE_MODES))}",
+            f"Kiln doesn't know the `failure_mode` {failure_mode!r}. Use one of: {', '.join(sorted(_VALID_FAILURE_MODES))}.",
             code="VALIDATION_ERROR",
         )
 
@@ -704,20 +737,30 @@ def record_print_outcome(
     if not printer_name:
         printer_name = "unknown"
 
+    # A print the person asked not to keep has no record, while it prints or
+    # as it ends (kiln.print_keeping).
+    from kiln import print_keeping
+
+    if not print_keeping.keeps(printer_name, file_name or job_id):
+        return {
+            "success": True,
+            "recorded": False,
+            "print_kept": print_keeping.NONE,
+            "job_id": job_id,
+            "message": "This print is not kept, so its ending is not recorded.",
+        }
+
     # --- Backfill the material the same way, from honest sources only ---
-    # Callers that know the material pass it; the terminal-state hook cannot,
-    # so without this every auto-recorded row was material-blind.  Resolved
-    # BEFORE the row is written so the pending row opened at print start
+    # Callers that know the material pass it; otherwise it is resolved here,
+    # BEFORE the row is written, so the pending row opened at print start
     # gains it too (``_resolve_row_locked`` COALESCEs material_type).
     if not material_type:
         material_type = _resolve_material_type(
             job_record, job_id, printer_name, determined_by
         )
 
-    # Bug #10: auto-recorded outcomes get a tag in the notes so agents
-    # and analytics can distinguish them from agent-curated outcomes.
-    # This is the minimal tagging that avoids a schema change; a full
-    # dedicated column lives on the follow-up roadmap.
+    # Auto-recorded outcomes get a tag in the notes so agents and analytics
+    # can tell them from agent-curated outcomes.
     if auto_recorded and not note_by:
         tag = "[auto-recorded]"
         if notes:
@@ -794,13 +837,11 @@ def record_print_outcome(
         #      self-reported model string (what
         #      ``resolve_printer_generation_context`` uses on the pull
         #      side — guarantees push/pull match)
-        #   2. printer_name — backward compat with existing rows
-        #      pre-dating this fix
+        #   2. printer_name — for rows with no model on record
         try:
-            # Which outcomes are worth aggregating is NOT decided here — a
-            # second opinion about the vocabulary is what let one print ship
-            # twice under two different words.  ``translate_outcome`` is the
-            # one authority; a cancelled print translates to nothing.
+            # Which outcomes are worth aggregating is NOT decided here:
+            # ``translate_outcome`` is the one authority; a cancelled print
+            # translates to nothing.
             # What is shared is decided in one place too
             # (``community_sync.shared_print_record``): how the print went on
             # which kind of printer in which material, nothing about the part.
@@ -809,6 +850,7 @@ def record_print_outcome(
 
             if (
                 community_opt_in_enabled()
+                and print_keeping.may_leave(printer_name=printer_name, file_name=file_name or job_id)
                 and community_outbox.translate_outcome(outcome) is not None
             ):
                 resolved_model: str | None = None
@@ -827,9 +869,7 @@ def record_print_outcome(
                 }
                 # Route through the durable outbox: persist locally first,
                 # then flush in the background.  A failed send (offline / crash
-                # / lock) is retried by a later drain instead of silently
-                # dropped — the old fire-and-forget thread lost the
-                # contribution on any hiccup.  Idempotent per PRINT, not per
+                # / lock) is retried by a later drain.  Idempotent per PRINT, not per
                 # call path: the key is minted by the shared helper, so a
                 # print the monitors already contributed collapses into that
                 # one row instead of shipping a second copy of itself.
@@ -843,10 +883,7 @@ def record_print_outcome(
                     material=material_type,
                     print_error=print_error,
                     extra={
-                        # An ungraded print carries no grade.  The old
-                        # default ("B") minted a quality verdict nobody
-                        # gave — the corpus's job is to hold what was
-                        # SAID, and grade absence is data too.
+                        # An ungraded print carries no grade.
                         "quality_grade": _grade_map.get(quality_grade or "") or None,
                         "failure_mode": failure_mode,
                     },
@@ -857,18 +894,12 @@ def record_print_outcome(
 
         # Auto-update decoration proven-settings counters when this print
         # carried a decoration (decoration memory: Kiln Pro, worked out on
-        # Kiln's servers).  Mirrors the community-sync pattern — the dispatch
-        # is silent and never blocks the outcome return; with no answer
-        # (offline, signed out, a plan without it) nothing is recorded.
-        #
-        # We only dispatch when we have real settings to record: either
-        # the caller supplied them, or the library already has a proven
-        # setting for this material that we can re-stamp.  If neither is
-        # true we skip silently rather than invent defaults — proven
-        # settings must reflect real prints, not our guesses.  A failure only
-        # counts against the decoration when it is a bad print: a printer's
-        # own stop, a power cut or a run-out spool says nothing about it, and
-        # neither does a bad print on a printer marked as needing repair.
+        # Kiln's servers).  The dispatch is silent and never blocks the
+        # outcome return; with no answer (offline, signed out, a plan
+        # without it) nothing is recorded.  It is sent only when there are
+        # real settings to record, either supplied by the caller or already
+        # proven for this material; Kiln's servers decide what each outcome
+        # counts for.
         from kiln.failure_vocabulary import is_judged_ending
 
         if (decoration_slug and material_type and outcome in ("success", "failed")
@@ -966,7 +997,7 @@ def record_print_outcome(
         return result
     except Exception as exc:
         _logger.exception("Unexpected error in record_print_outcome")
-        return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+        return _srv._error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
 
 def recommend_settings(
@@ -1010,7 +1041,7 @@ def recommend_settings(
 
     if not printer_name and not material_type and not file_hash:
         return _srv._error_dict(
-            "At least one filter required: printer_name, material_type, or file_hash",
+            "Give at least one of `printer_name`, `material_type` or `file_hash`.",
             code="VALIDATION_ERROR",
         )
 
@@ -1118,12 +1149,8 @@ def recommend_settings(
             recommended.update(cal_overrides)
 
         # Last, after every contributor has had its say: hold the aggregate
-        # under this machine's curated ceilings.  A median is only as sane as
-        # the outcomes behind it, and nothing upstream checks what temperature
-        # a recorded print claimed — so one row logged against the wrong
-        # machine can carry a hotter number into every later recommendation.
-        # Clamped down, never up, and a clamp is stated in the rationale
-        # rather than applied silently.
+        # under this machine's curated ceilings.  Clamped down, never up, and
+        # a clamp is stated in the rationale rather than applied silently.
         _clamped = clamp_settings_to_profile(recommended, printer_name)
         recommended = _clamped.settings
 
@@ -1179,15 +1206,10 @@ def recommend_settings(
         return result
     except Exception as exc:
         _logger.exception("Unexpected error in recommend_settings")
-        return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+        return _srv._error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
 
-# Tiers where the user's calibrated values win over historical medians.
-# HIGH: user verified values on this machine.
-# MEDIUM: imported profile diverges from defaults — treated as personally
-#   tuned (or vendor-baseline fallback, which is what we'd inject anyway).
-# LOW / UNKNOWN: skip — values look like defaults, no point overriding
-#   with the same numbers.
+# Confidence tiers at which the user's calibrated values take precedence.
 _RECOMMEND_OVERRIDE_TIERS: frozenset[str] = frozenset({"high", "medium"})
 
 
@@ -1333,7 +1355,7 @@ def save_agent_note(
         }
     except Exception as exc:
         _logger.exception("Unexpected error in save_agent_note")
-        return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+        return _srv._error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
 
 def get_agent_context(
@@ -1363,7 +1385,7 @@ def get_agent_context(
         return {"success": True, "agent_id": agent_id, "entries": entries, "count": len(entries)}
     except Exception as exc:
         _logger.exception("Unexpected error in get_agent_context")
-        return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+        return _srv._error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
 
 def clean_agent_memory() -> dict:
@@ -1386,7 +1408,7 @@ def clean_agent_memory() -> dict:
         }
     except Exception as exc:
         _logger.exception("Unexpected error in clean_agent_memory")
-        return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+        return _srv._error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
 
 # ---------------------------------------------------------------------------
@@ -1496,6 +1518,18 @@ class _LearningToolsPlugin:
             answer for them.  The same block rides as ``ask_the_person`` on
             the tool that reports a print's ending.
 
+            **Agent contract for ``after_print_questions``**: what prints
+            that came out owe the person now the part is in their hand, each
+            given once.  A block's ``question``, and each entry of its
+            ``joints`` with its own ``question``, are asked as written;
+            ``record`` maps each thing they can say to the exact call that
+            records it, and ``job_id``, ``printer_id`` and ``material``
+            beside it fill that call.  A block may carry one more under
+            ``then``.  Ask once, when they have the part, and never pick an
+            answer for them; what they do not answer is left alone.  The
+            same block can ride as ``ask_the_person`` on the tool that
+            reports a print's ending.
+
             **Agent contract for ``printer_question``**: one question about
             this printer itself, or ``null``.  ``seen``, ``check`` (when
             present) and ``question`` are sentences to say to the person as
@@ -1554,18 +1588,19 @@ class _LearningToolsPlugin:
                     "success": True,
                     "printer_name": printer_name,
                     "insights": insights,
-                    "recent_outcomes": _with_ending_said(recent),
+                    "recent_outcomes": [_with_plastic_said(row) for row in _with_ending_said(recent)],
                     "unresolved_prints": unresolved,
                     "endings_to_ask_about": (asks := _endings_to_ask_about(printer_name, limit)),
                     # One question at a time: an ending's own question
                     # comes first, and the printer's waits for a later read.
                     "printer_question": None if asks else _printer_question(printer_name),
+                    "after_print_questions": _after_print_questions(printer_name),
                     "confidence": confidence,
                     "safety_notice": _LEARNING_SAFETY_NOTICE,
                 }
             except Exception as exc:
                 _logger.exception("Unexpected error in get_printer_insights")
-                return _error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
         @mcp.tool(annotations=read_only("Suggest a printer for a job"))
         def suggest_printer_for_job(
@@ -1663,7 +1698,7 @@ class _LearningToolsPlugin:
                 }
             except Exception as exc:
                 _logger.exception("Unexpected error in suggest_printer_for_job")
-                return _error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
         @mcp.tool(annotations=destructive("Delete an agent note"))
         def delete_agent_note(
@@ -1692,7 +1727,7 @@ class _LearningToolsPlugin:
                 return {"success": True, "key": key, "scope": effective_scope}
             except Exception as exc:
                 _logger.exception("Unexpected error in delete_agent_note")
-                return _error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
         _logger.debug("Registered learning and agent memory tools")
 

@@ -1,6 +1,6 @@
 """The hole check under a machine's memory allowance (``kiln.hole_check``).
 
-With no allowance the check runs as it always has.  With one it runs in a
+With no allowance the check runs in this process.  With one it runs in a
 process of its own; past the allowance it is stopped, and the analysis says
 the holes were not checked -- which is not the same as saying there are none.
 """
@@ -317,10 +317,8 @@ def test_edges_many_triangles_share_cost_no_more_than_their_count(
 ) -> None:
     """Memory grows with the triangles, whatever the edges are shared by.
 
-    One fan of 3,000 on an edge took ~200 MB (public 66970135); a thousand
-    fans of 64 took 1,421 bytes a triangle (public a386872c); eight thousand
-    fans of 8, the most that still joins, take 714.  Each is held to under
-    1 KB a triangle.
+    A single wide fan, many medium fans and the most fans that still join
+    are each held to under 1 KB a triangle.
     """
     import tracemalloc
 
@@ -338,8 +336,7 @@ def test_edges_many_triangles_share_cost_no_more_than_their_count(
 
 
 def test_a_few_triangles_on_one_edge_still_join_one_cluster() -> None:
-    """Three triangles on an edge with agreeing normals are one cluster, as
-    the flood fill read them before the edge table was arrays."""
+    """Three triangles on an edge with agreeing normals are one cluster."""
     import numpy as np
 
     from kiln.generation.validation import _corner_array, _hole_normals_and_centroids, _MeshEdges

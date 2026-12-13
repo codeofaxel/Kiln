@@ -23,6 +23,8 @@ from typing import Any
 
 import click
 
+from kiln.served_answer import read_refusal
+
 
 def _vault():
     from kiln.history_vault import HistoryVault
@@ -51,7 +53,7 @@ def _finish(answer: dict[str, Any], json_mode: bool, say: Callable[[dict[str, An
     failed = not isinstance(answer, dict) or answer.get("status") == "error" or answer.get("success") is False
     if failed:
         if not json_mode:
-            click.echo(f"ERROR: {_shown(answer.get('error') or 'Kiln could not do that.', lines=True)}", err=True)
+            click.echo(f"{_shown(read_refusal(answer).words('Kiln could not do that.'), lines=True)}", err=True)
         sys.exit(1)
     if not json_mode:
         click.echo(say(answer))
@@ -66,6 +68,9 @@ def _say_after(answer: dict[str, Any]) -> None:
     offer = answer.get("auto_push_offer")
     if isinstance(offer, dict) and offer.get("said"):
         click.echo(f"{_shown(offer['said'])} Turn it on: {_shown(offer.get('turn_on', ''))}")
+    keep = answer.get("account_save_offer")
+    if isinstance(keep, dict) and (keep.get("said_in_terminal") or keep.get("said")):
+        click.echo(_shown(keep.get("said_in_terminal") or keep["said"]))
 
 
 def _local_branch(design_id: str, name_or_id: str) -> dict[str, Any] | None:
@@ -113,7 +118,7 @@ def branch_create(
         finally:
             vault.close()
         if not base_version_id:
-            click.echo(f"ERROR: {design_id} has no branch {from_branch} with a version on this computer.", err=True)
+            click.echo(f"{design_id} has no branch {from_branch} with a version on this computer.", err=True)
             sys.exit(1)
     answer = _served(
         "create_design_branch",
@@ -273,6 +278,15 @@ def _with_recipes(said: str, answer: dict[str, Any], *, sent: bool) -> str:
     return f"{said}\n{'Sent' if sent else 'Brought'} {count} {noun} with it."
 
 
+def _with_stayed(said: str, answer: dict[str, Any]) -> str:
+    """*said*, and what a push left on this computer: a model, a part or a
+    picture that went to the account without its file."""
+    for key in ("said_models", "said_assets"):
+        if answer.get(key):
+            said += f"\n{_shown(answer[key])}"
+    return said
+
+
 @cloud_group.command("push")
 @click.argument("design_id")
 @click.argument("branch_id", required=False)
@@ -288,15 +302,15 @@ def cloud_push(design_id: str, branch_id: str | None, make_room: str | None, jso
     branch = _branch_id(design_id, branch_id) if branch_id else None
     answer = push("cloud_push_branch", design_id, branch, make_room_for=make_room)
     if answer.get("code") == "FREE_SLOT_IN_USE" and not json_mode:
-        click.echo(_shown(answer.get("error", ""), lines=True), err=True)
+        click.echo(_shown(read_refusal(answer).said, lines=True), err=True)
         offered = [d for d in answer.get("designs") or [] if isinstance(d, str)]
         if offered:
             click.echo("Designs in your account: " + ", ".join(_shown(d) for d in offered), err=True)
-            click.echo("Run again with --make-room <design_id> to archive one of them.", err=True)
+            click.echo("Run again with `--make-room <design_id>` to archive one of them.", err=True)
         sys.exit(1)
-    _finish(answer, json_mode, lambda a: _with_recipes(
+    _finish(answer, json_mode, lambda a: _with_stayed(_with_recipes(
         _shown(a["said"]) if a.get("kept_as") else f"Pushed {design_id} to your Kiln account.", a, sent=True,
-    ) + (f"\n{_shown(a['made_room']['note'])}" if isinstance(a.get("made_room"), dict) else ""))
+    ), a) + (f"\n{_shown(a['made_room']['note'])}" if isinstance(a.get("made_room"), dict) else ""))
 
 
 @cloud_group.command("auto-push")
@@ -394,7 +408,7 @@ def _library_group(kind: str, word: str, id_name: str) -> click.Group:
         from kiln.history_courier import push_library
 
         answer = push_library(f"cloud_push_{kind[:-1]}_branch", kind, item_id, branch_id, design_id=design_id)
-        _finish(answer, json_mode, lambda a: f"Pushed {item_id} to your Kiln account.")
+        _finish(answer, json_mode, lambda a: _with_stayed(f"Pushed {item_id} to your Kiln account.", a))
 
     @group.command("pull")
     @click.argument("item_id", metavar=id_name.upper())
@@ -746,11 +760,11 @@ def fork_command(address: str, to_propose: bool, make_room: str | None, json_mod
     extra = {"make_room_for": make_room} if make_room else {}
     answer = _account_call("fork_public_design", address=address, to_propose=to_propose, **extra)
     if answer.get("code") == "FREE_SLOT_IN_USE" and not json_mode:
-        click.echo(_shown(answer.get("error", ""), lines=True), err=True)
+        click.echo(_shown(read_refusal(answer).said, lines=True), err=True)
         offered = [d for d in answer.get("designs") or [] if isinstance(d, str)]
         if offered:
             click.echo("Designs in your account: " + ", ".join(_shown(d) for d in offered), err=True)
-            click.echo("Run again with --make-room <design_id> to archive one of them.", err=True)
+            click.echo("Run again with `--make-room <design_id>` to archive one of them.", err=True)
         sys.exit(1)
 
     def say(a: dict[str, Any]) -> str:
@@ -817,11 +831,11 @@ def design_keep(design_id: str, make_room: str | None, json_mode: bool) -> None:
     extra = {"make_room_for": make_room} if make_room else {}
     answer = _account_call("keep_proposal_copy", design_id=design_id, **extra)
     if answer.get("code") == "FREE_SLOT_IN_USE" and not json_mode:
-        click.echo(_shown(answer.get("error", ""), lines=True), err=True)
+        click.echo(_shown(read_refusal(answer).said, lines=True), err=True)
         offered = [d for d in answer.get("designs") or [] if isinstance(d, str)]
         if offered:
             click.echo("Designs in your account: " + ", ".join(_shown(d) for d in offered), err=True)
-            click.echo("Run again with --make-room <design_id> to archive one of them.", err=True)
+            click.echo("Run again with `--make-room <design_id>` to archive one of them.", err=True)
         sys.exit(1)
 
     def say(a: dict[str, Any]) -> str:

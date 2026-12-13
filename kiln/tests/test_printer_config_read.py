@@ -4,8 +4,7 @@
 configuration actually contains — the seam the start-gcode handoff (and
 anything else that adapts to the machine's own config) hangs off.  A new
 adapter added without a decision here silently opts its printers out of
-every config-aware behavior, the same one-door drift that let 52 profiles
-ship without a start G-code.  So the decision is forced: implement the
+every config-aware behavior, so the decision is forced: implement the
 method, or record the platform reason it cannot exist.
 """
 

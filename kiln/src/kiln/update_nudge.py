@@ -1,46 +1,36 @@
 """Attach the update offer to the first tool result of a session.
 
-The nudge already exists on three surfaces — the CLI banner, the MCP
-server instructions, and the ``update`` block on ``get_started`` /
-``kiln_health`` — and yet ``upgrade_kiln`` has never been recorded
-firing.  The plausible reason: the instructions surface is one sentence
-inside a long preamble an agent reads once on connect, and a session
-that never calls ``get_started`` sees nothing else.  A structured field
-riding the FIRST tool result of the session is in the agent's working
-context at the exact moment it is composing a reply, which is as close
-to unmissable as a hosted-agent surface gets.
+The offer rides the first tool result as a structured field, attached
+through the lowlevel handler (:func:`kiln.mcp_compat.wrap_call_tool_result`),
+the same path :mod:`kiln.local_stage` uses.
 
-Mechanics mirror :mod:`kiln.local_stage`, the one attach path measured
-to actually work: the tool-manager hook the telemetry counters use runs
-with ``convert_result=True``, so a dict mutation there is silently lost;
-only the lowlevel handler (via :func:`kiln.mcp_compat.wrap_call_tool_result`)
-sees the real result object.
+Behavior contract:
 
-Behaviour contract:
-
-* at most ONE attach per process — a nudge, not a nag;
-* never on a failure-shaped result (an error is a bad moment to upsell
-  an upgrade, and the agent should relay the error undistracted);
+* at most ONE attach per process;
+* never on a failure-shaped result;
 * never on a result that already carries an update block (``get_started``
   / ``kiln_health`` own that surface);
-* never on the hosted multi-tenant server — its package version is the
-  SERVER's, and telling a web user to pip-upgrade is nonsense;
+* never on the hosted multi-tenant server, whose package version is the
+  server's;
 * payload is exactly :func:`kiln.version_check.check_for_update`'s dict
-  (one contract, defined once) plus the agent-contract sentence the
-  server instructions already carry;
-* every attach records ``shown_tool_result`` in the daily stats, so the
-  aggregate reports can finally show whether the nudge converts —
-  attaches with no recorded upgrade attempts and attempts with no
-  successes are different product failures needing different fixes.
+  plus the agent-contract sentence the server instructions already carry;
+* every attach records ``shown_tool_result`` in the daily stats.
 
-Never raises: an upgrade hint that breaks a tool result would be the
-tail wagging the dog.
+When Kiln's servers have said this install is below the version they
+require (:func:`kiln.version_check.required_update`), the first result
+carries that instead, whatever its shape: "Kiln X is required. Update
+now?" and one line of why, said once a day across sessions.  A Kiln whose
+copy on disk is already new enough, while the one running is not,
+restarts itself onto it (:mod:`kiln.update_restart`); only when it cannot
+is the person told that a restart finishes it.  Nothing is said unless
+the servers said it.
+
+Never raises.
 """
 
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -65,6 +55,69 @@ _HIGHLIGHTS_NOTE = (
     "you offer, so the user hears what they gain."
 )
 
+# The required update, said first.  The agent asks the question once and,
+# on yes, runs the update; nothing here runs anything.
+_REQUIRED_NOTE = (
+    "Before anything else in your reply, ask exactly this once: the 'say' "
+    "line, then the 'why' line. On yes, call upgrade_kiln (never while a "
+    "print is running); Kiln restarts itself to finish. Don't ask again "
+    "this session."
+)
+# Kiln is already updated on this computer and restarts onto it by itself.
+_RESTARTING_NOTE = (
+    "Kiln is finishing its update by restarting itself. Say the 'say' line "
+    "once, before anything else; don't offer the update again."
+)
+# The fallback: Kiln could not restart itself.
+_RESTART_NOTE = (
+    "Kiln is already updated on this computer and only needs a restart, "
+    "which it could not do itself. Say the 'say' line once, before anything "
+    "else; don't offer the update again."
+)
+
+
+def _required_block(required: dict, restart: str = "") -> dict:
+    """The ``kiln_update`` block for a required update (see the module doc).
+
+    *restart* is how a Kiln already updated on disk finishes
+    (:func:`kiln.update_restart.finish_on_disk`): ``"now"``,
+    ``"after_print"``, or empty when only the person can restart it.
+    """
+    target = required["target"]
+    if required.get("restart_only"):
+        block = {
+            "required": True,
+            "restart_only": True,
+            "current": required["current"],
+            "latest": target,
+            "restarting": restart or False,
+            "say": f"Restart Kiln once to finish updating to Kiln {target}.",
+            "note": _RESTART_NOTE,
+        }
+        if restart == "now":
+            block["say"] = f"Kiln is restarting now to finish updating to Kiln {target}; it will be back in a few seconds."
+            block["note"] = _RESTARTING_NOTE
+        elif restart == "after_print":
+            block["say"] = (
+                f"Kiln {target} is installed. Kiln will restart onto it once no printer is "
+                "printing and every printer can be checked, the next time Kiln is used."
+            )
+            block["note"] = _RESTARTING_NOTE
+        return block
+    block = {
+        "required": True,
+        "current": required["current"],
+        "latest": target,
+        "say": f"Kiln {target} is required. Update now?",
+        "action": "upgrade_kiln",
+        "note": _REQUIRED_NOTE,
+    }
+    reason = str(required.get("reason") or "").strip()
+    if reason:
+        block["why"] = reason if reason.endswith((".", "!", "?")) else f"{reason}."
+    return block
+
+
 # One attach per process.  Module-level on purpose: the nudge's whole
 # contract is "once per session", and a server process IS a session.
 _attached = False
@@ -73,13 +126,11 @@ _attached = False
 def _hosted_multitenant() -> bool:
     """True on the shared hosted server, where this nudge is nonsense.
 
-    Read straight from the env the hosted deploy sets process-wide
-    (fly.toml ``KILN_HOSTED_MULTITENANT``) — public Kiln can't import
-    kiln-pro's guard, but it doesn't need to: the flag is the contract.
+    Answered by :func:`kiln.runtime_env.is_hosted_multitenant`.
     """
-    return os.environ.get("KILN_HOSTED_MULTITENANT", "").strip() in (
-        "1", "true", "yes", "on",
-    )
+    from kiln.runtime_env import is_hosted_multitenant
+
+    return is_hosted_multitenant()
 
 
 def _result_seems_failed(inner: Any, payload: dict | None) -> bool:
@@ -96,7 +147,17 @@ def _attach(inner: Any, ctx: Any, name: str | None) -> None:
     try:
         if _attached or _hosted_multitenant():
             return
-        from kiln.version_check import check_for_update
+        from kiln.version_check import check_for_update, mark_required_said, required_update
+
+        required = required_update()
+        if required is not None:
+            if required["said_recently"]:
+                _attached = True  # told within the day: a reconnect is not told again
+                return
+            if _attach_required(inner, required):
+                mark_required_said()
+                _attached = True
+            return
 
         info = check_for_update()
         if not info:
@@ -137,6 +198,30 @@ def _attach(inner: Any, ctx: Any, name: str | None) -> None:
         record_update_nudge("shown_tool_result")
     except Exception:  # noqa: BLE001 -- a nudge must never break a result
         logger.debug("update nudge not attached", exc_info=True)
+
+
+def _attach_required(inner: Any, required: dict) -> bool:
+    """Put the required-update block on *inner*; whether it landed.  Unlike
+    the optional nudge, a failed result carries it too: a refusal is often
+    the very thing the update fixes."""
+    from kiln.local_stage import _result_as_dict
+    from kiln.mcp_compat import result_structured_content, set_result_structured_content
+
+    sc = result_structured_content(inner)
+    sc = dict(sc) if isinstance(sc, dict) else (_result_as_dict(inner) or {})
+    if not sc:
+        return False  # nothing to ride on; the next result carries it
+    restart = ""
+    if required.get("restart_only"):
+        from kiln.update_restart import finish_on_disk
+
+        restart = finish_on_disk(required["target"])
+    sc[RESULT_KEY] = _required_block(required, restart)
+    set_result_structured_content(inner, sc)
+    from kiln.daily_stats import record_update_nudge
+
+    record_update_nudge("shown_tool_result")
+    return True
 
 
 def install(mcp: Any) -> bool:

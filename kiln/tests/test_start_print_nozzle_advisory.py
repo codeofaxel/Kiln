@@ -1,9 +1,8 @@
 """Coverage for the start_print -> kiln-pro nozzle-capacity wire.
 
 start_print consults the public-Kiln nozzle bridge before sending the
-print command.  The bridge surfaces a per-printer capacity verdict
-based on accumulated nozzle wear vs. the planned print's filament
-weight.  Three branches matter:
+print command.  The bridge surfaces a per-printer nozzle-capacity
+verdict for the planned print.  Three branches matter:
 
 - bridge.available() is False (free tier, no kiln-pro): silent skip;
   start_print returns the normal success payload with no

@@ -97,28 +97,38 @@ def _fake_public_template(
 class TestCheckMaterialEnvironment:
     """Tests for check_material_environment MCP tool."""
 
-    @patch("kiln.design_intelligence.check_environment_compatibility")
+    _ANSWER = {
+        "known": True,
+        "material": "petg",
+        "environment": "outdoor, UV exposure",
+        "per_category_ratings": {"uv_resistance": "moderate"},
+        "warnings": ["uv_resistance rating is 'moderate'; use with caution."],
+        "overall_verdict": "conditional",
+        "upgrade_hint": "",
+    }
+
+    @patch("kiln._pro_environment_bridge.check")
     def test_happy_path(self, mock_fn, registered_tools):
-        mock_fn.return_value = SimpleNamespace(
-            to_dict=lambda: {"compatible": True, "warnings": []},
-        )
+        mock_fn.return_value = (dict(self._ANSWER), None)
 
         result = registered_tools["check_material_environment"]("petg", "outdoor, UV exposure")
 
         assert result["success"] is True
-        assert result["compatible"] is True
+        assert result["overall_verdict"] == "conditional"
+        assert result["per_category_ratings"] == {"uv_resistance": "moderate"}
+        assert "known" not in result
         mock_fn.assert_called_once_with("petg", "outdoor, UV exposure")
 
-    @patch("kiln.design_intelligence.check_environment_compatibility")
+    @patch("kiln._pro_environment_bridge.check")
     def test_unknown_material(self, mock_fn, registered_tools):
-        mock_fn.return_value = None
+        mock_fn.return_value = ({"known": False}, None)
 
         result = registered_tools["check_material_environment"]("unobtanium", "indoor")
 
         assert result["success"] is False
         assert "unobtanium" in result["error"]
 
-    @patch("kiln.design_intelligence.check_environment_compatibility", side_effect=RuntimeError("boom"))
+    @patch("kiln._pro_environment_bridge.check", side_effect=RuntimeError("boom"))
     def test_exception(self, mock_fn, registered_tools):
         result = registered_tools["check_material_environment"]("pla", "indoor")
 
@@ -170,7 +180,7 @@ class TestEstimatePrintCostFromMesh:
         )
         mock_cls.return_value = mock_estimator
 
-        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/model.stl")
+        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/model.stl", material="PLA")
 
         assert result["success"] is True
         assert result["total_cost_usd"] == 1.50
@@ -182,7 +192,7 @@ class TestEstimatePrintCostFromMesh:
         mock_estimator.estimate_from_mesh.side_effect = FileNotFoundError("no such file")
         mock_cls.return_value = mock_estimator
 
-        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/missing.stl")
+        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/missing.stl", material="PLA")
 
         assert result["success"] is False
         assert "no such file" in result["error"]
@@ -194,7 +204,7 @@ class TestEstimatePrintCostFromMesh:
         mock_cls.return_value = mock_estimator
 
         result = registered_tools["estimate_print_cost_from_mesh"](
-            "/tmp/model.stl", infill_percent=200.0,
+            "/tmp/model.stl", material="PLA", infill_percent=200.0,
         )
 
         assert result["success"] is False
@@ -206,7 +216,7 @@ class TestEstimatePrintCostFromMesh:
         mock_estimator.estimate_from_mesh.side_effect = RuntimeError("crash")
         mock_cls.return_value = mock_estimator
 
-        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/model.stl")
+        result = registered_tools["estimate_print_cost_from_mesh"]("/tmp/model.stl", material="PLA")
 
         assert result["success"] is False
         assert "crash" in result["error"]
@@ -267,6 +277,18 @@ def pro_plan(monkeypatch):
 def free_plan(monkeypatch):
     """The caller is on the free plan."""
     _caller_plan(monkeypatch, False)
+
+
+@pytest.fixture
+def would_buy_pro(monkeypatch):
+    """The caller is on a free account that never held Kiln Pro, so the plan
+    check words the plan with its link."""
+    import kiln.licensing as licensing
+
+    monkeypatch.setattr(
+        licensing, "check_tier",
+        lambda required, *a, **k: (False, "This feature needs Kiln Pro. See what Pro includes at kiln3d.com/pricing"),
+    )
 
 
 class TestEstimateStructuralLoad:
@@ -693,23 +715,25 @@ class TestGetMaterialDesignProfile:
 
 
 class TestGetPostProcessingGuide:
-    """Tests for get_post_processing_guide MCP tool."""
+    """Tests for get_post_processing_guide MCP tool.
 
-    @patch("kiln.design_intelligence.get_public_post_processing")
-    def test_happy_path(self, mock_fn, registered_tools):
-        mock_fn.return_value = SimpleNamespace(
-            material="pla",
-            techniques=[
-                {
-                    "name": "Sanding",
-                    "difficulty": "easy",
-                    "tools_needed": ["sandpaper"],
-                },
-            ],
-            paintability={"primer_needed": True},
-            strengthening=[{"method": "Annealing", "applicable": True}],
-            upgrade_hint="Ask one focused question for more detail.",
-        )
+    The guide is Kiln's finishing guide, asked through
+    ``kiln._pro_finishing_bridge`` (see test_finishing_served.py); these pin
+    the reply the door rebuilds from its answer."""
+
+    @patch("kiln._pro_finishing_bridge.guide")
+    def test_happy_path(self, mock_fn, registered_tools, would_buy_pro):
+        from kiln._pro_finishing_bridge import Asked
+
+        mock_fn.return_value = Asked(answer={
+            "success": True,
+            "status": "ok",
+            "material": "pla",
+            "available_goals": ["surface_finish", "paint", "strengthen"],
+            "techniques": [{"name": "Sanding", "difficulty": "easy", "safety_notes": "Wear a dust mask."}],
+            "paintability": {"available": True},
+            "strengthening": [{"method": "Annealing", "applicable": True}],
+        })
 
         result = registered_tools["get_post_processing_guide"]("pla")
 
@@ -730,19 +754,21 @@ class TestGetPostProcessingGuide:
             "strengthen",
         ]
         assert result["techniques"] == [
-            {"name": "Sanding", "difficulty": "easy", "safety_notes": None},
+            {"name": "Sanding", "difficulty": "easy", "safety_notes": "Wear a dust mask."},
         ]
-        mock_fn.assert_called_once_with("pla")
+        mock_fn.assert_called_once_with("pla", None)
 
-    @patch("kiln.design_intelligence.get_public_post_processing")
-    def test_goal_returns_only_requested_band(self, mock_fn, registered_tools):
-        mock_fn.return_value = SimpleNamespace(
-            material="pla",
-            techniques=[{"name": "Sanding", "difficulty": "easy"}],
-            paintability={"primer_needed": True, "paint_types": ["acrylic"]},
-            strengthening=[{"method": "Annealing", "applicable": True}],
-            upgrade_hint="",
-        )
+    @patch("kiln._pro_finishing_bridge.guide")
+    def test_goal_returns_only_requested_band(self, mock_fn, registered_tools, would_buy_pro):
+        from kiln._pro_finishing_bridge import Asked
+
+        mock_fn.return_value = Asked(answer={
+            "success": True,
+            "status": "ok",
+            "material": "pla",
+            "goal": "paint",
+            "answer": {"paintability": {"primer_needed": True, "paint_types": ["acrylic"]}},
+        })
 
         result = registered_tools["get_post_processing_guide"]("pla", "paint")
 
@@ -763,20 +789,19 @@ class TestGetPostProcessingGuide:
         }
         assert "techniques" not in result
         assert "strengthening" not in result
+        mock_fn.assert_called_once_with("pla", "paint")
 
-    @patch("kiln.design_intelligence.get_public_post_processing")
+    @patch("kiln._pro_finishing_bridge.guide")
     def test_unknown_material(self, mock_fn, registered_tools):
-        mock_fn.return_value = None
+        from kiln._pro_finishing_bridge import Asked
+
+        mock_fn.return_value = Asked(error="No post-processing data for this material.")
 
         result = registered_tools["get_post_processing_guide"]("unobtanium")
 
-        assert result["success"] is False
-        assert "unobtanium" in result["error"]
+        assert result == {"success": False, "error": "No post-processing data for this material."}
 
-    @patch(
-        "kiln.design_intelligence.get_public_post_processing",
-        side_effect=RuntimeError("boom"),
-    )
+    @patch("kiln._pro_finishing_bridge.guide", side_effect=RuntimeError("boom"))
     def test_exception(self, mock_fn, registered_tools):
         result = registered_tools["get_post_processing_guide"]("pla")
 
@@ -1108,11 +1133,11 @@ class TestMatchDesignRequirements:
 class TestRecommendDesignMaterial:
     """Tests for recommend_design_material MCP tool."""
 
-    @patch("kiln.design_intelligence.recommend_material_for_design")
+    @patch("kiln.design_intelligence.material_pick_for_design")
     def test_happy_path(self, mock_fn, registered_tools):
-        mock_fn.return_value = SimpleNamespace(
+        mock_fn.return_value = (SimpleNamespace(
             to_dict=lambda: {"material": "petg", "reasoning": "Best for outdoor use"},
-        )
+        ), None)
 
         result = registered_tools["recommend_design_material"]("outdoor shelf bracket")
 
@@ -1125,11 +1150,11 @@ class TestRecommendDesignMaterial:
             max_hotend_temp_c=300,
         )
 
-    @patch("kiln.design_intelligence.recommend_material_for_design")
+    @patch("kiln.design_intelligence.material_pick_for_design")
     def test_passes_printer_constraints(self, mock_fn, registered_tools):
-        mock_fn.return_value = SimpleNamespace(
+        mock_fn.return_value = (SimpleNamespace(
             to_dict=lambda: {"material": "nylon"},
-        )
+        ), None)
 
         registered_tools["recommend_design_material"](
             "load-bearing bracket",
@@ -1145,18 +1170,18 @@ class TestRecommendDesignMaterial:
             max_hotend_temp_c=280,
         )
 
-    @patch("kiln.design_intelligence.recommend_material_for_design", side_effect=RuntimeError("boom"))
+    @patch("kiln.design_intelligence.material_pick_for_design", side_effect=RuntimeError("boom"))
     def test_exception(self, mock_fn, registered_tools):
         result = registered_tools["recommend_design_material"]("anything")
 
         assert result["success"] is False
         assert "boom" in result["error"]
 
-    @patch("kiln.design_intelligence.recommend_material_for_design")
+    @patch("kiln.design_intelligence.material_pick_for_design")
     def test_skin_contact_floor_surfaced_for_wearable(self, mock_rec, registered_tools):
         # A worn-against-skin request surfaces the free skin-contact floor +
         # a warning inline — the caution reaches the user without asking.
-        mock_rec.return_value = SimpleNamespace(to_dict=lambda: {"material": "pla"})
+        mock_rec.return_value = (SimpleNamespace(to_dict=lambda: {"material": "pla"}), None)
 
         result = registered_tools["recommend_design_material"]("a ring worn daily")
 
@@ -1167,23 +1192,23 @@ class TestRecommendDesignMaterial:
         assert sc["refer_to_medical"] and sc["honesty_note"]
         assert any("SKIN CONTACT" in w for w in result.get("warnings", []))
 
-    @patch("kiln.design_intelligence.recommend_material_for_design")
+    @patch("kiln.design_intelligence.material_pick_for_design")
     def test_no_skin_contact_block_for_non_wearable(self, mock_rec, registered_tools):
-        mock_rec.return_value = SimpleNamespace(to_dict=lambda: {"material": "petg"})
+        mock_rec.return_value = (SimpleNamespace(to_dict=lambda: {"material": "petg"}), None)
 
         result = registered_tools["recommend_design_material"]("an outdoor shelf bracket")
 
         assert "skin_contact" not in result
 
     @patch("kiln.design_intelligence.get_material_profile")
-    @patch("kiln.design_intelligence.recommend_material_for_design")
+    @patch("kiln.design_intelligence.material_pick_for_design")
     def test_bonding_caveat_surfaced(self, mock_rec, mock_profile, registered_tools):
         # Recommender picks PP; its (Pro-overlay) bonding block is very_hard,
         # so the tool surfaces a structured bonding block + a top-of-list
         # warning and points at recommend_adhesive.
-        mock_rec.return_value = SimpleNamespace(
+        mock_rec.return_value = (SimpleNamespace(
             to_dict=lambda: {"material": "pp", "reasoning": "stiff + chemical"},
-        )
+        ), None)
         mock_profile.return_value = SimpleNamespace(
             bonding={
                 "bonding_difficulty": "very_hard",
@@ -1204,11 +1229,11 @@ class TestRecommendDesignMaterial:
         assert any("hard to bond" in w for w in result.get("warnings", []))
 
     @patch("kiln.design_intelligence.get_material_profile")
-    @patch("kiln.design_intelligence.recommend_material_for_design")
+    @patch("kiln.design_intelligence.material_pick_for_design")
     def test_bonding_absent_for_free_tier(self, mock_rec, mock_profile, registered_tools):
         # Free tier: overlay absent -> profile.bonding empty -> no bonding key,
         # no bonding warning, recommendation otherwise unaffected.
-        mock_rec.return_value = SimpleNamespace(to_dict=lambda: {"material": "petg"})
+        mock_rec.return_value = (SimpleNamespace(to_dict=lambda: {"material": "petg"}), None)
         mock_profile.return_value = SimpleNamespace(bonding={}, bonding_caveat=lambda: "")
 
         result = registered_tools["recommend_design_material"]("outdoor bracket")
@@ -1217,13 +1242,13 @@ class TestRecommendDesignMaterial:
         assert "bonding" not in result
 
     @patch("kiln.design_intelligence.get_material_profile")
-    @patch("kiln.design_intelligence.recommend_material_for_design")
+    @patch("kiln.design_intelligence.material_pick_for_design")
     @pytest.mark.usefixtures("free_caller")
     def test_bonding_floor_nudge_free_tier(self, mock_rec, mock_profile, registered_tools):
         # Free tier with the public common-knowledge floor flag (no overlay):
         # a minimal bonding block (hard_to_bond + upgrade_url, no Pro fields)
         # and the upgrade nudge as a top-of-list warning.
-        mock_rec.return_value = SimpleNamespace(to_dict=lambda: {"material": "pp"})
+        mock_rec.return_value = (SimpleNamespace(to_dict=lambda: {"material": "pp"}), None)
         mock_profile.return_value = SimpleNamespace(
             bonding={"hard_to_bond": True},
             bonding_caveat=lambda: (
@@ -1285,10 +1310,8 @@ class TestFastenerAdviceOnTemplateBuilds:
     """A caller-supplied screw/bolt/bore/dowel/pin/magnet dimension is used
     exactly as given, and the result says so once.
 
-    The trigger is DECLARED, never inferred: ``"fastener": true`` on the
-    parameter in ``design_templates.json``.  A name-matching rule would fire
-    on ``nozzle_dia`` (a nozzle) and miss ``screw_hole`` (a screw), and
-    nobody would ever see the rule that decided it.
+    The trigger is declared: ``"fastener": true`` on the parameter in
+    ``design_templates.json``; parameter names are not consulted.
     """
 
     @patch("kiln.server._check_auth", return_value=None)
@@ -1432,7 +1455,7 @@ class TestFastenerFlagsAreWellFormed:
             if pspec.get("fastener")
         ]
 
-    def test_every_flagged_parameter_is_a_millimetre_dimension(self):
+    def test_every_flagged_parameter_is_a_millimeter_dimension(self):
         """A count is not a hole.  ``rail_clamp.mount_holes`` is a count and
         ``switch_panel.mount_holes`` is a diameter — which is exactly why the
         flag is per-parameter data rather than a rule about names."""
@@ -1605,9 +1628,8 @@ class TestFastenerAdviceOnPrintabilityReports:
 class TestFastenerAdviceOnCompiledScad:
     """DECLARED intent only.
 
-    Nothing reads the OpenSCAD source looking for screw holes.  Inferring a
-    fastener out of geometry would be wrong often, and a field that fires
-    wrongly is a field agents learn to skip.  No argument, no advisory.
+    Nothing reads the OpenSCAD source looking for screw holes.  No
+    argument, no advisory.
     """
 
     def test_naming_a_fastener_gets_the_advisory(self):

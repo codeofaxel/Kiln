@@ -16,7 +16,7 @@ from kiln.wallets import (
 
 
 class TestWalletInfo:
-    """WalletInfo dataclass behaviour."""
+    """WalletInfo dataclass behavior."""
 
     def test_display_name_with_domain(self):
         w = WalletInfo(address="0xabc", domain="kiln3d.eth", chain="ethereum")

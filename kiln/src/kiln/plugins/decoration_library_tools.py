@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.tool_annotations import creates, destructive, read_only
 
 _logger = logging.getLogger(__name__)
@@ -46,7 +47,7 @@ def _not_found_error(name: str) -> dict[str, Any]:
         return {"success": False, "error": hint}
     return {
         "success": False,
-        "error": f"Decoration not found: {name!r}. Use list_decorations to see available.",
+        "error": f"Kiln has no decoration called {name!r}. `list_decorations` lists the ones you have.",
     }
 
 
@@ -57,11 +58,11 @@ def _memory_refusal(tool: str, answer: dict[str, Any]) -> dict[str, Any]:
     anything else (offline, signed out, silent) is worded here, and in every
     case nothing in the decoration's folder changed.
     """
-    from kiln.served_answer import classify_answer, clause, fields
+    from kiln.served_answer import PLAN_NOT_COUNTED_CODE, classify_answer, clause, fields
 
-    if str(answer.get("code") or "") == "TIER_REQUIRED":
-        return {**answer, "status": "error", "success": False, "tool": tool}
     miss = classify_answer(answer)
+    if miss is not None and miss.code == "TIER_REQUIRED":
+        return {**answer, "status": "error", "success": False, "tool": tool}
     reason = clause(
         miss, feature="servers", cannot="reach decoration memory",
     ) if miss is not None else "Kiln's servers gave no answer"
@@ -69,16 +70,18 @@ def _memory_refusal(tool: str, answer: dict[str, Any]) -> dict[str, Any]:
         "status": "error",
         "success": False,
         "tool": tool,
-        "code": str(answer.get("code") or "DECORATION_MEMORY_UNAVAILABLE"),
+        "code": (miss.code if miss is not None and miss.code == PLAN_NOT_COUNTED_CODE
+                 else str(answer.get("code") or "DECORATION_MEMORY_UNAVAILABLE")),
         "error": (
             f"{tool} is Kiln Pro decoration memory, worked out on Kiln's "
             f"servers. {reason}. Nothing in the decoration's folder changed."
         ),
         **fields(miss),
     }
-    for key in ("upgrade_url", "required_tier"):
-        if answer.get(key):
-            envelope[key] = answer[key]
+    if miss is None or miss.code != PLAN_NOT_COUNTED_CODE:
+        for key in ("upgrade_url", "required_tier"):
+            if answer.get(key):
+                envelope[key] = answer[key]
     return envelope
 
 
@@ -233,7 +236,7 @@ class _DecorationLibraryPlugin:
             except UnknownTextFontError as exc:
                 return _srv._unknown_font_error(exc)
             except ValueError as exc:  # what the call asked for cannot make a decoration
-                return _srv._error_dict(str(exc), code="INVALID_ARGS")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
 
             from kiln.decoration_library import _decoration_dir
 
@@ -454,7 +457,8 @@ class _DecorationLibraryPlugin:
                 _logger.debug("decorate_surface failed: %s", exc)
                 return {
                     "success": False,
-                    "error": f"Failed to apply decoration: {exc}",
+                    "error": f"Kiln couldn't apply the decoration: {_plain_words.said(exc)}.",
+                    **_plain_words.detail_field(exc),
                 }
 
             if isinstance(result, dict):
@@ -523,7 +527,8 @@ class _DecorationLibraryPlugin:
                 _logger.debug("decoration_quota_status failed: %s", exc)
                 return {
                     "success": False,
-                    "error": f"Failed to check decoration quota: {exc}",
+                    "error": f"Kiln couldn't check the decoration quota: {_plain_words.said(exc)}.",
+                    **_plain_words.detail_field(exc),
                 }
 
         # ------------------------------------------------------------------
@@ -571,7 +576,7 @@ class _DecorationLibraryPlugin:
             except bridge.MemoryUnavailable as miss:
                 return _memory_refusal("record_decoration_success", miss.answer)
             except ValueError as exc:
-                return {"status": "error", "error": str(exc), "code": "VALIDATION_ERROR"}
+                return {"status": "error", "error": _plain_words.sentence(exc), "code": "VALIDATION_ERROR", **_plain_words.detail_field(exc)}
             return {
                 "status": "success",
                 "decoration": dec.to_dict(),
@@ -620,9 +625,9 @@ class _DecorationLibraryPlugin:
             except bridge.MemoryUnavailable as miss:
                 return _memory_refusal("iterate_decoration", miss.answer)
             except FileNotFoundError as exc:
-                return {"status": "error", "error": str(exc), "code": "FILE_NOT_FOUND"}
+                return {"status": "error", "error": _plain_words.sentence(exc), "code": "FILE_NOT_FOUND", **_plain_words.detail_field(exc)}
             except ValueError as exc:
-                return {"status": "error", "error": str(exc), "code": "VALIDATION_ERROR"}
+                return {"status": "error", "error": _plain_words.sentence(exc), "code": "VALIDATION_ERROR", **_plain_words.detail_field(exc)}
             return {
                 "status": "success",
                 "decoration": dec.to_dict(),
@@ -652,7 +657,7 @@ class _DecorationLibraryPlugin:
             except bridge.MemoryUnavailable as miss:
                 return _memory_refusal("decoration_history", miss.answer)
             except ValueError as exc:
-                return {"status": "error", "error": str(exc), "code": "VALIDATION_ERROR"}
+                return {"status": "error", "error": _plain_words.sentence(exc), "code": "VALIDATION_ERROR", **_plain_words.detail_field(exc)}
             return {
                 "status": "success",
                 "name": name,
@@ -683,7 +688,7 @@ class _DecorationLibraryPlugin:
             except bridge.MemoryUnavailable as miss:
                 return _memory_refusal("rollback_decoration", miss.answer)
             except ValueError as exc:
-                return {"status": "error", "error": str(exc), "code": "VALIDATION_ERROR"}
+                return {"status": "error", "error": _plain_words.sentence(exc), "code": "VALIDATION_ERROR", **_plain_words.detail_field(exc)}
             return {
                 "status": "success",
                 "decoration": dec.to_dict(),

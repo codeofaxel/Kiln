@@ -1,12 +1,9 @@
 """CI-runner guard for the daily-usage heartbeat.
 
-Background: every CI job (GitHub Actions, etc.) gets a fresh ``$HOME``,
-so ``~/.kiln/installation_id`` is regenerated on every invocation.  If
-the heartbeat fires from CI, each job creates a new "install" — the
-usage dashboard ended up showing 462 active installs in 30 days when
-the real number was ~4, with the rest being CI runners.  The guard
-short-circuits ``_send_heartbeat`` and ``send_heartbeat_async`` when
-any well-known CI / build / test env var is set.
+Every CI job gets a fresh ``$HOME``, so ``~/.kiln/installation_id`` is
+regenerated each run and would count as a new install.  The guard
+short-circuits ``_send_heartbeat`` and ``send_heartbeat_async`` when any
+well-known CI / build / test env var is set.
 """
 
 from __future__ import annotations
@@ -73,7 +70,7 @@ class TestContainerIsNotAnInstall:
     """A container is an ephemeral runner, never a user's install.
 
     A container does not inherit the runner's ``CI`` variables, so it is
-    recognised directly and its heartbeat is not counted as a user install.
+    recognized directly and its heartbeat is not counted as a user install.
     """
 
     def _no_ci(self, monkeypatch: pytest.MonkeyPatch) -> None:

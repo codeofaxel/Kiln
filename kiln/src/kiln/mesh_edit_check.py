@@ -15,6 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from kiln import plain_words as _plain_words
+
 #: Two measurements of the same surface agree to this, in mm: faceting and
 #: the analyzer's own sampling, not an edit.
 _SAME_MM = 0.05
@@ -106,10 +108,15 @@ def measure_mesh(path: str) -> MeshMeasure:
     report = analyze_printability(path, include_hole_detection=True)
     holes = sorted(float(h.get("diameter_mm") or 0.0) for h in report.holes or [] if h.get("diameter_mm"))
     wall = report.thin_walls.min_wall_thickness_mm if report.thin_walls is not None else None
+    # Closed as every door reads it (kiln.mesh_closure), never a rule of its own.
+    from kiln.mesh_bodies import read_mesh
+    from kiln.mesh_closure import surface_closure
+
+    closed = surface_closure(read_mesh(mesh)).manifold
     return MeshMeasure(
         extents_mm=tuple(float(e) for e in mesh.extents),
-        watertight=bool(mesh.is_watertight),
-        volume_mm3=float(abs(mesh.volume)) if mesh.is_watertight else 0.0,
+        watertight=closed,
+        volume_mm3=float(abs(mesh.volume)) if closed else 0.0,
         min_wall_mm=float(wall) if wall is not None else None,
         hole_diameters_mm=tuple(holes),
     )
@@ -241,7 +248,8 @@ def guarded_edit(
         return {
             "success": False,
             "code": TOO_LARGE_TO_CHECK,
-            "message": f"Kiln did not {edit}: the part's mesh has {exc}. Your file is unchanged.",
+            "message": f"Kiln did not {edit}: the part's mesh has {_plain_words.said(exc)}. Your file is unchanged.",
+            **_plain_words.detail_field(exc),
         }
     fd, scratch = tempfile.mkstemp(suffix=os.path.splitext(output_path)[1] or ".stl")
     os.close(fd)
@@ -254,7 +262,7 @@ def guarded_edit(
                 "success": False,
                 "code": TOO_LARGE_TO_CHECK,
                 "message": (
-                    f"Kiln did not {edit}: the result came to {exc}, so it could not be checked and is not handed "
+                    f"Kiln did not {edit}: the result came to {_plain_words.said(exc)}, so it could not be checked and is not handed "
                     "back. Your file is unchanged."
                 ),
                 **({"engine": stats} if stats else {}),

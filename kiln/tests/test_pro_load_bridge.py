@@ -2,7 +2,7 @@
 
 ``estimate_structural_load`` keeps the roster check and the free answer here;
 the figure for a part is kiln-pro's (``kiln._pro_load_bridge``): kiln-pro on
-this computer when it is here with its catalogue, else Kiln's servers through
+this computer when it is here with its catalog, else Kiln's servers through
 the ``estimate_load_figure`` wire.  Nothing about a material's own figures
 comes to this computer or is kept on it.
 

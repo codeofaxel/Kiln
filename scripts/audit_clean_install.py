@@ -31,7 +31,7 @@ This is not "a dependency was missing".  It was DECLARED, in an extra,
 and the code degraded GRACEFULLY.  Every individual piece was defensible;
 the composition was a feature that could never run.  A gate that only
 asks "is every import declared somewhere?" passes it.  The only question
-that catches it is behavioural: *on the install a user actually gets,
+that catches it is behavioral: *on the install a user actually gets,
 does the capability happen?*
 
 So this gate does not read metadata.  It builds the package, installs it
@@ -175,6 +175,31 @@ from kiln.wall_thicken import thicken_part
 r = thicken_part(str(box), amount_mm=0.5, output_path=str(pathlib.Path(OUT) / "box_thick.stl"))
 ok = bool(r.get("success")) and r.get("method") == "mesh"
 print(json.dumps({"ok": ok, "detail": f"success={r.get('success')} method={r.get('method')} {str(r.get('message') or '')[:160]}"}))
+""",
+    },
+    {
+        "name": "separate-parts",
+        "why": (
+            "a model's separate pieces are counted (an imported file whose "
+            "parts move is worked out only when it is seen to hold two), on "
+            "an install with no scipy: a count that needs it reads every "
+            "file as one piece and nothing is said"
+        ),
+        "code": """
+import json, os, pathlib
+OUT = os.environ["PROBE_DIR"]
+import trimesh
+two = pathlib.Path(OUT) / "two.stl"
+one = pathlib.Path(OUT) / "one.stl"
+trimesh.util.concatenate([
+    trimesh.creation.box(extents=(10, 10, 10)),
+    trimesh.creation.box(extents=(10, 10, 10)).apply_translation((30, 0, 0)),
+]).export(two)
+trimesh.creation.box(extents=(10, 10, 10)).export(one)
+from kiln.import_motion import has_separate_parts
+found = (has_separate_parts(str(two)), has_separate_parts(str(one)))
+ok = found == (True, False)
+print(json.dumps({"ok": ok, "detail": f"two pieces={found[0]} one piece={found[1]}"}))
 """,
     },
     {

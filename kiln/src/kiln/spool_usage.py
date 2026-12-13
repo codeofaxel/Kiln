@@ -2,15 +2,13 @@
 
 Kiln keeps a spool list on the person's computer (``add_spool``) and tells
 them "you have red PLA but it isn't loaded" from it
-(:mod:`kiln.colour_availability`).  That sentence is only as true as each
+(:mod:`kiln.color_availability`).  That sentence is only as true as each
 spool's remaining figure, so this module is what moves the figure:
 
 * a print Kiln STARTS takes what the sliced file says each filament uses
   from the spool that prints it.  Counted at the start, from the one door
-  every start passes through (:meth:`PrinterAdapter.start_print`): it is the
-  event Kiln causes and so cannot miss, where an ending is only seen when
-  something happens to be watching.  A print that finishes on its own keeps
-  its whole charge;
+  every start passes through (:meth:`PrinterAdapter.start_print`).  A print
+  that finishes on its own keeps its whole charge;
 * a print Kiln itself CANCELS gives back the share it did not print, when
   the printer said how far it had got (:func:`before_cancel` /
   :func:`after_cancel`, around every backend's ``cancel_print``).  A cancel
@@ -25,12 +23,11 @@ start's own slot mapping when it carries one, else the matcher the print
 gate uses, :func:`kiln.ams_routing.plan_ams_mapping`), then the recorded
 spool in that tray: the one linked to it (``set_material(..., spool_id=...,
 tool_index=<tray id>)``) unless the tray plainly holds something else, else
-the one paired with it by colour and material, by the same pairing
-:mod:`kiln.colour_availability` uses.  Two recorded spools that fit a tray
-equally: the one with least left is taken, because a part-used spool is the
-one a person loads before opening a new one.  A printer with no
+the one paired with it by color and material, by the same pairing
+:mod:`kiln.color_availability` uses.  Two recorded spools that fit a tray
+equally: one is chosen by a fixed rule, the same every time.  A printer with no
 multi-material unit has one feed per tool, and only a linked spool is
-charged there: nothing says what colour is in it.
+charged there: nothing says what color is in it.
 
 What is never done is a guess.  A file whose grams cannot be read, grams
 that cannot be told apart per filament, a unit that could not be read, a
@@ -111,24 +108,30 @@ class _Usage:
     total: float
 
 
-def _file_usage(file_name: str | None) -> _Usage | None:
-    """The grams *file_name* uses, or ``None`` when its own figures cannot be read."""
+def _file_usage(file_name: str | None, plate_number: int | None = None) -> _Usage | None:
+    """The grams the plate *plate_number* of *file_name* uses, or ``None``
+    when its own figures cannot be read.  A sliced 3MF is read as that plate
+    alone; with no plate named, only a 3MF of one plate has figures
+    (:func:`kiln.file_metadata.printed_gcode_lines`)."""
     from kiln._pro_cutter_bridge import local_sliced_path
     from kiln.ams_routing import read_file_filaments
-    from kiln.file_metadata import sliced_gcode_lines
+    from kiln.file_metadata import plate_of_print, printed_gcode_lines
     from kiln.gcode import slicer_filament_totals
 
     path = local_sliced_path(file_name) or _uploaded_copy(file_name)
     if not path:
         return None
-    lines = sliced_gcode_lines(path)
+    plate = plate_of_print(path, plate_number)
+    if plate is None:
+        return None
+    lines = printed_gcode_lines(path, plate)
     if not lines:
         return None
     totals = slicer_filament_totals("\n".join(lines))
     total = totals.weight_g
     if not total or total <= 0:
         return None
-    filaments = tuple(read_file_filaments(path).filaments)
+    filaments = tuple(read_file_filaments(path, plate_number=plate).filaments)
     listed = tuple(float(g) for g in totals.grams) if totals.grams and sum(totals.grams) > 0 else (float(total),)
     aligned = not filaments or len(listed) == len(filaments)
     return _Usage(filaments=filaments, grams=listed if aligned else None, total=float(total))
@@ -197,7 +200,10 @@ def _charge_worker(
     try:
         with _work_lock:
             _forget(printer)
-            usage = _file_usage(file_name)
+            from kiln.printers.print_gate import _plate_number
+
+            # The plate the printer prints: the one named, else plate 1.
+            usage = _file_usage(file_name, _plate_number(kwargs or {}))
             charges = _take(adapter, printer, usage, kwargs) if usage is not None else []
             if charges:
                 _db().save_spool_charge(printer, file_name, charges, state=_OPEN)
@@ -361,14 +367,14 @@ class _Held:
 def _spools_in_trays(trays: list[Any], labels: list[str], tracker: Any) -> dict[int, _Held]:
     """``{tray id: the recorded spool in it}`` for the trays one can be named for."""
     from kiln.ams_routing import MATCH_DELTA_E
-    from kiln.colour_availability import _clearly_differs, _distance, _pair_best_first, _resolve_colour
+    from kiln.color_availability import _clearly_differs, _distance, _pair_best_first, _resolve_color
 
     spools = tracker.list_spools()
     by_id = {spool.id: spool for spool in spools}
-    colour_of = {spool.id: (_resolve_colour(spool.color) or (None,))[0] for spool in spools}
+    color_of = {spool.id: (_resolve_color(spool.color) or (None,))[0] for spool in spools}
 
     def fits(tray: Any, spool: Any) -> bool:
-        code = colour_of.get(spool.id)
+        code = color_of.get(spool.id)
         return (
             tray.hex6 is not None
             and code is not None
@@ -386,7 +392,7 @@ def _spools_in_trays(trays: list[Any], labels: list[str], tracker: Any) -> dict[
             spool = by_id.get(loaded.spool_id) if loaded is not None and loaded.spool_id else None
             if spool is None or any(h.spool.id == spool.id for h in held.values()):
                 continue
-            code = colour_of.get(spool.id)
+            code = color_of.get(spool.id)
             contradicted = _clearly_differs(tray.material, spool.material_type) or (
                 tray.hex6 is not None and code is not None and _distance(tray.hex6, code) > MATCH_DELTA_E
             )
@@ -396,13 +402,12 @@ def _spools_in_trays(trays: list[Any], labels: list[str], tracker: Any) -> dict[
 
     taken_ids = {h.spool.id for h in held.values()} | _linked_elsewhere(labels)
     shelf = sorted(
-        (s for s in spools if s.id not in taken_ids and colour_of.get(s.id) is not None),
-        # Least left first, so two spools that fit a tray equally resolve to
-        # the opened one; then the older, then the id, so it never varies.
+        (s for s in spools if s.id not in taken_ids and color_of.get(s.id) is not None),
+        # Ties between equally fitting spools resolve in a fixed, repeatable order.
         key=lambda s: (float(s.remaining_grams or 0.0), float(s.purchase_date or 0.0), s.id),
     )
     unlinked = [t for t in trays if t.tray_id not in held and t.hex6 is not None]
-    live = [(s, colour_of[s.id]) for s in shelf if float(s.remaining_grams or 0.0) > 0]
+    live = [(s, color_of[s.id]) for s in shelf if float(s.remaining_grams or 0.0) > 0]
     paired = _pair_best_first([t.hex6 for t in unlinked], live, set(), fits=lambda i, spool: fits(unlinked[i], spool))
     for i, tray in enumerate(unlinked):
         candidates = [s for s, _code in live if fits(tray, s)]
@@ -710,6 +715,16 @@ def _same_job(charged: Any, running: Any) -> bool:
 # ---------------------------------------------------------------------------
 # Plumbing
 # ---------------------------------------------------------------------------
+
+
+def forget_charge(printer: str) -> None:
+    """Drop the open charge of the print on *printer*: what it took from the
+    spools stays taken.  For a print the person asked not to keep, once it
+    ends (:func:`kiln.print_keeping.print_ended`).  Never raises."""
+    try:
+        _forget(printer)
+    except Exception:  # noqa: BLE001
+        logger.debug("spool charge not forgotten", exc_info=True)
 
 
 def _forget(printer: str) -> None:

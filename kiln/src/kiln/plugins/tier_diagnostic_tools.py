@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.tool_annotations import read_only
 
 _logger = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ def _walk_resolution_chain() -> dict[str, Any]:
         })
 
         # Step 2: OAuth session (kiln signin).  The file the session resolver
-        # and the licence reader both read, and the resolver's verdict on it:
+        # and the license reader both read, and the resolver's verdict on it:
         # a session this machine can no longer renew changes what the tier
         # below is good for, and the answer has to say so.
         from kiln.auth_session import _tokens_path, resolve_session_bearer
@@ -406,11 +407,12 @@ class _TierDiagnosticPlugin:
                     "success": False,
                     "effective_tier": "unknown",
                     "agent_summary": (
-                        f"Couldn't resolve your tier — diagnostic crashed: {exc}. "
+                        f"Couldn't resolve your tier — diagnostic crashed: {_plain_words.said(exc)}. "
                         "This shouldn't happen; please report at "
                         "https://github.com/codeofaxel/Kiln/issues."
                     ),
-                    "error": str(exc),
+                    "error": _plain_words.sentence(exc),
+                    **_plain_words.detail_field(exc),
                 }
 
         _logger.debug("Registered tier-diagnostic tools")

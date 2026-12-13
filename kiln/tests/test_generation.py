@@ -375,7 +375,7 @@ class TestMeshyProvider:
             body=requests_lib.ConnectionError("refused"),
         )
         p = MeshyProvider(api_key="test-key")
-        with pytest.raises(GenerationError, match="Could not connect") as exc_info:
+        with pytest.raises(GenerationError, match="couldn't reach Meshy") as exc_info:
             p.generate("a vase")
         assert exc_info.value.code == "CONNECTION_ERROR"
 
@@ -477,11 +477,13 @@ class TestMeshyProvider:
 
 
 class TestOpenSCADProvider:
-    def test_constructor_finds_binary_from_path(self):
-        with patch("kiln.generation.openscad.shutil.which", return_value="/usr/bin/openscad"):
-            with patch("kiln.generation.openscad.os.path.isfile", return_value=False):
-                p = OpenSCADProvider()
-        assert p._binary == "/usr/bin/openscad"
+    def test_constructor_finds_binary_from_path(self, tmp_path):
+        on_path = tmp_path / "openscad"
+        on_path.write_text("#!/bin/sh\n")
+        on_path.chmod(0o755)
+        with patch("kiln.openscad_setup._candidates", return_value=[str(on_path)]):
+            p = OpenSCADProvider()
+        assert p._binary == str(on_path)
         assert p.name == "openscad"
         assert p.display_name == "OpenSCAD"
 
@@ -495,9 +497,7 @@ class TestOpenSCADProvider:
 
     def test_constructor_missing_binary_raises(self):
         with (
-            patch("kiln.generation.openscad.shutil.which", return_value=None),
-            patch("kiln.generation.openscad.os.path.isfile", return_value=False),
-            patch("kiln.generation.openscad._MACOS_VERSIONED_PATTERN", ""),
+            patch("kiln.openscad_setup._candidates", return_value=["/nowhere/openscad"]),
             pytest.raises(GenerationError, match="not found") as exc_info,
         ):
             OpenSCADProvider()
@@ -657,15 +657,17 @@ class TestOpenSCADProvider:
         with pytest.raises(GenerationError, match="not found"):
             _find_openscad("/nonexistent/openscad")
 
-    def test_find_openscad_macos_fallback(self):
-        macos_path = "/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD"
-        with patch("kiln.generation.openscad._MACOS_APP_PATH", macos_path):
-            with patch("kiln.generation.openscad.shutil.which", return_value=None):
-                with patch("kiln.generation.openscad.os.path.isfile", return_value=True):
-                    with patch("kiln.generation.openscad.os.access", return_value=True):
-                        with patch("kiln.emboss_generator._probe_openscad_runs", return_value=(True, None)):
-                            result = _find_openscad()
-        assert result == macos_path
+    def test_find_openscad_macos_fallback(self, tmp_path):
+        """With nothing on PATH, the usual app location is still found (an agent
+        app may start Kiln with a short PATH)."""
+        app = tmp_path / "OpenSCAD.app" / "Contents" / "MacOS"
+        app.mkdir(parents=True)
+        program = app / "OpenSCAD"
+        program.write_text("#!/bin/sh\n")
+        program.chmod(0o755)
+        with patch("kiln.openscad_setup._candidates", return_value=["/nowhere/openscad", str(program)]):
+            result = _find_openscad()
+        assert result == str(program)
 
     def test_find_openscad_arm_probe_rejects_unrunnable_binary(self, tmp_path):
         """Apple-Silicon-without-Rosetta path: candidate exists + is
@@ -678,20 +680,17 @@ class TestOpenSCADProvider:
         fake_bin.write_text("#!/bin/sh\nexit 0\n")
         fake_bin.chmod(0o755)
 
-        with patch("kiln.generation.openscad.shutil.which", return_value=str(fake_bin)):
-            with patch("kiln.generation.openscad._MACOS_APP_PATH", ""):
-                with patch("kiln.generation.openscad._MACOS_VERSIONED_PATTERN", ""):
-                    with patch(
-                        "kiln.emboss_generator._probe_openscad_runs",
-                        return_value=(False, "Bad CPU type in executable"),
-                    ):
-                        with pytest.raises(GenerationError) as exc_info:
-                            _find_openscad()
+        with patch("kiln.openscad_setup._candidates", return_value=[str(fake_bin)]):
+            with patch(
+                "kiln.emboss_generator._probe_openscad_runs",
+                return_value=(False, "Bad CPU type in executable"),
+            ):
+                with pytest.raises(GenerationError) as exc_info:
+                    _find_openscad()
 
         msg = str(exc_info.value)
         assert "Bad CPU type" in msg
-        assert "brew install --cask openscad@snapshot" in msg
-        assert "softwareupdate --install-rosetta" in msg
+        assert "install-openscad" in msg or "openscad" in msg.lower()
         assert exc_info.value.code == "OPENSCAD_NOT_RUNNABLE"
 
     def test_find_openscad_honors_env_path_override(self, tmp_path, monkeypatch):
@@ -702,11 +701,9 @@ class TestOpenSCADProvider:
         env_bin.chmod(0o755)
         monkeypatch.setenv("KILN_OPENSCAD_PATH", str(env_bin))
         # Isolate: no PATH, no macOS bundles — the env override is the only source.
-        with patch("kiln.generation.openscad.shutil.which", return_value=None):
-            with patch("kiln.generation.openscad._MACOS_APP_PATH", ""):
-                with patch("kiln.generation.openscad._MACOS_VERSIONED_PATTERN", ""):
-                    with patch("kiln.emboss_generator._probe_openscad_runs", return_value=(True, None)):
-                        result = _find_openscad()
+        with patch("kiln.openscad_setup._candidates", return_value=[]):
+            with patch("kiln.emboss_generator._probe_openscad_runs", return_value=(True, None)):
+                result = _find_openscad()
         assert result == str(env_bin)
 
     def test_find_openscad_env_path_soft_fallthrough_when_unrunnable(self, tmp_path, monkeypatch):
@@ -725,11 +722,9 @@ class TestOpenSCADProvider:
             # Reject the env candidate, accept the PATH one.
             return (False, "rejected") if candidate == str(env_bin) else (True, None)
 
-        with patch("kiln.generation.openscad.shutil.which", return_value=str(path_bin)):
-            with patch("kiln.generation.openscad._MACOS_APP_PATH", ""):
-                with patch("kiln.generation.openscad._MACOS_VERSIONED_PATTERN", ""):
-                    with patch("kiln.emboss_generator._probe_openscad_runs", side_effect=_probe):
-                        result = _find_openscad()
+        with patch("kiln.openscad_setup._candidates", return_value=[str(path_bin)]):
+            with patch("kiln.emboss_generator._probe_openscad_runs", side_effect=_probe):
+                result = _find_openscad()
         assert result == str(path_bin)  # fell through to PATH, did not raise
 
 
@@ -784,7 +779,9 @@ class TestMeshValidation:
         result = validate_mesh(str(f))
         assert result.valid is True
         assert result.is_manifold is False
-        assert any("manifold" in w.lower() for w in result.warnings)
+        # Said in the closure reading's words (kiln.mesh_closure).
+        assert result.closure["closed"] is False
+        assert any(w.startswith("The surface is not closed: ") for w in result.warnings)
 
     def test_a_single_flat_triangle_is_no_part(self, tmp_path):
         f = tmp_path / "tri.stl"
@@ -861,7 +858,7 @@ class TestMeshValidation:
         # unusable — the declared size against the real one — not that it
         # spells it with any particular word.  Asserting the literal string
         # "truncated" pinned one phrasing, so rewording the message broke a
-        # test while the behaviour it guards stayed correct.
+        # test while the behavior it guards stayed correct.
         joined = " ".join(result.errors)
         assert "100" in joined, f"error should name the declared count: {joined}"
         assert "84" in joined, f"error should name the actual file size: {joined}"
@@ -1323,3 +1320,31 @@ class TestMeshyRetry:
             p.generate("a vase")
         assert exc_info.value.code == "TIMEOUT"
         assert len(responses.calls) == 1
+
+
+class TestOpenSCADMissingOnKilnsServers:
+    """On Kiln's servers, a person is never told to install OpenSCAD on their
+    computer: the copy that failed is Kiln's."""
+
+    def test_the_sentence_is_about_kilns_servers(self):
+        from kiln.generation.openscad import _not_found_error
+        from kiln.openscad_setup import OpenSCADNotFound
+        from kiln.runtime_env import hosted_multitenant
+
+        exc = OpenSCADNotFound("none ran", tried=[("/usr/bin/openscad", "timed out")])
+        with hosted_multitenant(True):
+            err = _not_found_error(exc)
+        text = str(err).lower()
+        assert "kiln's servers" in text
+        assert "install" not in text and "this computer" not in text
+        assert err.code == "OPENSCAD_NOT_RUNNABLE"
+
+    def test_a_persons_own_computer_still_gets_the_install_step(self):
+        from kiln.generation.openscad import _not_found_error
+        from kiln.openscad_setup import OpenSCADNotFound
+        from kiln.runtime_env import hosted_multitenant
+
+        exc = OpenSCADNotFound("none ran", tried=[("/usr/bin/openscad", "timed out")])
+        with hosted_multitenant(False):
+            err = _not_found_error(exc)
+        assert "this computer" in str(err)

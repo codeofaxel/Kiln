@@ -1,16 +1,10 @@
 """Backstop for scripts/audit_adapter_conformance.py.
 
-The gate exists because a contract field one backend populates and the
-others leave empty is invisible to the type system and to every test —
-each adapter's tests are written against that adapter's own behaviour, so
-nothing ever lines the eight up side by side.  That blind spot has cost
-twice: the print-outcome hook wired into one adapter ("seven of the eight
-reported no prints at all"), and ``state_age_seconds``, which the stale
--readings warning depends on.
+The gate lines all eight adapters up side by side for the watched contract
+fields, such as the print-outcome hook and ``state_age_seconds``, so a field
+one backend populates and another leaves empty goes red.
 
-These tests prove the gate CAN fail, one failure mode at a time.  A gate
-that cannot fail is theatre, and this one is a ledger — the easiest kind
-to quietly render inert.
+These tests prove the gate CAN fail, one failure mode at a time.
 """
 
 from __future__ import annotations
@@ -100,8 +94,7 @@ def test_the_real_tree_is_clean(gate):
 
 
 def test_a_declared_field_that_stopped_being_set_is_caught(gate, tmp_path, monkeypatch):
-    """THE failure this gate is for: a backend quietly stops reporting
-    something and nothing goes red."""
+    """A backend that stops reporting a watched field goes red."""
     rows = dict(FULL_ROWS)
     rows["PrinterState.state_age_seconds"] = "provided"  # the adapter never sets it
     found = _rig(gate, tmp_path, monkeypatch, {"fake": {"fields": rows}})
@@ -123,7 +116,8 @@ def test_an_absence_without_a_reason_is_refused(gate, tmp_path, monkeypatch):
 
 def test_an_absence_that_is_no_longer_absent_is_caught(gate, tmp_path, monkeypatch):
     """A protocol claim that reality has overtaken must be promoted, not
-    left standing — otherwise the ledger teaches the wrong thing."""
+    left standing.
+    """
     rows = dict(FULL_ROWS)
     rows["JobProgress.completion"] = {"status": "not_in_protocol", "why": "stale"}
     found = _rig(gate, tmp_path, monkeypatch, {"fake": {"fields": rows}})
@@ -140,10 +134,9 @@ def test_a_deferred_row_expires(gate, tmp_path, monkeypatch):
 
 
 def test_a_deferral_whose_gap_got_closed_is_caught(gate, tmp_path, monkeypatch):
-    """Found by using the gate: closing a deferred gap left the row
-    standing, and the gate said clean.  A stale deferral keeps excusing an
-    absence that no longer exists, and leaves the field unprotected
-    against regressing back — which is the one thing the ledger is for."""
+    """A deferred gap that has been closed is a stale row, and the gate
+    fails it, so the field stays protected against regressing.
+    """
     rows = dict(FULL_ROWS)
     rows["JobProgress.completion"] = {
         "status": "deferred", "why": "was a gap", "by": "2099-01-01",
@@ -168,9 +161,9 @@ def test_a_row_for_an_adapter_that_no_longer_exists_is_caught(gate, tmp_path, mo
 
 
 def test_a_delegation_claim_is_verified_not_trusted(gate, tmp_path, monkeypatch):
-    """Creality really does forward everything, which is why the status
-    exists — but an adapter that builds its own objects must not be able
-    to escape the ledger by claiming it doesn't."""
+    """An adapter that builds its own objects cannot escape the ledger by
+    claiming it forwards everything.
+    """
     found = _rig(
         gate, tmp_path, monkeypatch,
         {"fake": {"delegates_to": "somewhere"}},   # but ADAPTER constructs its own
@@ -196,10 +189,9 @@ def test_a_real_wrapper_passes_on_its_delegation_claim(gate, tmp_path, monkeypat
 
 
 def test_serials_missing_elapsed_time_is_declared(gate):
-    """A direct-USB print can never report its own duration — M27 gives
-    SD-card byte progress, not a clock.  That is a real bound on
-    print-hours capture, and it has to be written down rather than
-    discovered again later as a surprise zero."""
+    """A direct-USB print can never report its own duration (M27 gives
+    SD-card byte progress, not a clock), and the ledger records that bound.
+    """
     ledger = gate.load_ledger()["adapters"]["serial_adapter"]["fields"]
     row = ledger["JobProgress.print_time_seconds"]
     assert row["status"] == "not_in_protocol"
@@ -207,9 +199,7 @@ def test_serials_missing_elapsed_time_is_declared(gate):
 
 
 def test_every_watched_field_names_its_consequence(gate):
-    """WATCHED is the scoping decision that keeps this ledger readable.
-    A field watched without a stated consequence invites the next person
-    to add all thirty and drown the signal."""
+    """Every WATCHED field states its consequence."""
     for field, why in gate.WATCHED.items():
         assert why.strip(), f"{field} is watched with no reason given"
         contract, _, name = field.partition(".")

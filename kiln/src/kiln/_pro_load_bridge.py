@@ -9,7 +9,7 @@ figures is sent to this computer, and nothing is kept here.
 
 Asked in one of two places, in order:
 
-1. **kiln-pro on this computer, with its catalogue** (and the hosted server,
+1. **kiln-pro on this computer, with its catalog** (and the hosted server,
    which is one): answered here by the same function Kiln's servers run
    (imported by name in :func:`_local`, never by a string, so a static
    reader of the call graph sees the crossing).
@@ -45,7 +45,7 @@ _PRO_REQUIRED = "The load figure for a part is part of Kiln Pro."
 
 
 def _local_available() -> bool:
-    """True when kiln-pro here can answer: installed WITH its catalogue file
+    """True when kiln-pro here can answer: installed WITH its catalog file
     (a pip-installed kiln-pro has the reader and no file)."""
     try:
         from kiln import _pro_material_bridge

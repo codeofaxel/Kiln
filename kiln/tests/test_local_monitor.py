@@ -143,7 +143,8 @@ class TestOnByDefault:
         monkeypatch.setenv(local_monitor._OPT_OUT_ENV, "1")
         assert local_monitor.enabled() is False
         assert local_monitor.install(object()) == {  # would explode if it did anything
-            "enabled": False, "resource": False, "snapshot_tool": False, "control_tool": False, "stamped": 0
+            "enabled": False, "resource": False, "snapshot_tool": False, "control_tool": False,
+            "twin_tool": False, "stamped": 0,
         }
 
 
@@ -388,13 +389,10 @@ class TestTheStatusRefusalIsUnwrappedFromTheRealShape:
     """The failure axis, driven through the REAL ``_direct_status`` against
     ``printer_status``'s REAL refusal shape.
 
-    The composition test above stubs ``_direct_status`` wholesale, which is
-    precisely how the nesting bug reached a live machine: ``_error_dict``
-    returns ``{"success": false, "error": {code, message, retryable}}``,
-    the door read ``error`` as a string, and the panel — which tells "no
-    printer configured" from "printer offline" by reading ``code`` and
-    ``message`` — got a dict and a fallback word.  A user with no printer
-    set up was shown the remedy for an unplugged one.
+    ``_error_dict`` returns ``{"success": false, "error": {code, message,
+    retryable}}``; the panel tells "no printer configured" from "printer
+    offline" by reading ``code`` and ``message``, so the door must hand that
+    nested dict through intact.
     """
 
     #: Captured before the autouse stub replaces the module attribute.
@@ -706,8 +704,8 @@ class TestThePayloadRidesTheResult:
         assert payload["printer_name_arg"] == "workshop-a1"
 
 
-#: A frame the size of the real one: 147,000 JPEG bytes encode to 196,000
-#: base64 characters, which is what one A1 frame measured on the wire.
+#: A camera frame of realistic size: 147,000 JPEG bytes, 196,000 base64
+#: characters.
 _FRAME = __import__("base64").b64encode(b"\xff" * 147_000).decode("ascii")
 
 
@@ -785,8 +783,8 @@ class TestTheResultIsLean:
 
     @pytest.mark.parametrize("value", ["0", "false", "no", "", "  "])
     def test_the_old_off_spellings_still_read_as_lean(self, value, monkeypatch):
-        """An install carrying the old ``=0`` must not be surprised into the
-        inline path by the inversion."""
+        """An install carrying ``=0`` or another off spelling stays off the
+        inline path."""
         monkeypatch.setenv(local_monitor._INLINE_CAMERA_ENV, value)
         assert "camera" not in self._payload()
 
@@ -811,7 +809,7 @@ class TestThePollVerbStandsFromInstall:
         assert "kiln_monitor_snapshot" in mcp._tool_manager._tools
 
     def test_the_verb_is_marked_app_only(self):
-        """Standing, but not for the model: hosts that honour the MCP Apps
+        """Standing, but not for the model: hosts that honor the MCP Apps
         visibility hint hide it, so the cost is one row on the wire."""
         _cache_the_monitor()
         mcp = _fastmcp()
@@ -886,10 +884,9 @@ class TestTheControlVerbStandsFromInstall:
 
     def test_a_confirmation_the_panel_cannot_give_is_a_refusal_not_an_accept(self, monkeypatch):
         """Under KILN_CONFIRM_MODE, cancel_print answers with a token for
-        confirm_action instead of cancelling.  The verb read that as
-        "accepted": the pill said "Stopping…" over a print that kept going.
-        The real gate on the real tool: nothing reaches the adapter, and the
-        panel is told to ask the agent."""
+        confirm_action instead of cancelling, and the verb must not report
+        that as accepted.  The real gate on the real tool: nothing reaches
+        the adapter, and the panel is told to ask the agent."""
         from kiln import server
 
         reached: list = []
@@ -914,6 +911,102 @@ class TestTheControlVerbStandsFromInstall:
         # A control with no confirmation level keeps its door.
         monkeypatch.setattr(server, "pause_print", lambda **kw: {"success": True})
         assert _unwrap(self._call(mcp, {"action": "pause"}))["kiln_monitor_control"]["status"] == "accepted"
+
+
+class TestTheTwinVerbStandsFromInstall:
+    """The panel's 3D view calls ``kiln_monitor_twin`` by name wherever the
+    panel is served.  Only the hosted door had it, so on an install every
+    ask was an unknown tool and the panel never drew the print in 3D.  The
+    local verb reads what this computer sent to the printer, in the shape
+    the panel parses."""
+
+    _GCODE = b"; a toolpath\nG28\nG1 X10 Y10 Z0.2 E1\nG1 X20 Y10 E2\n"
+
+    def _call(self, mcp, args=None):
+        return _unwrap(anyio.run(call_registered_tool, mcp, "kiln_monitor_twin", args or {}))
+
+    def _start_a_print(self, tmp_path, *, mesh_suffix=".stl", gcode=None):
+        """Slice-and-start as the ledger records it: a model, its toolpath,
+        then the print start that keeps copies of both."""
+        import trimesh
+
+        from kiln import monitor_twin
+
+        mesh = tmp_path / f"part{mesh_suffix}"
+        if mesh_suffix == ".stl":
+            box = trimesh.creation.box((20, 20, 10))
+            box.apply_translation((0, 0, 5))
+            box.export(mesh)
+        else:
+            mesh.write_text("not a mesh Kiln draws", encoding="utf-8")
+        out = tmp_path / "part.gcode"
+        out.write_bytes(gcode if gcode is not None else self._GCODE)
+        monitor_twin.note_sliced(str(mesh), str(out))
+        monitor_twin.note_print_started("workshop", "part.gcode")
+        return out
+
+    def test_the_verb_stands_from_install_and_is_app_only(self):
+        _cache_the_monitor()
+        mcp = _fastmcp()
+        out = local_monitor.install(mcp)
+        assert out["twin_tool"] is True
+        tool = mcp._tool_manager._tools["kiln_monitor_twin"]
+        ui = (getattr(tool, "meta", None) or {}).get("ui") or {}
+        assert ui.get("visibility") == ["app"]
+        assert ui.get("resourceUri") == local_monitor.PRINT_MONITOR_RESOURCE_URI
+        local_monitor.install(mcp)
+        assert mcp._tool_manager._tools["kiln_monitor_twin"] is tool
+
+    def test_a_print_kiln_started_comes_back_as_its_model_and_toolpath(self, tmp_path):
+        import base64
+        import gzip
+
+        self._start_a_print(tmp_path)
+        mcp = _fastmcp()
+        local_monitor.install(mcp)
+        twin = self._call(mcp)["kiln_monitor_twin"]
+        assert twin["status"] == "ok", twin
+        # The panel shows a twin only when its file name is the job's.
+        assert twin["file_name"] == "part.gcode"
+        assert twin["payload"]["kind"] == "kiln.mesh.v1"
+        assert twin["payload"]["counts"]["triangles"] == 12
+        assert gzip.decompress(base64.b64decode(twin["gcode_gz_base64"])) == self._GCODE
+        # Asked by the printer's name, the same print answers; another
+        # printer's name never gets this print.
+        assert self._call(mcp, {"printer_name": "workshop"})["kiln_monitor_twin"]["file_name"] == "part.gcode"
+        assert self._call(mcp, {"printer_name": "garage"})["kiln_monitor_twin"]["status"] == "refused"
+
+    def test_a_toolpath_with_no_model_kept_draws_the_layers_only(self, tmp_path):
+        self._start_a_print(tmp_path, mesh_suffix=".step")
+        mcp = _fastmcp()
+        local_monitor.install(mcp)
+        twin = self._call(mcp)["kiln_monitor_twin"]
+        assert twin["status"] == "no_mesh", twin
+        assert twin["file_name"] == "part.gcode"
+        assert twin["gcode_gz_base64"]
+
+    def test_a_toolpath_too_large_to_carry_is_left_out_whole(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(local_monitor, "MAX_TWIN_TOOLPATH_GZ_BYTES", 8)
+        self._start_a_print(tmp_path)
+        mcp = _fastmcp()
+        local_monitor.install(mcp)
+        twin = self._call(mcp)["kiln_monitor_twin"]
+        assert twin["status"] == "ok"
+        assert "gcode_gz_base64" not in twin
+        assert "too large" in twin["toolpath_note"]
+
+    def test_before_any_print_it_says_so_and_is_not_a_failed_call(self):
+        """No print kept is an answer, not a failure: nothing in it reads as
+        Kiln's failure envelope, so it is never counted as a failed call."""
+        from kiln.daily_stats import _result_looks_failed
+
+        mcp = _fastmcp()
+        local_monitor.install(mcp)
+        out = self._call(mcp)
+        twin = out["kiln_monitor_twin"]
+        assert twin["status"] == "refused"
+        assert twin["failure"]["code"] == "TWIN_NOT_RETAINED"
+        assert not _result_looks_failed(out)
 
 
 def _unwrap(result):
@@ -1022,9 +1115,8 @@ class TestARepeatWhileThePanelIsLive:
         assert "show_panel=True" in note
 
     def test_the_clause_says_the_panel_polls_itself(self):
-        """The old clause told agents the panel refreshes with each call, so
-        keep watching through this tool -- the exact guidance that littered a
-        chat with panels."""
+        """The clause must not tell agents to keep calling this tool to
+        refresh the panel; the panel polls for itself."""
         clause = local_monitor.MONITOR_DESCRIPTION_CLAUSE
         assert "polls the printer itself" in clause
         assert "printer_status" in clause and "first_layer_status" in clause
@@ -1108,8 +1200,8 @@ class TestTheResultSaysWhetherAPanelIsReallyThere:
         assert monitor_payload.MONITOR_STRUCTURED_CONTENT_KEY not in sc
 
     def test_a_declaration_alone_earns_attached_never_open(self):
-        """The grade the measured defect ran under: the client said it draws
-        panels and nothing has proven it.  Both halves are said."""
+        """The client says it draws panels and nothing has proven it: the
+        panel is attached, never open, and both halves are said."""
         result = _run_hook_result(_apps_host(), "monitor_print", text=_REPORT)
         text = _report_text(result)
         sc = _sc(result)

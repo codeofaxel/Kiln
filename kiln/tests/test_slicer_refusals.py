@@ -5,8 +5,8 @@ the person's terms with its fix and no file; and the skirt rule every slice
 door shares answers the refusal itself: the part is sliced once more without
 its skirt, and that second slice is judged on its own.  Against the real
 OrcaSlicer where it is installed, and against a stand-in speaking its
-measured statuses and words for the paths a real slicer cannot be made to
-take on demand.
+statuses and words for the paths a real slicer cannot be made to take on
+demand.
 """
 
 from __future__ import annotations
@@ -178,7 +178,7 @@ class TestTheRealOrcaSlicer:
 
 
 # ---------------------------------------------------------------------------
-# A stand-in that speaks OrcaSlicer's measured exits
+# A stand-in that speaks OrcaSlicer's exits
 # ---------------------------------------------------------------------------
 
 #: OrcaSlicer 2.3.2's own words for the skirt-past-the-edge refusal, as it
@@ -211,7 +211,7 @@ class _StandInOrca:
     complete ``plate_1.gcode``, then exits as the real one does.
 
     *refuses* says when it refuses the file: ``"with_skirt"`` (a skirt past
-    the bed's edge, the measured case), ``"always"`` (something the skirt is
+    the bed's edge), ``"always"`` (something the skirt is
     not, such as a prime tower), or a status to exit with whatever was asked.
     Every other command runs for real.
     """
@@ -279,8 +279,8 @@ class _StandInBambu(_StandInOrca):
 
 class TestBambuStudioSaysWhyItRefused:
     def test_its_refusal_is_read_from_its_own_result_not_the_macos_notice(self, tmp_path):
-        """A notice on stderr once hid the reason, so the refusal read as
-        "exited with code 152" and no skirt or brim rule could answer it."""
+        """The refusal's reason is read past any notice on stderr, so a skirt
+        or brim rule can answer it."""
         from kiln.slicer import REFUSED_OFF_THE_BED, SlicerRefusal
 
         bambu = _StandInBambu()

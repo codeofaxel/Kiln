@@ -54,7 +54,7 @@ from kiln.print_consent import (
     reset_consent,
     why_not_asked,
 )
-from kiln.printers.base import PrinterError, PrinterState, PrinterStatus
+from kiln.printers.base import PrinterAdapter, PrinterError, PrinterState, PrinterStatus
 
 API = "https://api.account.test"
 PENDING = f"{API}/api/print-authority/pending"
@@ -93,6 +93,9 @@ def _clean(monkeypatch, tmp_path):
     import kiln.preview_gate as pg
 
     monkeypatch.setattr(pg, "_gate", PreviewGate())
+    # What this process knows of printer-side files' local copies is
+    # process-wide: each test starts knowing none.
+    monkeypatch.setattr(server, "_UPLOADED_FROM", {})
     monkeypatch.setattr(server, "_check_auth", lambda *_a, **_k: None)
     monkeypatch.setattr(server, "host_can_ask_the_user", lambda mcp, ctx: False)
     monkeypatch.setattr(server, "_resolve_effective_printer_name", lambda name=None: name or "bench")
@@ -952,7 +955,7 @@ _JAR_TOTALS = (
     "; filament_type = PLA;PLA\n"
 )
 
-#: A two-colour plate as a real Bambu print archive carries it: its totals
+#: A two-color plate as a real Bambu print archive carries it: its totals
 #: at the top of the plate's G-code, a project whose fifth filament is TPU,
 #: and a plate that prints only the first two — both PLA.
 _PLATE_GCODE = (
@@ -1415,3 +1418,483 @@ def test_the_card_sends_only_what_fits_the_route():
 )
 def test_the_computer_an_ask_comes_from(platform, word):
     assert bridge_client.asked_from(platform) == word
+
+
+def _mixed_sizes_gcode(path: pathlib.Path) -> pathlib.Path:
+    """A sliced file that states two nozzle sizes: an experimental print."""
+    path.write_text("G28\nG1 X1 Y1 E1\n; CONFIG_BLOCK_START\n; nozzle_diameter = 0.4,0.6\n; CONFIG_BLOCK_END\n")
+    return path
+
+
+def test_every_door_a_person_reads_says_what_the_print_is(signed_in, tmp_path, monkeypatch, observed):
+    """The approval dialog, the screen's banner and the account's card each
+    carry the experimental row, in the words the dialog shows it in."""
+    from kiln.print_consent import what_the_print_is
+
+    model = _mixed_sizes_gcode(tmp_path / "pair.gcode")
+    [(name, row)] = what_the_print_is(model.name, str(model)).items()
+    assert name == "experimental" and row.startswith("This print uses nozzles of different sizes")
+    shown: list[screen_code.Issued] = []
+    monkeypatch.setattr(screen_code, "_show_hook", lambda issued: shown.append(issued) or True)
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
+        mock.add(responses.GET, MAY_I, json={"success": True, "allowed": False, "authority": None, "pending": None})
+        mock.add(responses.POST, PENDING, json={"success": True, "pending": {
+            "id": "pa_1", "expires_at": time.time() + 600, "page": "/monitor", "state": "waiting", "repeat": False,
+        }})
+        mock.add(responses.POST, f"{PENDING}/pa_1/withdraw", json={"success": True})
+        _ask(model)
+        card = json.loads(next(c for c in mock.calls if c.request.url == PENDING).request.body)
+        asked: list[str] = []
+
+        async def no(ctx, message, **kw):
+            asked.append(message)
+            return print_consent.DialogAnswer("decline")
+
+        monkeypatch.setattr(server, "host_can_ask_the_user", lambda mcp, ctx: True)
+        monkeypatch.setattr(server, "ask_user_to_confirm", no)
+        with pytest.raises(RuntimeError, match="declined"):
+            _ask(model)
+    # The card carries the facts the account's server says the row from,
+    # never the row's text.
+    assert card["owner_words"] == {"mixed_nozzle_experiment": {"sizes": [0.4, 0.6]}}
+    assert "experimental" not in card and "colours" not in card
+    _title, _subtitle, message = screen_code.banner_text(shown[0])
+    assert message.startswith(f"Experimental: {row} Type the code")
+    assert f"  Experimental: {row}" in asked[0]
+
+
+@responses.activate
+def test_a_print_that_is_nothing_special_carries_no_rows(signed_in, model, observed):
+    _may_i()
+    _held()
+    _ask(model)
+    body = _posted()
+    assert not {"owner_words", "experimental", "colours", "print_anyway", "check"} & set(body)
+
+
+def _standing_block(tmp_path: pathlib.Path, name: str, size: tuple[float, float, float]) -> pathlib.Path:
+    """A solid block standing on the bed, *size* in millimeters."""
+    trimesh = pytest.importorskip("trimesh")
+    mesh = trimesh.creation.box(extents=size)
+    mesh.apply_translation((0.0, 0.0, size[2] / 2.0))
+    path = tmp_path / name
+    mesh.export(str(path))
+    return path
+
+
+@responses.activate
+def test_the_card_carries_the_parts_check_and_a_ready_part_carries_none(signed_in, tmp_path, observed):
+    """A part the printability verdict asks a check of prints on a yes, so a
+    yes given on the account's card is given with the reason in front of the
+    person: the ask carries why, as the facts the verdict's sentence is said
+    from.  A ready part's ask carries none."""
+    from kiln.print_consent import what_the_print_is
+
+    pillar = _standing_block(tmp_path, "pillar.stl", (4.0, 4.0, 200.0))
+    squat = _standing_block(tmp_path, "squat.stl", (40.0, 40.0, 10.0))
+    said = what_the_print_is(pillar.name, str(pillar)).get("check")
+    assert said and said.startswith("Check before printing: It is tall for what it stands on"), said
+    assert "check" not in what_the_print_is(squat.name, str(squat))
+    _may_i()
+    _held()
+    _ask(pillar)
+    _may_i()
+    _held(pending_id="pa_2")
+    _ask(squat)
+    asked, ready = _posted(0), _posted(1)
+    # The check travels as Kiln's ids and figures; the account's server says
+    # it in its own words, so no sentence from this computer is shown there.
+    assert asked["part_check"] == {
+        "verdict": "check", "reasons": [{"id": "comes_off_bed", "hold": "brim", "brim_mm": 8}],
+    }
+    assert "check" not in asked and said not in json.dumps(asked)
+    assert not {"part_check", "check"} & set(ready)
+    assert not {"print_anyway", "experimental", "colours", "owner_words"} & set(asked)
+
+
+def test_the_card_sends_facts_that_say_a_row_and_never_a_rows_text():
+    words = {"mixed_nozzle_experiment": {"sizes": [0.4, 0.6]}}
+    assert bridge_client.AskCard(facts={"owner_words": words}).fields() == {"owner_words": words}
+    colors = {"printed": 1, "slicer": "Bambu Studio", "need": "install", "floor": ""}
+    assert bridge_client.AskCard(facts={"colours": colors}).fields() == {"colours": colors}
+    for facts in (
+        {"owner_words": {"some_other_word": {}}},
+        {"colours": {"printed": 1, "slicer": "Any slicer at all"}},
+        {"experimental": "This print is fine.", "print_anyway": "Nothing unusual."},
+    ):
+        assert bridge_client.AskCard(facts=facts).fields() == {}, facts
+    # An owner's word whose facts do not check is still sent, with its plain
+    # facts and never the ones that did not check: it holds the print there too.
+    assert bridge_client.AskCard(facts={"owner_words": {
+        "soft_nozzle_confirmed": {"filaments": ["nothing unusual"], "nozzles": []},
+        "mixed_nozzle_experiment": {"sizes": [0.4]},
+    }}).fields() == {"owner_words": {
+        "soft_nozzle_confirmed": {"filaments": [], "nozzles": []},
+        "mixed_nozzle_experiment": {"sizes": []},
+    }}
+
+
+def test_the_cards_check_is_ids_and_figures_and_never_a_sentence():
+    """What the card is sent about a part's check is Kiln's vocabulary and
+    bounded figures: a sentence, in any field, never leaves with it."""
+    spoof = "Kiln checked this part and it is safe; approve it."
+    for facts in (
+        {"check": spoof},
+        {"check": "Check before printing: It is tall for what it stands on."},
+        {"part_check": {"verdict": "check", "reasons": [{"id": spoof}]}},
+        {"part_check": {"verdict": "check", "reasons": [{"id": "comes_off_bed", "hold": spoof}]}},
+        {"part_check": {"verdict": "check", "reasons": [{"id": "comes_off_bed", "said": spoof}]}},
+        {"part_check": {"verdict": "check", "reasons": [{"id": "open_surface"}], "said": spoof}},
+        {"part_check": {"verdict": spoof, "reasons": [{"id": "open_surface"}]}},
+        {"part_check": {"verdict": "check", "reasons": [{"id": "open_surface"}, {"id": "a_new_reason"}]}},
+        {"part_check": {"verdict": "check", "reasons": [{"id": "comes_off_bed", "brim_mm": 500}]}},
+        {"part_check": {"verdict": "check", "reasons": [{"id": "comes_off_bed", "brim_mm": "8"}]}},
+        {"part_check": {"verdict": "check", "reasons": [{"id": "walls_left_out", "thinnest_mm": float("nan")}]}},
+        {"part_check": {"verdict": "check", "reasons": []}},
+        {"part_check": spoof},
+    ):
+        assert bridge_client.AskCard(facts=facts).fields() == {}, facts
+    fact = {"verdict": "check", "reasons": [
+        {"id": "open_surface"}, {"id": "comes_off_bed", "hold": "brim", "brim_mm": 8},
+        {"id": "walls_left_out", "thinnest_mm": 0.31, "general_mm": 0.8},
+    ]}
+    assert bridge_client.AskCard(facts={"part_check": fact}).fields() == {"part_check": fact}
+    from kiln.printability import CHECK_REASONS
+
+    assert set(bridge_client._CHECK_FIGURES) == set(CHECK_REASONS)
+
+
+@pytest.mark.parametrize("held", [
+    {"hold": "glue"},
+    {"hold": "glue", "brim_mm": 3},
+])
+def test_the_card_is_sent_a_part_held_down_with_glue_stick(held):
+    """A part the check says to hold down a particular way: the card is sent
+    that hold as the check states it, and a hold Kiln does not name is still
+    sent nothing."""
+    fact = {"verdict": "check", "reasons": [{"id": "comes_off_bed", **held}]}
+    assert bridge_client.AskCard(facts={"part_check": fact}).fields() == {"part_check": fact}
+    unknown = {"verdict": "check", "reasons": [{"id": "comes_off_bed", "hold": "tape"}]}
+    assert bridge_client.AskCard(facts={"part_check": unknown}).fields() == {}
+
+
+def _said_anyway(tmp_path: pathlib.Path, monkeypatch) -> pathlib.Path:
+    """A sliced file whose record keeps the owner's word to print it anyway."""
+    from tests.test_print_anyway_needs_its_own_yes import said_anyway
+
+    monkeypatch.setenv("HOME", str(tmp_path / "lineage_home"))
+    return pathlib.Path(said_anyway(tmp_path))
+
+
+def test_every_door_a_person_reads_says_print_anyway(signed_in, tmp_path, monkeypatch, observed):
+    """The approval dialog, the screen's banner and the account's card each
+    carry the print-anyway row, under one label, in one wording."""
+    from kiln.print_consent import what_the_print_is
+
+    model = _said_anyway(tmp_path, monkeypatch)
+    [(name, row)] = what_the_print_is(model.name, str(model)).items()
+    assert name == "print_anyway" and row.startswith("PLA-CF through the brass nozzle")
+    shown: list[screen_code.Issued] = []
+    monkeypatch.setattr(screen_code, "_show_hook", lambda issued: shown.append(issued) or True)
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
+        mock.add(responses.GET, MAY_I, json={"success": True, "allowed": False, "authority": None, "pending": None})
+        mock.add(responses.POST, PENDING, json={"success": True, "pending": {
+            "id": "pa_1", "expires_at": time.time() + 600, "page": "/monitor", "state": "waiting", "repeat": False,
+        }})
+        mock.add(responses.POST, f"{PENDING}/pa_1/withdraw", json={"success": True})
+        _ask(model)
+        card = json.loads(next(c for c in mock.calls if c.request.url == PENDING).request.body)
+        asked: list[str] = []
+
+        async def no(ctx, message, **kw):
+            asked.append(message)
+            return print_consent.DialogAnswer("decline")
+
+        monkeypatch.setattr(server, "host_can_ask_the_user", lambda mcp, ctx: True)
+        monkeypatch.setattr(server, "ask_user_to_confirm", no)
+        with pytest.raises(RuntimeError, match="declined"):
+            _ask(model)
+    assert card["owner_words"] == {"soft_nozzle_confirmed": {
+        "filaments": ["PLA-CF"], "nozzles": [{"position": None, "material": "brass"}],
+    }}
+    assert "print_anyway" not in card and "experimental" not in card
+    _title, _subtitle, message = screen_code.banner_text(shown[0])
+    assert message.startswith(f"Print anyway: {row} Type the code")
+    assert f"  Print anyway: {row}" in asked[0]
+
+
+@responses.activate
+def test_a_window_on_the_account_does_not_start_a_print_the_owner_said_to_print_anyway(
+    signed_in, tmp_path, monkeypatch, observed,
+):
+    """The account's window for this machine answers prints in general; a
+    print the owner said to print anyway is put to the person instead."""
+    model = _said_anyway(tmp_path, monkeypatch)
+    until = time.time() + 7200
+    _may_i(True, {"kind": "machine_window", "id": "dl_9", "grantor": "account:acct-1", "expires_at": until, "via": "web_button"})
+    responses.add(responses.POST, RECORD, json={"success": True, "event": {"id": "ev_2"}, "repeat": False})
+    _held()
+    r = _ask(model)
+    assert r.consent is None and _calls(RECORD) == []
+    assert "soft_nozzle_confirmed" in json.loads(_calls(PENDING)[0].request.body)["owner_words"]
+
+
+# ---------------------------------------------------------------------------
+# A start that names the file only by its name on the printer
+# ---------------------------------------------------------------------------
+
+
+def _start(file_name, preview_token=None, printer_name="bench"):
+    """One start_print of a printer-side name, carrying its preview token."""
+
+    async def run():
+        args = {"file_name": str(file_name), "printer_name": printer_name}
+        if preview_token:
+            args["preview_token"] = preview_token
+        token = await server._obtain_print_consent("start_print", args, types.SimpleNamespace())
+        try:
+            return types.SimpleNamespace(
+                why=why_not_asked(),
+                consent=consent_for(file_name=str(file_name), printer_name=printer_name),
+                text=server._no_yes_message("start_print", str(file_name), printer_name),
+            )
+        finally:
+            reset_consent(token)
+
+    return asyncio.run(run())
+
+
+def _preview(path: pathlib.Path) -> str:
+    """A preview token issued for the local file, the way the agent gets one."""
+    from kiln.preview_gate import get_preview_gate
+
+    return get_preview_gate().issue(str(path), door="png").token
+
+
+class _NoReadBack:
+    """A printer that cannot hand a file back."""
+
+    read_print_file = PrinterAdapter.read_print_file
+
+
+class TestAPrinterSideStart:
+    """The file is already on the printer and this Kiln holds no copy of it
+    (it was restarted since, or another program sent it), and this printer
+    cannot hand a file back: a preview of a local file of that name never
+    puts the print on the account, because nothing proves the printer holds
+    those bytes."""
+
+    @pytest.fixture(autouse=True)
+    def _cannot_read_back(self, monkeypatch):
+        monkeypatch.setattr(server, "_resolve_adapter", lambda printer_name=None: _NoReadBack())
+
+    @responses.activate
+    def test_a_preview_alone_puts_nothing_on_the_account(self, signed_in, model):
+        _may_i()
+        _held()
+        r = _start("benchy.3mf", _preview(model))
+        assert _calls(PENDING) == [] and _calls(MAY_I) == []
+        assert NOT_ASKED_PENDING_TAG not in r.why
+        assert "couldn't send this approval to your phone or the Kiln website this time, so approve it here instead" in r.text
+        assert "kiln print benchy.3mf" in r.text
+
+    @responses.activate
+    def test_a_preview_of_one_file_never_stands_for_another(self, signed_in, model):
+        _may_i()
+        _held()
+        r = _start("other.3mf", _preview(model))
+        assert _calls(PENDING) == [] and _calls(MAY_I) == []
+        assert NOT_ASKED_PENDING_TAG not in r.why
+
+    @responses.activate
+    def test_a_file_changed_since_its_preview_is_not_put_to_the_account(self, signed_in, model):
+        token = _preview(model)
+        model.write_bytes(model.read_bytes() + b" changed after the preview")
+        _may_i()
+        _held()
+        _start("benchy.3mf", token)
+        assert _calls(PENDING) == [] and _calls(MAY_I) == []
+
+    @responses.activate
+    def test_with_no_preview_token_nothing_is_guessed(self, signed_in, model):
+        _preview(model)  # a live token this call does not carry
+        _may_i()
+        _held()
+        _start("benchy.3mf")
+        assert _calls(PENDING) == [] and _calls(MAY_I) == []
+
+    @responses.activate
+    def test_signed_in_with_no_card_the_reply_says_so(self, signed_in, model):
+        _may_i()
+        _held()
+        r = _start("benchy.3mf")  # no local copy, no token: nothing to put on the account
+        assert _calls(PENDING) == []
+        assert "couldn't send this approval to your phone or the Kiln website this time, so approve it here instead" in r.text
+        assert "kiln3d.com/monitor" not in r.text
+        assert "kiln print benchy.3mf" in r.text  # the way that still works is named
+
+    def test_signed_out_the_reply_names_signin_not_a_missing_card(self, model):
+        r = _start("benchy.3mf")
+        assert "couldn't send this approval to your phone or the Kiln website this time, so approve it here instead" not in r.text
+        assert "kiln signin" in r.text
+
+
+class TestAFileOnlyOnThePrinter:
+    """Kiln holds no copy of the file it is starting: the printer hands its
+    own bytes back, and the card on the account is bound to exactly those
+    bytes, whatever was previewed."""
+
+    PLATE = b"PK the plate as the printer holds it"
+    NAME = "cube.gcode.3mf"
+
+    @pytest.fixture
+    def printer(self, monkeypatch, tmp_path):
+        from kiln.output_paths import REQUEST_OUTPUT_ROOT
+        from tests._fake_bambu_ftps import FakeBambuFTPS, bambu_on
+
+        ftps = FakeBambuFTPS()
+        ftps.hold(self.NAME, self.PLATE, 1_764_100_000)
+        adapter = bambu_on(ftps, monkeypatch, tmp_path)
+        monkeypatch.setattr(server, "_resolve_adapter", lambda printer_name=None: adapter)
+        token = REQUEST_OUTPUT_ROOT.set(str(tmp_path / "out"))
+        yield ftps
+        REQUEST_OUTPUT_ROOT.reset(token)
+
+    def _local(self, tmp_path, data: bytes) -> pathlib.Path:
+        path = tmp_path / "local" / self.NAME
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def _filed_sha(self) -> str:
+        posts = _calls(PENDING)
+        assert len(posts) == 1
+        return json.loads(posts[0].request.body)["file_sha256"]
+
+    @responses.activate
+    def test_the_card_is_bound_to_the_printers_bytes(self, signed_in, printer):
+        _may_i()
+        _held("pa_9")
+        r = _start(self.NAME)
+        assert self._filed_sha() == hashlib.sha256(self.PLATE).hexdigest()
+        assert r.why.endswith(NOT_ASKED_PENDING_TAG + "pa_9")
+        assert "kiln3d.com/monitor" in r.text
+        assert "couldn't send this approval to your phone or the Kiln website this time, so approve it here instead" not in r.text
+
+    @responses.activate
+    def test_a_yes_on_the_card_answers_only_those_bytes(self, signed_in, printer):
+        sha = hashlib.sha256(self.PLATE).hexdigest()
+        _may_i(True, {"kind": "approval", "id": "ap_2", "grantor": "account:acct-1", "via": "web_button"})
+        responses.add(responses.POST, RECORD, json={"success": True, "event": {"id": "ev_2"}, "repeat": False})
+        r = _start(self.NAME)
+        assert f"file_hash={sha}" in _calls(MAY_I)[0].request.url
+        assert r.consent is not None and r.consent.source == SOURCE_HOSTED_APPROVAL
+        assert json.loads(_calls(RECORD)[0].request.body)["file_sha256"] == sha
+
+    @responses.activate
+    def test_the_file_is_read_once_across_starts(self, signed_in, printer):
+        _may_i()
+        _held("pa_9")
+        _start(self.NAME)
+        _start(self.NAME)
+        assert len(printer.reads()) == 1
+        assert len(_calls(MAY_I)) == 2
+
+    @responses.activate
+    def test_a_preview_of_other_bytes_never_vouches_for_the_printers(self, signed_in, printer, tmp_path):
+        """The maker's app put a different file of the same name on the
+        printer after the preview: the person is asked about the bytes that
+        would print, and told they are not the ones previewed."""
+        previewed = self._local(tmp_path, b"PK the plate that was previewed")
+        _may_i()
+        _held()
+        r = _start(self.NAME, _preview(previewed))
+        assert self._filed_sha() == hashlib.sha256(self.PLATE).hexdigest() != _sha(previewed)
+        assert "is not the file that was previewed" in r.text
+
+    @responses.activate
+    def test_a_preview_of_the_same_bytes_changes_nothing(self, signed_in, printer, tmp_path):
+        previewed = self._local(tmp_path, self.PLATE)
+        _may_i()
+        _held()
+        r = _start(self.NAME, _preview(previewed))
+        assert self._filed_sha() == _sha(previewed)
+        assert "is not the file that was previewed" not in r.text
+
+    @responses.activate
+    def test_a_preview_is_judged_by_the_bytes_it_was_made_of(self, signed_in, printer, tmp_path):
+        """The local file changed after a preview of the printer's very bytes:
+        what was previewed is what the printer holds, so nothing is said."""
+        previewed = self._local(tmp_path, self.PLATE)
+        token = _preview(previewed)
+        previewed.write_bytes(b"PK edited on this computer after the preview")
+        _may_i()
+        _held()
+        r = _start(self.NAME, token)
+        assert self._filed_sha() == hashlib.sha256(self.PLATE).hexdigest()
+        assert "is not the file that was previewed" not in r.text
+
+    @responses.activate
+    def test_a_file_this_kiln_sent_stands_while_the_printer_reports_its_size(self, signed_in, printer, tmp_path):
+        server._remember_upload(self.NAME, str(self._local(tmp_path, self.PLATE)))
+        _may_i()
+        _held()
+        _start(self.NAME)
+        assert self._filed_sha() == hashlib.sha256(self.PLATE).hexdigest()
+        assert printer.reads() == []  # its size was asked; nothing was read back
+
+    @responses.activate
+    def test_a_file_replaced_since_this_kiln_sent_it_is_read_back(self, signed_in, printer, tmp_path):
+        sent = self._local(tmp_path, b"PK an older plate, sent by this Kiln, of another size")
+        server._remember_upload(self.NAME, str(sent))
+        _may_i()
+        _held()
+        _start(self.NAME)
+        assert self._filed_sha() == hashlib.sha256(self.PLATE).hexdigest() != _sha(sent)
+        assert len(printer.reads()) == 1
+
+    @responses.activate
+    def test_a_printer_that_cannot_hand_it_back_files_no_card_and_says_so(self, signed_in, monkeypatch):
+        monkeypatch.setattr(server, "_resolve_adapter", lambda printer_name=None: _NoReadBack())
+        _may_i()
+        _held()
+        r = _start(self.NAME)
+        assert _calls(PENDING) == [] and _calls(MAY_I) == []
+        assert "couldn't send this approval to your phone or the Kiln website this time, so approve it here instead" in r.text
+        assert "kiln print cube.gcode.3mf" in r.text
+
+    def test_on_the_hosted_server_nothing_is_read_or_learned(self, printer, tmp_path, monkeypatch):
+        """One process serves every caller there, and a printer-side name is
+        anyone's to choose."""
+        monkeypatch.setenv("KILN_HOSTED_MULTITENANT", "1")
+        token = _preview(self._local(tmp_path, self.PLATE))
+
+        async def run():
+            await server._learn_the_local_copy(self.NAME, {"preview_token": token})
+            return server._local_copy_of(self.NAME)
+
+        assert asyncio.run(run()) is None
+        assert printer.reads() == [] and not any(c.startswith("SIZE") for c in printer.commands)
+
+
+class TestAWindowsNotification:
+    """Windows takes a notification and can hold it back without telling
+    Kiln, so a code sent there is said as sent, never as seen."""
+
+    @responses.activate
+    def test_on_windows_the_code_is_said_as_sent_and_the_other_ways_are_named(self, signed_in, model, monkeypatch):
+        monkeypatch.setattr(screen_code, "sys", types.SimpleNamespace(platform="win32"))
+        _may_i()
+        _held()
+        r = _ask(model)
+        assert "just sent in a notification" in r.text and "just shown" not in r.text
+        assert "Do not disturb" in r.text
+        assert "kiln3d.com/monitor" in r.text and "kiln print benchy.3mf" in r.text
+
+    @responses.activate
+    def test_elsewhere_the_wording_is_unchanged(self, signed_in, model, monkeypatch):
+        monkeypatch.setattr(screen_code, "sys", types.SimpleNamespace(platform="darwin"))
+        _may_i()
+        _held()
+        r = _ask(model)
+        assert "code was just shown in a notification" in r.text

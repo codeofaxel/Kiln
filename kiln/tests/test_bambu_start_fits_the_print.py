@@ -1,13 +1,5 @@
 """A Bambu start sequence is filled in for the print in hand.
 
-Each start sequence Kiln ships is what the maker's slicer wrote for one
-print, and three things in it were that print's and not the machine's: the
-patch of bed the pre-print levelling probes, a check under the heated bed
-that six machines run before a tall print, and the nozzle-height trim for
-the plate.  Shipped as recorded, every print levelled a 20 mm patch at the
-bed centre (65 mm on the A1), no tall print got its check, and every plate
-and bed temperature got the trim of a textured plate at PLA's.
-
 These pin the fill against the maker's own output
 (``tests/data/bambu_start_reference.json``): at the recording's own
 conditions the text is unchanged byte for byte, and under each other
@@ -157,7 +149,7 @@ def test_the_tall_check_starts_at_the_makers_own_height():
         return "G3811" in out
 
     assert not has_check(144.0)
-    assert has_check(144.2)  # the maker rounds the height up to a whole millimetre
+    assert has_check(144.2)  # matches the reference recording
     assert has_check(145.0)
 
 

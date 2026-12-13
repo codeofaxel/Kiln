@@ -28,7 +28,7 @@ class TestPreflightOutcomeAdvisory:
     def test_advisory_warning_for_low_material_success_rate(
         self, mock_registry, mock_get_db, mock_limits, mock_adapter
     ):
-        """When material success rate < 30% with 3+ prints, add advisory warning."""
+        """When a material's own print history shows a poor success rate, add an advisory warning."""
         mock_adapter.return_value.get_state.return_value = _make_state()
         mock_registry.count = 1
         mock_registry.list_names.return_value = ["voron"]
@@ -62,7 +62,7 @@ class TestPreflightOutcomeAdvisory:
     def test_advisory_warning_for_low_overall_success_rate(
         self, mock_registry, mock_get_db, mock_limits, mock_adapter
     ):
-        """When overall success rate < 50% with 5+ prints, add advisory."""
+        """When the printer's overall print history shows a poor success rate, add an advisory."""
         mock_adapter.return_value.get_state.return_value = _make_state()
         mock_registry.count = 1
         mock_registry.list_names.return_value = ["voron"]
@@ -92,7 +92,7 @@ class TestPreflightOutcomeAdvisory:
     def test_no_advisory_with_insufficient_data(
         self, mock_registry, mock_get_db, mock_limits, mock_adapter
     ):
-        """No advisory check when < 3 outcomes recorded."""
+        """No advisory check when too few outcomes are recorded."""
         mock_adapter.return_value.get_state.return_value = _make_state()
         mock_registry.count = 1
         mock_registry.list_names.return_value = ["voron"]

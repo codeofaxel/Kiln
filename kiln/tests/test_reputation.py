@@ -75,7 +75,7 @@ def _make_feedback(
 
 
 class TestOperatorProfile:
-    """OperatorProfile computed properties and serialisation."""
+    """OperatorProfile computed properties and serialization."""
 
     def test_success_rate_no_orders(self):
         profile = OperatorProfile(operator_id="op-1", display_name="Test")
@@ -199,7 +199,7 @@ class TestOperatorProfile:
 
 
 class TestOrderFeedback:
-    """OrderFeedback serialisation."""
+    """OrderFeedback serialization."""
 
     def test_to_dict(self):
         fb = _make_feedback(comment="Great!")
@@ -216,7 +216,7 @@ class TestOrderFeedback:
 
 
 class TestReputationEvent:
-    """ReputationEvent serialisation and valid types."""
+    """ReputationEvent serialization and valid types."""
 
     def test_to_dict(self):
         event = ReputationEvent(
@@ -427,7 +427,7 @@ class TestFeedback:
     def test_feedback_comment_control_chars(self):
         engine = _make_engine()
         engine.register_operator("op-1", "Test")
-        with pytest.raises(ReputationValidationError, match="control characters"):
+        with pytest.raises(ReputationValidationError, match="invisible characters"):
             engine.submit_feedback(_make_feedback(comment="bad\x00char"))
 
     def test_feedback_comment_none_is_valid(self):
@@ -797,7 +797,7 @@ class TestInputValidation:
 
     def test_display_name_control_chars_raises(self):
         engine = _make_engine()
-        with pytest.raises(ReputationValidationError, match="control characters"):
+        with pytest.raises(ReputationValidationError, match="invisible characters"):
             engine.register_operator("op-1", "bad\x00name")
 
     def test_display_name_max_length_exactly(self):

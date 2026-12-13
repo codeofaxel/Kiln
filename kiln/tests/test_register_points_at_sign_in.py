@@ -1,7 +1,7 @@
 """``kiln register`` is gone.
 
 A free account is made by signing in, never by trading an email for a
-licence key with no account behind it.  The hosted API's answer to the old
+license key with no account behind it.  The hosted API's answer to the old
 route stays: installs that never upgrade still call it.
 """
 

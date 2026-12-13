@@ -55,7 +55,7 @@ _PA_VALUE_SPELLINGS = frozenset({"pressure_advance", "filament_pressure_advance"
 #: G-code: ``; key = value``.
 _SETTING_LINE = re.compile(r"^; ([a-z0-9_]+) = (.*)$", re.MULTILINE)
 
-#: The command each G-code flavour carries a pressure advance in.
+#: The command each G-code flavor carries a pressure advance in.
 _PA_COMMAND = re.compile(r"^(?:M900\s+K|SET_PRESSURE_ADVANCE\s+ADVANCE=)(-?\d+(?:\.\d+)?)", re.MULTILINE | re.IGNORECASE)
 
 #: A value no preset writes on its own, for asking the translator.

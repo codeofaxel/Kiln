@@ -1,18 +1,10 @@
 """A base face the file states more than once is one face of contact.
 
-The bed contact is read in three places (the adhesion grade's area, the
-base's corners and the footing's strength), each a list of the triangles
-within a layer of the bottom; counting a repeated triangle once a copy would
-let a file whose base faces are written twice (a bad export, or a hostile
-upload) stand on twice the bed.  An 80 mm pillar on a 6 mm square needs an
-8 mm brim and is told it is likely to come off the bed; with its base faces
-stated 50 times it would read 2,600 % contact, "Ready to print." and no
-brim: the unsafe direction.
-
-The rule: the contact is gathered once (``_bed_contact``), and a
-triangle stated more than once, either way round, is one triangle of it.
-Every reading of the footing is the same for a file with repeated base
-faces as for the clean file.
+The bed contact is gathered once (``_bed_contact``), and a triangle stated
+more than once, either way round, counts once, so a file whose base faces
+are repeated (a bad export or a hostile upload) gets the same footing
+reading, brim advice and adhesion warning as the clean file; a narrow tall
+part is never told it stands on more bed than it does.
 """
 
 from __future__ import annotations
@@ -99,14 +91,14 @@ def test_the_pillar_keeps_its_warning_and_its_brim(tmp_path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Crafted uploads an exact-match dedup alone would let by
+# Crafted uploads whose repeated contact is not an exact copy
 # ---------------------------------------------------------------------------
 
 
 def _fans_over_base(mesh: trimesh.Trimesh, count: int) -> trimesh.Trimesh:
     """*mesh* with its square base also written *count* more times as fans
     from points along one base edge: no two triangles alike, every one
-    overlapping the base.  The crafted upload an exact-match dedup lets by."""
+    overlapping the base."""
     z_min = mesh.vertices[:, 2].min()
     square = [v for v in mesh.vertices if abs(v[2] - z_min) < 1e-9]
     square = sorted(square, key=lambda v: np.arctan2(v[1], v[0]))
@@ -148,8 +140,7 @@ def _twice_reversed_except(mesh: trimesh.Trimesh, keep_single) -> trimesh.Trimes
 def test_overlapping_contact_that_is_not_a_copy_buys_no_footing(crafted, tmp_path) -> None:
     """The pillar's base written 50 more times as 150 triangles no two alike
     (fans), or as copies shifted by less than a rounding step, is still a
-    6 mm square of contact: the review found 5,100 % contact, "Ready to
-    print." and no brim, the same false footing exact matching had closed."""
+    6 mm square of contact and gets the clean file's reading."""
     pillar = _PARTS["pillar"]
     crafted_mesh = (
         _fans_over_base(pillar, 50) if crafted == "fans_x50"
@@ -171,11 +162,8 @@ def test_overlapping_contact_that_is_not_a_copy_buys_no_footing(crafted, tmp_pat
 
 def test_a_part_written_twice_turned_round_keeps_its_overhangs(tmp_path) -> None:
     """A mushroom whose cap is exported double-sided, and a tee written twice
-    turned round but for one face: the review found the kept copies facing
-    every which way, the winding falling to the centroid guess, and the
-    overhangs gone ("Ready to print.", 0 % overhang).  The kept sheet is
-    now oriented as one, matched to its undisturbed neighbours, so the
-    reading is the clean file's."""
+    turned round but for one face, read the same overhangs and verdict as
+    the clean file."""
     stem = _box((8, 8, 30))
     cap = _box((40, 40, 6), z_bottom=30.0)
     mushroom = stem.union(cap)
@@ -209,9 +197,7 @@ def test_repeated_base_faces_do_not_count_as_pieces(tmp_path) -> None:
 
 def test_thousands_of_twinned_faces_on_one_edge_are_grouped_in_bounded_time() -> None:
     """A fan of 4,000 faces round one edge, each written twice turned
-    round: grouping the twins into sheets must not touch every other twin
-    on the edge for each one.  Each edge's members are joined and walked
-    once."""
+    round, is grouped in bounded time."""
     import time
 
     from kiln.printability import _drop_membrane_pairs
@@ -229,13 +215,8 @@ def test_thousands_of_twinned_faces_on_one_edge_are_grouped_in_bounded_time() ->
 
 
 def test_bodies_left_overlapping_are_judged_on_the_ground_they_cover(tmp_path) -> None:
-    """An export that leaves two bodies overlapping, unmerged, is common.
-    Read as holding nothing, two 20 x 20 x 10 mm prisms were told they were
-    tall for what they stand on and likely to come off the bed (8 mm brim),
-    and two tall posts overlapping by 3 mm got a harsher footing than the
-    same posts merged.  The footing's strength of an overlapping contact is
-    now measured on the union itself, so the unmerged file is told what
-    the merged one is."""
+    """Two bodies an export leaves overlapping and unmerged are told the same
+    footing, brim and adhesion verdict as the same bodies merged."""
     def two(extents, shift, merged):
         a = _box(extents)
         b = _box(extents).apply_translation([shift, shift if extents[0] > 10 else 0.0, 0.0])

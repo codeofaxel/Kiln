@@ -17,8 +17,6 @@ import pytest
 
 from .conftest import (
     requires_engineering_overlay,
-    requires_multi_material_overlay,
-    requires_post_processing_overlay,
     requires_printer_compatibility_overlay,
     requires_troubleshooting_overlay,
 )
@@ -31,8 +29,6 @@ MATERIALS_FILE = DATA_DIR / "materials.json"
 PATTERNS_FILE = DATA_DIR / "design_templates.json"
 COMPAT_FILE = DATA_DIR / "printer_material_compatibility.json"
 TROUBLESHOOT_FILE = DATA_DIR / "material_troubleshooting.json"
-MULTI_MAT_FILE = DATA_DIR / "multi_material_pairing.json"
-POST_PROC_FILE = DATA_DIR / "post_processing.json"
 PRINTER_INTEL_FILE = PRINTER_INTEL_DIR / "printer_intelligence.json"
 
 # --- Fixtures ---
@@ -476,7 +472,7 @@ def compat_data(printer_intel) -> dict:
     it, MERGED with the kiln-pro overlay's notes.
 
     The bundled file holds only the generic ``default`` row; a printer's
-    row is its catalogue record's ``compat`` block, fetched
+    row is its catalog record's ``compat`` block, fetched
     one printer at a time, so the matrix is read through
     ``check_printer_material_compatibility`` for each roster id (a row only
     where the printer answered as itself).  Function-scoped so every fetch
@@ -726,174 +722,11 @@ class TestTroubleshootingSchema:
             )
 
 
-# --- Multi-Material Pairing Tests ---
-
-
-@pytest.fixture(scope="module")
-def multi_mat_data() -> dict:
-    """Multi-material pairing MERGED with the kiln-pro overlay.
-
-    Public file holds pair skeletons + dissolution_method + ratings; the
-    overlay layers the curated depth back in.
-    """
-    from kiln.design_intelligence import _get_kb
-    return _get_kb().multi_material
-
-
-class TestMultiMaterialPairing:
-    """Multi-material pairing rules cross-references and schema."""
-
-    VALID_ADHESION = {"excellent", "good", "moderate", "poor", "none"}
-
-    def test_support_pairs_reference_valid_materials(
-        self, multi_mat_data, materials,
-    ):
-        material_ids = set(materials.keys())
-        for pair in multi_mat_data["support_pairs"]:
-            assert pair["model_material"] in material_ids, (
-                f"support_pair model_material "
-                f"'{pair['model_material']}' not in materials.json"
-            )
-            assert pair["support_material"] in material_ids, (
-                f"support_pair support_material "
-                f"'{pair['support_material']}' not in materials.json"
-            )
-
-    @requires_multi_material_overlay
-    def test_support_pairs_have_required_fields(self, multi_mat_data):
-        required = {
-            "model_material", "support_material",
-            "dissolution_method", "interface_adhesion", "notes",
-        }
-        for i, pair in enumerate(multi_mat_data["support_pairs"]):
-            missing = required - set(pair.keys())
-            assert not missing, (
-                f"support_pairs[{i}] missing: {missing}"
-            )
-
-    def test_support_pair_adhesion_valid(self, multi_mat_data):
-        for i, pair in enumerate(multi_mat_data["support_pairs"]):
-            assert pair["interface_adhesion"] in self.VALID_ADHESION, (
-                f"support_pairs[{i}] adhesion "
-                f"'{pair['interface_adhesion']}' not valid"
-            )
-
-    def test_co_print_materials_reference_valid(
-        self, multi_mat_data, materials,
-    ):
-        material_ids = set(materials.keys())
-        co = multi_mat_data.get("co_print_compatibility", {})
-        for mat_a, pairings in co.items():
-            assert mat_a in material_ids, (
-                f"co_print_compatibility key '{mat_a}' not in materials.json"
-            )
-            for mat_b in pairings:
-                assert mat_b in material_ids, (
-                    f"co_print_compatibility.{mat_a}.{mat_b} "
-                    f"not in materials.json"
-                )
-
-    def test_co_print_adhesion_valid(self, multi_mat_data):
-        co = multi_mat_data.get("co_print_compatibility", {})
-        for mat_a, pairings in co.items():
-            for mat_b, entry in pairings.items():
-                assert entry["interface_adhesion"] in self.VALID_ADHESION, (
-                    f"co_print.{mat_a}.{mat_b} adhesion "
-                    f"'{entry['interface_adhesion']}' not valid"
-                )
-
-    @requires_multi_material_overlay
-    def test_general_rules_present(self, multi_mat_data):
-        rules = multi_mat_data.get("general_rules", [])
-        assert len(rules) >= 5, (
-            f"Only {len(rules)} general_rules (need >= 5)"
-        )
-
-
-# --- Post-Processing Guide Tests ---
-
-
-@pytest.fixture(scope="module")
-def post_proc_data() -> dict:
-    """Raw public file — used only by tests that don't need the overlay."""
-    with open(POST_PROC_FILE) as f:
-        return json.load(f)
-
-
-@pytest.fixture(scope="module")
-def post_proc() -> dict:
-    """Post-processing MERGED with the kiln-pro overlay.
-
-    Public file holds technique skeleton + paintability bool + strengthening
-    skeleton; the overlay layers the curated prose back in.
-    """
-    from kiln.design_intelligence import _get_kb
-    return _get_kb().post_processing
-
-
-class TestPostProcessingGuide:
-    """Post-processing guide schema and cross-references."""
-
-    VALID_DIFFICULTY = {"easy", "moderate", "advanced"}
-
-    def test_every_material_has_post_processing(self, post_proc, materials):
-        missing = set(materials.keys()) - set(post_proc.keys())
-        assert not missing, (
-            f"Materials missing from post_processing: {missing}"
-        )
-
-    def test_no_extra_materials(self, post_proc, materials):
-        extra = set(post_proc.keys()) - set(materials.keys())
-        assert not extra, (
-            f"Post-processing has unknown materials: {extra}"
-        )
-
-    def test_minimum_techniques(self, post_proc):
-        for mat_id, entry in post_proc.items():
-            count = len(entry.get("techniques", []))
-            assert count >= 2, (
-                f"{mat_id} has only {count} techniques (need >= 2)"
-            )
-
-    @requires_post_processing_overlay
-    def test_technique_has_required_fields(self, post_proc):
-        required = {
-            "name", "difficulty", "tools_needed",
-            "procedure", "result", "safety_notes",
-        }
-        for mat_id, entry in post_proc.items():
-            for i, tech in enumerate(entry.get("techniques", [])):
-                missing = required - set(tech.keys())
-                assert not missing, (
-                    f"{mat_id}.techniques[{i}] missing: {missing}"
-                )
-
-    def test_difficulty_values_valid(self, post_proc):
-        for mat_id, entry in post_proc.items():
-            for i, tech in enumerate(entry.get("techniques", [])):
-                assert tech["difficulty"] in self.VALID_DIFFICULTY, (
-                    f"{mat_id}.techniques[{i}] difficulty "
-                    f"'{tech['difficulty']}' not valid"
-                )
-
-    def test_paintability_present(self, post_proc):
-        for mat_id, entry in post_proc.items():
-            assert "paintability" in entry, (
-                f"{mat_id} missing paintability section"
-            )
-
-    def test_strengthening_present(self, post_proc):
-        for mat_id, entry in post_proc.items():
-            assert "strengthening" in entry, (
-                f"{mat_id} missing strengthening section"
-            )
-
-
 class TestMoistureAbsorptionIsAQuantity:
     """`moisture_absorption` says HOW MUCH, and the one consumer keys on "high".
 
     PVA carried `"excellent"` — the only value outside the quantity scale in
-    the whole catalogue (`very_low`/`low`/`moderate`/`high`), and a word that
+    the whole catalog (`very_low`/`low`/`moderate`/`high`), and a word that
     reads as praise in a field that means "how much does this absorb".  The
     one consumer, `generation_feedback`, appends "avoid designs requiring
     long-term water contact" only when the value is exactly `"high"`, so the

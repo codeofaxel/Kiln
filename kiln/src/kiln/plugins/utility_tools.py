@@ -15,6 +15,7 @@ import os
 import time
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.printer_setup import AGENT_REMEDY
 from kiln.tiers_and_terms import NO_REVERSE_ENGINEERING_LINE
 from kiln.tool_annotations import destructive, read_only
@@ -48,7 +49,7 @@ def _add_addon(addon: str, *, confirm: bool) -> dict[str, Any]:
         result = camera_addon.install(confirm=confirm)
     except Exception as exc:  # noqa: BLE001 -- never surface a raw traceback
         _logger.exception("Unexpected error adding the camera add-on")
-        return _srv._error_dict(f"Unexpected error in upgrade_kiln: {exc}", code="INTERNAL_ERROR")
+        return _srv._error_dict(f"Kiln couldn't update itself: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
     answered = bool(result.get("ok")) or result.get("status") == "needs_confirmation"
     return {"success": answered, **result}
 
@@ -155,7 +156,7 @@ class _UtilityToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in get_session_log")
                 return _srv._error_dict(
-                    f"Unexpected error in get_session_log: {exc}",
+                    f"Kiln couldn't read the session log: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -181,9 +182,11 @@ class _UtilityToolsPlugin:
                 Swapping Kiln mid-print is unsafe.
               * Confirm with the user first; this changes their installed
                 software. Pass confirm=True only after they say yes.
-              * On success the new version is on disk but the running Kiln still
-                has the old code loaded — relay the restart instruction from the
-                result so the user applies it at a safe moment (not mid-print).
+              * On success Kiln restarts itself, and its bridge on this
+                computer, to finish: right away, or after a print it is
+                watching ends.  Say the result's ``message``; this chat keeps
+                its connection.  Only when ``restart`` is ``"by_hand"`` does
+                the message name a restart for the person to do.
 
             CAMERA ADD-ON: ``addon="camera"`` adds Kiln's free camera add-on
             instead of updating Kiln, when a camera door says it is needed (a
@@ -213,7 +216,8 @@ class _UtilityToolsPlugin:
                 from kiln import self_update
             except Exception as exc:  # noqa: BLE001
                 return _srv._error_dict(
-                    f"Upgrade is unavailable in this build: {exc}",
+                    f"Kiln couldn't start its updater: {_plain_words.said(exc)}. You can update it yourself "
+                    "with `pip install --upgrade kiln3d`.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -234,9 +238,10 @@ class _UtilityToolsPlugin:
                     "current": current,
                     "message": (
                         "Want me to update Kiln for you now? It takes a few "
-                        "seconds, then one quick restart at a safe moment (not "
-                        "mid-print) and I'll pick up right where we left off. "
-                        "Confirm and I'll run it (upgrade_kiln with confirm=true)."
+                        "seconds, then Kiln restarts itself (once no printer "
+                        "is printing) and I'll pick up right where "
+                        "we left off. Confirm and I'll run it (`upgrade_kiln` "
+                        "with `confirm=true`)."
                     ),
                 }
 
@@ -262,13 +267,18 @@ class _UtilityToolsPlugin:
                 _logger.exception("Unexpected error in upgrade_kiln")
                 _stage("upgrade_failed")
                 return _srv._error_dict(
-                    f"Update failed unexpectedly: {exc}. You can run it yourself: "
-                    f"{self_update.UPGRADE_COMMAND}",
+                    f"The update didn't finish: {_plain_words.said(exc)}. You can run it yourself: "
+                    f"`{self_update.UPGRADE_COMMAND}`",
                     code="INTERNAL_ERROR",
                 )
             # A mid-print defer is neither a yes nor a no — the user was
             # never asked to choose, so counting it as a failure would
             # read as "upgrades are broken" when the safety rule worked.
+            if result.get("status") == "updated":
+                # The new Kiln is on disk; restarting onto it is Kiln's job.
+                from kiln.update_restart import after_update
+
+                result = after_update(result)
             if result.get("status") == "deferred_active_print":
                 _stage("upgrade_deferred")
             elif result.get("ok"):
@@ -336,7 +346,7 @@ class _UtilityToolsPlugin:
                     return {
                         "success": False,
                         "status": "unavailable",
-                        "message": "Cannot read the process table on this platform.",
+                        "message": "Kiln can't read the process table on this platform.",
                     }
                 printing = printing_now()
                 if not plan["candidates"]:
@@ -566,21 +576,21 @@ class _UtilityToolsPlugin:
                 safety_profile_info["gates_active"] = not names_no_printer(_model)
                 if _model is None:
                     safety_profile_info["hint"] = (
-                        "printer_model is NOT configured, so Kiln can't check "
+                        "`printer_model` is NOT configured, so Kiln can't check "
                         "that prints fit the bed or stay within safe temperatures "
                         "— those checks are skipped and an unsafe print can reach "
                         "the printer. " + AGENT_REMEDY
                     )
                 elif names_no_printer(_model):
                     safety_profile_info["hint"] = (
-                        f"printer_model is {_model!r}, which names no particular printer, so "
+                        f"`printer_model` is {_model!r}, which names no particular printer, so "
                         "Kiln holds it to generic limits and has no bed of its own for it. "
                         "Ask the user which printer it is (its make and model) and call "
-                        "`set_printer_model` with printer_make; Kiln reads a Klipper printer's "
+                        "`set_printer_model` with `printer_make`; Kiln reads a Klipper printer's "
                         "bed from its own configuration when a print starts."
                     )
             except Exception as exc:
-                safety_profile_info["hint"] = f"resolver error: {exc}"
+                safety_profile_info["hint"] = f"resolver error: {_plain_words.said(exc)}."
 
             # Non-blocking update nudge — cached PyPI check, None when current.
             try:
@@ -770,6 +780,9 @@ class _UtilityToolsPlugin:
                     "Use `fulfillment_quote` to have a part printed and shipped; an "
                     "order is placed only after the person's own confirmation."
                 )
+            from kiln.bench import AGENT_LEARN_LINE
+
+            _quick_start_base.append(f"8. {AGENT_LEARN_LINE}")
             if _openscad_action_needed:
                 _openscad_step = (
                     f"0. IMPORTANT: {openscad_guidance.get('message', 'Install/upgrade OpenSCAD')} "
@@ -1122,6 +1135,26 @@ class _UtilityToolsPlugin:
                         "account is full. Say it once, when it applies: "
                         "https://kiln3d.com/pricing"
                     ),
+                    "public_designs": (
+                        "Like a project on a code host, a design in the "
+                        "person's Kiln account is private until they choose to "
+                        "make it public. A public design gets its own page on "
+                        "kiln3d.com that anyone can open and star; where its "
+                        "file or parameters are shared, people can copy it or "
+                        "propose a fix. Making a design public is approved by "
+                        "the person, like a print: "
+                        "set_design_public(design_id, public=true) first shows "
+                        "what strangers will see, then the person gets an "
+                        "alert on their phone or computer and says yes "
+                        "themselves, on the design's page or with the code "
+                        "Kiln shows on their computer's screen. You cannot say "
+                        "yes for them. Making it private again, or showing "
+                        "fewer versions, happens at once. To find a design "
+                        "someone else made public, to print or remix, "
+                        "search_public_designs(query) is the same search as "
+                        "kiln3d.com/search. Both are free on every plan, with "
+                        "a Kiln sign-in."
+                    ),
                 },
                 "session_maintenance": {
                     "why": (
@@ -1274,8 +1307,8 @@ class _UtilityToolsPlugin:
                     "show_every_round": (
                         "Render and SHOW a preview image every time you make or "
                         "change a model — and after EVERY iteration round, "
-                        "automatically, without being asked (visualize_model / "
-                        "render_design_mesh). Mesh-producing tools also open "
+                        "automatically, without being asked (visualize_model, "
+                        "the one tool that pictures a part). Mesh-producing tools also open "
                         "the interactive 3D stage on their own (see "
                         "inline_3d_stage) — the PNG is the floor, not the "
                         "ceiling. For complex or organic asks, tell "
@@ -1366,7 +1399,7 @@ class _UtilityToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in get_skill_manifest")
                 return _srv._error_dict(
-                    f"Failed to generate manifest: {exc}", code="INTERNAL_ERROR"
+                    f"Kiln couldn't generate the manifest: {_plain_words.said(exc)}.", code="INTERNAL_ERROR"
                 )
 
         # ------------------------------------------------------------------
@@ -1397,7 +1430,7 @@ class _UtilityToolsPlugin:
             except Exception as exc:
                 _logger.exception("Unexpected error in verify_audit_integrity")
                 return _srv._error_dict(
-                    f"Unexpected error in verify_audit_integrity: {exc}",
+                    f"Kiln couldn't check the audit log: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -1443,12 +1476,12 @@ class _UtilityToolsPlugin:
                 }
             except BackupError as exc:
                 return _srv._error_dict(
-                    f"Failed to back up database: {exc}", code="BACKUP_ERROR"
+                    f"Kiln couldn't back up the database: {_plain_words.said(exc)}.", code="BACKUP_ERROR"
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in backup_database")
                 return _srv._error_dict(
-                    f"Unexpected error in backup_database: {exc}",
+                    f"Kiln couldn't back up its records: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 

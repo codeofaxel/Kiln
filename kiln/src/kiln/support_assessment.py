@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.generation.validation import _is_bed_supported_triangle, _mesh_bed_z
 
 logger = logging.getLogger(__name__)
@@ -215,12 +216,15 @@ def _shared_verdict(
     material: str,
     nozzle_diameter_mm: float,
     layer_height_mm: float,
-) -> tuple[bool, str | None, str | None]:
-    """``(needs_supports, reason, not_judged)`` read off the printability
-    engine -- the same verdict every other door gives
+) -> tuple[bool, str | None, str | None, str]:
+    """``(needs_supports, reason, not_judged, between_parts)`` read off the
+    printability engine -- the same verdict every other door gives
     (:func:`kiln.printability.support_verdict`), with its reason -- and,
     for faces that are not a solid (flat, degenerate, nothing to print),
     ``False`` with the engine's own sentence to put in the warnings.
+    *between_parts* is what to watch for in a file whose separate parts
+    print in place apart (:func:`kiln.printability.supports_between_parts_advice`),
+    ``""`` for every other file.
 
     The verdict always comes from the engine, so it agrees with the rest of
     the report.  Triangles handed in without a file are written to one for
@@ -229,7 +233,7 @@ def _shared_verdict(
     import os
     import tempfile
 
-    from kiln.printability import judge_supports, support_verdict
+    from kiln.printability import judge_supports, support_verdict, supports_between_parts_advice
 
     path = stl_path
     scratch: str | None = None
@@ -248,17 +252,20 @@ def _shared_verdict(
             layer_height=layer_height_mm,
         )
     except ValueError as exc:
-        return False, None, f"Whether supports are needed was not judged: {exc}"
+        return False, None, f"Whether supports are needed was not judged: {_plain_words.said(exc)}", ""
     except MemoryError:
         # The analysis runner's cap: more memory than this machine gives a
         # single analysis.  Not judged, said -- never a quiet "no".
-        return False, None, "Whether supports are needed was not judged: the part is too large for this machine's analysis"
+        return (
+            False, None,
+            "Whether supports are needed was not judged: the part is too large for this machine's analysis", "",
+        )
     finally:
         if scratch is not None:
             with contextlib.suppress(OSError):
                 os.unlink(scratch)
     reason = support_verdict(judged)
-    return reason is not None, reason, None
+    return reason is not None, reason, None, supports_between_parts_advice(judged)
 
 
 def _bridge_part(reason: str | None) -> str | None:
@@ -490,7 +497,7 @@ def _read_shells(tris: list[_Triangle]) -> _Shells:
     twins = starts[run_length == 2]
     first, second = by_key[twins], by_key[twins + 1]
     face_a, face_b = face_of_edge[first], face_of_edge[second]
-    # Two neighbours wound alike traverse their shared edge in opposite
+    # Two neighbors wound alike traverse their shared edge in opposite
     # directions; the same direction means one of them is the wrong way round.
     unlike = edges[first, 0] == edges[second, 0]
     shared = np.zeros(len(edges), dtype=bool)
@@ -498,7 +505,7 @@ def _read_shells(tris: list[_Triangle]) -> _Shells:
     closed_face = np.zeros(count, dtype=bool)
     closed_face[real] = shared.reshape(-1, 3).all(axis=1)
 
-    # Join neighbours into shells, keeping for each triangle whether it is
+    # Join neighbors into shells, keeping for each triangle whether it is
     # wound like its shell's root ("flip" False) or opposite to it.  Each
     # pass hangs every root that touches a lower root under it, then follows
     # parents to the root, so a shell of any size settles in a few passes.
@@ -866,14 +873,11 @@ def assess_support_feasibility(
     profile = _get_profile(material)
 
     # The one overhang angle Kiln judges this material against -- the
-    # printability report's, the slice's (:func:`kiln.printability.overhang_threshold_deg`).
-    # This table carried its own copy (PLA 55, PETG 45, ...) beside the
-    # engine's 45 and the overlay's per-material angle, so the area it
-    # reported as overhanging and the verdict it was handed could disagree
-    # about which faces counted.
+    # printability report's, the slice's (:func:`kiln.printability.overhang_threshold_deg`),
+    # so the area reported as overhanging and the verdict count the same faces.
     from kiln.printability import overhang_threshold_deg
 
-    safe_deg = overhang_threshold_deg(material)
+    safe_deg = overhang_threshold_deg(material, nozzle_mm=nozzle_diameter_mm, layer_height_mm=layer_height_mm)
 
     # Load triangles
     tris: list[_Triangle] = []
@@ -1043,8 +1047,9 @@ def assess_support_feasibility(
     # Build recommendations
     recommendations: list[str] = []
     bridge_reason: str | None = None
+    between_parts = ""
     if needs_supports is None:
-        needs_supports, verdict_reason, not_judged = _shared_verdict(
+        needs_supports, verdict_reason, not_judged, between_parts = _shared_verdict(
             tris, stl_path, material=material,
             nozzle_diameter_mm=nozzle_diameter_mm, layer_height_mm=layer_height_mm,
         )
@@ -1056,6 +1061,8 @@ def assess_support_feasibility(
         recommendations.append(
             f"Supports recommended: {overhang_pct:.0f}% overhang area detected"
         )
+        if between_parts:
+            recommendations.append(between_parts)
         if support_type == "cross_material":
             pairing = profile.get("cross_material_pairing", "")
             recommendations.append(
@@ -1070,8 +1077,7 @@ def assess_support_feasibility(
             )
         if bridge_reason:
             # The verdict's own bridge limit (kiln.printability), never a
-            # second one kept here: this table said PLA bridges 50 mm while
-            # the engine refused 30.
+            # second one kept here, so reported bridges and the verdict agree.
             recommendations.append(f"Supports required under the bridge: {bridge_reason}")
         if orientation_suggestions:
             best = orientation_suggestions[0]

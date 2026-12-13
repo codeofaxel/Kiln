@@ -16,21 +16,20 @@ import os
 from dataclasses import asdict as _asdict
 from typing import Any
 
+from kiln import plain_words as _plain_words
+from kiln.assumed_bed import REPLY_KEY, AssumedBed, bed_for_door, printer_fields, volume3
 from kiln.tool_annotations import creates, destructive, read_only
 
 _logger = logging.getLogger(__name__)
 
 
-def _resolve_tool_build_volume(
-    printer_id: str | None,
-) -> tuple[str, tuple[float, float, float]] | None:
-    if not printer_id:
-        return None
-    from kiln.printers.bed_fit import require_build_volume
-
-    # A model id, or a printer by the name its owner gave it.
-    return require_build_volume(
-        printer_id, instead="omit the printer id and pass explicit build_volume_x/y/z",
+def _door_bed(printer_id: str | None, x: float | None, y: float | None, z: float | None) -> AssumedBed:
+    """The bed a generation door holds a part to (kiln.assumed_bed): x, y
+    and z are the size the caller typed."""
+    typed = (x, y, z) if x is not None and y is not None and z is not None else None
+    return bed_for_door(
+        printer_id or None, stated=typed,
+        instead="omit the printer id and pass explicit build_volume_x/y/z",
     )
 
 
@@ -72,7 +71,7 @@ class _GenerationToolsPlugin:
             build_volume_z: float | None = None,
             nozzle_diameter: float | None = None,
             layer_height: float | None = None,
-            max_overhang_angle: float = 45.0,
+            max_overhang_angle: float | None = None,
             timeout: int = 600,
             max_attempts: int = 2,
             goal_id: str = "",
@@ -123,15 +122,19 @@ class _GenerationToolsPlugin:
                 printer_model: Optional printer model ID (e.g. ``"bambu_a1"``).
                 style: Optional style hint for providers that support it.
                 output_dir: Optional directory for generated files.
-                build_volume_x: Build volume X in mm.  Used only when X, Y and
-                    Z are all given; otherwise ``printer_model`` supplies the bed.
-                build_volume_y: Build volume Y in mm.  Used only when X, Y and
-                    Z are all given; otherwise ``printer_model`` supplies the bed.
-                build_volume_z: Build volume Z in mm.  Used only when X, Y and
-                    Z are all given; otherwise ``printer_model`` supplies the bed.
+                build_volume_x: Build volume X in mm, all three or none.
+                    Used only when no printer is on record and ``printer_model``
+                    names none Kiln knows; ``bed_used`` says which bed was used.
+                build_volume_y: Build volume Y in mm, all three or none.
+                    Used only when no printer is on record and ``printer_model``
+                    names none Kiln knows; ``bed_used`` says which bed was used.
+                build_volume_z: Build volume Z in mm, all three or none.
+                    Used only when no printer is on record and ``printer_model``
+                    names none Kiln knows; ``bed_used`` says which bed was used.
                 nozzle_diameter: Printer nozzle diameter in mm.
                 layer_height: Printer layer height in mm.
                 max_overhang_angle: Supportless overhang threshold in degrees.
+                    Left out, the material's own limit.
                 timeout: Max seconds to wait per generation attempt.
                 max_attempts: Max corrective generation attempts.
             """
@@ -142,22 +145,8 @@ class _GenerationToolsPlugin:
             if err := _srv._check_auth("generate"):
                 return err
             try:
-                build_volume = None
-                resolved_model_id = None
-                if (
-                    build_volume_x is not None
-                    and build_volume_y is not None
-                    and build_volume_z is not None
-                ):
-                    build_volume = (
-                        build_volume_x,
-                        build_volume_y,
-                        build_volume_z,
-                    )
-                elif printer_model:
-                    resolved = _resolve_tool_build_volume(printer_model)
-                    if resolved:
-                        resolved_model_id, build_volume = resolved
+                bed = _door_bed(printer_model, build_volume_x, build_volume_y, build_volume_z)
+                build_volume = volume3(bed)
 
                 session = _generate_original(
                     requirements,
@@ -181,7 +170,7 @@ class _GenerationToolsPlugin:
                     # Which way up it arrived, stood on its base when Kiln is
                     # sure (kiln.arrival_pose), then where it came from and
                     # what its size means (the provider's own scale, or
-                    # millimetres).
+                    # millimeters).
                     from kiln.arrival import announce, extent
                     from kiln.arrival_pose import stand_up
 
@@ -196,10 +185,8 @@ class _GenerationToolsPlugin:
                     )
                     check = best.get("mesh_validation") or {}
                     announce(result, best_path, size=extent(check.get("bounding_box")))
-                if resolved_model_id:
-                    result["bed_size_source"] = "printer_intelligence"
-                    result["bed_size_model_id"] = resolved_model_id
-                    result["bed_dims_mm"] = list(build_volume)
+                result.update(printer_fields(bed))
+                result[REPLY_KEY] = bed.to_dict()
                 from kiln.front_door import join_goal
 
                 join_goal(goal_id, result, result.get("best_result_path"))
@@ -213,16 +200,16 @@ class _GenerationToolsPlugin:
                 except ImportError:
                     return result
             except ValueError as exc:
-                return _srv._error_dict(str(exc), code="INVALID_INPUT")
+                return _srv._error_dict(_plain_words.sentence(exc), code="INVALID_INPUT")
             except GenerationError as exc:
                 return _srv._error_dict(
-                    str(exc),
+                    _plain_words.sentence(exc),
                     code=exc.code or "GENERATION_ERROR",
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in generate_model_with_provider")
                 return _srv._error_dict(
-                    f"Unexpected error in generate_model_with_provider: {exc}",
+                    f"Kiln couldn't make the model with that service: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -248,7 +235,7 @@ class _GenerationToolsPlugin:
             - Elephant's foot risk on first layer
 
             **Required workflow:**
-            1. Call ``generate_model`` or ``generate_model_from_image``
+            1. Make the model
             2. **MUST** call ``preview_generated_model`` — view ALL angles
             3. If the model doesn't match the request, regenerate with refined prompt
             4. Call ``validate_generated_mesh`` for structural checks
@@ -297,8 +284,8 @@ class _GenerationToolsPlugin:
                                 "Check the BOTTOM view to verify flat bed adhesion surface. "
                                 "Check for: thin walls, floating geometry, missing features, "
                                 "incorrect proportions, and overhangs needing supports. "
-                                "Use recommend_material for material guidance and "
-                                "analyze_printability for printability."
+                                "Use `recommend_material` for material guidance and "
+                                "`analyze_printability` for printability."
                             ),
                         }
                     # No per-face colors — fall through to VisualVerifier's
@@ -336,21 +323,21 @@ class _GenerationToolsPlugin:
                         "Check the BOTTOM view to verify flat bed adhesion surface. "
                         "Check for: thin walls, floating geometry, missing features, "
                         "incorrect proportions, and overhangs needing supports. "
-                        "Use recommend_material for material guidance and "
-                        "analyze_printability for printability."
+                        "Use `recommend_material` for material guidance and "
+                        "`analyze_printability` for printability."
                     ),
                 }
             except Exception as exc:
                 _logger.exception("Failed to render preview")
                 return _srv._error_dict(
-                    f"Failed to render preview: {exc}",
+                    f"Kiln couldn't render the preview: {_plain_words.said(exc)}.",
                     code="RENDER_ERROR",
                 )
 
         @mcp.tool(annotations=creates("Validate and prepare a mesh"))
         def validate_and_prepare_mesh(
             file_path: str,
-            material: str = "PLA",
+            material: str = "",
             nozzle_diameter: float | None = None,
             layer_height: float | None = None,
             build_volume_x: float | None = None,
@@ -385,17 +372,22 @@ class _GenerationToolsPlugin:
                     with a ``remedy`` — read it rather than guessing whether
                     the user can fix this (``kiln install-step-backend``) or
                     is on a hosted server with nothing to install.
-                material: Filament material for printability analysis (default PLA).
+                material: Filament material for printability analysis.  Left
+                    empty, no plastic is assumed: the part is checked with general figures,
+                    no one plastic's, and ``no_plastic_named`` says so.
                 nozzle_diameter: Printer nozzle diameter in mm.  Leave unset to
                     check for the nozzle Kiln has for ``printer_id``.
                 layer_height: Print layer height in mm (default: the layer Kiln
                     slices the nozzle at, 0.2 mm on a 0.4 mm nozzle).
-                build_volume_x: Build volume X in mm.  Used only when X, Y and
-                    Z are all given; otherwise ``printer_id`` supplies the bed.
-                build_volume_y: Build volume Y in mm.  Used only when X, Y and
-                    Z are all given; otherwise ``printer_id`` supplies the bed.
-                build_volume_z: Build volume Z in mm.  Used only when X, Y and
-                    Z are all given; otherwise ``printer_id`` supplies the bed.
+                build_volume_x: Build volume X in mm, all three or none.
+                    Used only when no printer is on record and ``printer_id``
+                    names none Kiln knows; ``bed_used`` says which bed was used.
+                build_volume_y: Build volume Y in mm, all three or none.
+                    Used only when no printer is on record and ``printer_id``
+                    names none Kiln knows; ``bed_used`` says which bed was used.
+                build_volume_z: Build volume Z in mm, all three or none.
+                    Used only when no printer is on record and ``printer_id``
+                    names none Kiln knows; ``bed_used`` says which bed was used.
                 printer_id: Optional supported printer model id.  When
                     provided, printer intelligence supplies the build volume.
                 auto_repair: Auto-repair non-manifold meshes (default True).
@@ -405,17 +397,19 @@ class _GenerationToolsPlugin:
             as it is or with supports, passes; one that won't print fails;
             one with no single cause named is judged against Kiln's own
             floor.  Tell the person the verdict.
+
+            ``result.closure`` says whether the surface of the file handed on
+            is closed and every edge of each piece shared by exactly two of
+            its triangles, in the same words ``diagnose_mesh`` uses; a part
+            that meets itself along a line is never called manifold.
             """
             import kiln.server as _srv
             if err := _srv._check_auth("generate"):
                 return err
 
-            # A STEP file is B-rep, not a mesh.  Without this the pipeline
-            # tried to REPAIR the CAD file as a mesh and reported a valid
-            # part as "non-manifold, could not be repaired, 0/100" — a
-            # misdiagnosis, with the honest "unsupported type" buried in the
-            # error list.  Convert first, through the same door every other
-            # pipeline uses, and the verdict below is about the real mesh.
+            # A STEP file is B-rep, not a mesh: convert it first, through the same
+            # door every other pipeline uses, so the verdict below is about the real
+            # mesh.
             from kiln.step_import import NoBackendError, ensure_mesh_path
 
             step_note: str | None = None
@@ -425,53 +419,43 @@ class _GenerationToolsPlugin:
                     file_path, with_record=True
                 )
             except NoBackendError as exc:
-                err = _srv._error_dict(str(exc), code="NO_BACKEND")
+                err = _srv._error_dict(_plain_words.sentence(exc), code="NO_BACKEND")
                 # Structured remedy: tells the agent whether the user can fix
                 # this (kiln install-step-backend) or is on a hosted server.
                 err["remedy"] = exc.remedy
                 return err
             except Exception as exc:
                 return _srv._error_dict(
-                    f"STEP conversion failed: {exc}",
+                    f"Kiln couldn't convert the STEP file: {_plain_words.said(exc)}.",
                     code="STEP_CONVERSION_FAILED",
                 )
 
             try:
                 from kiln.mesh_validation_pipeline import run_validation_pipeline
 
-                build_volume = None
-                resolved_model_id = None
-                if (
-                    build_volume_x is not None
-                    and build_volume_y is not None
-                    and build_volume_z is not None
-                ):
-                    build_volume = (
-                        build_volume_x,
-                        build_volume_y,
-                        build_volume_z,
-                    )
-                elif printer_id:
-                    resolved = _resolve_tool_build_volume(printer_id)
-                    if resolved:
-                        resolved_model_id, build_volume = resolved
+                bed = _door_bed(printer_id, build_volume_x, build_volume_y, build_volume_z)
+                build_volume = volume3(bed)
 
-                result = run_validation_pipeline(
-                    file_path,
-                    material=material,
-                    nozzle_diameter=nozzle_diameter,
-                    layer_height=layer_height,
-                    build_volume=build_volume,
-                    auto_repair=auto_repair,
-                    auto_scale=auto_scale,
-                    # Forwarded even though the bed is usually resolved
-                    # above: the pipeline's placement check falls back to
-                    # its own catalogue lookup for ids this door could
-                    # not resolve, so the tuned axis stays reachable here.
-                    printer_id=printer_id or None,
-                )
+                from kiln.named_plastic import JUDGED_FOR_ANY, NOT_NAMED_KEY, judged_for_any_plastic, named
+
+                with judged_for_any_plastic(material) as plastic:
+                    result = run_validation_pipeline(
+                        file_path,
+                        material=plastic,
+                        nozzle_diameter=nozzle_diameter,
+                        layer_height=layer_height,
+                        build_volume=build_volume,
+                        auto_repair=auto_repair,
+                        auto_scale=auto_scale,
+                        # Forwarded even though the bed is usually resolved
+                        # above: the pipeline's placement check falls back to
+                        # its own catalog lookup for ids this door could
+                        # not resolve, so the tuned axis stays reachable here.
+                        printer_id=printer_id or None,
+                    )
                 return {
                     "success": True,
+                    **({} if named(material) else {NOT_NAMED_KEY: JUDGED_FOR_ANY}),
                     "passed": result.passed,
                     "verdict": result.verdict,
                     # The two keys every door that judges a part carries
@@ -489,25 +473,18 @@ class _GenerationToolsPlugin:
                         if step_conversion is not None
                         else {}
                     ),
-                    **(
-                        {
-                            "bed_size_source": "printer_intelligence",
-                            "bed_size_model_id": resolved_model_id,
-                            "bed_dims_mm": list(build_volume),
-                        }
-                        if resolved_model_id and build_volume
-                        else {}
-                    ),
+                    **printer_fields(bed),
+                    REPLY_KEY: bed.to_dict(),
                 }
             except Exception as exc:
                 from kiln.printers.bed_fit import UnknownPrinterError
 
                 if isinstance(exc, UnknownPrinterError):
                     # A refusal about the argument, not a fault to retry.
-                    return _srv._error_dict(str(exc), code="UNKNOWN_PRINTER", retryable=False)
+                    return _srv._error_dict(_plain_words.sentence(exc), code="UNKNOWN_PRINTER", retryable=False)
                 _logger.exception("Unexpected error in validate_and_prepare_mesh")
                 return _srv._error_dict(
-                    f"Unexpected error in validate_and_prepare_mesh: {exc}",
+                    f"Kiln couldn't check and prepare the model: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 
@@ -572,10 +549,10 @@ class _GenerationToolsPlugin:
                     "success": True,
                     "job": job.to_dict(),
                     "message": (
-                        f"Retexture job submitted to {gen.display_name}. "
-                        f"Use generation_status('{job.id}', provider='meshy') to poll, "
-                        f"then download_generated_model('{job.id}', provider='meshy') "
-                        "to retrieve the textured model with OBJ + MTL + PNG textures."
+                        f"Sent to {gen.display_name} for new textures. Check on it "
+                        f"with `generation_status('{job.id}', provider='meshy')`, then "
+                        f"fetch it with `download_generated_model('{job.id}', provider='meshy')`; "
+                        "it comes back as OBJ, MTL and PNG files."
                     ),
                     "next_steps": [
                         f"generation_status('{job.id}', provider='meshy')",
@@ -585,19 +562,19 @@ class _GenerationToolsPlugin:
                 }
             except GenerationAuthError as exc:
                 return _srv._error_dict(
-                    f"Failed to generate texture (auth): {exc}. "
-                    "Check that KILN_MESHY_API_KEY is set.",
+                    f"Kiln couldn't generate the texture: {_plain_words.said(exc)}. "
+                    "Check that `KILN_MESHY_API_KEY` is set.",
                     code="AUTH_ERROR",
                 )
             except GenerationError as exc:
                 return _srv._error_dict(
-                    f"Failed to generate texture: {exc}",
+                    f"Kiln couldn't generate the texture: {_plain_words.said(exc)}.",
                     code=exc.code or "GENERATION_ERROR",
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in generate_texture")
                 return _srv._error_dict(
-                    f"Unexpected error in generate_texture: {exc}",
+                    f"Kiln couldn't make the texture: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
 

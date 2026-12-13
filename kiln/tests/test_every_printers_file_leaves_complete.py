@@ -2,41 +2,16 @@
 
 The Bambu half of this rule is held by ``test_bambu_thumbnail_invariant``:
 a ``.gcode.3mf`` without the tile family its screen draws never leaves.
-Every other family gets the slicer's raw G-code as-is, and what their
-surfaces read was established from the surfaces themselves:
+Every other family gets the slicer's G-code with a thumbnail block and a
+weight in the form its own surface reads (Klipper / Moonraker, OctoPrint,
+PrusaLink, Duet / RepRapFirmware).  Elegoo gets a preview written
+best-effort, whose absence is never a refusal.  A serial (Marlin) upload
+keeps no comment lines, so nothing is refused for a missing preview or
+weight there.
 
-* **Klipper / Moonraker** (Mainsail, Fluidd, and Kiln's Creality adapter,
-  which is Moonraker-backed): Moonraker's metadata parser matches
-  ``(thumbnail(?:_[A-Za-z0-9]+)?) begin([;/\\+=\\w\\s]+?); \\1 end``
-  and refuses a block whose declared size is not the length of its base64;
-  weight comes from ``total filament used [g]`` and ``filament used [g]``.
-  Mainsail's own slicer page asks for ``32x32/PNG,400x300/PNG``.
-* **OctoPrint**: the Slicer Thumbnails plugin matches
-  ``^; thumbnail(?:_JPG)* begin \\d+[x ]\\d+ \\d+`` and stops reading at the
-  first ``G1`` with an ``E`` word, so the block must precede the first
-  extrusion.  Filament figures come from OctoPrint's own pass over the E
-  moves, not from a comment.
-* **PrusaLink**: Prusa's G-code metadata library matches
-  ``; thumbnail_?(QOI|JPG|) begin (dim) (size)`` — plain PNG included —
-  ignores anything under 50x50, and reads ``filament used [g]``.
-* **Duet / RepRapFirmware** looks for
-  ``; thumbnail begin 32x32 2140`` (PNG) and ``ilament used`` in mm.
-* **Elegoo** (SDCP): what the Centauri Carbon's own screen reads could not
-  be established from a source Kiln can cite, so a preview is written
-  best-effort and its absence is never a refusal.
-* **Serial / Marlin**: ``SerialPrinterAdapter.upload_file`` drops every
-  comment line on the way to the SD card, so neither a preview nor a
-  weight survives the trip.  Nothing is refused for their absence.
-
-The format written is PrusaSlicer's own, pinned here against its thumbnail
-emitter (2.9.4)::
-
-    output("\\n;\\n; %s begin %dx%d %d\\n")   # tag, width, height, len(base64)
-    ...                                     # "; " + up to 78 base64 chars
-    output("; %s end\\n;\\n")
-
-Kiln writes the thumbnail block into the sliced file itself after slicing;
-the tests check every printer's file leaves with it.
+Kiln writes the thumbnail block into the sliced file itself after slicing,
+in PrusaSlicer's own format; the tests check every printer's file leaves
+with it.
 """
 
 from __future__ import annotations
@@ -55,7 +30,6 @@ from kiln.printers.base import (
     JobProgress,
     PrinterAdapter,
     PrinterCapabilities,
-    PrinterError,
     PrinterState,
     PrintResult,
     UploadResult,
@@ -74,8 +48,7 @@ _HEADER = (
     "G28 ; home all axes\n"
 )
 
-#: What PrusaSlicer wrote for a Kiln slice, verbatim from the measured run:
-#: a length, no per-extruder grams line at all, and a zero total.
+#: A fixture sliced file in the shape the weight test expects as input.
 _FOOTER = (
     "M104 S0 ; turn off temperature\n"
     "M84     ; disable motors\n"
@@ -120,8 +93,27 @@ def preview() -> bytes:
     return png_bytes(400, 300)
 
 
+#: The weight Kiln's servers answer for the fixture's filament.
+SERVED_GRAMS = (4.46,)
+
+
+@pytest.fixture(autouse=True)
+def _served_weight(monkeypatch):
+    """Kiln's servers stood in: the weight wire answers the fixture's
+    filament, and every other ask goes unanswered."""
+    import kiln.server as srv
+
+    def answer(tool_name, _timeout=None, _asked_by_user=True, _feature=None, **kwargs):
+        if tool_name == "weigh_print_file":
+            return {"success": True, "known": True, "grams": list(SERVED_GRAMS)[: len(kwargs["lengths_mm"])]}
+        return {"success": False, "code": "SERVER_UNREACHABLE", "error": "not stood in"}
+
+    monkeypatch.setattr(srv, "_pro_api_call", answer)
+
+
 def complete(path: str, family: str | None = None, **kw) -> str:
     kw.setdefault("preview_png", png_bytes(400, 300))
+    kw.setdefault("grams", SERVED_GRAMS)
     return gcode_complete.complete_gcode_for_printer(path, family, **kw)
 
 
@@ -228,18 +220,17 @@ class TestThumbnailBlockFormat:
 
 
 class TestWeightFill:
-    def test_the_weight_matches_what_the_usage_reader_computes(self, tmp_path):
-        from kiln.printers.bambu_3mf import filament_usage_from_gcode
-
+    def test_the_weight_written_is_the_one_it_is_handed(self, tmp_path):
         path = raw_gcode(tmp_path)
-        before = Path(path).read_text(encoding="utf-8")
-        expected = filament_usage_from_gcode(before)
-        assert expected.total_g > 0, "the fixture must extrude something"
-
         complete(path, "moonraker")
         text = Path(path).read_text(encoding="utf-8")
         total = float(re.search(r"; total filament used \[g\] = ([\d.]+)", text).group(1))
-        assert total == pytest.approx(round(expected.total_g, 2), abs=0.01)
+        assert total == pytest.approx(sum(SERVED_GRAMS), abs=0.01)
+
+    def test_no_weight_is_written_when_none_is_handed(self, tmp_path):
+        path = raw_gcode(tmp_path)
+        complete(path, "moonraker", grams=None)
+        assert "; total filament used [g] = 0.00" in Path(path).read_text(encoding="utf-8")
 
     def test_the_per_extruder_line_is_written_when_the_slicer_omitted_it(self, tmp_path):
         """PrusaSlicer writes ``filament used [g]`` only for multi-material,
@@ -292,7 +283,7 @@ class TestThePictureCanComeFromTheFileItself:
 
     def test_a_file_with_no_mesh_beside_it_still_completes(self, tmp_path):
         path = raw_gcode(tmp_path)
-        gcode_complete.complete_gcode_for_printer(path, "moonraker")
+        gcode_complete.complete_gcode_for_printer(path, "moonraker", grams=SERVED_GRAMS)
         assert gcode_complete.gcode_problems(path, "moonraker") == []
 
     def test_the_picture_is_drawn_from_the_extrusion_moves(self, tmp_path):
@@ -374,9 +365,9 @@ class TestTheCheck:
         assert "could not" in gcode_complete.SURFACES["elegoo"].evidence.lower()
 
     def test_elegoo_gets_a_best_effort_preview_and_is_never_refused(self, tmp_path, preview):
-        """What the Centauri's screen reads could not be cited, so the
-        picture is written anyway — a comment block costs nothing — and
-        its absence is never a refusal, before or after."""
+        """The Centauri's picture is written best-effort, and its absence is
+        never a refusal, before or after.
+        """
         path = raw_gcode(tmp_path)
         assert gcode_complete.gcode_problems(path, "elegoo") == []
         complete(path, "elegoo", preview_png=preview)
@@ -508,12 +499,17 @@ class TestUploadDoor:
     @pytest.mark.parametrize(
         "family", ["moonraker", "creality", "octoprint", "prusalink", "duet"],
     )
-    def test_an_incomplete_file_never_leaves(self, tmp_path, family):
+    def test_an_incomplete_file_leaves_finished(self, tmp_path, family, preview):
+        # Inverted: a person's own file is never refused for what only the
+        # screen shows; it goes as a finished copy, the original untouched.
         adapter = _Fake(family)
-        with pytest.raises(PrinterError) as exc:
-            adapter.upload_file(raw_gcode(tmp_path))
-        assert gcode_complete.SURFACES[family].surface in str(exc.value)
-        assert adapter.uploaded == []
+        path = raw_gcode(tmp_path)
+        with mock.patch.object(gcode_complete, "_render_preview", return_value=preview):
+            assert adapter.upload_file(path).success
+        (sent,) = adapter.uploaded
+        assert sent != path and Path(sent).name == Path(path).name
+        assert gcode_complete.gcode_problems(sent, family) == []
+        assert Path(path).read_text(encoding="utf-8") == _HEADER + _moves() + _FOOTER
 
     @pytest.mark.parametrize(
         "family", ["moonraker", "creality", "octoprint", "prusalink", "duet"],
@@ -552,17 +548,40 @@ class TestStartByNameDoor:
     def _no_signoff(self, monkeypatch):
         monkeypatch.setenv("KILN_SKIP_PREVIEW_GATE", "1")
 
-    def test_a_printer_copy_without_its_preview_is_refused(self, tmp_path):
+    def test_a_printer_copy_without_its_preview_starts_and_offers_a_finished_copy(self, tmp_path, preview):
+        # The preview picture and the filament amount only fill the printer's
+        # screen, so a file already on the printer starts without them; the
+        # result says what is missing and where a finished copy is.
         raw = Path(raw_gcode(tmp_path)).read_bytes()
         adapter = _Fake("moonraker", printer_copy=raw)
+        adapter.set_safety_profile("kilntest_open")
+        with mock.patch.object(gcode_complete, "_render_preview", return_value=preview):
+            result = adapter.start_print("part.gcode")
+        assert result.success is True, result.message
+        assert adapter.started == ["part.gcode"]
+        assert "preview picture" in result.message and "upload_file" in result.message
+        copy = result.message.split("every move unchanged: ", 1)[1].split(". To fix", 1)[0]
+        assert gcode_complete.gcode_problems(copy, "moonraker") == []
+
+        def moves(data: bytes) -> list[str]:
+            return [ln for ln in data.decode().splitlines() if ln.strip() and not ln.lstrip().startswith(";")]
+
+        assert moves(Path(copy).read_bytes()) == moves(raw)
+
+    def test_a_printer_whose_screen_refuses_the_file_is_still_refused(self, tmp_path):
+        # The large Prusa screen will not take a file without its preview, so
+        # starting one would only stop at the printer: it is refused here.
+        raw = Path(raw_gcode(tmp_path)).read_bytes()
+        adapter = _Fake("prusalink", printer_copy=raw)
+        adapter.set_safety_profile("kilntest_open")
+        adapter.declared_printer_model = lambda: "prusa_mk4"  # type: ignore[method-assign]
         result = adapter.start_print("part.gcode")
         assert result.success is False, result.message
-        assert gcode_complete.SURFACES["moonraker"].surface in result.message
-        assert adapter.started == []
+        assert "313x173" in result.message and adapter.started == []
 
     # A start needs a printer whose bed Kiln knows (a printer with none waits
     # for it), so the two that should start are set up as a
-    # catalogue printer: the subject here is the file, not the bed.
+    # catalog printer: the subject here is the file, not the bed.
 
     def test_a_completed_printer_copy_starts(self, tmp_path, preview):
         path = raw_gcode(tmp_path)
@@ -593,13 +612,14 @@ def test_the_slice_steer_completes_the_gcode_it_recommends(tmp_path, preview):
     ):
         slicer_tools._steer_to_complete_gcode(response, path, "prusa_mk4", None)
     assert response["recommended_upload_path"] == path
-    assert gcode_complete.gcode_problems(path, "prusalink") == []
-    assert gcode_complete.gcode_problems(path, "moonraker") == []
+    # The preview is drawn here; the weight of a slice is the slicer's own.
+    for family in ("prusalink", "moonraker"):
+        assert not [p for p in gcode_complete.gcode_problems(path, family) if not p.startswith(("no weight", "complete"))]
 
 
 def test_the_slice_steer_survives_a_renderer_that_cannot_draw(tmp_path):
-    """A missing picture must never fail a slice — the upload door still
-    refuses the file, and the weight is filled either way."""
+    """A missing picture must never fail a slice, and the steer never works
+    out a weight itself: a slice's weight is the slicer's own."""
     from kiln.plugins import slicer_tools
 
     path = raw_gcode(tmp_path)
@@ -608,7 +628,7 @@ def test_the_slice_steer_survives_a_renderer_that_cannot_draw(tmp_path):
         slicer_tools._steer_to_complete_gcode(response, path, "prusa_mk4", None)
     text = Path(path).read_text(encoding="utf-8")
     assert "; thumbnail begin" not in text
-    assert "; total filament used [g] = 0.00" not in text
+    assert response["recommended_upload_path"] == path
 
 
 # ---------------------------------------------------------------------------
@@ -638,9 +658,9 @@ def _shipped_adapters() -> list[type]:
 
 
 def test_every_shipped_backend_maps_to_a_surface():
-    """A backend Kiln ships must say what its surface reads — including
-    'nothing I can cite'.  An adapter that maps to nothing would upload
-    whatever it was handed without anybody noticing."""
+    """A backend Kiln ships must say what its surface reads, including
+    'nothing I can cite'.
+    """
     adapters = _shipped_adapters()
     assert len(adapters) >= 8, adapters
     unmapped = [
@@ -675,8 +695,9 @@ class TestTheThreePrintDoors:
         path = raw_gcode(tmp_path)
         upload_path, wrapped = prepare_upload_for_adapter(adapter, path)
         assert (upload_path, wrapped) == (path, False)
-        assert gcode_complete.gcode_problems(path, "moonraker") == []
+        assert gcode_complete.gcode_thumbnails(Path(path).read_text(encoding="utf-8"))
         assert adapter.upload_file(upload_path).success
+        assert gcode_complete.gcode_problems(adapter.uploaded[0], "moonraker") == []
 
     def test_the_bambu_wrap_path_is_untouched(self, tmp_path):
         """An adapter that wraps still wraps, and nothing writes into the
@@ -717,3 +738,85 @@ class TestTheWeightAScreenReads:
         )
         assert declared_mm(text) == pytest.approx(11624.56)
         assert declared_grams(text) == pytest.approx(34.67)
+
+
+# ---------------------------------------------------------------------------
+# Before the approval: a file on the printer that lacks what its screen reads
+# ---------------------------------------------------------------------------
+
+
+class TestTheOfferBeforeTheApproval:
+    """A start of a file already on the printer that lacks only what the
+    printer's screen shows asks the person, before anyone approves it,
+    whether Kiln should add it first."""
+
+    @pytest.fixture
+    def asked(self, tmp_path, monkeypatch, preview):
+        import asyncio
+
+        from kiln import server
+        from kiln.approved_bytes import covers
+        from kiln.resume_provenance import file_sha256
+
+        raw = Path(raw_gcode(tmp_path)).read_bytes()
+        printer = _Fake("moonraker", printer_copy=raw)
+        local = tmp_path / "copy" / "part.gcode"
+        local.parent.mkdir()
+        local.write_bytes(raw)
+        monkeypatch.setattr(server, "_resolve_adapter", lambda _name=None: printer)
+        monkeypatch.setattr(server, "_printer_label_for_a_person", lambda _name: "Garage")
+        monkeypatch.setattr(gcode_complete, "_render_preview", lambda *_a, **_k: preview)
+
+        def ask(**arguments):
+            from kiln.printers import print_gate
+
+            async def _the_call():
+                # One call's context, as the server's dispatch keeps it.
+                server._START_COPY.set(("part.gcode", str(local)))
+                args = {"file_name": "part.gcode", "printer_name": "garage", **arguments}
+                await server._offer_to_finish_the_file("start_print", "part.gcode", args)
+                held = server._START_COPY.get()
+                # Whether a yes or preview given for the file as it was covers
+                # what is now on the printer, asked inside the same call.
+                covered = covers(file_sha256(str(local)), file_sha256(held[1]), "part.gcode")
+                return held, print_gate._AS_IT_IS.get(), covered
+
+            return asyncio.run(_the_call())
+
+        return ask, printer, str(local)
+
+    def test_with_no_answer_the_person_is_asked_before_anything_starts(self, asked):
+        ask, printer, _local = asked
+        with pytest.raises(RuntimeError) as question:
+            ask()
+        said = str(question.value)
+        assert "nothing has started" in said and "preview picture" in said
+        assert "finish_file=true" in said and "finish_file=false" in said
+        assert printer.uploaded == [] and printer.started == []
+
+    def test_yes_puts_the_finished_file_on_the_printer_before_the_approval(self, asked):
+        ask, printer, local = asked
+        held, _as_it_is, covered = ask(finish_file=True)
+        finished = held[1]
+        assert printer.uploaded == [finished] and Path(finished).name == "part.gcode"
+        assert gcode_complete.gcode_problems(finished, "moonraker") == []
+
+        def moves(path: str) -> list[str]:
+            text = Path(path).read_text()
+            return [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith(";")]
+
+        assert moves(finished) == moves(local)
+        # A yes or preview given for the file as it was covers the fixed one.
+        assert covered is True
+
+    def test_no_prints_it_as_it_is_and_says_nothing_more(self, asked):
+        ask, printer, local = asked
+        held, as_it_is, _covered = ask(finish_file=False)
+        assert held == ("part.gcode", local) and printer.uploaded == []
+        assert as_it_is is True
+
+    def test_a_file_that_lacks_nothing_is_not_asked_about(self, asked, preview):
+        ask, printer, local = asked
+        complete(local, "moonraker", preview_png=preview)
+        held, _as_it_is, _covered = ask()
+        assert held == ("part.gcode", local) and printer.uploaded == []

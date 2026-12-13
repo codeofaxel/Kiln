@@ -1,15 +1,10 @@
-"""Behavioural pins for :mod:`kiln.surface_intelligence`'s face resolution.
+"""Behavioral pins for :mod:`kiln.surface_intelligence`'s face resolution.
 
-Five fixtures, each a shape that once fooled a face detector somewhere:
-a plain plate, a tray whose rim competes with its floor, a hollow body
-whose interior wall faces the same way as its outer wall, a recessed
-underside, and a tilted canvas that naive world-Z clustering shreds.
-The expected numbers are measured engine behaviour — if a change here
-moves them, the change altered which face the tools decorate, and that
-is a decision, not a refactor.
+Five fixtures: a plain plate, a tray with a rim, a hollow body, a
+recessed underside and a tilted canvas.  If a change moves these numbers,
+it changed which face the tools decorate.
 
-All meshes are written as binary STL (float32, like every STL in the
-wild) into pytest tmp dirs; one fixture round-trips through 3MF with a
+All meshes are written as binary STL (float32) into pytest tmp dirs; one fixture round-trips through 3MF with a
 non-identity build transform to pin that transforms are applied.
 """
 
@@ -120,12 +115,8 @@ def test_selects_a_trays_interior_floor_instead_of_its_raised_rim(tmp_path):
 
 def test_selects_a_hollow_bodys_outer_wall_not_its_interior_wall(tmp_path):
     # A hollow body's outer front wall and the interior surface of its
-    # back wall both face -Y.  Merged, they average to a centroid at the
-    # body's Y midline — a carve placed there touches no material and the
-    # boolean silently no-ops.  Area cannot break the tie either: the
-    # front wall has a window, so the unbroken INTERIOR plane is genuinely
-    # the larger of the two (2400mm2 vs 1600mm2).  Only "outermost along
-    # the face's own normal" gets it right.
+    # back wall both face -Y; the resolver must pick the outer front wall,
+    # where a carve meets material.
     outer_front_wall = (
         _front_quad(-30, 30, 0, 10, 0)
         + _front_quad(-30, 30, 30, 40, 0)
@@ -159,10 +150,7 @@ def test_mirrors_the_floor_rule_on_a_bottom_face(tmp_path):
 
 
 def test_keeps_a_tilted_planar_face_whole_instead_of_shredding_it(tmp_path):
-    # Splitting on world Z would cut this 45-degree canvas at every strip
-    # seam (centroids 1.67mm apart, then 3.33mm — over the 1.5mm gap) and
-    # keep a one-eighth sliver.  Keying on the group's OWN normal gives
-    # every triangle the same offset, so the canvas stays one surface.
+    # This 45-degree canvas must resolve as one undivided surface.
     triangles = []
     for i in range(8):
         triangles += _tilted_strip(-30, 30, i * 5, (i + 1) * 5)

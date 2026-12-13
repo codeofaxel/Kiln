@@ -4,9 +4,8 @@ A project saved by Bambu Studio or OrcaSlicer can hold several plates.  The
 3MF keeps every plate's objects in one build, each plate's objects placed
 where that plate stands in the project's layout, and lists which objects are
 on which plate in its settings.  Read as one plate, a two-plate project is a
-part twice the width of the bed, and every slicing door refuses it as too
-large to print (measured on a real two-plate project: "larger than the
-bed: rescale the model or split it").
+part twice the width of the bed, and every slicing door would refuse it as
+too large to print.
 
 :func:`read_plates` lists the plates.  :func:`one_plate` writes one plate as
 a project of its own: the same archive with the build holding that plate's
@@ -37,6 +36,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from kiln.plain_words import said
 
 logger = logging.getLogger(__name__)
 
@@ -379,10 +380,7 @@ def _folder_of_its_own(path: str, what: str, parent: str) -> str:
     """A folder under *parent* for the copy of the file at *path* that
     *what* describes, named by the file's own bytes.
 
-    A copy is named for the file it came from, and two people's projects
-    are both ``project.3mf``: written to one folder, one slice reads the
-    other's copy, or half of it -- two slices of same-named projects at
-    once hand the slicer a file with a broken checksum.  The same file
+    Two files with the same name never share a folder.  The same file
     asked for the same copy gets the same folder, so nothing piles up.
     """
     digest = hashlib.sha256(what.encode("utf-8"))
@@ -487,14 +485,11 @@ def printed_parts_only(path: str, *, out_dir: str | None = None) -> tuple[str, d
 _MOST_PURGE_MM3 = 5000.0
 
 
-def saved_purge_mm3(path: str) -> float | None:
-    """The most plastic one change of filament purges, by the purge volumes
-    the project at *path* saved, mm^3; ``None`` when it saved none Kiln can
-    read.  Never raises.
-
-    A slicer that purges into the prime tower sizes the tower by this, so a
-    tower placed without it is placed for a size it does not have.
-    """
+def saved_purge_settings(path: str) -> dict[str, list[str]] | None:
+    """The purge volumes the project at *path* saved, as numbers and nothing
+    else: ``{"flush_volumes_matrix": [...], "flush_multiplier": [...]}``.
+    ``None`` when it saved none Kiln can read, or volumes that are not finite,
+    below zero, or past :data:`_MOST_PURGE_MM3` for one change.  Never raises."""
     from kiln.untrusted_zip import UntrustedArchiveError, open_untrusted_zip
 
     if not str(path).lower().endswith(".3mf"):
@@ -508,7 +503,28 @@ def saved_purge_mm3(path: str) -> float | None:
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError,
             zipfile.BadZipFile, UntrustedArchiveError):
         return None
-    most = max(volumes, default=0.0) * multiplier
+    if not volumes or not all(math.isfinite(v) and v >= 0.0 for v in volumes):
+        return None
+    if not (math.isfinite(multiplier) and multiplier > 0.0) or max(volumes) * multiplier > _MOST_PURGE_MM3:
+        return None
+    return {
+        "flush_volumes_matrix": [format(v, "g") for v in volumes],
+        "flush_multiplier": [format(multiplier, "g")],
+    }
+
+
+def saved_purge_mm3(path: str) -> float | None:
+    """The most plastic one change of filament purges, by the purge volumes
+    the project at *path* saved (:func:`saved_purge_settings`), mm^3;
+    ``None`` when it saved none Kiln can read.  Never raises.
+
+    A slicer that purges into the prime tower sizes the tower by this, so a
+    tower placed without it is placed for a size it does not have.
+    """
+    saved = saved_purge_settings(path)
+    if saved is None:
+        return None
+    most = max(float(v) for v in saved["flush_volumes_matrix"]) * float(saved["flush_multiplier"][0])
     return most if 0.0 < most <= _MOST_PURGE_MM3 else None
 
 
@@ -639,8 +655,8 @@ def one_plate(
             archive = _ModelArchive(zf, errors)
             to_mm = archive.root_transform_mm()
             if to_mm is not _IDENTITY_3MF:
-                # A move is written in the model's own unit; a project is in millimetres.
-                raise not_read("it is not measured in millimetres")
+                # A move is written in the model's own unit; a project is in millimeters.
+                raise not_read("it is not measured in millimeters")
             bounds = _placed_vertex_bounds(archive, to_mm, keep=set(kept).__contains__)
             if bounds is None:
                 raise not_read("its objects could not be measured")
@@ -709,7 +725,7 @@ def one_plate(
         if plate_number is None:
             return None
         raise PlateChoiceError(
-            f"Kiln could not read the plates of {name}: {' '.join(str(exc).split())}.",
+            f"Kiln could not read the plates of {name}: {' '.join(said(exc).split())}.",
             code=PLATE_NOT_READ, plates=[],
         ) from exc
     return PlateTaken(path=out, plate=chosen, of=len(plates), as_arranged=as_arranged)

@@ -8,14 +8,8 @@ produced the geometry.  This module re-executes that build.
 Two modes, and which one runs is a property of the recipe, not a flag:
 
 * **Parametric** — the recipe carries ``source_scad``.  The parameters are
-  applied to the source and the geometry is RECOMPILED.  This is the whole
-  point of keeping the source: to make a part bigger you change the
-  parameter and re-derive, so a 3mm wall stays 3mm and an M3 clearance
-  hole stays an M3 clearance hole.  Scaling the mesh instead scales every
-  feature with the body — a 3mm wall becomes 3.6mm, and a 3.4mm clearance
-  hole becomes 4.08mm, which no longer holds an M3 screw the way it was
-  dimensioned to (scale down instead and the screw stops fitting at all).
-  Either way the fits are gone: the same object, quietly ruined.
+  applied to the source and the geometry is RECOMPILED, so dimensioned
+  features such as a wall thickness or a clearance hole keep their sizes.
 * **Mesh** — no source, so the geometry on disk IS the design and the
   recorded meshes are re-sliced exactly as they are.
 
@@ -36,13 +30,15 @@ import logging
 import os
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.quoted_text import fence
+from kiln.slicer_estimate import estimate_sentence, keep_estimate
 
 _logger = logging.getLogger(__name__)
 
 _COLOR_ALIASES: dict[str, str] = {
-    "grey": "gray",
-    "colour": "color",
+    "grey": "gray",  # spelling-ok: typed word
+    "colour": "color",  # spelling-ok: typed word
 }
 
 
@@ -50,6 +46,20 @@ def normalize_color(color: str) -> str:
     """Normalize a color string — strip whitespace, apply aliases."""
     color = color.strip().lower()
     return _COLOR_ALIASES.get(color, color)
+
+
+def _print_time(recipe: Any) -> dict[str, str]:
+    """``{"print_time": <sentence>}`` when the rebuilt version keeps the
+    slicer's estimate, and ``{"sliced_speeds": <sentence>}`` when it keeps
+    the person's own speed ranges it was sliced with; else nothing."""
+    from kiln.speed_by_height import wish_sentence
+
+    sentence = estimate_sentence(recipe.provenance)
+    speeds = wish_sentence(recipe.provenance)
+    return {
+        **({"print_time": sentence} if sentence is not None else {}),
+        **({"sliced_speeds": speeds} if speeds is not None else {}),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -60,12 +70,9 @@ def normalize_color(color: str) -> str:
 def resolve_recipe(recipe_path: str) -> tuple[str, str] | None:
     """Resolve a caller-supplied path to ``(recipe_file, design_dir)``.
 
-    The ONE resolver every door calls.  Callers hand us either the design
-    directory (the documented contract) or the recipe file itself;
-    ``save_recipe`` wants the directory while ``load_recipe`` historically
-    wanted the file, and letting each caller reconcile that asymmetry is
-    exactly how two tools once shipped raising IsADirectoryError on every
-    call while a third, twelve lines away, had been fixed.
+    The ONE resolver every door calls.  It accepts either the design
+    directory (the documented contract) or the recipe file itself, so
+    callers never reconcile that difference themselves.
 
     :returns: ``(absolute recipe file, absolute design directory)``, or
         ``None`` when no recipe exists at *recipe_path*.
@@ -108,8 +115,9 @@ def load_recipe_or_error(recipe_path: str) -> tuple[Any, str] | dict[str, Any]:
     except Exception as exc:
         return {
             "status": "error",
-            "error": f"Failed to load recipe: {exc}",
+            "error": f"Kiln couldn't load the design's recipe: {_plain_words.said(exc)}.",
             "code": "RECIPE_LOAD_ERROR",
+            **_plain_words.detail_field(exc),
         }
     return recipe, design_dir
 
@@ -121,14 +129,16 @@ def load_recipe_or_error(recipe_path: str) -> tuple[Any, str] | dict[str, Any]:
 
 def part_stl_path(part: Any, design_dir: str) -> str:
     """A part's STL path, resolving a recipe-relative path against the design
-    DIRECTORY (never the recipe file — joining onto the file was a real bug)."""
+    DIRECTORY, never the recipe file."""
     stl_path = part.stl_path
     if not os.path.isabs(stl_path):
         stl_path = os.path.join(design_dir, stl_path)
     return stl_path
 
 
-def slice_stl(stl_path: str, profile: str | None, *, placement: Any = "auto") -> str:
+def slice_stl(
+    stl_path: str, profile: str | None, *, placement: Any = "auto", asks: dict[str, Any] | None = None,
+) -> str:
     """Slice one STL through the real slicing engine; return the gcode path.
 
     The plate may still hold the last print, so the slice runs through the
@@ -136,6 +146,9 @@ def slice_stl(stl_path: str, profile: str | None, *, placement: Any = "auto") ->
     for ``"auto"``, which refuses on an occupied plate -- the parts of a
     multi-part recipe keep their layout against each other, and Kiln does
     not move that layout without being told where.
+
+    *asks* is the owner's word to print anyway and the filament-to-nozzle
+    map (:func:`kiln.slicer.owner_asks`), handed to the slice as given.
 
     :raises RuntimeError: When the plate gate refuses (its sentence is the
         message), or the slicer fails or emits nothing — callers convert
@@ -145,6 +158,7 @@ def slice_stl(stl_path: str, profile: str | None, *, placement: Any = "auto") ->
 
     result, err, _info = _placed_slice(
         stl_path, effective_printer_id=None, printer_name=None, placement=placement, profile_path=profile or None,
+        **(asks or {}),
     )
     if err is not None:
         raise RuntimeError(str(err["error"]["message"]))
@@ -258,7 +272,7 @@ def wrap_or_gcode(
         else:
             note = f"unexpected wrap result: {type(wrapped).__name__}"
     except Exception as exc:  # noqa: BLE001 — degrade, never derail
-        note = f"3MF wrap unavailable: {exc}"
+        note = f"3MF wrap unavailable: {_plain_words.said(exc)}"
 
     return {
         "output_gcode": gcode_path,
@@ -302,9 +316,7 @@ def _apply_parameters_to_scad(
 
     Every value lands in exactly one of three buckets — applied, absent
     from the source, or skipped with a reason — so an edit the rebuild
-    cannot honor is REPORTED.  A predecessor of this code reported a
-    successful "scale" while writing nothing at all; that is the failure
-    this three-bucket split exists to make impossible.
+    cannot honor is REPORTED, never reported as done.
 
     :returns: ``(updated_code, applied, not_in_source, skipped)``
     """
@@ -330,7 +342,7 @@ def _apply_parameters_to_scad(
     return scad_code, applied, not_in_source, skipped
 
 
-def _rebuild_parametric(recipe: Any, design_dir: str) -> dict[str, Any]:
+def _rebuild_parametric(recipe: Any, design_dir: str, asks: dict[str, Any] | None = None) -> dict[str, Any]:
     """Re-derive geometry from the recipe's OpenSCAD source, then rebuild.
 
     Apply the recipe's numeric parameters to the source, recompile, keep
@@ -347,27 +359,27 @@ def _rebuild_parametric(recipe: Any, design_dir: str) -> dict[str, Any]:
     )
 
     try:
-        # The kept source is the design: compile it as written.  Kiln's
-        # curve rule was written into it when it was kept (or it predates
-        # the rule), so adding it now would rebuild a different part.
+        # The kept source is the design: it is compiled exactly as written.
         compiled_stl = compile_scad_code(scad_code, as_written=True)
     except Exception as exc:
         return {
             "status": "error",
-            "error": f"OpenSCAD re-derivation failed: {exc}",
+            "error": f"OpenSCAD couldn't rebuild the model: {_plain_words.said(exc)}.",
             "code": "COMPILE_ERROR",
             "parameters_applied": applied,
             "parameters_not_in_source": not_in_source,
             "parameters_skipped": skipped,
+            **_plain_words.detail_field(exc),
         }
 
     try:
-        gcode_path = slice_stl(compiled_stl, None)
+        gcode_path = slice_stl(compiled_stl, None, asks=asks)
     except Exception as exc:
         return {
             "status": "error",
-            "error": f"Slicing failed for re-derived model: {exc}",
+            "error": f"Kiln couldn't slice the rebuilt model: {_plain_words.said(exc)}.",
             "code": "SLICE_ERROR",
+            **_plain_words.detail_field(exc),
         }
 
     artifact = wrap_or_gcode(gcode_path, recipe, stl_path=compiled_stl)
@@ -380,12 +392,16 @@ def _rebuild_parametric(recipe: Any, design_dir: str) -> dict[str, Any]:
     recipe.stl_path = compiled_stl
     if artifact.get("output_3mf"):
         recipe.final_3mf = artifact["output_3mf"]
+    from kiln.speed_by_height import keep_wish
+
+    recipe.provenance = keep_wish(keep_estimate(recipe.provenance, gcode_path), gcode_path)
     try:
         save_recipe(recipe, design_dir)
     except Exception as exc:
         _logger.warning("Failed to save updated recipe: %s", exc)
 
     return {
+        **_print_time(recipe),
         "status": "success",
         "mode": "parametric",
         "message": (
@@ -401,12 +417,16 @@ def _rebuild_parametric(recipe: Any, design_dir: str) -> dict[str, Any]:
     }
 
 
-def _rebuild_mesh(recipe: Any, design_dir: str) -> dict[str, Any]:
+def _rebuild_mesh(
+    recipe: Any, design_dir: str, asks: dict[str, Any] | None = None, *, recipe_file: str = "",
+) -> dict[str, Any]:
     """Re-slice the recipe's recorded meshes exactly as they are.
 
     No parametric source, so the geometry on disk IS the design.  Slices
     every part (or the primary STL for a part-less recipe), merges
-    multi-part gcode, and packages for print.
+    multi-part gcode, and packages for print.  A version whose model is
+    kept on the computer it was made on (*recipe_file* is its recipe) says
+    so, rather than that there is nothing to rebuild.
     """
     from kiln.design_recipe import save_recipe
 
@@ -421,12 +441,13 @@ def _rebuild_mesh(recipe: Any, design_dir: str) -> dict[str, Any]:
                     "code": "FILE_NOT_FOUND",
                 }
             try:
-                part.gcode_path = slice_stl(stl_path, part.slicer_profile)
+                part.gcode_path = slice_stl(stl_path, part.slicer_profile, asks=asks)
             except Exception as exc:
                 return {
                     "status": "error",
-                    "error": f"Slicing failed for part {fence(part.name)}: {exc}",
+                    "error": f"Kiln couldn't slice {fence(part.name)}: {_plain_words.said(exc)}.",
                     "code": "SLICE_ERROR",
+                    **_plain_words.detail_field(exc),
                 }
             part_results.append({
                 "part": part.name,
@@ -443,12 +464,21 @@ def _rebuild_mesh(recipe: Any, design_dir: str) -> dict[str, Any]:
             except Exception as exc:
                 return {
                     "status": "error",
-                    "error": f"Gcode merge failed: {exc}",
+                    "error": f"Kiln couldn't combine the parts' print files: {_plain_words.said(exc)}.",
                     "code": "MERGE_ERROR",
+                    **_plain_words.detail_field(exc),
                 }
     else:
         stl_path = recipe.stl_path
         if not stl_path or not os.path.exists(stl_path):
+            from kiln.history_vault import model_kept_elsewhere
+
+            if recipe_file and (elsewhere := model_kept_elsewhere(recipe_file)) is not None:
+                return {
+                    "status": "error",
+                    "error": f"{elsewhere} There is nothing on this computer to rebuild it from.",
+                    "code": "MODEL_KEPT_ELSEWHERE",
+                }
             return {
                 "status": "error",
                 "error": (
@@ -458,12 +488,13 @@ def _rebuild_mesh(recipe: Any, design_dir: str) -> dict[str, Any]:
                 "code": "REBUILD_EMPTY",
             }
         try:
-            merged_gcode = slice_stl(stl_path, None)
+            merged_gcode = slice_stl(stl_path, None, asks=asks)
         except Exception as exc:
             return {
                 "status": "error",
-                "error": f"Slicing failed: {exc}",
+                "error": f"Kiln couldn't slice the model: {_plain_words.said(exc)}.",
                 "code": "SLICE_ERROR",
+                **_plain_words.detail_field(exc),
             }
 
     # A single mesh (a lone part, or the primary STL) can also become the
@@ -477,6 +508,9 @@ def _rebuild_mesh(recipe: Any, design_dir: str) -> dict[str, Any]:
 
     if artifact.get("output_3mf"):
         recipe.final_3mf = artifact["output_3mf"]
+    from kiln.speed_by_height import keep_wish
+
+    recipe.provenance = keep_wish(keep_estimate(recipe.provenance, merged_gcode), merged_gcode)
     try:
         save_recipe(recipe, design_dir)
     except Exception as exc:
@@ -484,6 +518,7 @@ def _rebuild_mesh(recipe: Any, design_dir: str) -> dict[str, Any]:
 
     n = len(part_results) or 1
     result = {
+        **_print_time(recipe),
         "status": "success",
         "mode": "mesh",
         "message": f"Design rebuilt — {n} part(s) sliced and packaged.",
@@ -491,17 +526,16 @@ def _rebuild_mesh(recipe: Any, design_dir: str) -> dict[str, Any]:
         **artifact,
     }
     if recipe.source_scad and recipe.parts:
-        # Both shapes present: the parts are meshes born from steps this
+        # Both shapes present: the parts are meshes made by steps this
         # pipeline cannot replay (splits, decorations), so they were
-        # re-sliced as they are.  Say so — a parameter edit does NOT reach
-        # this build, and silence here is exactly the lie the parametric
-        # mode exists to end.
+        # re-sliced as they are, and the note says a parameter edit does
+        # NOT reach this build.
         result["note"] = (
             "This recipe also carries OpenSCAD source, but its part meshes "
             "were derived by steps rebuild cannot replay, so they were "
             "re-sliced unchanged. Parameter changes do not reach this "
-            "build; re-derive the base model with update_scad_parameter + "
-            "compile_scad, then re-split."
+            "build; re-derive the base model with `update_scad_parameter` + "
+            "`compile_scad`, then re-split."
         )
     return result
 
@@ -543,7 +577,7 @@ def apply_brief_to_recipe(recipe_path: str, brief_id: str) -> None:
         )
 
 
-def rebuild_design_from_recipe(recipe_path: str) -> dict[str, Any]:
+def rebuild_design_from_recipe(recipe_path: str, *, asks: dict[str, Any] | None = None) -> dict[str, Any]:
     """Re-execute the full build pipeline from a saved recipe.
 
     Parametric recipes (those carrying OpenSCAD source and no split parts)
@@ -551,6 +585,8 @@ def rebuild_design_from_recipe(recipe_path: str) -> dict[str, Any]:
     re-slices its recorded meshes.  The result names which mode ran.
 
     :param recipe_path: The design directory, or the recipe file itself.
+    :param asks: The owner's word to print anyway and the filament-to-nozzle
+        map, handed to every slice (:func:`slice_stl`).
     :returns: Dict with the print artifact, the mode used, and per-part or
         per-parameter detail.
     """
@@ -560,5 +596,6 @@ def rebuild_design_from_recipe(recipe_path: str) -> dict[str, Any]:
     recipe, design_dir = loaded
 
     if recipe.source_scad and not recipe.parts:
-        return _rebuild_parametric(recipe, design_dir)
-    return _rebuild_mesh(recipe, design_dir)
+        return _rebuild_parametric(recipe, design_dir, asks)
+    resolved = resolve_recipe(recipe_path)
+    return _rebuild_mesh(recipe, design_dir, asks, recipe_file=resolved[0] if resolved else "")

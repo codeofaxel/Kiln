@@ -1,12 +1,11 @@
-"""A relief is carved at 250 px, so the decode is sized for the machine.
+"""A relief is carved from a reduced image, so the decode is sized for the machine.
 
-``prepare_image_for_emboss`` shrinks every image to 200-250 px before it
-carves anything, so the door decodes at reduced size, keeping the relief
+``prepare_image_for_emboss`` shrinks every image to its working size before
+it carves anything, so the door decodes at reduced size, keeping the relief
 preview within the hosted process's memory.
 
-**The other half of the job is that a real photograph is unaffected**, and
-these tests assert that as hard as they assert the refusals: a picture at
-or under the decode target comes out byte-identical, and a 12 M-pixel phone
+The other half of the job is that a real photograph is unaffected: a
+picture at or under the decode target comes out byte-identical, and a phone
 photo's relief differs by at most a few levels out of 255.
 """
 
@@ -94,10 +93,9 @@ def test_refusing_costs_almost_nothing(tmp_path):
 
 
 def test_a_webp_is_measured_from_its_header_not_by_decoding_it(tmp_path):
-    """Pillow's WebP reader is NOT lazy -- it decodes the whole image inside
-    ``Image.open``, so asking the opened image its size has already spent
-    the memory the check exists to prevent (measured: 1,183 MB to find out
-    a 5.5 KB file was 144 M pixels).  The header is read by hand instead."""
+    """A WebP picture's size is read from its header before Pillow opens it,
+    so an oversized picture is refused without being decoded.
+    """
     import tracemalloc
 
     path = _declaring(tmp_path / "huge.webp", 12_000, 12_000, "WEBP")
@@ -150,14 +148,11 @@ def test_a_larger_picture_is_reduced_to_the_target(tmp_path):
 
 
 def test_a_phone_photo_carves_the_same_relief(tmp_path):
-    """The question that decides whether this change is allowed to ship: a
-    12 M-pixel photograph's heightmap, before and after.
+    """A 12 M-pixel photograph's heightmap, before and after.
 
-    Compared through the engine's own entry point at its real working
-    size, on the plain tone path (no posterising, so every level counts).
-    A few levels out of 255 is resampling noise on a surface that is
-    then carved a millimetre deep; anything more would be a different
-    relief and this change would be wrong.
+    Compared through the engine's own entry point at its real working size,
+    on the plain tone path (no posterizing, so every level counts); the two
+    differ by at most a few levels out of 255.
     """
     path = _photo(tmp_path / "phone.jpg", (3024, 4032))
 
@@ -196,9 +191,9 @@ def test_a_phone_photo_carves_the_same_relief(tmp_path):
 
 
 def test_a_jpeg_is_reduced_by_the_decoder(tmp_path):
-    """``draft`` lets the JPEG decoder skip most of the work, so a large
-    photograph's full size is never held -- measured: 0.09 s and
-    23 MB for a 169 M-pixel JPEG, against 36 s and 3,119 MB."""
+    """``draft`` lets the JPEG decoder decode at reduced scale, so a large
+    photograph's full size is never held.
+    """
     import tracemalloc
 
     path = _photo(tmp_path / "big.jpg", (6000, 6000))

@@ -2,7 +2,7 @@
 
 ``_register_pro_tool_stubs`` rebuilds each pro tool's signature from
 ``pro_tool_manifest.json`` so FastMCP can publish a schema.  An optional
-parameter (``float | None``, ``list[str] | None``) serialises with no
+parameter (``float | None``, ``list[str] | None``) serializes with no
 top-level ``"type"`` and an ``anyOf`` of the concrete type and ``null``.
 A resolver that defaults the missing ``"type"`` to ``"string"`` and only
 consults ``anyOf`` when that default is NOT a known type never reaches the

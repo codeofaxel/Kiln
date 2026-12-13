@@ -68,7 +68,7 @@ class _MaterialInventoryToolsPlugin:
                 return answer
             except Exception as exc:
                 _logger.exception("Unexpected error in %s", tool)
-                return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _srv._error_dict(f"Kiln couldn't finish this: {exc}", code="INTERNAL_ERROR")
 
         @mcp.tool(annotations=read_only("Material on hand"))
         def material_on_hand(printer_name: str | None = None) -> dict:
@@ -76,11 +76,10 @@ class _MaterialInventoryToolsPlugin:
 
             Returns a per-material-type summary of total stock in grams,
             spool counts, which printers have it loaded, and available
-            colours.  With one printer set up, or with ``printer_name``, the
+            colors.  With one printer set up, or with ``printer_name``, the
             answer is that printer's (what it has loaded, and the shelf) on
             every plan.  With several printers and none named, every
-            printer at once is Kiln Business
-            (https://kiln3d.com/pricing); a plan without it gets the
+            printer at once is Kiln Business; a plan without it gets the
             printers set up here and the question of which one, never a
             refusal.
 
@@ -125,7 +124,7 @@ class _MaterialInventoryToolsPlugin:
                 }
             except Exception as exc:
                 _logger.exception("Unexpected error in get_material_consumption_history")
-                return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _srv._error_dict(f"Kiln couldn't finish this: {exc}", code="INTERNAL_ERROR")
 
         @mcp.tool(annotations=read_only("Forecast material use"))
         def forecast_material_consumption(
@@ -156,7 +155,7 @@ class _MaterialInventoryToolsPlugin:
                 return {"success": True, "forecast": forecast}
             except Exception as exc:
                 _logger.exception("Unexpected error in forecast_material_consumption")
-                return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _srv._error_dict(f"Kiln couldn't finish this: {exc}", code="INTERNAL_ERROR")
 
         @mcp.tool(annotations=read_only("Check material on hand"))
         def check_material_sufficiency(
@@ -257,7 +256,7 @@ class _MaterialInventoryToolsPlugin:
                 return {"success": True, "check": payload}
             except Exception as exc:
                 _logger.exception("Unexpected error in check_material_sufficiency")
-                return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _srv._error_dict(f"Kiln couldn't finish this: {exc}", code="INTERNAL_ERROR")
 
         @mcp.tool(annotations=read_only("Restock suggestions"))
         def get_restock_suggestions() -> dict:
@@ -283,7 +282,7 @@ class _MaterialInventoryToolsPlugin:
                 }
             except Exception as exc:
                 _logger.exception("Unexpected error in get_restock_suggestions")
-                return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _srv._error_dict(f"Kiln couldn't finish this: {exc}", code="INTERNAL_ERROR")
 
         @mcp.tool(annotations=read_only("Find printers with a material"))
         def find_printers_with_material(
@@ -294,12 +293,12 @@ class _MaterialInventoryToolsPlugin:
             """Find printers that have a specific material loaded.
 
             Returns printers with the matching material, sorted by
-            remaining stock (most first).  Optionally filter by colour
+            remaining stock (most first).  Optionally filter by color
             and minimum remaining grams.
 
             Args:
                 material_type: Material type to find (e.g. ``"PLA"``).
-                color: Optional colour filter.
+                color: Optional color filter.
                 min_grams: Minimum remaining grams (default 0).
             """
             import kiln.server as _srv
@@ -321,7 +320,7 @@ class _MaterialInventoryToolsPlugin:
                 }
             except Exception as exc:
                 _logger.exception("Unexpected error in find_printers_with_material")
-                return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _srv._error_dict(f"Kiln couldn't finish this: {exc}", code="INTERNAL_ERROR")
 
         def _assign(tool: str, jobs: list[dict[str, Any]], printer_name: str | None) -> dict:
             """Which printer takes each job, for the door *tool*."""
@@ -342,7 +341,7 @@ class _MaterialInventoryToolsPlugin:
                 return answer
             except Exception as exc:
                 _logger.exception("Unexpected error in %s", tool)
-                return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _srv._error_dict(f"Kiln couldn't finish this: {exc}", code="INTERNAL_ERROR")
 
         @mcp.tool(annotations=read_only("Assign jobs"))
         def assign_jobs(jobs: list[dict[str, Any]], printer_name: str | None = None) -> dict:
@@ -353,7 +352,7 @@ class _MaterialInventoryToolsPlugin:
             set up, or with ``printer_name``, it says which jobs that
             printer's loaded spool can take, in order, on every plan.  With
             several printers and none named, picking a printer for each job
-            is Kiln Business (https://kiln3d.com/pricing); a plan without
+            is Kiln Business; a plan without
             it gets the printers set up here and the question of which
             one, never a refusal.
 
@@ -368,7 +367,13 @@ class _MaterialInventoryToolsPlugin:
 
         @mcp.tool(annotations=read_only("Plan fleet job assignment"))
         def optimize_fleet_assignment(jobs: list[dict[str, Any]]) -> dict:
-            """The same answer as ``assign_jobs(jobs)``, for clients that call it by this name."""
+            """The same answer as ``assign_jobs(jobs)``, for clients that call it by this name.
+
+            Args:
+                jobs: List of job dicts, each with ``file_name``,
+                    ``material_type``, ``required_grams`` and optionally
+                    ``color``.
+            """
             return _assign("optimize_fleet_assignment", jobs, None)
 
         @mcp.tool(annotations=read_only("Suggest spool swaps"))
@@ -401,7 +406,7 @@ class _MaterialInventoryToolsPlugin:
                 }
             except Exception as exc:
                 _logger.exception("Unexpected error in suggest_spool_swaps")
-                return _srv._error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _srv._error_dict(f"Kiln couldn't finish this: {exc}", code="INTERNAL_ERROR")
 
         _logger.debug("Registered material inventory tools")
 

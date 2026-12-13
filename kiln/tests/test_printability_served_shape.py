@@ -1,19 +1,11 @@
 """A printability report Kiln Pro tuned is served as its verdict, never its arithmetic.
 
-On Kiln's servers kiln-pro runs in the same process as public Kiln, so a
-report it tuned held the tuned numbers: each check's ``score_deduction``,
-the thermal check's material factor, the adhesion estimate's forces and
-ratios, the overhang angle and the wall floor it was read against.  Every
-door that turned the report into a reply carried them, and a reader could
-take a constant back out of one reply -- the adhesion force over the bed
-contact in the same report is the material's bed strength.
-
-A reply now keeps the verdict, the score and grade, every check's risk and
-reasons, and what to do; a check Kiln Pro tuned leaves out the numbers it
-was worked out from, which stay in the process (``kiln.printability._served``).
-A report on public Kiln's own floor serves every measurement it did, as
-before; the points each check took off and the thermal factor are never
-served, at any tier.
+A reply keeps the verdict, every check's risk and reasons, and what to do; a
+check Kiln Pro tuned leaves out the numbers it was worked out from, which stay
+in the process (``kiln.printability._served``).  A report on public Kiln's own
+floor serves every measurement it did, but for what no reply carries at any
+tier: the points each check took off, and the numbers
+behind the adhesion estimate's verdict.
 
 The tuning here is stood in for with numbers no real material has, so a
 number that reaches a reply can only have come from the tuning.
@@ -39,15 +31,15 @@ from kiln import printability as P  # noqa: E402
 # A stand-in for Kiln Pro's tuning
 # ---------------------------------------------------------------------------
 
-#: Per-material physics no real material has.  The stress factor clears the
-#: bar for the "amplifies thermal stress" sentence, so that sentence is said.
-STRESS_FACTOR = 1.37
-ADHESION_STRENGTH = 0.0613  # below the floor, so the push test is tuned too
-SHRINKAGE_STRAIN = 0.0071
+#: Tuning no real material has.
 WALL_FLOOR_MM = 1.73
 OVERHANG_LIMIT_DEG = 47.3
+#: The hold check's two tunable keys; the push is above the floor's, so the
+#: push test is tuned too.
+PEEL_FORCE_SCALE = 0.0231
+NOZZLE_PUSH_FORCE_N = 0.163
 
-STAND_INS = (STRESS_FACTOR, ADHESION_STRENGTH, SHRINKAGE_STRAIN, WALL_FLOOR_MM, OVERHANG_LIMIT_DEG)
+STAND_INS = (WALL_FLOOR_MM, OVERHANG_LIMIT_DEG, PEEL_FORCE_SCALE, NOZZLE_PUSH_FORCE_N)
 
 #: Every number a reply about a tuned report leaves out, by the block that
 #: carried it ("" for the report itself).  Written out rather than read from
@@ -71,6 +63,17 @@ WORKED_OUT = (
     ("adhesion_force", "tipping_ratio"),
 )
 
+#: The numbers behind the adhesion estimate's verdict, which no reply
+#: carries at any tier, the floor's included.
+#: Written out rather than read from the code, so a cut that is undone fails
+#: its own case.
+WEIGHED = (
+    ("adhesion_force", "adhesion_force_n"),
+    ("adhesion_force", "peel_force_n"),
+    ("adhesion_force", "force_ratio"),
+    ("adhesion_force", "tipping_ratio"),
+)
+
 
 def _block_kiln_pro(monkeypatch) -> None:
     for name in [n for n in sys.modules if n == "kiln_pro" or n.startswith("kiln_pro.")]:
@@ -82,12 +85,7 @@ def _install_tuning(monkeypatch) -> None:
     """A kiln-pro that tunes every check, with the stand-in numbers."""
     _block_kiln_pro(monkeypatch)
     overlay = types.ModuleType("kiln_pro.printability_overlay")
-    overlay.lookup_material = lambda material: {
-        "stress_factor": STRESS_FACTOR,
-        "adhesion_strength": ADHESION_STRENGTH,
-        "shrinkage_strain": SHRINKAGE_STRAIN,
-    }
-    overlay.resolve_wall_floor = lambda material, **_kw: WALL_FLOOR_MM
+    monkeypatch.setattr(P, "_plastic_recommended_wall", lambda material, nozzle_diameter: WALL_FLOOR_MM)
     overlay.enrich_printability_report = lambda report, *_a, **_kw: dict(report)
 
     class _ProFeatures:
@@ -107,14 +105,22 @@ def _install_tuning(monkeypatch) -> None:
     judgment = {
         "warping": copy.deepcopy(P._WARPING_PUBLIC_DEFAULTS),
         "thermal_stress": copy.deepcopy(P._THERMAL_STRESS_PUBLIC_DEFAULTS),
-        "adhesion_force": copy.deepcopy(P._ADHESION_FORCE_PUBLIC_DEFAULTS),
-        "overhangs": {"default_limit_deg": 45.0, "material_limits_deg": {"abs": OVERHANG_LIMIT_DEG}},
+        "adhesion_force": {
+            **copy.deepcopy(P._ADHESION_FORCE_PUBLIC_DEFAULTS),
+            "peel_force_scale": PEEL_FORCE_SCALE,
+            "nozzle_push_force_n": NOZZLE_PUSH_FORCE_N,
+        },
     }
     import kiln.design_intelligence as di
 
     monkeypatch.setattr(
         di, "load_pro_overlay_or_empty",
         lambda kind: judgment if kind == "printability_judgment" else {},
+    )
+    # The plastic's own overhang figure, as the design-limits helper hands it.
+    monkeypatch.setattr(
+        P, "material_overhangs",
+        lambda material, **_at: {"overhangs": {"default_limit_deg": 45.0, "material_limits_deg": {"abs": OVERHANG_LIMIT_DEG}}},
     )
 
 
@@ -208,15 +214,20 @@ def _same(a: float, b: float) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def test_the_stand_in_really_tuned_the_report(tuned):
-    """No control, no verdict: the in-process report holds every tuned number."""
-    report = tuned["report"]
-    assert report.thermal_stress.material_stress_factor == pytest.approx(STRESS_FACTOR)
+def test_the_stand_in_really_tuned_the_report(tuned, floor):
+    """No control, no verdict: the in-process report holds every tuned number,
+    and both hold balances moved from the floor's as far as the block's two
+    keys say."""
+    report, free = tuned["report"], floor["report"]
     assert report.thin_walls.threshold_mm == pytest.approx(WALL_FLOOR_MM)
     assert report.thin_walls.threshold_basis == "material"
     assert report.overhang_threshold_deg == pytest.approx(OVERHANG_LIMIT_DEG)
-    assert report.adhesion_force.adhesion_force_n == pytest.approx(
-        report.bed_adhesion.contact_area_mm2 * ADHESION_STRENGTH, abs=1e-3
+    own = P._ADHESION_FORCE_PUBLIC_DEFAULTS
+    assert report.adhesion_force.force_ratio == pytest.approx(
+        free.adhesion_force.force_ratio * own["peel_force_scale"] / PEEL_FORCE_SCALE, rel=1e-2
+    )
+    assert report.adhesion_force.tipping_ratio == pytest.approx(
+        free.adhesion_force.tipping_ratio * own["nozzle_push_force_n"] / NOZZLE_PUSH_FORCE_N, rel=1e-2
     )
 
 
@@ -248,12 +259,10 @@ def test_a_tuned_reply_keeps_the_verdict(tuned):
 
 
 def test_no_number_in_a_tuned_reply_hands_back_a_constant(tuned):
-    """Neither a stand-in itself, nor the bed contact times the strength."""
-    report = tuned["report"]
-    derived = (report.bed_adhesion.contact_area_mm2 * ADHESION_STRENGTH,)
+    """Neither a stand-in itself, nor any number derived from one."""
     for door in ("reply", "warping"):
         for number in _numbers(tuned[door]):
-            for constant in STAND_INS + derived:
+            for constant in STAND_INS:
                 assert not _same(number, constant), f"{door} says {number}, the tuning's {constant}"
 
 
@@ -261,9 +270,8 @@ def test_no_field_differs_from_the_floor_by_a_constant(tuned, floor):
     """The free-vs-Pro difference of one field: a number both replies carry
     never moves from the floor by the tuning's own ratio."""
     ratios = (
-        STRESS_FACTOR / P._DEFAULT_STRESS_FACTOR,
-        ADHESION_STRENGTH / P._DEFAULT_ADHESION_STRENGTH,
-        SHRINKAGE_STRAIN / P._DEFAULT_SHRINKAGE_STRAIN,
+        PEEL_FORCE_SCALE / P._ADHESION_FORCE_PUBLIC_DEFAULTS["peel_force_scale"],
+        NOZZLE_PUSH_FORCE_N / P._ADHESION_FORCE_PUBLIC_DEFAULTS["nozzle_push_force_n"],
     )
 
     def leaves(node: Any, path: str = "") -> dict[str, float]:
@@ -285,14 +293,6 @@ def test_no_field_differs_from_the_floor_by_a_constant(tuned, floor):
                 assert not _same(paid[path] / free[path], ratio), f"{path}: {free[path]} -> {paid[path]}"
 
 
-def test_no_sentence_says_the_material_factor(tuned):
-    """The "amplifies thermal stress" sentence is said, without the factor."""
-    said = [s for s in tuned["reply"]["report"]["recommendations"] if "amplifies thermal stress" in s]
-    assert said, "the stand-in factor clears the bar, so the sentence must be said"
-    for sentence in said:
-        assert "factor" not in sentence and "{" not in sentence, sentence
-        assert f"{STRESS_FACTOR:.1f}" not in sentence, sentence
-
 
 def test_the_warping_door_serves_its_block_without_the_deduction(tuned):
     """analyze_warping_risk serves the warping block on its own."""
@@ -308,9 +308,14 @@ def test_the_warping_door_serves_its_block_without_the_deduction(tuned):
 # ---------------------------------------------------------------------------
 
 
+#: Bookkeeping a check keeps beside what it serves: whether Kiln Pro tuned
+#: it, and the bed contact's own band, which ``adhesion_risk`` restates.
+NEVER_SERVED = frozenset({"tuned", "contact_risk"})
+
+
 def _without_tuned(node: Any) -> Any:
     if isinstance(node, dict):
-        return {k: _without_tuned(v) for k, v in node.items() if k != "tuned"}
+        return {k: _without_tuned(v) for k, v in node.items() if k not in NEVER_SERVED}
     if isinstance(node, list):
         return [_without_tuned(v) for v in node]
     return node
@@ -319,7 +324,7 @@ def _without_tuned(node: Any) -> Any:
 #: The score's own arithmetic, which no reply carries at any tier
 #: (``kiln.printability._SCORE_ARITHMETIC``): the points each check took
 #: off and the thermal check's factor.  Nothing reads them from a reply.
-SCORE_ARITHMETIC = frozenset({"score_deduction", "stop_deduction", "material_stress_factor"})
+SCORE_ARITHMETIC = frozenset({"score_deduction", "stop_deduction", "check_deduction", "material_stress_factor"})
 
 
 def _keys_at_any_depth(node: Any) -> set[str]:
@@ -337,7 +342,8 @@ def _keys_at_any_depth(node: Any) -> set[str]:
 def test_the_floor_is_served_whole_but_for_the_scores_arithmetic(floor):
     """A report public Kiln worked out alone serves every measurement it
     ever did, since the measuring is public Kiln's own; what it never serves,
-    on any tier, is how the score was added up."""
+    on any tier, is how the score was added up, nor the numbers behind the
+    adhesion estimate's verdict."""
     report = floor["report"]
     assert not getattr(report, "tuned", False)
     expected = {
@@ -349,10 +355,12 @@ def test_the_floor_is_served_whole_but_for_the_scores_arithmetic(floor):
     expected["placement"] = {
         key: value for key, value in expected["placement"].items() if key not in P.RATING_KEYS
     }
+    for block, key in WEIGHED:
+        expected[block].pop(key)
     assert report.to_dict() == expected
     served = floor["reply"]["report"]
     for block, key in WORKED_OUT:
-        if key in SCORE_ARITHMETIC:
+        if key in SCORE_ARITHMETIC or (block, key) in WEIGHED:
             assert key not in _block(served, block), f"{block or 'report'}.{key} reached the floor's reply"
         else:
             assert key in _block(served, block), f"{block or 'report'}.{key} left the floor's reply"
@@ -369,3 +377,48 @@ def _without_arithmetic(node: Any) -> Any:
     if isinstance(node, list):
         return [_without_arithmetic(v) for v in node]
     return node
+
+
+# ---------------------------------------------------------------------------
+# The numbers behind the adhesion verdict stay in the process, at every tier
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("block", "key"), WEIGHED, ids=[f"{b}.{k}" for b, k in WEIGHED])
+def test_the_floors_reply_leaves_out_what_the_hold_is_weighed_by(floor, block, key):
+    served = _block(floor["reply"]["report"], block)
+    assert key not in served, f"{block}.{key} reached the floor's reply: {served.get(key)!r}"
+    # ...and the estimate still holds it for the code that reads it.
+    assert getattr(getattr(floor["report"], block), key) is not None
+
+
+def _standing(path: str, extents: tuple[float, float, float]) -> str:
+    part = trimesh.creation.box(extents=extents)
+    part.apply_translation((0, 0, extents[2] / 2))
+    part.export(path)
+    return path
+
+
+@pytest.mark.parametrize(
+    "extents",
+    [(4.0, 4.0, 200.0), (150.0, 2.0, 20.0)],
+    ids=["tall pillar on a small footing", "thin wall standing on edge"],
+)
+def test_a_part_that_comes_off_the_bed_is_told_so_without_the_quantities(tmp_path, extents):
+    """The verdict and the brim are the free answer; the numbers behind the
+    verdict are not in it."""
+    with pytest.MonkeyPatch.context() as mp:
+        _block_kiln_pro(mp)
+        path = _standing(str(tmp_path / "part.stl"), extents)
+        report = P.analyze_printability(path, material="pla")
+        reply = _tools()["analyze_printability"](path, material="pla")
+    force = reply["report"]["adhesion_force"]
+    assert force["risk_level"] == "likely_detach", force
+    assert force["will_detach"] is True
+    message = reply["message"].lower()
+    assert "come off the bed" in message and "brim" in message, reply["message"]
+    assert not set(force) & {key for _block_name, key in WEIGHED}, force
+    held = [getattr(report.adhesion_force, key) for _block_name, key in WEIGHED]
+    for number in _numbers(reply):
+        for value in held:
+            assert value is None or not _same(number, value), f"the reply says {number}, a number behind the verdict"

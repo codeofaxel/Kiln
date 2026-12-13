@@ -20,7 +20,7 @@ server's ETag.
 DESIGN NOTES
 ------------
 * **Never raises, never blocks the server.**  Every failure path ends in
-  "no stage this session," which is exactly the behaviour of every install
+  "no stage this session," which is exactly the behavior of every install
   before the stage existed.  A cold cache with no network is not an error
   worth a traceback.
 
@@ -41,6 +41,8 @@ import logging
 import os
 import threading
 from pathlib import Path
+
+from kiln.api_device import client_headers
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +159,7 @@ def _fetch(doc: str, etag: str | None) -> tuple[str, str | None] | None:
     except ImportError:
         return None
 
-    headers = {"If-None-Match": etag} if etag else {}
+    headers = client_headers({"If-None-Match": etag} if etag else {})
     try:
         resp = httpx.get(
             f"{_api_base()}{_DOCS[doc]['endpoint']}",

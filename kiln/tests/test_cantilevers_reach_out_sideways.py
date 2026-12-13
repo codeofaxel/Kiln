@@ -194,13 +194,13 @@ def test_every_structural_door_says_the_same(tmp_path):
     assert gussets(pegboard) == []
     assert gussets(t_shape) == pytest.approx([20.0, 30.0], abs=0.6)  # at each arm's root
 
-    settings = _call("infer_print_settings", file_path=pegboard)
+    settings = _call("infer_print_settings", file_path=pegboard, material="PLA")
     assert not any("antilever" in n for n in settings["special_notes"]) and "antilever" not in settings["support_reason"]
-    t_settings = _call("infer_print_settings", file_path=t_shape)
+    t_settings = _call("infer_print_settings", file_path=t_shape, material="PLA")
     assert t_settings["support_enabled"] is True and t_settings["support_reason"].startswith("Prints with supports (")
 
 
-@pytest.mark.parametrize("case", ["kilometre_flange", "nan_vertex", "inf_vertex", "far_face"])
+@pytest.mark.parametrize("case", ["kilometer_flange", "nan_vertex", "inf_vertex", "far_face"])
 def test_a_hostile_file_is_read_with_bounded_work_and_never_raises(case):
     """Files people upload reach this check on Kiln's servers: the work is
     bounded by the file's size, never by the distances written in it, and a
@@ -210,7 +210,7 @@ def test_a_hostile_file_is_read_with_bounded_work_and_never_raises(case):
 
     from kiln.design_reasoning import _find_cantilevers
 
-    if case == "kilometre_flange":
+    if case == "kilometer_flange":
         length = 2_000_000.0
         mesh = _union(_box((0, 0, 0), (40, length, 5)), _box((0, 0, 0), (5, length, 40)))
         mesh.apply_transform(trimesh.transformations.rotation_matrix(np.pi, (0, 1, 0)))

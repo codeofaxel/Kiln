@@ -4,18 +4,18 @@ A CAD assembly is parts placed in positions: a base, a peg, and a second
 copy of the peg inside a sub-assembly that is itself turned and moved.
 Every converter has to hand that back as three meshes, each closed on its
 own, each where the assembly put it, named the way the file names them,
-coloured where the backend reads colour, whatever backend this machine
+colored where the backend reads color, whatever backend this machine
 happens to run.  The write plan (fuse into one
 STL, keep separate STLs, or one 3MF) is made once from those parts, so a
 backend that sees the parts can never be overruled into one anonymous mesh.
 
 Covers:
-- the colour-aware door and every converter in the fallback chain, each run
+- the color-aware door and every converter in the fallback chain, each run
   for real where it is installed and skipped with its reason where not
 - part count, distinct names, each part closed, each part's box where the
   assembly placed it (a turned sub-assembly catches placements composed in
-  the wrong order), each part's colour with an instance's own colour first
-- ``merge_bodies=True`` fuses on request, even a single coloured part, and
+  the wrong order), each part's color with an instance's own color first
+- ``merge_bodies=True`` fuses on request, even a single colored part, and
   touching solids fused are not called a conversion fault
 - surfaces a part carries beside its solid are kept, named, and never
   called a conversion fault
@@ -43,8 +43,8 @@ _HAS = {
 }
 _REAL_OCP_AVAILABLE = step_import._ocp_available
 
-#: Where the assembly puts each part, and its colour: (name, box min, box
-#: max, colour) in mm.  The second peg sits 2 mm along its sub-assembly's X,
+#: Where the assembly puts each part, and its color: (name, box min, box
+#: max, color) in mm.  The second peg sits 2 mm along its sub-assembly's X,
 #: and the sub-assembly is turned 90 degrees then moved to (30, 15, 5), so it
 #: lands at (30, 17, 5).  Composing the two placements the other way round
 #: would put it at (32, 15, 5).  It is painted green on its instance, which
@@ -58,9 +58,9 @@ _ASSEMBLED = (_BASE, _PEG_A, _PEG_B)
 #: the coarsest backend (FreeCAD, 0.1 mm linear) sags the most.
 _BOX_TOL = 0.15
 
-#: Which backends can read the names a STEP gives its parts, and which its colours.
+#: Which backends can read the names a STEP gives its parts, and which its colors.
 _SEES_NAMES = {"occt-xcaf": True, "occt": True, "freecad": True, "gmsh": True, "cadquery": False}
-_SEES_COLOURS = {"occt-xcaf": True, "occt": True, "freecad": False, "gmsh": False, "cadquery": False}
+_SEES_COLORS = {"occt-xcaf": True, "occt": True, "freecad": False, "gmsh": False, "cadquery": False}
 
 
 def _xcaf_document():
@@ -156,7 +156,7 @@ def _write_solid_with_surfaces_step(path: Path) -> Path:
 
 
 def _write_parts_step(path: Path, names: list[str], *, rgb=None) -> Path:
-    """Side-by-side boxes, one free part per name, optionally all one colour."""
+    """Side-by-side boxes, one free part per name, optionally all one color."""
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
     from OCP.gp import gp_Pnt
 
@@ -245,8 +245,8 @@ def _3mf_objects(path: str) -> list[tuple[str, list]]:
     return objects
 
 
-def _3mf_colours(path: str) -> dict[str, str]:
-    """{object name: display colour}, read straight from the 3MF's XML."""
+def _3mf_colors(path: str) -> dict[str, str]:
+    """{object name: display color}, read straight from the 3MF's XML."""
     ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
     with zipfile.ZipFile(path) as zf:
         root = ET.fromstring(zf.read("3D/3dmodel.model"))
@@ -259,10 +259,10 @@ def _3mf_colours(path: str) -> dict[str, str]:
 
 
 def _assert_assembled(parts, *, sees_names: bool, colors=None) -> None:
-    """Three closed parts, each where the assembly put it, named and coloured when readable.
+    """Three closed parts, each where the assembly put it, named and colored when readable.
 
     ``parts`` is ``(name, triangles)`` per part; ``colors``, when given, is
-    the reported colour per part in the same order.
+    the reported color per part in the same order.
     """
     assert len(parts) == 3, [name for name, _ in parts]
     names = [name for name, _ in parts]
@@ -330,10 +330,10 @@ class TestAssemblyKeepsItsParts:
         assert not any("not a closed surface" in w for w in result.warnings), result.warnings
         objects = _3mf_objects(result.output_path)
         assert [name for name, _ in objects] == result.part_names
-        colors = result.part_colors if _SEES_COLOURS[backend] else None
+        colors = result.part_colors if _SEES_COLORS[backend] else None
         _assert_assembled(objects, sees_names=_SEES_NAMES[backend], colors=colors)
         if colors is not None:
-            assert _3mf_colours(result.output_path) == dict(zip(result.part_names, colors, strict=True))
+            assert _3mf_colors(result.output_path) == dict(zip(result.part_names, colors, strict=True))
 
     @pytest.mark.parametrize("backend", ["occt", "freecad", "gmsh", "cadquery"])
     def test_stl_split_writes_one_closed_file_per_part(self, monkeypatch, assembly, tmp_path, backend):
@@ -345,7 +345,7 @@ class TestAssemblyKeepsItsParts:
         assert len(result.output_paths) == 3
         assert len(result.part_names) == 3
         parts = list(zip(result.part_names, map(_stl_triangles, result.output_paths), strict=True))
-        colors = result.part_colors if _SEES_COLOURS[backend] else None
+        colors = result.part_colors if _SEES_COLORS[backend] else None
         _assert_assembled(parts, sees_names=_SEES_NAMES[backend], colors=colors)
 
 
@@ -378,7 +378,7 @@ class TestMergeIsAnExplicitChoice:
         assert not any("not a closed surface" in w for w in result.warnings), result.warnings
         assert _box(_stl_triangles(result.output_path))[1] == pytest.approx((20.0, 10.0, 10.0), abs=1e-3)
 
-    def test_merge_of_one_coloured_part_is_still_an_stl(self, monkeypatch, tmp_path):
+    def test_merge_of_one_colored_part_is_still_an_stl(self, monkeypatch, tmp_path):
         if not _HAS["occt"]:
             pytest.skip("the OCCT kernel is needed to author the STEP this test reads")
         step = _write_parts_step(tmp_path / "plate.step", ["plate"], rgb=(0.85, 0.15, 0.15))
@@ -463,7 +463,7 @@ class TestImportStepFileTool:
         assert response["body_count"] == 3
         assert len(set(response["part_names"])) == 3
         backend = response["conversion"]["backend"]
-        colors = response["part_colors"] if _SEES_COLOURS.get(backend) else None
+        colors = response["part_colors"] if _SEES_COLORS.get(backend) else None
         _assert_assembled(
             _3mf_objects(response["output_path"]), sees_names=_SEES_NAMES.get(backend, False), colors=colors
         )

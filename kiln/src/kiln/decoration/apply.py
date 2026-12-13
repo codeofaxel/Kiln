@@ -162,7 +162,7 @@ def apply_decoration_spec(
     not the preset: a preset records the LOOK (art, depth, mode), but
     where that look lands depends on the host mesh being decorated this
     time.  All four are optional — omitted, the engine's own defaults
-    apply (auto face, centred, decorate_surface's default coverage), so
+    apply (auto face, centered, decorate_surface's default coverage), so
     an unadorned call behaves exactly as before.
 
     :param host_mesh_path: STL/OBJ to decorate.
@@ -193,8 +193,8 @@ def apply_decoration_spec(
         return {
             "success": False,
             "error": (
-                "procedural-texture presets are not yet rendered via "
-                "apply_decoration_spec — use apply_procedural_texture"
+                "This preset is a generated texture, which "
+                "`apply_decoration_spec` can't apply yet. Use `apply_procedural_texture`."
             ),
             "code": "PROCEDURAL_NOT_SUPPORTED",
         }
@@ -214,15 +214,15 @@ def apply_decoration_spec(
         # A word has no image behind it, whatever the caller passed along.
         image_asset_path = None
     elif family not in _IMAGE_FAMILIES:
-        return {"success": False, "error": f"unknown pattern_family: {family!r}"}
+        return {"success": False, "error": f"Kiln doesn't know the pattern {family!r}."}
 
     resolved_content = content or image_asset_path
     if not resolved_content:
         return {
             "success": False,
             "error": (
-                f"image-based pattern {family!r} requires image_asset_path "
-                "or content"
+                f"The pattern {family!r} needs a picture: pass `image_asset_path` "
+                "or the picture itself."
             ),
         }
     if image_asset_path and not os.path.isfile(image_asset_path):
@@ -281,7 +281,7 @@ def apply_decoration_spec(
 
     # The wall is a real surface with real limits, so a SELECTED wall that
     # cannot be carved lands on the flat face rather than failing the
-    # apply outright — the behaviour every vertical_walls preset had
+    # apply outright — the behavior every vertical_walls preset had
     # before, minus the silence.  decorate_surface refunds the decoration
     # quota on each failure exit, so the retry costs the caller one carve,
     # not two.

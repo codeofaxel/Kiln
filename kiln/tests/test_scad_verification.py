@@ -1,11 +1,10 @@
 """Tests for the pre-print SCAD verifier.
 
-Locks in the invariants the original Fig-the-dog session surfaced:
+Locks in these verifier invariants:
 
 * Bottom-face text() without mirror([1, 0, 0]) is an ERROR — the
   carve prints reversed when the part is flipped for reading.
-* Bottom-face text() with extrude depth < 1mm is a WARNING — first-
-  layer squish partially fills shallow recesses on FDM PLA.
+* Bottom-face text() with extrude depth < 1mm is a WARNING.
 * Non-bottom-face text (interior cavity, top of coaster, etc.) is
   unaffected — no false positives.
 """
@@ -147,7 +146,7 @@ class TestFlipReadabilityFileHandling:
 
 class TestIntegrationWithRealJewelryTraySCAD:
     """Run the verifier against the SCAD that generate_jewelry_tray
-    emits to make sure our fixed generator produces clean reports.
+    emits; the report is clean.
     """
 
     def test_post_fix_jewelry_tray_scad_is_clean(self, tmp_path: Path) -> None:

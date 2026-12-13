@@ -12,14 +12,14 @@ is not ``pla`` to an engineering table, so it returns ``None`` plus the
 nearest ids for the door's error message.  A door that wants a family
 fallback says so in its own words.
 
-For printers, the catalogue's own names are spellings too: every row's
+For printers, the catalog's own names are spellings too: every row's
 ``display_name`` and every model it lists after a slash ("Prusa MK4 / MK4S"
-lists the MK4S) name that row, read from the catalogue rather than typed
+lists the MK4S) name that row, read from the catalog rather than typed
 here, so a printer added tomorrow is found by its name the day it lands.
 
 One typo is forgiven, and only where it cannot pick a different printer: a
 name written with its maker, one letter off (added, dropped, changed, or two
-neighbours swapped) inside a word of four or more letters of one of that
+neighbors swapped) inside a word of four or more letters of one of that
 maker's rows, and close to no other row ("Elegoo Centuri Carbon 2" is the
 Centauri Carbon 2).  A changed digit or a short model code ("5X" for "5M",
 "K1D" for "K1C") is a different printer, never a typo.
@@ -48,7 +48,7 @@ _PRINTER_VENDOR_FORMS: tuple[tuple[str, str], ...] = (
     ("prusa_research_", "prusa_"),
 )
 
-#: Catalogue rows that name no one printer: never the answer to a name.
+#: Catalog rows that name no one printer: never the answer to a name.
 _NOT_A_PRINTER_NAME = frozenset({"default", "klipper_generic"})
 #: The same rows, for the readers that must not take a generic row's numbers
 #: as a printer's own: a "Generic Klipper" row's 220 mm bed is a placeholder,
@@ -91,6 +91,14 @@ _MATERIAL_ABBREVIATIONS: dict[str, str] = {
     "pc": "polycarbonate",
 }
 
+#: Whole spellings of a catalog material that the token rules above do not
+#: reach, as a printer's multi-material unit reports a spool: the same
+#: material, never a family.  Keyed by token set, so word order is free.
+_MATERIAL_SPELLINGS: dict[frozenset[str], str] = {
+    frozenset({"pa", "gf"}): "pa6_gf",
+    frozenset({"petg", "high", "flow"}): "petg_hf",
+}
+
 
 def resolve_material_key(material_id: str, keys: Iterable[str]) -> str | None:
     """The catalog key ``material_id`` spells, or ``None``.
@@ -100,7 +108,8 @@ def resolve_material_key(material_id: str, keys: Iterable[str]) -> str | None:
     ``cf_pla``); then the same tokens with an abbreviation written out
     ("PA-CF" → ``cf_nylon``, "PC" → ``polycarbonate``) -- after the plain
     tokens, so a key that uses the short name itself (``pc_abs``, ``pa6_gf``)
-    still matches as spelled.  Never a family fallback.
+    still matches as spelled; then a whole spelling a printer reports a spool
+    by ("PA-GF" → ``pa6_gf``).  Never a family fallback.
     """
     if not material_id:
         return None
@@ -119,7 +128,8 @@ def resolve_material_key(material_id: str, keys: Iterable[str]) -> str | None:
         for key in catalog:
             if _tokens(key) == tokens:
                 return key
-    return None
+    spelled = _MATERIAL_SPELLINGS.get(want)
+    return spelled if spelled in catalog else None
 
 
 def _material_tokens(spelling: str) -> frozenset[str]:
@@ -183,7 +193,7 @@ def _compact(slug: str) -> str:
 
 
 def listed_names(display_name: str) -> list[str]:
-    """Every printer a catalogue display name lists, each written out whole.
+    """Every printer a catalog display name lists, each written out whole.
 
     ``"Prusa MK4 / MK4S"`` → ``["Prusa MK4", "Prusa MK4S"]``;
     ``"Creality Ender 3 / Ender 3 Pro"`` → ``[..., "Creality Ender 3 Pro"]``;
@@ -224,7 +234,7 @@ class _TypoIndex:
     """What the one-typo rule reads: each maker's rows, and their names.
 
     ``makers`` maps the compact forms a maker is written in ("bambulab",
-    "bambu", "originalprusa") to the maker as the catalogue names it;
+    "bambu", "originalprusa") to the maker as the catalog names it;
     ``rows`` holds ``(key, maker, names)`` where each name is the model's
     words after the maker, split into letter and digit runs.
     """
@@ -236,22 +246,24 @@ class _TypoIndex:
 
 
 _names_cache: tuple[int, dict[str, str | None], _TypoIndex] | None = None
+#: ``{key run together: key}`` for the catalog :data:`_names_cache` was built from.
+_run_together: dict[str, str] = {}
 
 
-def _catalogue_index() -> tuple[dict[str, str | None], _TypoIndex]:
-    """The catalogue's names (:func:`_catalogue_names`) and its typo index,
-    built once per catalogue.  Both empty when the catalogue cannot be read.
+def _catalog_index() -> tuple[dict[str, str | None], _TypoIndex]:
+    """The catalog's names (:func:`_catalog_names`) and its typo index,
+    built once per catalog.  Both empty when the catalog cannot be read.
     """
-    global _names_cache  # noqa: PLW0603
+    global _names_cache, _run_together  # noqa: PLW0603
     try:
         from kiln.printers.bed_fit import _load_printer_intelligence
 
-        catalogue = _load_printer_intelligence() or {}
-    except Exception:  # noqa: BLE001 -- no catalogue, no names; spelling rules still stand
+        catalog = _load_printer_intelligence() or {}
+    except Exception:  # noqa: BLE001 -- no catalog, no names; spelling rules still stand
         return {}, _TypoIndex()
-    if _names_cache is not None and _names_cache[0] == id(catalogue):
+    if _names_cache is not None and _names_cache[0] == id(catalog):
         return _names_cache[1], _names_cache[2]
-    rows = {k: v for k, v in catalogue.items() if not k.startswith("_") and k not in _NOT_A_PRINTER_NAME}
+    rows = {k: v for k, v in catalog.items() if not k.startswith("_") and k not in _NOT_A_PRINTER_NAME}
     keys_compact = {_compact(k): k for k in rows}
     names: dict[str, str | None] = {}
     spellings_of: dict[str, list[str]] = {}
@@ -267,24 +279,29 @@ def _catalogue_index() -> tuple[dict[str, str | None], _TypoIndex]:
             if not compact or keys_compact.get(compact, key) != key:
                 continue
             names[compact] = key if names.get(compact, key) == key else None
+    # A row's own key run together ("bambuh2s") names that row, as the key
+    # does -- read only for a spelling itself written run together
+    # (:func:`printer_key_candidates`), so a name split in other places stays
+    # a different name.
+    _run_together = dict(keys_compact)
     try:
         typo = _build_typo_index(rows, spellings_of)
     except Exception:  # noqa: BLE001 -- a typo is a convenience; names still resolve without it
         logger.debug("printer typo index not built", exc_info=True)
         typo = _TypoIndex()
-    _names_cache = (id(catalogue), names, typo)
+    _names_cache = (id(catalog), names, typo)
     return names, typo
 
 
-def _catalogue_names() -> dict[str, str | None]:
-    """``{compact name: catalogue key}`` for every name the catalogue gives
+def _catalog_names() -> dict[str, str | None]:
+    """``{compact name: catalog key}`` for every name the catalog gives
     its printers.  A name two rows share maps to ``None``: it names neither,
     and a resolver that picked one would be guessing.  A name that is itself
-    another row's key belongs to that row.  Read from the catalogue the
+    another row's key belongs to that row.  Read from the catalog the
     bed-fit and motion doors read, so the two cannot disagree about which
-    printers exist.  Empty when the catalogue cannot be read.
+    printers exist.  Empty when the catalog cannot be read.
     """
-    return _catalogue_index()[0]
+    return _catalog_index()[0]
 
 
 def _build_typo_index(rows: dict[str, object], spellings_of: dict[str, list[str]]) -> _TypoIndex:
@@ -310,7 +327,7 @@ def _build_typo_index(rows: dict[str, object], spellings_of: dict[str, list[str]
     for maker in set(maker_of.values()):
         add_form(_compact(_slug(maker)), maker)
         add_form(_compact(_slug(maker.split()[0])), maker)
-    # The ways owners write a maker that the catalogue's keys abbreviate
+    # The ways owners write a maker that the catalog's keys abbreviate
     # ("Original Prusa" for the rows keyed ``prusa_``).
     for prefix, form in _PRINTER_VENDOR_FORMS:
         owners = {maker_of[k] for k in maker_of if form and k.startswith(form)}
@@ -350,7 +367,7 @@ def _runs(words: list[str]) -> tuple[str, ...]:
 
 
 def _one_letter_apart(a: str, b: str) -> bool:
-    """One letter added, dropped or changed, or two neighbours swapped."""
+    """One letter added, dropped or changed, or two neighbors swapped."""
     if a == b or abs(len(a) - len(b)) > 1:
         return False
     if len(a) == len(b):
@@ -398,9 +415,9 @@ def _misspelled_row(spelling: str, index: _TypoIndex) -> str | None:
 def printer_key_candidates(printer_id: str, *, typos: bool = True) -> list[str]:
     """Spellings to try for a printer id, most specific first.
 
-    The normalised form; then with a vendor prefix written the catalog's
+    The normalized form; then with a vendor prefix written the catalog's
     way, and stripped; then the same with a slicer preset's suffix taken
-    off ("Prusa MK4S 0.4 nozzle", "prusa_xl_5t"); then the catalogue row
+    off ("Prusa MK4S 0.4 nozzle", "prusa_xl_5t"); then the catalog row
     whose own name it is ("Bambu Lab X1 Carbon" → ``bambu_x1c``, "Prusa
     MK4S" → ``prusa_mk4``).  The resolver also compares each with its
     separators removed ("ender 3 v3 ke" → ``ender3v3ke``) so a key spelled
@@ -429,9 +446,10 @@ def printer_key_candidates(printer_id: str, *, typos: bool = True) -> list[str]:
                     out.append(form + rest)
                 else:
                     out.append(rest)
-    names, typo = _catalogue_index()
+    names, typo = _catalog_index()
     for candidate in list(out):
-        named = names.get(_compact(candidate))
+        named = names.get(_compact(candidate)) or (
+            _run_together.get(candidate) if candidate == _compact(candidate) else None)
         if named:
             out.append(named)
             break

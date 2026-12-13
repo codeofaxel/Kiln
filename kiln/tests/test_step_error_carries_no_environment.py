@@ -1,14 +1,9 @@
 """A failed STEP conversion's error never carries the process environment.
 
-The FreeCAD launcher prints the whole environment ahead of the script's own
-output.  When a conversion produced no result, the error quoted the first 300
-characters of that output -- which, on a machine converting through the
-launcher, is the start of the environment, alphabetically: the names that
-sort first include the ones API keys live under.  The error is shown to the
-person, handed to an agent, and logged.
-
-Pinned at the function that words the error: what the child said itself
-survives, and nothing the environment holds does.
+The error is shown to the person, handed to an agent, and logged, so it
+quotes only what the converting process said itself.  Pinned at the function
+that words the error: the child's own words survive, and nothing the
+environment holds does.
 """
 
 from __future__ import annotations
@@ -59,4 +54,4 @@ def test_one_variable_is_never_cut_out_of_the_middle_of_another(monkeypatch) -> 
     with pytest.raises(StepImportError) as caught:
         _parse_kiln_result(_finished("OLDPWD=/work/kiln-secret-dir\nPWD=/work\nno shapes\n"), "FreeCAD")
     message = str(caught.value)
-    assert "kiln-secret-dir" not in message and message.endswith("stdout: no shapes")
+    assert "kiln-secret-dir" not in message and message.endswith("It said: no shapes")

@@ -1,13 +1,9 @@
 """A mark is cut where the part's outside is, never sealed inside it.
 
-The face a mark is placed on is not always the outside of the part.  A
-frisbee's flat plate has a shallow dome rising out of it, and the text,
-centred on the plate's outline, was cut 1.4 mm below the dome's top: a
-hollow sealed inside the disc, invisible from either side.  A wall plaque's
-caption landed under its photo relief the same way.  The dome, straddle and
-hollow tests fail at 0a7ba121, where the engine only checked for part UNDER
-a mark; the flat-face test passes on both sides and pins that a face which
-is the outside of the part is cut exactly as before.
+The face a mark is placed on is not always the outside of the part: a dome
+or a relief can stand over it.  The dome, straddle and hollow tests pin that
+such a mark is never left as a sealed hollow; the flat-face test pins that a
+face which is the outside of the part is cut exactly as before.
 
 :func:`kiln.emboss_generator.footprint_surface_rise` casts from outside the
 part onto the content's footprint.  A gentle cover over the whole footprint

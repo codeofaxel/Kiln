@@ -4,12 +4,8 @@ Kiln's kernel children -- thickening (:mod:`kiln.cad_offset`), edge rounding
 and bevelling (:mod:`kiln.cad_edge`) -- read one solid from a STEP file,
 walk its faces and edges, and write a mesh.  Those few calls live here once.
 
-Kernel 8.0 renamed the calls that narrow a shape to its kind
-(``TopoDS.Face_s`` became ``TopoDS.Face``), moved the shape collections into
-``OCP.collections`` under generated names, and returns a bounding box's
-limits as a struct its bindings cannot hand to Python.  A child written
-against 7.9 alone stops at its first import on 8.0, so every such call goes
-through this module and either version works.
+Each call here answers under the names of both kernel 7.9 and 8.0, so a
+child works with either version.
 
 Imports nothing at module level: the kernel is an optional install, loaded
 only inside the child interpreter that uses it.
@@ -150,7 +146,7 @@ def full_cylinders(solid: Any, *, concave: bool) -> list[dict[str, Any]]:
     boss (it points away).  A partial arc -- an inner-corner rounding, the end
     of a slot, a rounded outside corner -- is neither.  Each answer carries its
     ``faces``, ``radius``, a point on the axis (``origin``), the axis direction
-    (``axis``, sign-normalised) and the ``span`` of its first face in degrees.
+    (``axis``, sign-normalized) and the ``span`` of its first face in degrees.
     """
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.GeomAbs import GeomAbs_Cylinder
@@ -210,24 +206,17 @@ def write_stl(shape: Any, path: str, *, linear: float, angular: float) -> bool:
     return True
 
 
-#: Two corners of a facet are the same point when they are this close, mm:
-#: far below any tessellation bound, far above float32 noise at part scale.
+#: Two corners of a facet are the same point when they are this close, mm.
 _SAME_POINT_MM = 1e-7
-#: Facets read per pass.  A finely rounded part's mesh runs to hundreds of
-#: megabytes; it is cleaned a slice at a time, never held whole.
+#: Facets read per pass: a mesh is cleaned a slice at a time, never held whole.
 _FACETS_PER_PASS = 200_000
 
 
 def drop_collapsed_facets(stl_path: str) -> int:
     """Remove facets with two corners at one point from a binary STL; returns how many.
 
-    Where a surface closes to a point -- the pole of a ball-rounded corner,
-    the tip of a cone -- the kernel's mesher writes a facet with two of its
-    corners at that point.  It has no area, and it is not harmless: a mesh
-    reader sees an edge from a point to itself, counts the surface as open,
-    and every check downstream calls a sound solid "not closed" (a block
-    with rounded corners carries eight such facets and reads as zero
-    volume).  Without them the surface is the same surface, closed.
+    Such facets have no area and make a mesh read as open; without them the
+    surface is the same surface, closed.
 
     A file that is not a well-formed binary STL is left exactly as it is,
     and so is one with nothing to remove.

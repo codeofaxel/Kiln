@@ -1,16 +1,13 @@
 """End-to-end tests for the closed AI learning feedback loop.
 
-Covers the three public-Kiln wires added in the ``close-learning-loop``
-branch:
+Covers the public-Kiln wires:
 
-* **Wire A** — ``resolve_printer_generation_context`` blends live print
-  outcome history into ``common_failures`` so the next generation prompt
-  automatically avoids the printer's actual failure patterns.
+* **Wire A** — ``resolve_printer_generation_context`` puts this printer's
+  outcome history into ``common_failures`` for the next generation prompt.
 * **Wire B** — ``record_print_outcome`` auto-updates decoration
   ``proven_settings`` counters when the job carried a decoration_slug.
 * **Wire C** — ``fetch_community_insights`` pulls aggregate community
-  failures for (printer_model, material) and the context resolver blends
-  them when local data is sparse.
+  failures for (printer_model, material) for the context resolver.
 """
 
 from __future__ import annotations
@@ -541,11 +538,8 @@ class TestWireE_AutoClassify:
 
 
 class TestWireG_GeometricConstraintSynthesis:
-    """The constraint synthesizer bakes measured geometry numbers into
-    the constraint strings instead of emitting templates.  This is the
-    #010 patent refinement: "synthesize the specific geometric
-    constraint that would have prevented the failure" rather than
-    picking a generic mitigation keyed on mode alone."""
+    """The constraint synthesizer's constraint strings carry the measured
+    geometry numbers of the failed part."""
 
     def test_warping_with_large_base_gets_dimensions_baked_in(self):
         from kiln.generation_feedback import analyze_for_feedback

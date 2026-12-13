@@ -14,6 +14,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from kiln import plain_words as _plain_words
+from kiln.bench import AGENT_LEARN_LINE
 from kiln.cli_command import kiln_command
 from kiln.curve_resolution import AGENT_ADVICE
 from kiln.front_door import KEYLESS_MAKE_LINE
@@ -43,21 +45,21 @@ def design_template_counts() -> dict[str, int]:
         return {"parametric_parts": 0, "design_patterns": 0}
 
 
-#: The catalogue of Kiln's served tools, written by kiln-pro
+#: The catalog of Kiln's served tools, written by kiln-pro
 #: (https://kiln3d.com) and bundled with this package.
-_SERVED_CATALOGUE = Path(__file__).parent / "pro_tool_manifest.json"
+_SERVED_CATALOG = Path(__file__).parent / "pro_tool_manifest.json"
 #: The band that says what each plan keeps of a design's own history.
 _HISTORY_BAND = "design_versions"
 
 
 @lru_cache(maxsize=1)
-def _served_catalogue() -> dict[str, Any]:
-    """The bundled served-tool catalogue, or ``{}`` when it cannot be read."""
+def _served_catalog() -> dict[str, Any]:
+    """The bundled served-tool catalog, or ``{}`` when it cannot be read."""
     try:
-        catalogue = json.loads(_SERVED_CATALOGUE.read_text(encoding="utf-8"))
+        catalog = json.loads(_SERVED_CATALOG.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return catalogue if isinstance(catalogue, dict) else {}
+    return catalog if isinstance(catalog, dict) else {}
 
 
 def _pro_printer_clause() -> str:
@@ -79,22 +81,22 @@ def pro_tier_line() -> str:
     """What Kiln Pro adds, as the manifest's ``tiers["pro"]`` line.
 
     Every fact in it is read where it is kept, never restated here: the
-    paid-tier summary and the design-history band from the served catalogue,
+    paid-tier summary and the design-history band from the served catalog,
     the printer cap from :mod:`kiln.licensing`, and the price from the pricing
-    page the line links to.  Without a readable catalogue the line keeps the
+    page the line links to.  Without a readable catalog the line keeps the
     printer cap and the link and names no capability.
     """
     from kiln.tiers_and_terms import PRICING_URL
 
-    catalogue = _served_catalogue()
+    catalog = _served_catalog()
     said: list[str] = []
-    summary = ((catalogue.get("tiers") or {}).get("pro") or {}).get("benefits")
+    summary = ((catalog.get("tiers") or {}).get("pro") or {}).get("benefits")
     if isinstance(summary, str) and summary.strip():
         said.append(summary.strip())
     band = next(
         (
             entry["band"]
-            for entry in catalogue.get("tools") or []
+            for entry in catalog.get("tools") or []
             if isinstance(entry, dict)
             and isinstance(entry.get("band"), dict)
             and entry["band"].get("domain") == _HISTORY_BAND
@@ -200,7 +202,6 @@ class SkillManifest:
             "When any result carries `safety_notes`, show EVERY one to the user as written, before anything else about the part: never summarize, soften or leave one out. Notes under `owner_safety_notes` are the designer's own: show them under the designer's name, never as Kiln's. Ask an `open_question` once, as it is worded.",
             "Never guess on physical operations — ask the user when uncertain.",
             "For print failures: analyze_print_failure_smart() → get_recovery_plan() → retry_print_with_fix().",
-            "Use build_generation_prompt() to enhance generation prompts with design intelligence before calling generate_model().",
             "Use ams_status() to check loaded AMS filaments before multi-color prints.",
             "During a print, poll printer_status(detail=\"lite\") to follow it (monitor_print for the full report); ams_status carries no fault line. A fault the printer stops for rides EVERY tool result as `printer_fault` while Kiln's watchdog sees it standing — the moment you see one, stop and tell the user; polling will not clear it.",
             "After Kiln's code, plugins, or config change, call restart_server() to apply it — never tell the user to quit and reopen their client app.",
@@ -275,6 +276,8 @@ class SkillManifest:
                 "cloud_push_branch(design_id, branch_id) — push when the person has an account; cloud_clone_design(design_id) brings it to another computer",
                 "list_design_versions(design_id) then rollback_design_version(design_id, to_version_id) — offer to go back to a version that worked; the old one becomes current again as a new version",
                 "Saving versions, comparing and rolling back are free on the person's computer with no account; branching, merging, undo and push need a Kiln account. A free account keeps a few designs, each with its full history and branches; Kiln Pro keeps every design, and adds releases. The count is on the pricing page and the push's own reply says when the account is full — said once, when it applies: https://kiln3d.com/pricing",
+                "set_design_public(design_id, public=true): a design is private until the person chooses to make it public, and a public one gets its own page on kiln3d.com that anyone can open; it first shows what strangers will see, then the person gets an alert on their phone or computer and says yes themselves, on the design's page or with the code Kiln shows on their computer's screen; you cannot say yes for them; making it private again, or showing fewer versions, happens at once",
+                "search_public_designs(query): find a design someone else made public, to print or remix; the same search as kiln3d.com/search, free on every plan with a Kiln sign-in",
             ],
             # No printer is not a dead end; the fact lives in
             # kiln.tiers_and_terms so every surface says it one way.
@@ -286,6 +289,13 @@ class SkillManifest:
                 "issue_shipping_confirmation_token(quote_id, shipping_option_id) — after the person confirms where it ships",
                 "fulfillment_order(quote_id, shipping_option_id, preview_token, shipping_confirmation_token) — place the order; only after the person's own confirmation",
                 "fulfillment_order_status(order_id) — follow the order to delivery",
+            ],
+            # The fact and the rule live in kiln.bench so every surface says
+            # them one way.
+            "get_to_know_a_printer": [
+                "printer_bench(printer_name) — " + AGENT_LEARN_LINE + " The reply is the next ask, or what Kiln learned",
+                "printer_bench(printer_name, answer=<the person's answer, verbatim>) — hand each answer back; a test print in the session is a real print and shows the normal approval dialog",
+                "printer_bench(printer_name, gcode_paths=[<each plate's sliced file, in plate order>]) — the second lesson's test print, sliced as its reply's how_to_slice says, handed back before any question is asked",
             ],
             "failure_recovery": [
                 "analyze_print_failure_smart(error_message) — automated root cause analysis",
@@ -346,8 +356,7 @@ class SkillManifest:
             "material_selection": "recommend_design_material(requirements) — intelligent material pick",
             "material_rules": "get_material_design_profile(material) — constraints and rules",
             "load_analysis": "estimate_structural_load(cross_section_mm2, cantilever_length_mm, material) — strength validation",
-            "generation": "generate_model(prompt) — text-to-3D (Gemini, Meshy, Tripo3D, Stability)",
-            "generation_enhance": "build_generation_prompt(requirements) — enhance with design intelligence",
+            "generation_enhance": "build_generation_prompt(requirements) — design intelligence for the part you are about to write",
             "preview": "preview_generated_model(file_path) — multi-angle visual check (mandatory)",
             "show_in_3d": (
                 "show_on_stage(file_path) — open the interactive inline 3D "
@@ -831,7 +840,7 @@ def install_skill(workspace_path: str, *, force: bool = False) -> dict[str, Any]
     try:
         source = get_skill_definition_path()
     except FileNotFoundError as exc:
-        return {"success": False, "error": str(exc)}
+        return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
     # Prefer .dev/ if it exists, otherwise workspace root
     dev_dir = workspace / ".dev"

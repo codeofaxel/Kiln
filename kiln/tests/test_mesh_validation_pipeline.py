@@ -41,6 +41,17 @@ def _make_mesh_validation_result(
         "y_min": 0.0, "y_max": 50.0,
         "z_min": 0.0, "z_max": 30.0,
     }
+    # The closure block validate_mesh carries (kiln.mesh_closure).
+    mock.notes = []
+    mock.closure = (
+        {"closed": True, "manifold": True, "status": "closed (watertight)",
+         "state": "The surface is closed (watertight).", "fix": "", "found": ""}
+        if is_manifold else
+        {"closed": False, "manifold": False, "status": "not closed",
+         "state": "The surface is not closed: 4 open edges (holes in the surface).",
+         "fix": "Kiln's `repair_mesh` with `close_holes=True` sews small holes shut.",
+         "found": "4 open edges (holes in the surface)"}
+    )
     mock.to_dict.return_value = {
         "valid": mock.valid,
         "is_manifold": mock.is_manifold,
@@ -286,7 +297,8 @@ class TestValidationPipelineRepair:
 
         assert result.passed is False
         assert result.is_manifold is False
-        assert any("manifold" in w.lower() for w in result.warnings)
+        # The surface the run hands on is said, in the closure reading's words.
+        assert any(result.closure["state"] in w for w in result.warnings)
 
     @patch(_PRINTABILITY)
     @patch(_VALIDATE)
@@ -328,8 +340,7 @@ class TestValidationPipelinePrintability:
     """Printability score thresholds, analysis failure, recommendation pass-through."""
 
     def test_no_caller_sets_the_bar(self, stl_file):
-        # A bar a caller could move would read the score back one pass or
-        # fail at a time; the verdict decides, and no caller sets a bar.
+        # The verdict decides pass or fail; no caller sets a score threshold.
         with pytest.raises(TypeError):
             run_validation_pipeline(stl_file, min_printability_score=40)
 
@@ -962,7 +973,7 @@ class TestMCPToolIntegration:
             )
 
         assert "error" in result
-        assert "Unexpected error" in result["error"]
+        assert "Kiln couldn't check and prepare the model" in result["error"]
 
     @patch("kiln.mesh_validation_pipeline.run_validation_pipeline")
     def test_validate_and_prepare_mesh_with_build_volume(self, mock_pipeline, stl_file):
@@ -1209,19 +1220,12 @@ def test_placement_helper_degrades_without_a_bbox():
 
 
 def test_sub_layer_dip_below_the_plate_is_not_an_off_bed_fault():
-    """A generated mesh sitting microns low still prints.
-
-    A voxel-extracted, smoothed surface lands its vertices on interpolated
-    positions, so a statue that visually rests on the plate measures a few
-    hundredths of a millimetre under it.  Judged against float precision
-    that was a fatal: 0 / F, unprintable, over a dip more than twice as
-    thin as the finest layer any supported machine can lay down.  The
-    tolerance is sized against the process instead.
-    """
+    """A generated mesh sitting a few hundredths of a millimeter below the
+    plate is not a fault; such a mesh still passes."""
     from kiln.printability import _apply_placement_check
 
     recs: list[str] = []
-    # the depth actually measured on the mesh that provoked this
+    # a few hundredths of a millimeter below the plate
     bbox = {
         "x_min": 0.0, "x_max": 40.0,
         "y_min": 0.0, "y_max": 40.0,
@@ -1239,7 +1243,7 @@ def test_sub_layer_dip_below_the_plate_is_not_an_off_bed_fault():
 def test_a_real_drop_below_the_plate_is_said_with_its_depth():
     """A real drop below the plate is said with its depth, never fatal.
 
-    Half a millimetre under the plate is no fault: the slicer sets the part
+    Half a millimeter under the plate is no fault: the slicer sets the part
     on the plate (see test_a_part_below_the_plate_passes).  It
     is still said, with a depth a reader can act on — at one decimal place
     every drop shallower than 0.05mm printed as "0.0 mm below the build

@@ -62,8 +62,8 @@ STAGE_KIND = "kiln.arrival.v1"
 class Arrival:
     """Where one file came from.
 
-    ``real_size`` says whether the numbers in the file are millimetres a
-    person chose: ``True`` for a generator that draws in millimetres,
+    ``real_size`` says whether the numbers in the file are millimeters a
+    person chose: ``True`` for a generator that draws in millimeters,
     ``False`` for one that was asked for a shape and picked its own scale,
     ``None`` for a download, whose units only its size can speak to.
     """
@@ -318,7 +318,7 @@ def stage_block(file_path: str) -> dict[str, Any] | None:
     The person looking at the stage reads it there, not only the agent:
     a generator's shape drawn on a real bed at 1 mm across is a speck
     nobody can explain unless the stage says the numbers were never
-    millimetres (``real_size`` false).
+    millimeters (``real_size`` false).
     """
     arrival = read(file_path)
     if arrival is None:
@@ -396,20 +396,20 @@ def size_check(
 
     A generator that was never given a size gets the one sentence that is
     always true of it.  Everything else, a generator told to draw in
-    millimetres included, gets the units reading a download gets: being
-    told to draw in millimetres is not proof that it did, and the reading
+    millimeters included, gets the units reading a download gets: being
+    told to draw in millimeters is not proof that it did, and the reading
     is silent for any printable size.  A file that arrived as glTF
     (*arrived_as*, its original format) is told how its numbers were read:
     *read_scale* is what Kiln multiplied them by
     (:func:`kiln.mesh_frame.gltf_unit_scale`, 1000 for a file read in
-    metres), and *size* is the result (:func:`_gltf_reading`).
+    meters), and *size* is the result (:func:`_gltf_reading`).
     """
     if arrival.real_size is False:
         across = " x ".join(_as_said(v) for v in size)
         return (
             f"{arrival.by} was asked for a shape, not a size: this arrived "
             f"{across} across in no real unit, and a slicer reads those numbers "
-            f"as millimetres. Ask the person how big it should be, then set it before printing: {RESIZE_CALL}, "
+            f"as millimeters. Ask the person how big it should be, then set it before printing: {RESIZE_CALL}, "
             "or target_height_mm=<the height they want> once it stands the way it prints."
         )
     if arrived_as.lower().lstrip(".") in _GLTF_TYPES:
@@ -510,32 +510,32 @@ def _gltf_reading(largest_mm: float, read_scale: float) -> str:
     """The size sentence for a glTF file: how Kiln read its numbers, or ``""``
     to fall back to the general reading.
 
-    A glTF's numbers are metres by its own specification, so a 50 mm part
-    saved to it arrives as 0.05, and Kiln reads such a file in metres
+    A glTF's numbers are meters by its own specification, so a 50 mm part
+    saved to it arrives as 0.05, and Kiln reads such a file in meters
     (:func:`kiln.mesh_frame.gltf_unit_scale`): *read_scale* says it did, and
     *largest_mm* is the size that made.  A glTF read as written gets a
     sentence only when it is under the size Kiln speaks up about
     (``_UNIT_NOTICE_BELOW_MM``) and would be bigger than any printer as
-    metres: it is told both readings, since only the person knows which the
+    meters: it is told both readings, since only the person knows which the
     file meant.  At a printable size as written it is read in silence, like
     any other file of a printable size.
     """
     from kiln.generation.validation import _PRINTABLE_MAX_MM, _UNIT_NOTICE_BELOW_MM
-    from kiln.mesh_frame import GLTF_METRES_TO_MM
+    from kiln.mesh_frame import GLTF_METERS_TO_MM
 
     if largest_mm <= 0:
         return ""
-    if read_scale == GLTF_METRES_TO_MM:
+    if read_scale == GLTF_METERS_TO_MM:
         return (
-            f"This is a glTF file, and glTF measures in metres: Kiln read it that way, "
+            f"This is a glTF file, and glTF measures in meters: Kiln read it that way, "
             f"{_as_said(largest_mm)} mm at its largest."
         )
-    in_metres = largest_mm * GLTF_METRES_TO_MM
-    if largest_mm < _UNIT_NOTICE_BELOW_MM and in_metres > _PRINTABLE_MAX_MM:
+    in_meters = largest_mm * GLTF_METERS_TO_MM
+    if largest_mm < _UNIT_NOTICE_BELOW_MM and in_meters > _PRINTABLE_MAX_MM:
         return (
-            f"This is a glTF file, and glTF measures in metres, but read that way it would be "
-            f"{_as_said(in_metres)} mm at its largest, bigger than any printer in Kiln's catalog, so Kiln "
-            f"read it as millimetres: {_as_said(largest_mm)} mm. If it is in metres, ask the person how big "
+            f"This is a glTF file, and glTF measures in meters, but read that way it would be "
+            f"{_as_said(in_meters)} mm at its largest, bigger than any printer in Kiln's catalog, so Kiln "
+            f"read it as millimeters: {_as_said(largest_mm)} mm. If it is in meters, ask the person how big "
             f"it should be and set it with {RESIZE_CALL}, or print it in sections with split_mesh_to_fit."
         )
     return ""
@@ -553,7 +553,7 @@ def announce(
 
     Adds ``came_from`` (the line) and ``arrival`` (the note), and
     ``size_check`` when *size* — the file's measured extent — needs a
-    word before printing.  When the numbers are not millimetres, the
+    word before printing.  When the numbers are not millimeters, the
     result's ``dimensions`` summary stops saying they are.  A file with
     no note adds nothing.  *arrived_as* is the format the file came in
     when a door converted it (a GLB handed on as an STL); otherwise the

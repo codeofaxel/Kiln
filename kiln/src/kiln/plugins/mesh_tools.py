@@ -17,9 +17,21 @@ import logging
 import os
 from typing import Any
 
+from kiln import plain_words as _plain_words
+from kiln.assumed_bed import REPLY_KEY, bed_for_door, default_plate, printer_fields, volume3
 from kiln.tool_annotations import creates, destructive, read_only
 
 _logger = logging.getLogger(__name__)
+
+
+def _same_file(a: str, b: str) -> bool:
+    """Whether two paths name one file (a door that wrote over its input)."""
+    import os
+
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.abspath(a) == os.path.abspath(b)
 
 
 def _resolve_tool_build_volume(
@@ -59,14 +71,19 @@ def _edge_census_sentence(
     if census["is_watertight"]:
         verdict = f"watertight, 0 non-manifold edges out of {total}"
     else:
+        # The verdict in the closure reading's words (kiln.mesh_closure), so
+        # a surface that meets itself along a line is never called open here
+        # while every other door calls it closed with no holes.
+        status = (census.get("closure") or {}).get("status") or "not watertight"
         touching = int(census.get("touching_edges") or 0)
         verdict = (
-            f"not watertight — {non_manifold} non-manifold edges out of "
+            f"{status}: {non_manifold} non-manifold "
+            f"edge{'' if non_manifold == 1 else 's'} out of "
             f"{total} ({census['boundary_edges']} boundary, "
             f"{census['t_junction_edges']} T-junction"
             + (
-                f", {touching} of them where separate pieces sit on each other "
-                "and are not joined, which is not a defect of either piece"
+                f", {touching} of them where separate pieces meet, which is "
+                "not a defect of either piece"
                 if touching else ""
             )
             + ")"
@@ -113,9 +130,9 @@ def _finish_edges_tool(kind: str, file_path: str, size_mm: float, **options: Any
             plan_only=bool(options.get("plan_only")),
         )
     except ValueError as exc:
-        return _error_dict(f"{what} failed: {exc}", code="INVALID_ARGS")
+        return _error_dict(f"Kiln couldn't add the {what.lower()}: {_plain_words.said(exc)}.", code="INVALID_ARGS")
     except Exception as exc:
-        return _error_dict(f"{what} failed: {exc}")
+        return _error_dict(f"Kiln couldn't add the {what.lower()}: {_plain_words.said(exc)}.")
     if not reply.get("success"):
         return _error_dict(
             reply["message"], code=reply["code"], extra={k: reply[k] for k in _EDGE_REFUSAL_KEYS if k in reply},
@@ -176,10 +193,16 @@ class _MeshToolsPlugin:
             that verdict, and ``validate_and_prepare`` runs the whole
             pre-print check.
 
+            ``message`` calls the mesh valid only when it reads and is
+            closed.  ``validation.valid`` says the file reads as a mesh;
+            ``validation.closed_solid`` says whether it is a closed solid
+            (it reads, and every piece is closed), and a mesh that is not is
+            told so in ``message`` and in ``validation.warnings``.
+
             Args:
                 file_path: Path to an STL, OBJ, GLB, or 3MF file.
             """
-            from kiln.generation.validation import validate_mesh
+            from kiln.generation.validation import validate_mesh, validation_said
             from kiln.server import _error_dict, logger
 
             try:
@@ -187,11 +210,11 @@ class _MeshToolsPlugin:
                 return {
                     "success": True,
                     "validation": result.to_dict(),
-                    "message": "Mesh is valid." if result.valid else f"Mesh has issues: {'; '.join(result.errors)}",
+                    "message": validation_said(result),
                 }
             except Exception as exc:
                 logger.exception("Unexpected error in validate_generated_mesh")
-                return _error_dict(f"Unexpected error in validate_generated_mesh: {exc}", code="INTERNAL_ERROR")
+                return _error_dict(f"Kiln couldn't check the model that was made: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
 
         # ---------------------------------------------------------------
         # Mesh scaling
@@ -241,6 +264,11 @@ class _MeshToolsPlugin:
             A note of where the model came from (``kiln.arrival``) follows the
             rescaled file; any option but ``max_dimension_mm`` marks its size
             as one the person chose.
+
+            A part with its CAD file beside it stays a CAD part through an
+            even resize: the reply's ``step_path`` is the resized CAD.  A
+            per-axis stretch is made on the mesh only, and ``cad_note`` says
+            so.
             """
             from kiln.arrival import hold
             from kiln.server import _check_auth, _error_dict, logger
@@ -248,9 +276,11 @@ class _MeshToolsPlugin:
             if err := _check_auth("generate"):
                 return err
             try:
+                from kiln.cad_follow import watch
                 from kiln.generation.validation import rescale_stl
 
                 held = hold(file_path)
+                watched = watch(file_path)
                 result = rescale_stl(
                     file_path,
                     target_height_mm=target_height_mm,
@@ -271,6 +301,7 @@ class _MeshToolsPlugin:
                         if isinstance(result["scale_applied"], dict)
                         else f"Model rescaled by {result['scale_applied']}x."
                     ),
+                    **watched.follow(result.get("path") or file_path, resized=True),
                 }
                 try:
                     from kiln_pro.plugins.git_render_tools import (
@@ -283,10 +314,10 @@ class _MeshToolsPlugin:
                 except ImportError:
                     return response
             except ValueError as exc:
-                return _error_dict(str(exc), code="INVALID_INPUT")
+                return _error_dict(_plain_words.sentence(exc), code="INVALID_INPUT")
             except Exception as exc:
                 logger.exception("Unexpected error in rescale_model")
-                return _error_dict(f"Unexpected error: {exc}", code="INTERNAL_ERROR")
+                return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
         # ---------------------------------------------------------------
         # Mesh analysis
@@ -317,7 +348,7 @@ class _MeshToolsPlugin:
             mm and, where two overlap, the volume they share (they print
             fused).  It is what a print-in-place part (gears in a ring, a
             pin in its knuckles) is designed against.  Bodies are numbered
-            as the fusion findings number them, and each one's centre, box
+            as the fusion findings number them, and each one's center, box
             and volume say which part it is.
 
             :param file_path: Path to a mesh (.stl, .obj, .glb, .3mf) or a CAD
@@ -362,7 +393,7 @@ class _MeshToolsPlugin:
                             "converted mesh."
                         )
                     return _error_dict(
-                        f"Could not read a mesh from this file: {reason}",
+                        f"Kiln couldn't read a mesh from this file: {reason}",
                         code="UNREADABLE_INPUT",
                     )
                 out = {"success": True, **result.to_dict()}
@@ -376,7 +407,7 @@ class _MeshToolsPlugin:
                     out["body_pairs"] = measure_body_pairs(file_path)
                 return out
             except Exception as exc:
-                return _error_dict(f"Mesh analysis failed: {exc}", code="ANALYSIS_ERROR")
+                return _error_dict(f"Kiln couldn't analyze the model: {_plain_words.said(exc)}.", code="ANALYSIS_ERROR")
 
         @mcp.tool(annotations=read_only("Detect mesh pockets"))
         def detect_mesh_pockets(
@@ -403,7 +434,7 @@ class _MeshToolsPlugin:
                 result = _detect(file_path, min_depth_mm=min_depth_mm)
                 return {"success": True, **result}
             except Exception as exc:
-                return _error_dict(f"Pocket detection failed: {exc}", code="DETECT_ERROR")
+                return _error_dict(f"Kiln couldn't find the pockets: {_plain_words.said(exc)}.", code="DETECT_ERROR")
 
         @mcp.tool(annotations=read_only("Analyze non-manifold edges"))
         def analyze_non_manifold_edges(file_path: str) -> dict:
@@ -450,21 +481,15 @@ class _MeshToolsPlugin:
                 census = count_non_manifold_edges(file_path)
             except Exception as exc:
                 # Not retryable: a file these parsers cannot read will not
-                # parse on the second attempt either, and the old generic
-                # code told an agent to keep trying.
+                # parse on the second attempt either.
                 return _error_dict(
-                    f"Edge analysis failed: {exc}", code="UNREADABLE_INPUT"
+                    f"Kiln couldn't analyze the edges: {_plain_words.said(exc)}.", code="UNREADABLE_INPUT"
                 )
 
             # Whether a conversion HAPPENED is the path changing, never the
-            # record being present.  ``resolve_mesh_input`` returns the input
-            # string unchanged for a mesh and a fresh temp path for CAD,
-            # whereas the record is honestly None for a cache entry whose
-            # sidecar predates it or went unreadable — so keying off the
-            # record would, on exactly that entry, report a converted STEP as
-            # "measured directly on your file".  That is the lie this whole
-            # branch exists to prevent, and it would surface only rarely,
-            # which is the worst way for it to surface.
+            # record being present: ``resolve_mesh_input`` returns the input
+            # string unchanged for a mesh and a fresh temp path for CAD, so a
+            # converted STEP is never reported as measured on the file itself.
             converted = file_path != source_path
             response: dict[str, Any] = {
                 "success": True,
@@ -525,15 +550,15 @@ class _MeshToolsPlugin:
                 result = cross_section_at_plane(file_path, **kwargs)
                 return {"success": True, **result.to_dict()}
             except FileNotFoundError as exc:
-                return _error_dict(str(exc), code="FILE_NOT_FOUND")
+                return _error_dict(_plain_words.sentence(exc), code="FILE_NOT_FOUND")
             except ValueError as exc:
-                return _error_dict(str(exc), code="INVALID_ARGS")
+                return _error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
             except Exception as exc:
-                return _error_dict(f"Cross-section failed: {exc}")
+                return _error_dict(f"Kiln couldn't make the cross-section: {_plain_words.said(exc)}.")
 
         @mcp.tool(annotations=read_only("Mesh quality scorecard"))
         def mesh_quality_scorecard(
-            file_path: str, material: str = "pla", printer_id: str = "",
+            file_path: str, material: str = "", printer_id: str = "",
         ) -> dict:
             """Assess a model — a review in words for a mesh, an intake
             report for a CAD file.  Neither carries a score or a grade.
@@ -567,8 +592,10 @@ class _MeshToolsPlugin:
 
             :param file_path: Path to a mesh (.stl, .obj, .glb) or a CAD file
                 (.step, .stp).
-            :param material: Material the printability verdict is judged for
-                (default ``"pla"``).
+            :param material: Material the printability verdict is judged for.
+                Left empty, no plastic is assumed: the verdict is checked with
+                general figures, no one plastic's, and ``no_plastic_named``
+                says so.
             :param printer_id: Optional printer the printability verdict is
                 judged for.
             :returns: Dict with the printability verdict and each area's notes
@@ -576,11 +603,9 @@ class _MeshToolsPlugin:
             """
             from kiln.server import _error_dict
 
-            # Routed by CONTENT, not by extension: a parser that believes the
-            # extension describes the file in the wrong format's vocabulary,
-            # which is how an STL reader once called a real STEP export
-            # corrupt.  The conversion door below still goes by extension —
-            # the report says so when the two disagree.
+            # Routed by CONTENT, not by extension.  The conversion door below
+            # still goes by extension; the report says so when the two
+            # disagree.
             from kiln.step_import import looks_like_step, resolve_mesh_input
 
             if looks_like_step(file_path):
@@ -592,32 +617,36 @@ class _MeshToolsPlugin:
                     return refusal
                 try:
                     from kiln.generation.validation import cad_intake_report
+                    from kiln.named_plastic import judged_for_any_plastic, say_when_unnamed
 
-                    return {
-                        "success": True,
-                        **cad_intake_report(
-                            file_path, mesh_path, conversion,
-                            material=material or "pla",
-                            printer_id=printer_id or None,
-                        ),
-                    }
+                    with judged_for_any_plastic(material) as plastic:
+                        return say_when_unnamed(material, {
+                            "success": True,
+                            **cad_intake_report(
+                                file_path, mesh_path, conversion,
+                                material=plastic,
+                                printer_id=printer_id or None,
+                            ),
+                        })
                 except Exception as exc:
-                    return _error_dict(f"CAD intake failed: {exc}")
+                    return _error_dict(f"Kiln couldn't read the drawing: {_plain_words.said(exc)}.")
 
             try:
                 from kiln.generation.validation import design_scorecard
+                from kiln.named_plastic import judged_for_any_plastic, say_when_unnamed
 
-                return {
-                    "success": True,
-                    "subject": "mesh",
-                    **design_scorecard(
-                        file_path,
-                        material=material or "pla",
-                        printer_id=printer_id or None,
-                    ),
-                }
+                with judged_for_any_plastic(material) as plastic:
+                    return say_when_unnamed(material, {
+                        "success": True,
+                        "subject": "mesh",
+                        **design_scorecard(
+                            file_path,
+                            material=plastic,
+                            printer_id=printer_id or None,
+                        ),
+                    })
             except Exception as exc:
-                return _error_dict(f"Scorecard generation failed: {exc}")
+                return _error_dict(f"Kiln couldn't build the scorecard: {_plain_words.said(exc)}.")
 
         @mcp.tool(annotations=read_only("Compare mesh versions"))
         def compare_mesh_versions(file_a: str, file_b: str) -> dict:
@@ -641,7 +670,7 @@ class _MeshToolsPlugin:
 
                 return {"success": True, **compare_meshes(file_a, file_b)}
             except Exception as exc:
-                return _error_dict(f"Mesh comparison failed: {exc}")
+                return _error_dict(f"Kiln couldn't compare the models: {_plain_words.said(exc)}.")
 
         # ---------------------------------------------------------------
         # Mesh repair
@@ -701,7 +730,7 @@ class _MeshToolsPlugin:
                 except ImportError:
                     return response
             except Exception as exc:
-                return _error_dict(f"Mesh repair failed: {exc}", code="REPAIR_ERROR")
+                return _error_dict(f"Kiln couldn't repair the model: {_plain_words.said(exc)}.", code="REPAIR_ERROR")
 
         @mcp.tool(annotations=destructive("Repair a mesh"))
         def repair_mesh(
@@ -811,7 +840,7 @@ class _MeshToolsPlugin:
                     return response
             except Exception as exc:
                 logger.exception("splice_mesh_at_z failed")
-                return _error_dict(f"Splice failed: {exc}", code="SPLICE_ERROR")
+                return _error_dict(f"Kiln couldn't splice the parts: {_plain_words.said(exc)}.", code="SPLICE_ERROR")
 
         @mcp.tool(annotations=destructive("Mirror a model"))
         def mirror_mesh_model(file_path: str, axis: str = "x", output_path: str = "") -> dict:
@@ -823,19 +852,23 @@ class _MeshToolsPlugin:
             :param file_path: Path to the STL file.
             :param axis: Axis to mirror ("x", "y", or "z", default "x").
             :param output_path: Output path (defaults to overwriting input).
-            :returns: Dict with mirror info.
+            :returns: Dict with mirror info; ``step_path`` is the mirrored
+                CAD when the part's CAD file sat beside it.
             """
             from kiln.server import _check_auth, _error_dict
 
             if err := _check_auth("generate"):
                 return err
             try:
+                from kiln.cad_follow import watch
                 from kiln.generation.validation import mirror_mesh
 
+                watched = watch(file_path)
                 response = {
                     "success": True,
                     **mirror_mesh(file_path, axis=axis, output_path=output_path or None),
                 }
+                response.update(watched.follow(response.get("path") or output_path or file_path, mirror=axis))
                 try:
                     from kiln_pro.plugins.git_render_tools import (
                         attach_inspect_bundle,
@@ -847,7 +880,7 @@ class _MeshToolsPlugin:
                 except ImportError:
                     return response
             except Exception as exc:
-                return _error_dict(f"Mirror failed: {exc}")
+                return _error_dict(f"Kiln couldn't mirror the model: {_plain_words.said(exc)}.")
 
         @mcp.tool(annotations=creates("Hollow a model"))
         def hollow_mesh_model(
@@ -892,7 +925,7 @@ class _MeshToolsPlugin:
                 except ImportError:
                     return response
             except Exception as exc:
-                return _error_dict(f"Hollowing failed: {exc}")
+                return _error_dict(f"Kiln couldn't hollow the model: {_plain_words.said(exc)}.")
 
         @mcp.tool(annotations=creates("Thicken walls"))
         def thicken_mesh_walls(
@@ -951,9 +984,9 @@ class _MeshToolsPlugin:
                     keep_hole_size=keep_hole_size,
                 )
             except ValueError as exc:
-                return _error_dict(f"Wall thickening failed: {exc}", code="INVALID_ARGS")
+                return _error_dict(f"Kiln couldn't thicken the walls: {_plain_words.said(exc)}.", code="INVALID_ARGS")
             except Exception as exc:
-                return _error_dict(f"Wall thickening failed: {exc}")
+                return _error_dict(f"Kiln couldn't thicken the walls: {_plain_words.said(exc)}.")
             if not reply.get("success"):
                 return _error_dict(
                     reply["message"], code=reply["code"],
@@ -1008,10 +1041,10 @@ class _MeshToolsPlugin:
             asked: a finish on the bed or facing down whose surface overhangs
             past what the printer bridges, and by how much.
 
-            A mesh with no CAD file behind it is refused: rounding on a mesh
-            left an open surface and a bigger part on every part measured.  A
-            part made from an OpenSCAD script is rounded in its script; the
-            refusal names it.
+            A mesh with no CAD file behind it is refused, since this tool
+            rounds edges only on the CAD file's exact faces.  A part made
+            from an OpenSCAD script is rounded in its script; the refusal
+            names it.
 
             AGENT DISPLAY CONTRACT: a result carries a before|after self-check
             of the part.  Look at it and write what changed before calling
@@ -1116,9 +1149,9 @@ class _MeshToolsPlugin:
         @mcp.tool(annotations=destructive("Scale a model to fit"))
         def scale_mesh_to_fit(
             file_path: str,
-            max_x_mm: float = 256.0,
-            max_y_mm: float = 256.0,
-            max_z_mm: float = 256.0,
+            max_x_mm: float | None = None,
+            max_y_mm: float | None = None,
+            max_z_mm: float | None = None,
             printer_id: str = "",
             output_path: str = "",
         ) -> dict:
@@ -1128,14 +1161,21 @@ class _MeshToolsPlugin:
             shrinks it to the largest size that fits.
 
             :param file_path: Path to mesh file (.stl).
-            :param max_x_mm: Maximum X dimension of build volume.
-            :param max_y_mm: Maximum Y dimension of build volume.
-            :param max_z_mm: Maximum Z dimension of build volume.
+            :param max_x_mm: Largest X size to fit, in mm.  Give all three,
+                or none.  With a printer on record for this person the part
+                is kept within that printer's bed whatever is given here; a
+                smaller size is kept.  With no printer and nothing given, a
+                256 mm cube is used and the reply says nobody chose it.
+            :param max_y_mm: Largest Y size to fit, in mm.
+            :param max_z_mm: Largest Z size to fit, in mm.
             :param printer_id: Optional printer: a supported model id, or the
                 name of a printer set up in Kiln.  When provided, its recorded
-                build volume replaces the explicit dimensions.
+                build volume replaces the explicit dimensions.  ``bed_used``
+                says which bed was used and where it came from.
             :param output_path: Output path. Defaults to overwriting input.
-            :returns: Dict with original/new dimensions and scale factor.
+            :returns: Dict with original/new dimensions and scale factor;
+                ``step_path`` is the resized CAD when the part's CAD file
+                sat beside it, so a CAD part stays a CAD part.
             """
             from kiln.arrival import hold
             from kiln.server import _check_auth, _error_dict
@@ -1143,13 +1183,20 @@ class _MeshToolsPlugin:
             if err := _check_auth("generate"):
                 return err
             try:
+                from kiln.cad_follow import watch
                 from kiln.generation.validation import scale_to_fit
                 held = hold(file_path)
-                resolved_model_id = None
-                resolved_volume = _resolve_tool_build_volume(printer_id)
-                if resolved_volume:
-                    resolved_model_id, build_volume = resolved_volume
-                    max_x_mm, max_y_mm, max_z_mm = build_volume
+                watched = watch(file_path)
+                typed = (
+                    (max_x_mm, max_y_mm, max_z_mm)
+                    if max_x_mm is not None and max_y_mm is not None and max_z_mm is not None
+                    else None
+                )
+                bed = bed_for_door(
+                    printer_id or None, stated=typed, default=default_plate(height=True), typed_may_shrink=True,
+                    instead="omit printer_id and pass explicit bed/plate dimensions",
+                )
+                max_x_mm, max_y_mm, max_z_mm = volume3(bed) or default_plate(height=True)
 
                 response = {
                     "success": True,
@@ -1162,10 +1209,11 @@ class _MeshToolsPlugin:
                     ),
                 }
                 held.follow(response.get("path") or output_path or file_path)
-                if resolved_model_id:
-                    response["bed_size_source"] = "printer_intelligence"
-                    response["bed_size_model_id"] = resolved_model_id
-                    response["bed_dims_mm"] = [max_x_mm, max_y_mm, max_z_mm]
+                made = response.get("path") or output_path or file_path
+                if not response.get("already_fits") or not _same_file(made, file_path):
+                    response.update(watched.follow(made, resized=not response.get("already_fits")))
+                response.update(printer_fields(bed))
+                response[REPLY_KEY] = bed.to_dict()
                 try:
                     from kiln_pro.plugins.git_render_tools import (
                         attach_inspect_bundle,
@@ -1177,15 +1225,15 @@ class _MeshToolsPlugin:
                 except ImportError:
                     return response
             except ValueError as exc:
-                return _error_dict(str(exc), code="INVALID_ARGS")
+                return _error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
             except Exception as exc:
-                return _error_dict(f"Scale failed: {exc}")
+                return _error_dict(f"Kiln couldn't rescale the model: {_plain_words.said(exc)}.")
 
         @mcp.tool(annotations=destructive("Center a model on the bed"))
         def center_model_on_bed(
             file_path: str,
-            bed_x_mm: float = 256.0,
-            bed_y_mm: float = 256.0,
+            bed_x_mm: float | None = None,
+            bed_y_mm: float | None = None,
             printer_id: str = "",
             output_path: str = "",
         ) -> dict:
@@ -1195,11 +1243,16 @@ class _MeshToolsPlugin:
             lowest point touching the build plate.
 
             :param file_path: Path to the STL file.
-            :param bed_x_mm: Build plate X dimension (default 256).
-            :param bed_y_mm: Build plate Y dimension (default 256).
+            :param bed_x_mm: Build plate X dimension, in mm.  Give both, or
+                neither.  With a printer on record for this person the part
+                is centered on that printer's bed whatever is given here; a
+                smaller size is kept.  With no printer and nothing given, a
+                256 mm plate is used and the reply says nobody chose it.
+            :param bed_y_mm: Build plate Y dimension, in mm.
             :param printer_id: Optional printer: a supported model id, or the
                 name of a printer set up in Kiln.  When provided, its recorded
-                bed size replaces the explicit dimensions.
+                bed size replaces the explicit dimensions.  ``bed_used`` says
+                which bed was used and where it came from.
             :param output_path: Output path (defaults to overwriting input).
             :returns: Dict with translation applied.
             """
@@ -1208,12 +1261,15 @@ class _MeshToolsPlugin:
             if err := _check_auth("generate"):
                 return err
             try:
+                from kiln.assumed_bed import plate_for_door
+                from kiln.cad_follow import watch
                 from kiln.generation.validation import center_on_bed
-                resolved_model_id = None
-                resolved_volume = _resolve_tool_build_volume(printer_id)
-                if resolved_volume:
-                    resolved_model_id, build_volume = resolved_volume
-                    bed_x_mm, bed_y_mm = build_volume[0], build_volume[1]
+
+                watched = watch(file_path)
+                bed, bed_x_mm, bed_y_mm, _plate_printer = plate_for_door(
+                    printer_id or None, bed_x_mm, bed_y_mm,
+                    instead="omit printer_id and pass explicit bed dimensions",
+                )
 
                 response = {
                     "success": True,
@@ -1224,10 +1280,13 @@ class _MeshToolsPlugin:
                         output_path=output_path or None,
                     ),
                 }
-                if resolved_model_id:
-                    response["bed_size_source"] = "printer_intelligence"
-                    response["bed_size_model_id"] = resolved_model_id
-                    response["bed_dims_mm"] = [bed_x_mm, bed_y_mm]
+                response.update(watched.follow(response.get("path") or output_path or file_path))
+                fields = printer_fields(bed)
+                if fields:
+                    # A plate: its two lengths, the bed that was centered on.
+                    fields["bed_dims_mm"] = [bed_x_mm, bed_y_mm]
+                response.update(fields)
+                response[REPLY_KEY] = bed.to_dict()
                 try:
                     from kiln_pro.plugins.git_render_tools import (
                         attach_inspect_bundle,
@@ -1239,9 +1298,9 @@ class _MeshToolsPlugin:
                 except ImportError:
                     return response
             except ValueError as exc:
-                return _error_dict(str(exc), code="INVALID_ARGS")
+                return _error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
             except Exception as exc:
-                return _error_dict(f"Centering failed: {exc}")
+                return _error_dict(f"Kiln couldn't center the model: {_plain_words.said(exc)}.")
 
         # ---------------------------------------------------------------
         # Mesh composition (merge, boolean, primitives)
@@ -1288,7 +1347,7 @@ class _MeshToolsPlugin:
                 except ImportError:
                     return response
             except Exception as exc:
-                return _error_dict(f"Composition failed: {exc}", code="COMPOSE_ERROR")
+                return _error_dict(f"Kiln couldn't combine the parts: {_plain_words.said(exc)}.", code="COMPOSE_ERROR")
 
         @mcp.tool(annotations=creates("Merge mesh files"))
         def merge_mesh_files(
@@ -1327,7 +1386,7 @@ class _MeshToolsPlugin:
                 except ImportError:
                     return response
             except Exception as exc:
-                return _error_dict(f"Merge failed: {exc}")
+                return _error_dict(f"Kiln couldn't merge the files: {_plain_words.said(exc)}.")
 
         @mcp.tool(annotations=creates("Boolean mesh operation"))
         def boolean_mesh_op(
@@ -1388,11 +1447,11 @@ class _MeshToolsPlugin:
                 except ImportError:
                     return response
             except FileNotFoundError as exc:
-                return _error_dict(str(exc), code="FILE_NOT_FOUND")
+                return _error_dict(_plain_words.sentence(exc), code="FILE_NOT_FOUND")
             except ValueError as exc:
-                return _error_dict(str(exc), code="INVALID_ARGS")
+                return _error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
             except Exception as exc:
-                return _error_dict(f"Boolean operation failed: {exc}")
+                return _error_dict(f"Kiln couldn't combine the shapes: {_plain_words.said(exc)}.")
 
         @mcp.tool(annotations=creates("Compose a part from primitives"))
         def compose_part_from_primitives(
@@ -1403,6 +1462,7 @@ class _MeshToolsPlugin:
             bed_y_mm: float = 256.0,
             printer_id: str = "",
             goal_id: str = "",
+            idea: str = "",
         ) -> dict:
             """Build a functional part by composing geometric primitives with booleans.
 
@@ -1448,6 +1508,10 @@ class _MeshToolsPlugin:
             :param goal_id: The saved goal's id from ``design_session``, so this make
                 is recorded against the goal and checked against it. Empty when
                 there is no goal.
+            :param idea: What the person asked for, in a short sentence of their
+                own words (``"a bracket that holds a shelf to the wall"``).  With
+                no ``goal_id``, Kiln keeps it as what the object is, as
+                ``design_session`` does.  Leave it empty rather than guess.
             :param operations: The part as a tree of operation dicts.  A
                 primitive is ``{"type": "primitive", "shape": ..., "params": {...}}``
                 with optional ``"translate": [x,y,z]`` and ``"rotate": [rx,ry,rz]``;
@@ -1509,7 +1573,7 @@ class _MeshToolsPlugin:
                             # will still catch off-bed geometry.
                             response["bed_centered"] = False
                             response.setdefault("warnings", []).append(
-                                f"bed-centering failed: {exc}"
+                                f"bed-centering failed: {_plain_words.said(exc)}"
                             )
                 # One part was asked for — a multi-body result means some
                 # primitive ended flush/tangent instead of overlapping.
@@ -1532,9 +1596,9 @@ class _MeshToolsPlugin:
                 except ImportError:
                     return response
             except ValueError as exc:
-                return _error_dict(str(exc), code="INVALID_ARGS")
+                return _error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
             except Exception as exc:
-                return _error_dict(f"Composition failed: {exc}")
+                return _error_dict(f"Kiln couldn't combine the parts: {_plain_words.said(exc)}.")
 
         # ---------------------------------------------------------------
         # Mesh splitting and cleanup
@@ -1594,7 +1658,7 @@ class _MeshToolsPlugin:
                 except ImportError:
                     return response
             except Exception as exc:
-                return _error_dict(f"Split failed: {exc}")
+                return _error_dict(f"Kiln couldn't split the model: {_plain_words.said(exc)}.")
 
         @mcp.tool(annotations=destructive("Remove floating regions"))
         def remove_mesh_floating_regions(
@@ -1643,13 +1707,14 @@ class _MeshToolsPlugin:
                 except ImportError:
                     return response
             except Exception as exc:
-                return _error_dict(f"Floating region removal failed: {exc}")
+                return _error_dict(f"Kiln couldn't remove the loose pieces: {_plain_words.said(exc)}.")
 
         @mcp.tool(annotations=creates("Simplify a mesh"))
         def simplify_mesh_model(
             file_path: str,
             target_ratio: float = 0.5,
             output_path: str = "",
+            max_megabytes: float = 0,
         ) -> dict:
             """Reduce a mesh's triangle count, keeping its shape, for faster slicing or a smaller file.
 
@@ -1677,8 +1742,21 @@ class _MeshToolsPlugin:
             STL.  A 3MF with more than one color or object is refused,
             since the STL would lose them.
 
+            To make a model fit a size limit (the largest model a Kiln
+            account keeps, the largest file a print service quotes), pass
+            ``max_megabytes``: the file written is at most that large, as
+            close to the original as that allows, or nothing is written and
+            the reply says how close it came.  ``summary`` says the size
+            before and after and how closely the two look the same: show
+            it, with the before and after pictures, and save the slimmer
+            copy as the next version only once the person says yes.  The
+            original is never replaced.
+
             :param file_path: Path to the mesh.
             :param target_ratio: Fraction of the triangles to keep (0.01-1.0).
+                Not read when ``max_megabytes`` is given.
+            :param max_megabytes: The largest the file written may be, in
+                megabytes.  Left at 0, ``target_ratio`` decides.
             :param output_path: Where to write the result.  Left empty, it
                 is named ``<name>_simplified`` and ``path`` says where it
                 was saved (Kiln's own files folder when the servers made it).
@@ -1700,7 +1778,10 @@ class _MeshToolsPlugin:
             try:
                 from kiln._pro_simplify_bridge import simplify
 
-                reply = simplify(file_path, target_ratio=target_ratio, output_path=output_path)
+                reply = simplify(
+                    file_path, target_ratio=target_ratio, output_path=output_path,
+                    max_megabytes=max_megabytes,
+                )
                 if reply.get("success") is not True:
                     if "message" not in reply:
                         # A miss worded for a person, or the servers' own
@@ -1708,7 +1789,7 @@ class _MeshToolsPlugin:
                         return reply
                     return _error_dict(
                         reply["message"], code=reply["code"],
-                        extra={k: reply[k] for k in ("attempts",) if k in reply},
+                        extra={k: reply[k] for k in ("attempts", "asked_bytes", "reached_bytes") if k in reply},
                     )
                 response = {**reply, "success": True}
                 try:
@@ -1723,7 +1804,7 @@ class _MeshToolsPlugin:
                 except ImportError:
                     return response
             except Exception as exc:
-                return _error_dict(f"Mesh simplification failed: {exc}")
+                return _error_dict(f"Kiln couldn't simplify the model: {_plain_words.said(exc)}.")
 
         # ---------------------------------------------------------------
         # Mesh export / import
@@ -1768,7 +1849,7 @@ class _MeshToolsPlugin:
                     "message": message,
                 }
             except Exception as exc:
-                return _error_dict(f"3MF export failed: {exc}", code="EXPORT_ERROR")
+                return _error_dict(f"Kiln couldn't export the 3MF: {_plain_words.said(exc)}.", code="EXPORT_ERROR")
 
         @mcp.tool(annotations=creates("Extract a model from 3MF"))
         def extract_model_from_3mf(file_path: str, output_path: str = "") -> dict:
@@ -1812,15 +1893,15 @@ class _MeshToolsPlugin:
                 except ImportError:
                     return response
             except FileNotFoundError as exc:
-                return _error_dict(str(exc), code="FILE_NOT_FOUND")
+                return _error_dict(_plain_words.sentence(exc), code="FILE_NOT_FOUND")
             except Exception as exc:
-                msg = f"3MF extraction failed: {exc}"
+                msg = f"3MF extraction failed: {_plain_words.said(exc)}"
                 result = _error_dict(msg, code="EXTRACT_ERROR")
                 if "no mesh geometry" in str(exc).lower():
                     result["hint"] = (
-                        "This .gcode.3mf has no mesh data. Use list_plate_objects() "
+                        "This .gcode.3mf has no mesh data. Use `list_plate_objects` "
                         "to see what objects are on the plate, then "
-                        "extract_plate_object() to extract one object's G-code."
+                        "`extract_plate_object` to extract one object's G-code."
                     )
                 return result
 
@@ -1883,7 +1964,7 @@ class _MeshToolsPlugin:
             if not local_stage.enabled():
                 return _error_dict(
                     "Kiln's inline 3D stage is switched off on this install "
-                    "(KILN_NO_LOCAL_STAGE is set); visualize_model gives still "
+                    "(KILN_NO_LOCAL_STAGE is set); `visualize_model` gives still "
                     "pictures and a browser stage link instead.",
                     code="STAGE_OFF",
                 )
@@ -1922,7 +2003,7 @@ class _MeshToolsPlugin:
                 "shows": shows,
                 "message": (
                     f"Kiln's 3D stage shows {shows}. `shown` says whether the "
-                    "host drew the inline panel or the viewer_url is the stage "
+                    "host drew the inline panel or the `viewer_url` is the stage "
                     "for now. Before a print, once the person has looked, issue "
                     "the preview token for this same file."
                 ),
@@ -1930,14 +2011,19 @@ class _MeshToolsPlugin:
             # Which way up it stands, judged but never rewritten here: this
             # door writes no geometry, so a part that lies wrong is shown as
             # it is and the result says what turn stands it (kiln.arrival_pose).
+            from kiln.arrival import announce
+            from kiln.stage_link import _SLICED_SUFFIXES
+
+            # A file that arrived from a generator or a marketplace says
+            # where it came from (kiln.arrival).
+            announce(result, file_path)
+            if os.path.splitext(staged)[1].lower() in _SLICED_SUFFIXES:
+                # A sliced file drawn from its own lines stands the way its
+                # slicer placed it: there is no pose to judge.
+                return result
             from kiln.arrival_pose import stand_up
 
             pose = stand_up(mesh_input, may_turn=False)
-            # A file that arrived from a generator or a marketplace says
-            # where it came from (kiln.arrival).
-            from kiln.arrival import announce
-
-            announce(result, file_path)
             result["pose"] = {k: v for k, v in pose.items() if k not in ("schema", "judged_at")}
             return result
 
@@ -1948,7 +2034,7 @@ class _MeshToolsPlugin:
         @mcp.tool(annotations=read_only("Estimate printed weight"))
         def estimate_mesh_weight(
             file_path: str,
-            material: str = "pla",
+            material: str = "",
             infill_percent: float = 20.0,
             wall_thickness_mm: float = 1.2,
         ) -> dict:
@@ -1961,6 +2047,7 @@ class _MeshToolsPlugin:
             :param file_path: Path to a mesh (.stl, .obj, .glb, .3mf) or a CAD
                 file (.step, .stp), which is converted automatically.
             :param material: Material name (pla, abs, petg, tpu, nylon, etc.).
+                Name it: called without one, Kiln asks which and works nothing out.
             :param infill_percent: Infill percentage 0-100 (default 20).
             :param wall_thickness_mm: Perimeter wall thickness in mm (default 1.2).
             :returns: Dict with volume, weight estimates, bounding box.
@@ -1969,6 +2056,10 @@ class _MeshToolsPlugin:
 
             if err := _check_auth("design:analyze"):
                 return err
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             # STEP in, mesh out — the one shared door, so a part that arrives
             # as CAD is estimated as it is instead of refused layers down.
             from kiln.step_import import resolve_mesh_input
@@ -1988,18 +2079,18 @@ class _MeshToolsPlugin:
                 )
                 return {"success": True, **result.to_dict()}
             except FileNotFoundError as exc:
-                return _error_dict(str(exc), code="FILE_NOT_FOUND")
+                return _error_dict(_plain_words.sentence(exc), code="FILE_NOT_FOUND")
             except ValueError as exc:
-                return _error_dict(str(exc), code="INVALID_ARGS")
+                return _error_dict(_plain_words.sentence(exc), code="INVALID_ARGS")
             except Exception as exc:
-                return _error_dict(f"Weight estimation failed: {exc}")
+                return _error_dict(f"Kiln couldn't estimate the weight: {_plain_words.said(exc)}.")
 
         @mcp.tool(annotations=read_only("Estimate print time"))
         def estimate_mesh_print_time(
             file_path: str,
             layer_height_mm: float = 0.2,
             print_speed_mm_s: float = 60.0,
-            material: str = "pla",
+            material: str = "",
         ) -> dict:
             """Rough print time estimate from mesh geometry (STL/OBJ/GLB; a STEP file is converted first).
 
@@ -2016,10 +2107,15 @@ class _MeshToolsPlugin:
                 file (.step, .stp), which is converted automatically.
             :param layer_height_mm: Layer height for slicing.
             :param print_speed_mm_s: Average print speed in mm/s.
-            :param material: Material hint (affects per-layer overhead).
+            :param material: The plastic the time is for (affects per-layer overhead).
+                Name it: called without one, Kiln asks which and works nothing out.
             :returns: Dict with estimated time, its range, layer count,
                 deposited plastic, assumptions, and note.
             """
+            from kiln.named_plastic import ask_when_unnamed
+
+            if ask := ask_when_unnamed(material):
+                return ask
             from kiln.server import _error_dict
 
             # STEP in, mesh out — the one shared door, so a part that arrives
@@ -2043,7 +2139,7 @@ class _MeshToolsPlugin:
                     ),
                 }
             except Exception as exc:
-                return _error_dict(f"Time estimate failed: {exc}")
+                return _error_dict(f"Kiln couldn't estimate the print time: {_plain_words.said(exc)}.")
 
 
 plugin = _MeshToolsPlugin()

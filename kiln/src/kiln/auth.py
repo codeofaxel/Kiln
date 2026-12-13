@@ -41,6 +41,8 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any, Literal
 
+from kiln import plain_words as _plain_words
+
 logger = logging.getLogger(__name__)
 
 # Prefix for generated keys
@@ -77,9 +79,20 @@ _SCOPE_ALIAS_TO_CANONICAL: dict[str, str] = {
     "memory": "write",
     "learning": "write",
     "printer_control": "write",
+    "control": "write",
     "print_service": "write",
     "publish": "write",
     "revenue": "write",
+    # Design scopes: the ones that only read a design, then the ones that
+    # write a new file.
+    "design:analyze": "read",
+    "design:search": "read",
+    "design:optimize": "read",
+    "design:generate": "write",
+    "design:compose": "write",
+    "design:merge": "write",
+    "design:arrange": "write",
+    "design:decorate": "write",
 }
 
 
@@ -458,7 +471,8 @@ class AuthManager:
             return {
                 "authenticated": False,
                 "auth_enabled": True,
-                "error": str(exc),
+                "error": _plain_words.sentence(exc),
+                **_plain_words.detail_field(exc),
             }
 
     def create_key_with_role(

@@ -17,13 +17,13 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.generation.base import (
     GenerationError,
     GenerationJob,
@@ -170,141 +170,63 @@ def _supports_library_flag(binary: str) -> bool:  # noqa: ARG001 — kept for ol
     return False
 
 
-_MACOS_APP_PATH = "/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD" if sys.platform == "darwin" else ""
-# Versioned installs (e.g., OpenSCAD-2021.01.app)
-_MACOS_VERSIONED_PATTERN = "/Applications/OpenSCAD-*.app/Contents/MacOS/OpenSCAD" if sys.platform == "darwin" else ""
-
-# Install / repair hint surfaced in error messages.  Names the ARM-native
-# `openscad@snapshot` cask and the Rosetta fallback so a fresh Apple
-# Silicon Mac without Rosetta installed gets actionable guidance instead
-# of the OS's "Bad CPU type in executable" puke.
-_OPENSCAD_INSTALL_HINT = (
-    "Install or repair OpenSCAD:\n"
-    "  macOS:  brew install --cask openscad@snapshot   "
-    "(ARM-native; or 'softwareupdate --install-rosetta --agree-to-license')\n"
-    "  Linux:  sudo snap install openscad --edge       (or: apt install openscad)\n"
-    "  Windows: https://openscad.org/downloads"
-)
-
-
 def _find_openscad(explicit_path: str | None = None) -> str:
-    """Locate the OpenSCAD binary.
+    """The OpenSCAD this make uses: :func:`kiln.openscad_setup.ensure_openscad`.
 
-    Args:
-        explicit_path: If provided, verify it exists and is executable.
-
-    Returns:
-        Absolute path to the OpenSCAD binary.
+    Every door shares that one search, so the make, its preview and
+    ``kiln doctor`` agree on the copy.  On a Mac with no copy that will do,
+    Kiln sets up its own before the make goes on.
 
     Raises:
-        GenerationError: If no binary is found, or if every candidate
-            exists but can't execute (e.g., x86_64 binary on Apple
-            Silicon without Rosetta).
+        GenerationError: ``OPENSCAD_NOT_FOUND`` when none is here (or a path
+            the caller named is missing), ``OPENSCAD_NOT_RUNNABLE`` when
+            copies are here and none will run, ``OPENSCAD_QUARANTINED`` when
+            macOS is blocking an app that was just downloaded.
     """
-    # Lazy-import the cached probe from emboss_generator so the OS's
-    # EBADARCH (`Bad CPU type in executable`) surfaces as a clean
-    # GenerationError with an install hint instead of bubbling out of
-    # the first subprocess that actually tries to compile.
+    from kiln.openscad_setup import OpenSCADNotFound, ensure_openscad
+
     try:
-        from kiln.emboss_generator import _probe_openscad_runs as _probe
-    except Exception:  # pragma: no cover -- emboss_generator import is stable
-        _probe = None  # type: ignore[assignment]
+        return ensure_openscad(explicit_path).path
+    except OpenSCADNotFound as exc:
+        raise _not_found_error(exc) from exc
 
-    attempted: list[tuple[str, str]] = []
 
-    def _accept(candidate: str) -> str | None:
-        """Return *candidate* if it actually runs; else record reason."""
-        if _probe is None:
-            return candidate
-        ok, reason = _probe(candidate)
-        if ok:
-            return candidate
-        attempted.append((candidate, reason or "openscad --version failed"))
-        return None
+def _not_found_error(exc: Any) -> GenerationError:
+    """The sentence and code for an :class:`~kiln.openscad_setup.OpenSCADNotFound`."""
+    from kiln.openscad_setup import install_hint
+    from kiln.runtime_env import is_hosted_multitenant
 
-    if explicit_path:
-        if not os.path.isfile(explicit_path) or not os.access(explicit_path, os.X_OK):
-            raise GenerationError(
-                f"OpenSCAD binary not found at {explicit_path}",
-                code="OPENSCAD_NOT_FOUND",
-            )
-        result = _accept(explicit_path)
-        if result:
-            return result
-        # Path exists + is executable but the probe rejected it.
-        # Surface the OS's reason and the install hint together so
-        # the operator can act without grepping the stack.
-        reason = attempted[-1][1] if attempted else "openscad --version failed"
-        raise GenerationError(
-            f"OpenSCAD binary at {explicit_path} cannot execute:\n"
-            f"  {reason}\n"
-            f"{_OPENSCAD_INSTALL_HINT}",
+    if is_hosted_multitenant():
+        # On Kiln's servers the copy is Kiln's own: nothing on the person's
+        # computer is involved, so nothing there is theirs to install or fix.
+        return GenerationError(
+            "Kiln's servers couldn't run OpenSCAD for this just now. Nothing on your side needs "
+            "changing; try again in a minute.",
+            code="OPENSCAD_NOT_RUNNABLE" if exc.tried else "OPENSCAD_NOT_FOUND",
+        )
+    hint = install_hint()
+    if exc.named:
+        if exc.why == "missing":
+            return GenerationError(f"OpenSCAD binary not found at {exc.named}", code="OPENSCAD_NOT_FOUND")
+        return GenerationError(
+            f"The OpenSCAD program at {exc.named} won't run: {exc.tried[-1][1]}. {hint}",
             code="OPENSCAD_NOT_RUNNABLE",
         )
-
-    # Environment override.  A packaged or sandboxed install can point this at
-    # a known-good OpenSCAD so the make path never depends on a system install.
-    # Soft: if it's set but won't run (missing / wrong arch), fall through to
-    # the normal search rather than failing, so a stale value never bricks a
-    # machine that does have OpenSCAD.  Same env var the emboss path honors.
-    env_path = os.environ.get("KILN_OPENSCAD_PATH")
-    if env_path and os.path.isfile(env_path) and os.access(env_path, os.X_OK):
-        result = _accept(env_path)
-        if result:
-            return result
-
-    # Check PATH.
-    which = shutil.which("openscad")
-    if which:
-        result = _accept(which)
-        if result:
-            return result
-
-    # Check macOS application bundle.
-    if _MACOS_APP_PATH and os.path.isfile(_MACOS_APP_PATH) and os.access(_MACOS_APP_PATH, os.X_OK):
-        result = _accept(_MACOS_APP_PATH)
-        if result:
-            return result
-
-    # Check versioned macOS app bundles (e.g., OpenSCAD-2021.01.app).
-    if _MACOS_VERSIONED_PATTERN:
-        import glob as _glob
-
-        matches = sorted(_glob.glob(_MACOS_VERSIONED_PATTERN), reverse=True)
-        any_executable = False
-        for match in matches:
-            if os.path.isfile(match) and os.access(match, os.X_OK):
-                any_executable = True
-                result = _accept(match)
-                if result:
-                    return result
-        # If versioned apps exist but NONE were executable, it's Gatekeeper
-        # — not an arch problem.  The probe-failure path below covers the
-        # "executable but won't run" arch case.
-        if matches and not any_executable:
-            app_path = matches[0].split("/Contents/")[0]
-            raise GenerationError(
-                f"OpenSCAD found at {app_path} but cannot execute.\n"
-                f"macOS Gatekeeper may be blocking it. Fix with:\n"
-                f'  xattr -dr com.apple.quarantine "{app_path}"\n'
-                f"Then retry the operation.",
-                code="OPENSCAD_QUARANTINED",
-            )
-
-    if attempted:
-        attempted_msg = "\n".join(f"  - {path} -> {reason}" for path, reason in attempted)
-        raise GenerationError(
-            f"OpenSCAD found on this machine but no candidate could execute:\n"
-            f"{attempted_msg}\n\n"
-            f"{_OPENSCAD_INSTALL_HINT}",
+    blocked = [path for path, why in exc.tried if why == "not executable" and ".app/" in path]
+    if blocked and len(blocked) == len(exc.tried):
+        app_path = blocked[0].split("/Contents/")[0]
+        return GenerationError(
+            f"OpenSCAD is at {app_path}, but it won't run. macOS Gatekeeper may be blocking it. "
+            f'Fix with: `xattr -dr com.apple.quarantine "{app_path}"`, then try again.',
+            code="OPENSCAD_QUARANTINED",
+        )
+    if exc.tried:
+        listed = "; ".join(f"{path} ({why})" for path, why in exc.tried)
+        return GenerationError(
+            f"OpenSCAD is on this computer, but none of its copies would run: {listed}. {hint}",
             code="OPENSCAD_NOT_RUNNABLE",
         )
-
-    raise GenerationError(
-        f"OpenSCAD not found.\n{_OPENSCAD_INSTALL_HINT}\n"
-        f"Or set the binary path explicitly.",
-        code="OPENSCAD_NOT_FOUND",
-    )
+    return GenerationError(f"OpenSCAD was not found on this computer. {hint}", code="OPENSCAD_NOT_FOUND")
 
 
 class OpenSCADProvider(GenerationProvider):
@@ -462,7 +384,7 @@ class OpenSCADProvider(GenerationProvider):
                     return job
                 except OSError as exc:
                     raise GenerationError(
-                        f"Failed to run OpenSCAD: {exc}",
+                        f"Kiln couldn't run OpenSCAD: {_plain_words.said(exc)}.",
                         code="OPENSCAD_EXEC_ERROR",
                     ) from exc
             finally:
@@ -492,6 +414,7 @@ class OpenSCADProvider(GenerationProvider):
                     created_at=time.time(),
                     format=format,
                     error=error,
+                    error_code="OPENSCAD_REFUSED_INPUT" if refused else None,
                 )
                 records.put(JobRecord.from_job(job))
                 return job
@@ -524,6 +447,10 @@ class OpenSCADProvider(GenerationProvider):
                 job.settings_read = list(resolution.lines)
                 job.corrected_source = resolution.apply(given) or resolution.source
             job.notes = scad_notes(result.stderr)
+            kept = getattr(result, "fast_engine_kept", None)
+            if kept:
+                job.fast_engine_kept = kept
+                job.notes.append(kept)
             record = JobRecord.from_job(job)
             records.keep_result(record, out_path)
             records.put(record)
@@ -637,18 +564,17 @@ class OpenSCADProvider(GenerationProvider):
             )
         else:
             raise GenerationError(
-                f"Cannot render preview for {ext!r} files. Supported: .stl, .scad",
+                f"Kiln can't draw a preview of {ext!r} files; it draws .stl and .scad files.",
                 code="UNSUPPORTED_FORMAT",
             )
 
     def _require_binary(self) -> str:
         """Return the OpenSCAD binary path or raise if unavailable."""
         if not self._binary:
+            from kiln.openscad_setup import install_hint
+
             raise GenerationError(
-                "OpenSCAD not found. Install it:\n"
-                "  Linux/WSL: apt install openscad\n"
-                "  macOS: brew install openscad\n"
-                "  Or download from https://openscad.org",
+                f"OpenSCAD was not found on this computer. {install_hint()}",
                 code="OPENSCAD_NOT_FOUND",
             )
         return self._binary
@@ -703,7 +629,7 @@ class OpenSCADProvider(GenerationProvider):
             ) from None
         except OSError as exc:
             raise GenerationError(
-                f"Failed to run OpenSCAD for preview: {exc}",
+                f"Kiln couldn't run OpenSCAD to draw the preview: {_plain_words.said(exc)}.",
                 code="OPENSCAD_EXEC_ERROR",
             ) from exc
         finally:
@@ -890,7 +816,7 @@ class OpenSCADProvider(GenerationProvider):
                 ) from None
             except OSError as exc:
                 raise GenerationError(
-                    f"Failed to run OpenSCAD for boolean: {exc}",
+                    f"Kiln couldn't run OpenSCAD to combine the shapes: {_plain_words.said(exc)}.",
                     code="OPENSCAD_EXEC_ERROR",
                 ) from exc
 
@@ -957,7 +883,7 @@ def _python_boolean_fallback(
 
     if not body_tris or not cutter_verts:
         raise GenerationError(
-            "Failed to parse input STLs for Python boolean fallback.",
+            "Kiln couldn't read the parts to combine them.",
             code="BOOL_FALLBACK_PARSE",
         )
 
@@ -1216,7 +1142,7 @@ def compose_from_primitives(
         )
         if result.returncode != 0:
             raise GenerationError(
-                f"OpenSCAD compilation failed: {result.stderr[:500]}",
+                f"OpenSCAD couldn't build the model. It said: {result.stderr[:500]}",
                 code="OPENSCAD_COMPILE_ERROR",
             )
     except subprocess.TimeoutExpired as exc:

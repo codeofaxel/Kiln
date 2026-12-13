@@ -2,22 +2,9 @@
 
 ``match_requirements`` and ``use_case_implies_skin_contact`` read the user's
 own sentence against the trigger vocabularies in
-``data/design_knowledge/functional_requirements.json``.  Matched as bare
-substrings those triggers fired from inside ordinary words, and several of the
-collisions were with this project's most common vocabulary:
-
-    "art"    inside *part*          -> a part for my printer was decorative
-    "mate"   inside *material*      -> the material list was a precision fit
-    "eat"    inside *heat*          -> a heat-resistant bracket was food contact
-    "soft"   inside *software*      -> a software enclosure needed TPU
-    "hang"   inside *change*        -> change the color was load bearing
-    "hot"    inside *photo*         -> a photo frame was a hot environment
-    "oven"   inside *proven*        -> a proven recipe was an oven
-    "engine" inside *engineering*   -> an engineering bracket was an engine bay
-    "ring"   inside *engineering*   -> and it was worn against skin
-
-These reach every install: the constraint sets steer material choice, and the
-skin caution is prepended to ``recommend_material``'s reasoning.
+``data/design_knowledge/functional_requirements.json``.  Triggers are matched
+as whole words, so a trigger never fires from inside a longer word; the tests
+below pin this for every profile and for the skin-contact caution.
 """
 from __future__ import annotations
 
@@ -128,10 +115,8 @@ def test_real_requirements_are_still_matched(text, expected):
     "a structural gusset",
 ])
 def test_stating_a_load_reads_as_load_bearing(text):
-    """The profile listed "load bearing" as a phrase but had no bare "load"
-    trigger, so a part that states its load was caught only by the word
-    "support".  Under-calling structural duty is the dangerous direction: a
-    wrong yes over-builds a part, a wrong no ships a shelf in PLA."""
+    """A part whose sentence states the load it carries is recognized as
+    load-bearing."""
     assert "load_bearing" in _ids(text)
 
 

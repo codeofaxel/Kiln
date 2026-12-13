@@ -220,7 +220,7 @@ def test_unreachable_board_reports_offline_not_raise() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 401 / expiry -- the behaviour that must never reach the user
+# 401 / expiry -- the behavior that must never reach the user
 # ---------------------------------------------------------------------------
 
 
@@ -255,7 +255,7 @@ def test_persistent_401_eventually_raises_rather_than_looping() -> None:
     fake = _rrf3(rr_model=(401, "Unauthorized"), rr_status=(401, "Unauthorized"))
     adapter = fake.install(_adapter())
 
-    with pytest.raises(PrinterError, match="HTTP 401"):
+    with pytest.raises(PrinterError, match="didn't accept Kiln's password"):
         adapter.get_state()
 
     # One re-auth attempt per request, never an unbounded retry storm.
@@ -321,7 +321,7 @@ def test_non_duet_host_gets_an_actionable_error() -> None:
     fake = _rrf3(rr_model=(404, "nope"), rr_status=(404, "nope"))
     adapter = fake.install(_adapter())
 
-    with pytest.raises(PrinterError, match="does not look like a Duet"):
+    with pytest.raises(PrinterError, match="not the way a Duet"):
         adapter.get_state()
 
 
@@ -743,7 +743,7 @@ def test_delete_file_failure_raises() -> None:
     fake = _rrf3(rr_delete={"err": 1})
     adapter = fake.install(_adapter())
 
-    with pytest.raises(PrinterError, match="Could not delete"):
+    with pytest.raises(PrinterError, match="couldn't delete"):
         adapter.delete_file("old.gcode")
 
 
@@ -985,7 +985,7 @@ def test_an_unnamed_machine_is_held_to_the_floor_until_it_is_named() -> None:
     fake = _rrf3()
     adapter = fake.install(_adapter())
 
-    with pytest.raises(PrinterError, match="has not been told this printer's model"):
+    with pytest.raises(PrinterError, match="hasn't been told this printer's model"):
         adapter.set_tool_temp(450)
     assert fake.gcodes() == []
 
@@ -994,7 +994,7 @@ def test_temperature_above_the_ceiling_is_refused() -> None:
     fake = _rrf3()
     adapter = fake.install(_adapter())
 
-    with pytest.raises(PrinterError, match="exceeds safety limit"):
+    with pytest.raises(PrinterError, match=r"is above .*safety limit"):
         adapter.set_tool_temp(900)
     assert fake.gcodes() == []
 
@@ -1015,7 +1015,7 @@ def test_safety_profile_narrows_the_ceiling() -> None:
     profile = mock.MagicMock(max_hotend_temp=260.0, max_bed_temp=100.0)
     with mock.patch("kiln.safety_profiles.get_profile", return_value=profile):
         adapter.set_safety_profile("some_printer")
-        with pytest.raises(PrinterError, match="exceeds safety limit"):
+        with pytest.raises(PrinterError, match=r"is above .*safety limit"):
             adapter.set_tool_temp(400)
 
 
@@ -1083,7 +1083,7 @@ def test_capabilities_are_honest_about_what_is_missing() -> None:
 
     assert caps.can_upload and caps.can_set_temp and caps.can_send_gcode and caps.can_pause
     # RRF has no built-in camera, and no bed-mesh or firmware-update reader is
-    # implemented here -- these must not advertise behaviour that is absent.
+    # implemented here -- these must not advertise behavior that is absent.
     assert not caps.can_snapshot
     assert not caps.can_stream
     assert not caps.can_update_firmware
@@ -1210,7 +1210,7 @@ def test_server_builds_a_duet_adapter_from_a_config_entry() -> None:
 
 
 def test_every_suggested_model_example_actually_exists() -> None:
-    """The setup prompt must never suggest a profile the catalogue lacks.
+    """The setup prompt must never suggest a profile the catalog lacks.
 
     These ids are what a user types to switch on Kiln's safety checks, so a
     stale or invented one sends them to a profile that does not exist. Guards
@@ -1253,7 +1253,7 @@ def test_duet_examples_name_a_reprapfirmware_machine() -> None:
 
 
 def test_a_bound_safety_profile_clamps_the_adapter_ceiling() -> None:
-    """End-to-end: a catalogued Duet machine's limits must bind.
+    """End-to-end: a cataloged Duet machine's limits must bind.
 
     The adapter's own ceiling is the widest the backend class allows; the
     bound profile is what narrows it to this machine.  ``kilntest_hot`` is
@@ -1268,7 +1268,7 @@ def test_a_bound_safety_profile_clamps_the_adapter_ceiling() -> None:
     assert adapter.set_bed_temp(190).ok
 
     # Beyond it, the profile refuses even though the class ceiling is 500.
-    with pytest.raises(PrinterError, match="exceeds safety limit"):
+    with pytest.raises(PrinterError, match=r"is above .*safety limit"):
         adapter.set_bed_temp(250)
 
 

@@ -239,7 +239,7 @@ class TestGetAvailableLibraries:
 
 
 class TestComponentToDict:
-    """Component and ComponentMatch serialisation."""
+    """Component and ComponentMatch serialization."""
 
     def test_component_to_dict(self) -> None:
         comp = get_component("spur_gear")

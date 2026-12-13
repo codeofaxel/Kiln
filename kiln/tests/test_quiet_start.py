@@ -1,24 +1,14 @@
 """The quiet start: a print started beside a part still on the plate.
 
-THE GAP
--------
-A part could be sliced beside what the plate still held, checked by the
-placement verdict, and then not started: every start door refused onto an
-occupied plate, because the file it would start carries the vendor's own
-start -- a Z home on the plate, a bed probe, a purge line across it.  The
-placed slice could only be printed from the printer's screen.
+These tests pin:
 
-WHAT THIS PINS
---------------
 * the plate record holds MORE than one part, and a fingerprint of them;
 * the file's contract (Kiln's quiet-start header) and the start gate that
   lets a file planned for THIS plate through to the live judge, and
   refuses one planned for a plate that has changed;
-* the prologue's order -- an absolute lift first, the X/Y home at that
-  height, the travel over the new footprint, the waits, the descent;
-* the wrap: the contract header, the prologue in place of the vendor's
-  start, every colour change and the end block lifted to the floor, and
-  the builder refusing its own output if a vendor motion slipped in;
+* the prologue's order, step by step, and the wrap that replaces the
+  vendor's start, with the builder refusing its own output if a vendor
+  motion slipped in;
 * the live judge, condition by condition, against a machine that answers;
 * the adapter template forcing a quiet file's switches off, refusing when
   its gate cannot run, and recording the part beside the others;
@@ -378,7 +368,7 @@ class TestTheWrap:
             names = zf.namelist()
         assert KILN_QUIET_START_MARKER in names and "Metadata/plate_1.gcode" in names
 
-    def test_a_colour_change_lifts_to_the_floor_goes_to_the_cutter_and_comes_back_before_it_descends(self, tmp_path):
+    def test_a_color_change_lifts_to_the_floor_goes_to_the_cutter_and_comes_back_before_it_descends(self, tmp_path):
         m = _machine()
         mark_occupied(m, JAR)
         body = _body(layers=4, change_at=1)
@@ -775,7 +765,7 @@ class TestTheDoors:
         assert resp["start"]["allowed"] is True and resp["start"]["mode"] == "quiet_start"
         assert resp["start"]["why"].startswith("This file starts the quiet way: no Z home, no probe and no purge line")
         assert "47 mm clear" in resp["start"]["why"]
-        assert resp["approval_carries"] is False
+        assert resp["approval_carries"] is True
 
     def test_slice_and_print_hands_the_plan_to_the_wrap(self, tmp_path, machine, monkeypatch):
         mark_occupied(machine, JAR)
@@ -1116,7 +1106,7 @@ class TestWhereItFitsIsThePaidHalf:
 # ---------------------------------------------------------------------------
 
 
-_TWO_COLOUR_BODY = ";LAYER_CHANGE\n;Z:0.4\nG1 Z0.4 F24000\nG1 X30 Y20 E1\nT1\nG1 X10 Y20 E1\n"
+_TWO_COLOR_BODY = ";LAYER_CHANGE\n;Z:0.4\nG1 Z0.4 F24000\nG1 X30 Y20 E1\nT1\nG1 X10 Y20 E1\n"
 
 
 class TestTheAmsBlockGoesToThisMachinesChute:
@@ -1124,7 +1114,7 @@ class TestTheAmsBlockGoesToThisMachinesChute:
         from kiln.printers.bambu_3mf import flush_station_for
 
         assert flush_station_for("bambu_a1") == (-48.2, None), "the position that was run and watched"
-        out = _wrap_tool_changes(_TWO_COLOUR_BODY, printer_model="bambu_a1").split("\n")
+        out = _wrap_tool_changes(_TWO_COLOR_BODY, printer_model="bambu_a1").split("\n")
         i = out.index("M620 S1A   ; AMS switch to filament 1")
         j = next(k for k, line in enumerate(out) if line.startswith("M621 S1A"))
         travels = [line.strip() for line in out[i:j] if line.strip().startswith("G1 X")]
@@ -1139,7 +1129,7 @@ class TestTheAmsBlockGoesToThisMachinesChute:
         """X-48.2 is 48 mm past the leftmost point any of these machines'
         own sequences ever command.  Kiln will not write it."""
         with pytest.raises(ValueError) as caught:
-            _wrap_tool_changes(_TWO_COLOUR_BODY, printer_model=printer_model)
+            _wrap_tool_changes(_TWO_COLOR_BODY, printer_model=printer_model)
         said = str(caught.value)
         assert printer_model in said and "no waste chute on record" in said
         assert "bambu_a1" in said, "the refusal names what it CAN do"
@@ -1149,15 +1139,15 @@ class TestTheAmsBlockGoesToThisMachinesChute:
     def test_a_printer_nobody_declared_keeps_the_a1_default_its_other_routines_take(self, printer_model):
         """An undeclared or unknown printer has always been treated as an A1
         -- its warm-up and end sequence are the A1's -- and people print
-        multi-colour on that path.  Only a model Kiln KNOWS is not an A1 is
+        multi-color on that path.  Only a model Kiln KNOWS is not an A1 is
         refused its chute."""
         from kiln.printers.bambu_3mf import flush_station_for
 
         assert flush_station_for(printer_model) == (-48.2, None)
-        out = _wrap_tool_changes(_TWO_COLOUR_BODY, printer_model=printer_model).split("\n")
+        out = _wrap_tool_changes(_TWO_COLOR_BODY, printer_model=printer_model).split("\n")
         assert "    G1 X-48.20 F3000" in out
 
-    def test_a_single_colour_print_is_untouched_on_every_model(self):
+    def test_a_single_color_print_is_untouched_on_every_model(self):
         """The refusal is about the AMS block, not about the machine: a file
         that never changes tool has no chute to go to and builds fine."""
         body = ";LAYER_CHANGE\n;Z:0.4\nG1 X30 Y20 E1\n"
@@ -1177,9 +1167,9 @@ class TestTheAmsBlockGoesToThisMachinesChute:
         assert not Path(out).exists(), "no half-written file is left behind"
 
     def test_one_helper_spells_the_chute_for_every_door(self):
-        """The quiet start and the AMS block send the head to the same place
-        the same way — a chute off the left edge on one machine and behind
-        the plate on another is one figure, written once."""
+        """The quiet start and the AMS block send the head to the same place the
+        same way: one figure, written once.
+        """
         from kiln.printers.safe_motion import chute_move
 
         assert chute_move((-48.2, None), feedrate=3000) == "G1 X-48.20 F3000"
@@ -1188,24 +1178,14 @@ class TestTheAmsBlockGoesToThisMachinesChute:
 
 
 class TestTheEndSequenceSaysWhoseItIs:
-    def test_a_model_with_no_end_capture_carries_the_a1s_and_says_so(self, tmp_path):
-        """Every printer in the catalogue now has an end of its own, so the
-        fallback is for a model Kiln has never heard of: it gets the A1's, a
-        deliberate, long-standing fallback.  What was missing is that the
-        start said so and the end did not -- the end block is the one that
-        wipes, parks and rolls the bed with a finished part on it."""
-        from kiln.printers.bambu_3mf import _MODEL_END_GCODE_FILES, BambuPrintSettings, build_bambu_3mf
+    def test_a_model_with_no_end_of_its_own_is_refused(self, tmp_path):
+        """A named printer Kiln holds no end sequence for gets no file."""
+        from kiln.printers.bambu_3mf import BambuPrintSettings, NoOwnSequenceError, build_bambu_3mf
 
-        assert "bambu_never_heard_of_it" not in _MODEL_END_GCODE_FILES
-        result = build_bambu_3mf(
-            _body(), str(tmp_path / "unknown.gcode.3mf"),
-            settings=BambuPrintSettings(), printer_model="bambu_never_heard_of_it",
-        )
-        assert result.end_gcode_model == "bambu_a1" and result.requested_model == "bambu_never_heard_of_it"
-        said = result.end_gcode_warning
-        assert said and "bambu_a1 end sequence" in said and "bambu_never_heard_of_it" in said
-        assert result.to_dict()["end_gcode_model"] == "bambu_a1"
-        assert "end_gcode_warning" in result.to_dict()
+        out = tmp_path / "unknown.gcode.3mf"
+        with pytest.raises(NoOwnSequenceError):
+            build_bambu_3mf(_body(), str(out), settings=BambuPrintSettings(), printer_model="bambu_never_heard_of_it")
+        assert not out.exists()
 
     def test_a_model_with_its_own_end_capture_says_nothing(self, tmp_path):
         from kiln.printers.bambu_3mf import BambuPrintSettings, build_bambu_3mf

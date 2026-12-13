@@ -18,32 +18,17 @@ funnels through (:func:`kiln.slicer.slice_file`), so no door has to know:
    else a stated ``filament_type`` looked up;
 4. PLA, Kiln's default, named as such.
 
-Declared beats loaded beats the profile, always: a caller who names a
-material is speaking for THIS slice, and a profile a person exported with
-one filament preset selected still yields to what they say now.
+The first of these that is present is the one used.
 
 The density always comes from the one materials table Kiln already has,
 :data:`kiln.cost_estimator.BUILTIN_MATERIALS`, through :func:`material_density`
 -- the same lookup the after-the-fact fill uses, so the two can never
 disagree about what a spool weighs.
 
-How each slicer takes it:
-
-* PrusaSlicer 2.9.4 ``--help-fff``: ``--filament-density N`` "Enter your
-  filament density here. This is only for statistical information ...
-  (g/cm³, default: 0)", ``--filament-diameter N`` "(mm, default: 1.75)"
-  and ``--filament-type ABCD`` "(default: PLA)".  A ``--load`` INI spells
-  the same options with underscores -- ``filament_density``,
-  ``filament_diameter``, ``filament_type`` -- and the slicer echoes them
-  into the G-code footer (``; filament_density = 1.27``), which is what the
-  safety net reads back.  Verified: an INI carrying ``filament_density =
-  1.27`` made the same cube leave with ``; filament used [g] = 4.26``.
-* OrcaSlicer 2.3.2 ``--help`` lists no such flag; the FILAMENT preset it
-  loads with ``--load-filaments`` carries ``"filament_density": ["1.24"]``
-  (one entry per extruder) beside ``filament_diameter`` and
-  ``filament_type``, exactly as its own bundled PLA preset does.  Verified:
-  a preset carrying ``["1.27"]`` made the cube leave with ``; filament used
-  [g] = 4.23``.  :mod:`kiln.slicer_orca` serializes the same three keys.
+How each slicer takes it: PrusaSlicer reads ``filament_density``,
+``filament_diameter`` and ``filament_type`` from the loaded INI; for
+OrcaSlicer, :mod:`kiln.slicer_orca` writes the same three keys into the
+filament preset it loads.
 """
 
 from __future__ import annotations
@@ -56,6 +41,7 @@ from typing import Any
 # The last rung is the table's own default, PLA: its figure is the table's,
 # never restated here.
 from kiln.cost_estimator import DEFAULT_MATERIAL
+from kiln.material_used import GENERAL, MAKER
 from kiln.slicer_material import (
     MaterialRefused,
     MaterialReport,
@@ -113,10 +99,8 @@ class SliceFilament:
     ``material`` is the table's row the density came from (``"PETG"``,
     ``"CF-PLA"``), or the caller's own word when the table has no row for
     it and PLA's density stood in.  ``filament_type`` is the spelling the
-    slicer is handed and echoes into the file -- the word as the caller or
-    the printer's unit said it (``"PLA-CF"``), because a Bambu compares the
-    file's type with its tray's in its own vocabulary, and Orca knows the
-    vendor spellings too.  ``source`` is one of the ``SOURCE_*``
+    slicer is handed and echoes into the file, the word as the caller or
+    the printer's unit said it (``"PLA-CF"``).  ``source`` is one of the ``SOURCE_*
     constants; ``note`` is the plain-English sentence a tool response
     carries.
     """
@@ -135,6 +119,10 @@ class SliceFilament:
     #: rate, cooling -- and why (:mod:`kiln.slicer_material`).  ``None`` only
     #: where no profile was read.
     settings: MaterialReport | None = None
+    #: The figure the slicer weighs the print by, in :mod:`kiln.material_used`'s
+    #: words: ``maker`` or ``general`` when Kiln hands it, ``""`` when Kiln
+    #: hands none and the profile's own stands.
+    figure: str = GENERAL
 
     def __post_init__(self) -> None:
         if not self.filament_type:
@@ -184,6 +172,32 @@ def safe_filament_type(name: Any) -> str:
     return text or _TYPE_FALLBACK
 
 
+#: A filament type as slicers and printers write it: letters and digits, a
+#: plus, words joined by hyphens ("PLA", "PLA-CF", "PETG-HF", "PA6-CF").
+_SHORT_TYPE_RE = re.compile(r"[A-Z0-9+]+(?:-[A-Z0-9+]+)*")
+
+
+def slicer_type_name(word: Any) -> str:
+    """*word* as the short filament type a sliced file states and a printer
+    reads ("PLA", "PLA-CF", "PETG"): a word already in that form is kept, in
+    capitals; a long name ("Carbon Fiber PLA", "PLA Polylactic Acid",
+    "cf_pla") becomes the type it names
+    (:func:`kiln.printers.bambu_3mf.bambu_filament_type`); a name that names
+    no type Kiln knows is ``""``, never a guess."""
+    text = " ".join(str(word or "").split()).upper()
+    if _SHORT_TYPE_RE.fullmatch(text):
+        return text
+    from kiln.printers.bambu_3mf import BAMBU_FILAMENT_TYPES, bambu_filament_type
+
+    typed = bambu_filament_type(text)
+    named = re.findall(r"[A-Z0-9]+", text.replace("NYLON", "PA"))
+    if typed.split("-")[0] in named or material_density(text) is not None:
+        return typed
+    # A type named among other words ("Polycarbonate (PC)"); otherwise the
+    # name is not read, and that is said rather than guessed.
+    return next((token for token in named if token in BAMBU_FILAMENT_TYPES), "")
+
+
 def _vector_count(settings: dict[str, str]) -> int:
     """How many extruders the profile declares: its ``nozzle_diameter`` entries."""
     return max(1, len([v for v in str(settings.get("nozzle_diameter", "")).split(",") if v.strip()]))
@@ -206,6 +220,25 @@ def _first_number(value: Any) -> float | None:
 # ---------------------------------------------------------------------------
 # The ladder
 # ---------------------------------------------------------------------------
+
+
+#: The profile keys that name a filament's maker or product.
+_BRAND_KEYS = ("filament_vendor", "filament_settings_id")
+
+
+def _makers_figure(word: str, family: str, brand: str) -> float | None:
+    """The density of a known maker's filament named by *word* (and the
+    profile's *brand* words) from Kiln's servers, or ``None``.  Asked only
+    when the words name more than the bare *family*."""
+    named = re.findall(r"[A-Za-z0-9]+", f"{brand} {word}")
+    if len(named) <= len(re.findall(r"[A-Za-z0-9]+", family)):
+        return None
+    try:
+        from kiln._pro_file_weight_bridge import maker_density
+
+        return maker_density(word, brand)
+    except Exception:  # noqa: BLE001 -- the general figure stands
+        return None
 
 
 def resolve_slice_filament(
@@ -237,6 +270,9 @@ def resolve_slice_filament(
     table_diameter = BUILTIN_MATERIALS[DEFAULT_MATERIAL].filament_diameter_mm
     diameter = _first_number(settings.get(DIAMETER_KEY)) or table_diameter
     profile_type = str(settings.get(TYPE_KEY) or "").split(";")[0].split(",")[0].strip()
+    brand = " ".join(
+        str(settings.get(key) or "").split(";")[0].strip().strip('"') for key in _BRAND_KEYS
+    ).strip()
     material = str(material).strip() if material is not None else ""
     loaded_type = str(loaded_type).strip() if loaded_type is not None else ""
     determined_by = str(loaded_determined_by or "").strip().lower()
@@ -255,14 +291,17 @@ def resolve_slice_filament(
         clean = safe_filament_type(candidate)
         as_given = clean.upper() if clean == candidate else name
         spelled = f" ({as_given})" if name.upper() != as_given.upper() else ""
+        makers = _makers_figure(candidate, name, brand if source == SOURCE_PROFILE else "")
+        figure = f"{makers:g} g/cm³ (its maker's own figure, to the nearest 0.02)" if makers else f"{density:g} g/cm³"
         return SliceFilament(
             material=name,
-            density_g_per_cm3=density,
+            density_g_per_cm3=makers or density,
             diameter_mm=diameter,
             source=source,
-            note=f"{name}{spelled} at {density:g} g/cm³ — {why}",
-            filament_type=as_given,
+            note=f"{name}{spelled} at {figure} — {why}",
+            filament_type=slicer_type_name(as_given) or as_given,
             determined_by=(determined_by or None) if source == SOURCE_LOADED else None,
+            figure=MAKER if makers else GENERAL,
         )
 
     # Rungs one and two: the caller, then the printer.
@@ -290,6 +329,7 @@ def resolve_slice_filament(
             diameter_mm=diameter,
             source=SOURCE_PROFILE,
             note=f"the profile states its own filament density ({stated:g} g/cm³){unmatched_note}",
+            figure="",
         )
     answer = _from_table(profile_type, SOURCE_PROFILE, "the profile's own filament type")
     if answer is not None:
@@ -326,20 +366,37 @@ def resolve_slice_filament(
 # ---------------------------------------------------------------------------
 
 
+def loaded_slot_colors(adapter: Any) -> list[str | None] | None:
+    """The color loaded in each of *adapter*'s filament slots, in slot
+    order (unit by unit), ``None`` for a slot whose color the unit does not
+    report; for a printer with no unit, the one loaded spool's color when it
+    reports one.  ``None`` when nothing could be read.  Never raises."""
+    try:
+        from kiln.multi_material import multi_material_status
+
+        status = multi_material_status(adapter)
+        if status.detected and status.slots:
+            ordered = sorted(status.slots, key=lambda tray: (tray.unit, tray.slot))
+            colors = [tray.hex6 if tray.hex6 else None for tray in ordered]
+            return [("#" + c.lstrip("#").upper()[:6]) if c else None for c in colors] if any(colors) else None
+        single = getattr(adapter, "active_filament_color", None)
+        color = single() if callable(single) else None
+        return ["#" + str(color).lstrip("#").upper()[:6]] if color else None
+    except Exception:  # noqa: BLE001 -- a slice never fails on a status query
+        logger.debug("loaded colors not read", exc_info=True)
+        return None
+
+
 def loaded_filament_type(adapter: Any) -> str | None:
     """The material of the spool *adapter*'s multi-material unit is feeding, or ``None``.
 
     One question, every make: :func:`kiln.multi_material.multi_material_status`
     reads a Bambu AMS, a Klipper Happy Hare or AFC, or a Creality CFS into
     the one record, and this decides from the record alone.  The slot the
-    unit reports FEEDING answers when the record names one (the Bambu
-    reader fills it from ``tray_now``, resolved to the tray's own unit and
-    slot the way the adapter's load command names it).  The external spool
-    is ``None``: the unit can say nothing about it.  When no feeding slot
-    is named (the A1 / AMS Lite keeps ``tray_now`` at 255 with trays
-    loaded; a Klipper MMU's feeding gate is an unverified reading and is
-    not written into the record), the loaded slots answer only when they
-    all name the same material.  A slot loaded with an unread material
+    unit reports FEEDING answers when the record names one.  The external
+    spool is ``None``: the unit can say nothing about it.  When the record
+    names no feeding slot, the loaded slots answer only when they all name
+    the same material.  A slot loaded with an unread material
     (an uncurated MMU gate, a CFS bay without RFID) is ``None`` too: the
     ladder falls through and says so rather than crediting the printer
     with a fact it never reported.  Never raises -- a slice must never
@@ -418,6 +475,7 @@ def ensure_profile_filament(
                 filament,
                 note=filament.note + " — but the profile could not be read, so the slicer "
                 "was handed it as-is and not given this density",
+                figure="",
             )
 
     filament = resolve_slice_filament(

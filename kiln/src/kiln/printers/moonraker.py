@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import json as _json
 import logging
 import os
+import re
+import secrets
 import threading
 import time
 from collections.abc import Callable
@@ -15,6 +18,8 @@ import requests
 from requests.exceptions import ConnectionError as ReqConnectionError
 from requests.exceptions import RequestException, Timeout
 
+from kiln import plain_words as _plain_words
+from kiln.printers import read_back as _read_back
 from kiln.printers.base import (
     DEFAULT_LOAD_LENGTH_MM,
     DEFAULT_PURGE_LENGTH_MM,
@@ -38,6 +43,9 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    may_send_again,
+    not_sent_again,
+    settle_unanswered,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
@@ -54,6 +62,10 @@ logger = logging.getLogger(__name__)
 
 # HTTP status codes eligible for automatic retry.
 _RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({502, 503, 504})
+#: Lines that leave the printer the same when sent twice: absolute setpoints and messages.
+_HARMLESS_TWICE = re.compile(r"(M104|M109|M140|M190|M106|M220|M221) S\d+(\.\d+)?|M107|M117( .*)?|M118( .*)?|; .*")
+#: How much of Moonraker's record of received G-code Kiln reads (Moonraker keeps 1000 rows by default).
+_STORE_ROWS = 1000
 
 _STATE_MAP: dict[str, PrinterStatus] = {
     "ready": PrinterStatus.IDLE,
@@ -87,10 +99,50 @@ _FILAMENT_SENSOR_TYPES: tuple[str, ...] = (
     "filament_motion_sensor",
 )
 
+#: The extensions Klipper's ``SDCARD_PRINT_FILE`` opens, compared the way
+#: Klipper compares them: the text after the name's last dot, capitals and all.
+_KLIPPER_PRINT_EXTS: frozenset[str] = frozenset({"gcode", "g", "gco"})
+
+#: Bytes taken from a download at a time when a file is read back.
+_READ_BACK_CHUNK_BYTES: int = 1024 * 1024
+
+#: A name Klipper's quoted start command could not hold as one name.
+_UNSAFE_START_NAME = re.compile(r'["\\\x00-\x1f\x7f]')
+
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _printer_words(response: Any) -> str:
+    """Klipper's own reason for refusing a request (``{"error": {"message": ...}}``),
+    as a sentence, or ``""`` when the reply carries none."""
+    try:
+        message = _safe_get(response.json(), "error", "message", default="")
+    except ValueError:
+        return ""
+    message = message.strip()[:300] if isinstance(message, str) else ""
+    return message if not message or message.endswith((".", "!", "?")) else message + "."
+
+
+def _klipper_prints(path: str) -> bool:
+    """Whether Klipper counts *path* as a print file it can start."""
+    name = path.rsplit("/", 1)[-1]
+    return name[name.rfind(".") + 1 :] in _KLIPPER_PRINT_EXTS
+
+
+def _download_refused(status_code: int) -> str:
+    """Why Moonraker refused a download, as a clause of a sentence."""
+    if status_code == 401:
+        return "Moonraker didn't accept the API key"
+    if status_code == 403:
+        return "Moonraker doesn't allow Kiln to download that file"
+    if status_code == 404:
+        return "the printer has no file by that name"
+    if status_code >= 500:
+        return "Moonraker ran into a problem of its own"
+    return "Moonraker refused the download"
 
 
 def _safe_get(data: Any, *keys: str, default: Any = None) -> Any:
@@ -643,6 +695,7 @@ class MoonrakerAdapter(PrinterAdapter):
         last_exc: Exception | None = None
 
         for attempt in range(self._retries):
+            cause: Exception | None = None
             try:
                 response = self._session.request(
                     method,
@@ -664,48 +717,51 @@ class MoonrakerAdapter(PrinterAdapter):
                         body += " (truncated)"
                     sc = response.status_code
                     if sc == 401:
-                        hint = " API key may be invalid. Check KILN_PRINTER_API_KEY or Moonraker auth config. Retry with `get_state()`."
+                        said = "Moonraker didn't accept the API key. Check `KILN_PRINTER_API_KEY`, or Moonraker's sign-in settings."
                     elif sc == 403:
-                        hint = " Insufficient permissions. Check Moonraker's authorization config. Retry with `get_state()`."
+                        said = "Moonraker doesn't allow this request. Check Moonraker's permission settings."
                     elif sc == 404:
-                        hint = " Resource not found — the endpoint or file may not exist. Verify with `list_files()`."
+                        said = "Moonraker doesn't have what Kiln asked for; the file may not be there. Check with `printer_files`."
                     elif sc == 409:
-                        hint = " Conflict — printer may be busy with another operation. Check `get_state()` first."
+                        said = "The printer is busy with something else. Wait a moment and try again."
+                    elif printer_said := _printer_words(response):
+                        said = (f"Moonraker ran into a problem of its own: {printer_said}" if sc >= 500
+                                else f"The printer refused it: {printer_said}")
                     else:
-                        hint = " Retry with `get_state()` to check printer status."
-                    raise PrinterError(
-                        f"Moonraker returned HTTP {sc} for {method} {path}: {body}.{hint}",
-                    )
+                        said = "Moonraker didn't complete the request. Check `printer_status`, then try again."
+                    raise PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}")
 
                 # Retryable HTTP status -- fall through to backoff.
                 last_exc = PrinterError(
-                    f"Moonraker returned HTTP {response.status_code} "
-                    f"for {method} {path} "
-                    f"(attempt {attempt + 1}/{self._retries}). "
-                    f"Moonraker backend may be unavailable — check that the service is running. "
-                    f"Retry with `get_state()`."
+                    "Moonraker isn't answering right now. Check that it's running, then try again.",
+                    detail=f"HTTP {response.status_code} on {method} {path} (try {attempt + 1} of {self._retries})",
                 )
 
             except Timeout as exc:
+                cause = exc
                 last_exc = PrinterError(
-                    f"{method} {path} timed out after {self._timeout}s. "
-                    f"Printer may be offline or overloaded. "
-                    f"(attempt {attempt + 1}/{self._retries})",
+                    f"The printer took longer than {self._timeout:g}s to answer. It may be off or busy.",
                     cause=exc,
+                    detail=f"{method} {path} (try {attempt + 1} of {self._retries})",
                 )
             except ReqConnectionError as exc:
+                cause = exc
                 last_exc = PrinterError(
-                    f"Could not connect to Moonraker at {self._host} (attempt {attempt + 1}/{self._retries})",
+                    f"Kiln couldn't reach Moonraker at {self._host}.",
                     cause=exc,
+                    detail=f"try {attempt + 1} of {self._retries}",
                 )
             except RequestException as exc:
                 # Non-transient request errors -- raise immediately.
                 raise PrinterError(
-                    f"Request error for {method} {path}: {exc}. "
-                    f"Cannot reach Moonraker at {self._host}. Check network and that Moonraker is running. "
-                    f"Retry with `get_state()`.",
+                    f"Kiln couldn't reach Moonraker at {self._host}: {_plain_words.said(exc)}. "
+                    "Check the network, and that Moonraker is running.",
                     cause=exc,
+                    detail=f"{method} {path}",
                 ) from exc
+
+            if not may_send_again(method, cause):
+                raise not_sent_again(last_exc) from cause
 
             # Exponential backoff: 1 s, 2 s, 4 s, ...
             if attempt < self._retries - 1:
@@ -731,8 +787,9 @@ class MoonrakerAdapter(PrinterAdapter):
             return response.json()  # type: ignore[no-any-return]
         except ValueError as exc:
             raise PrinterError(
-                f"Invalid JSON in response from GET {path}",
+                "The printer sent back a reply Kiln couldn't read.",
                 cause=exc,
+                detail=f"invalid JSON from GET {path}",
             ) from exc
 
     def _post(
@@ -747,9 +804,66 @@ class MoonrakerAdapter(PrinterAdapter):
         """Shorthand for POST requests."""
         return self._request("POST", path, json=json, params=params, files=files, data=data)
 
-    def _send_gcode(self, script: str) -> requests.Response:
-        """Send a G-code script to Klipper via Moonraker."""
-        return self._post("/printer/gcode/script", params={"script": script})
+    def _send_gcode(self, script: str) -> requests.Response | None:
+        """Send a G-code script to Klipper via Moonraker, marked with a comment
+        naming this send.  When Klipper holds the answer past Kiln's wait,
+        Moonraker's record of what arrived says what became of it; ``None``
+        when it arrived, finished and Klipper reported no error."""
+        marked = f"{script}\n; kiln {secrets.token_hex(4)}"
+        try:
+            return self._post("/printer/gcode/script", params={"script": marked})
+        except PrinterError as unanswered:
+            if unanswered.code != "SENT_ONCE_NO_ANSWER":
+                raise
+            answered: list[requests.Response] = []
+            harmless_twice = all(_HARMLESS_TWICE.fullmatch(line.strip()) for line in script.splitlines() if line.strip())
+            settle_unanswered(
+                unanswered,
+                arrived=lambda: self._arrived(marked),
+                busy=self._queue_busy,
+                refused=lambda: self._refusal_after(marked),
+                send_again=(lambda: answered.append(self._post("/printer/gcode/script", params={"script": marked})))
+                if harmless_twice else None,
+            )
+            return answered[0] if answered else None
+
+    def _store(self) -> list[dict[str, Any]] | None:
+        """Moonraker's record of the G-code it received and Klipper's replies, oldest first."""
+        try:
+            rows = self._get_json("/server/gcode_store", params={"count": _STORE_ROWS}).get("result", {}).get("gcode_store")
+        except PrinterError:
+            return None
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
+
+    def _arrived(self, marked: str) -> bool | None:
+        """Whether Moonraker's record holds *marked*; ``None`` when it could not be read."""
+        rows = self._store()
+        return None if rows is None else any(r.get("type") == "command" and r.get("message") == marked for r in rows)
+
+    def _rows_after(self, marked: str) -> list[dict[str, Any]] | None:
+        """The record after the arrival of *marked*, or ``None`` if it is not there."""
+        rows = self._store() or []
+        for i, row in enumerate(rows):
+            if row.get("type") == "command" and row.get("message") == marked:
+                return rows[i + 1:]
+        return None
+
+    def _refusal_after(self, marked: str) -> str | None:
+        """Klipper's first error after *marked* arrived, in its own words."""
+        for row in self._rows_after(marked) or []:
+            message = str(row.get("message") or "")
+            if row.get("type") == "response" and message.startswith("!!"):
+                return message.lstrip("! ").strip() or "an error with no words"
+        return None
+
+    def _queue_busy(self) -> bool | None:
+        """Whether Klipper still has moves queued, from its own clock."""
+        try:
+            head = (self._get_json("/printer/objects/query", params={"toolhead": "print_time,estimated_print_time"})
+                    .get("result", {}).get("status", {}).get("toolhead", {}))
+            return float(head["print_time"]) > float(head["estimated_print_time"])
+        except (PrinterError, KeyError, TypeError, ValueError):
+            return None
 
     # ------------------------------------------------------------------
     # PrinterAdapter -- state queries
@@ -1029,10 +1143,27 @@ class MoonrakerAdapter(PrinterAdapter):
     # ------------------------------------------------------------------
 
     def _start_print_impl(self, file_name: str, **_kwargs: Any) -> PrintResult:
-        """Begin printing a file that already exists on the Klipper host."""
+        """Begin printing a file that already exists on the Klipper host.
+
+        The name is sent inside a quoted G-code command, so a name a quote,
+        backslash or control character could break out of is refused, and the
+        file started is the one :meth:`_printed_entry` finds, read back."""
+        if _UNSAFE_START_NAME.search(str(file_name or "")):
+            return PrintResult(
+                success=False,
+                message=(
+                    f"{fence(file_name)} was not started: its name has a quotation mark, a backslash or a "
+                    "line break, which Klipper would read as part of the start command. Nothing was sent. "
+                    "Rename the file on the printer, then start it again."
+                ),
+                refused_before_send=True,
+            )
+        started = file_name
+        with contextlib.suppress(PrinterError):
+            started = self._printed_entry(file_name)["path"]
         self._post(
             "/printer/print/start",
-            params={"filename": file_name},
+            params={"filename": started},
         )
         return PrintResult(
             success=True,
@@ -1088,7 +1219,7 @@ class MoonrakerAdapter(PrinterAdapter):
         return PrintResult(
             success=True,
             message=(
-                "Sent FIRMWARE_RESTART. Re-read printer_status to confirm "
+                "Sent FIRMWARE_RESTART. Re-read `printer_status` to confirm "
                 "Klipper came back ready."
             ),
         )
@@ -1115,6 +1246,36 @@ class MoonrakerAdapter(PrinterAdapter):
         """A fresh ``toolhead.homed_axes`` read, lowercase; raises on a failed read."""
         axes = self._query_homed_axes()
         return None if axes is None else {c.lower() for c in axes}
+
+    #: Where a maker's own factory settings state the bed size, as Klipper
+    #: serves them: the variables of this macro, read live.
+    _FACTORY_BED_MACRO = "gcode_macro product_param"
+    _FACTORY_BED_FIELDS = ("bed_size_x", "bed_size_y", "bed_size_z")
+
+    def factory_bed_size_mm(self) -> tuple[float, float, float] | None:
+        """The bed size the printer's own factory settings state, in mm, or ``None``.
+
+        Read live from the printer every call.  ``None`` when the printer
+        states none, a value is not a plain positive number, or the read
+        fails.  Never raises.
+        """
+        try:
+            payload = self._get_json(
+                "/printer/objects/query",
+                params={self._FACTORY_BED_MACRO: ",".join(self._FACTORY_BED_FIELDS)},
+            )
+        except PrinterError:
+            return None
+        block = _safe_get(payload, "result", "status", self._FACTORY_BED_MACRO, default=None)
+        if not isinstance(block, dict):
+            return None
+        sizes: list[float] = []
+        for field in self._FACTORY_BED_FIELDS:
+            value = block.get(field)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < float(value) <= 2000:
+                return None
+            sizes.append(float(value))
+        return (sizes[0], sizes[1], sizes[2])
 
     def _z_lifts_before_home(self) -> bool | None:
         """Whether the owner configured ``[safe_z_home]`` -- read off the printer."""
@@ -1157,7 +1318,7 @@ class MoonrakerAdapter(PrinterAdapter):
         """Abandon named objects on a live Klipper multi-object print."""
         names = [str(n).strip() for n in (object_names or []) if str(n).strip()]
         if not names:
-            raise PrinterError("skip_objects requires at least one object name.")
+            raise PrinterError("`skip_objects` requires at least one object name.")
         return self.send_gcode([f"EXCLUDE_OBJECT NAME={n}" for n in names])
 
     # ------------------------------------------------------------------
@@ -1290,7 +1451,10 @@ class MoonrakerAdapter(PrinterAdapter):
         try:
             data = self._get_json("/printer/objects/query", params={"extruder": ""})
         except PrinterError as exc:
-            return None if "404" in str(exc) else (f"could not read the extruder object ({exc})", "moonraker_query_failed")
+            cause = f"{exc} {getattr(exc, 'detail', '') or ''}"
+            if "404" in cause:
+                return None
+            return f"could not read the extruder object ({_plain_words.said(exc)})", "moonraker_query_failed"
         ext = _safe_get(data, "result", "status", "extruder", default={}) or {}
         if ext.get("can_extrude") is False:
             temp = ext.get("temperature")
@@ -1309,7 +1473,7 @@ class MoonrakerAdapter(PrinterAdapter):
         except PrinterError as exc:
             return FilamentOpResult(
                 success=False, action=plan.action,
-                message=f"Could not set the hotend to {plan.temperature:g}°C: {exc}",
+                message=f"Kiln couldn't set the hotend to {plan.temperature:g}°C: {_plain_words.said(exc)}.",
                 extrusion_verified=False, verification_source="heater_command_rejected",
                 error_hint=str(exc), slot=plan.slot, material=plan.material,
                 temperature=plan.temperature,
@@ -1332,7 +1496,7 @@ class MoonrakerAdapter(PrinterAdapter):
         except PrinterError as exc:
             return FilamentOpResult(
                 success=False, action=plan.action,
-                message=f"Klipper rejected {macro}: {exc}",
+                message=f"Klipper rejected {macro}: {_plain_words.said(exc)}.",
                 extrusion_verified=False, verification_source="firmware_rejected_move",
                 error_hint=str(exc), slot=plan.slot, material=plan.material,
                 temperature=plan.temperature, details={"macro": macro},
@@ -1429,6 +1593,87 @@ class MoonrakerAdapter(PrinterAdapter):
         return True
 
     # ------------------------------------------------------------------
+    # PrinterAdapter -- reading a print file back
+    # ------------------------------------------------------------------
+
+    def _printed_entry(self, file_name: str) -> dict[str, Any]:
+        """The ``gcodes`` listing entry a start of *file_name* prints, found
+        as Klipper finds it: two leading slashes dropped, then the exact
+        path, else the one match apart from capital letters.  Raises
+        :class:`PrinterError` when the listing fails or no single file
+        matches."""
+        wanted = str(file_name or "")
+        for _ in range(2):
+            if wanted.startswith("/"):
+                wanted = wanted[1:]
+        try:
+            payload = self._get_json("/server/files/list", params={"root": "gcodes"})
+        except PrinterError as exc:
+            raise _read_back.read_failed(file_name, exc) from exc
+        raw = _safe_get(payload, "result", default=[])
+        printable = [
+            entry
+            for entry in (raw if isinstance(raw, list) else [])
+            if isinstance(entry, dict) and isinstance(entry.get("path"), str) and _klipper_prints(entry["path"])
+        ]
+        for entry in printable:
+            if entry["path"] == wanted:
+                return entry
+        folded = [entry for entry in printable if entry["path"].lower() == wanted.lower()]
+        if len(folded) == 1:
+            return folded[0]
+        if folded:
+            raise _read_back.read_failed(
+                file_name,
+                "more than one file on the printer has that name in different capital letters, "
+                "so Kiln can't tell which one would print",
+            )
+        raise _read_back.read_failed(file_name, "the printer has no print file by that name")
+
+    def read_print_file(self, file_name: str) -> bytes | None:
+        """The bytes a start of *file_name* prints, downloaded from
+        Moonraker's ``gcodes`` root with this session's API key.  Moonraker
+        serves every file in that root, so this never answers ``None``."""
+        path = self._printed_entry(file_name)["path"]
+        cap = _read_back.READ_BACK_CAP_BYTES
+        url = self._url(f"/server/files/gcodes/{quote(path, safe='/')}")
+        try:
+            response = self._session.get(url, stream=True, timeout=self._timeout)
+        except RequestException as exc:
+            raise _read_back.read_failed(file_name, exc) from exc
+        try:
+            if not response.ok:
+                raise _read_back.read_failed(file_name, _download_refused(response.status_code))
+            declared = str(response.headers.get("Content-Length") or "")
+            if declared.isdigit() and int(declared) > cap:
+                raise _read_back.too_big(file_name, cap)
+            return _read_back.collect_capped(
+                response.iter_content(chunk_size=_READ_BACK_CHUNK_BYTES), file_name, cap,
+            )
+        except RequestException as exc:
+            raise _read_back.read_failed(file_name, exc) from exc
+        finally:
+            response.close()
+
+    def print_file_identity(self, file_name: str) -> tuple[int | None, int | None] | None:
+        """``(size, time stamp)`` of the file a start of *file_name* prints,
+        from Moonraker's ``gcodes`` listing, which reads them off the disk at
+        each call (the per-file metadata is the record of the last scan, and
+        has none for a file not scanned yet).  ``None`` when the listing does
+        not come through or no single file matches."""
+        try:
+            entry = self._printed_entry(file_name)
+        except Exception:  # noqa: BLE001 -- an identity the printer did not give is none
+            return None
+        size = entry.get("size")
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+            size = None
+        stamp = _read_back.unix_time(entry.get("modified"))
+        if size is None and stamp is None:
+            return None
+        return size, stamp
+
+    # ------------------------------------------------------------------
     # PrinterAdapter -- webcam snapshot
     # ------------------------------------------------------------------
 
@@ -1473,18 +1718,17 @@ class MoonrakerAdapter(PrinterAdapter):
             ) from exc
         except ReqConnectionError as exc:
             raise PrinterError(
-                "Webcam snapshot failed: could not connect. Check that the "
-                "webcam is configured and the printer is online."
+                "Kiln couldn't get a picture from the webcam: it couldn't connect. Check that the "
+                "webcam is set up and the printer is online."
             ) from exc
         except RequestException as exc:
             raise PrinterError(
-                f"Webcam snapshot failed: {exc}. "
-                "Check webcam configuration in Moonraker. Retry with `get_snapshot()`.",
+                f"Kiln couldn't get a picture from the webcam: {_plain_words.said(exc)}. "
+                "Check the webcam's setup in Moonraker.",
             ) from exc
         except Exception as exc:
             raise PrinterError(
-                f"Webcam snapshot failed unexpectedly: {exc}. "
-                "Retry with `get_snapshot()`.",
+                f"Kiln couldn't get a picture from the webcam: {_plain_words.said(exc)}.",
             ) from exc
 
     # ------------------------------------------------------------------
@@ -1609,7 +1853,7 @@ class MoonrakerAdapter(PrinterAdapter):
         except PrinterError:
             raise
         except Exception as exc:  # pragma: no cover - defensive
-            raise PrinterError(f"objects/list failed: {exc}") from exc
+            raise PrinterError(f"objects/list failed: {_plain_words.said(exc)}.") from exc
         objects = _safe_get(listing, "result", "objects", default=None)
         if not isinstance(objects, list):
             # Moonraker answered in a shape this probe does not understand
@@ -1765,7 +2009,7 @@ class MoonrakerAdapter(PrinterAdapter):
         try:
             state = self.get_state()
             if state.effective_state == PrinterStatus.PRINTING:
-                raise PrinterError("Cannot update firmware while printing. Wait for the current print to finish.")
+                raise PrinterError("Kiln can't update the firmware while printing. Wait for the current print to finish.")
         except PrinterError:
             raise
         except Exception as exc:
@@ -1783,7 +2027,7 @@ class MoonrakerAdapter(PrinterAdapter):
             raise
         except Exception as exc:
             raise PrinterError(
-                f"Firmware update failed: {exc}. "
+                f"The firmware update didn't finish: {_plain_words.said(exc)}. "
                 "Check Moonraker logs for details. Retry with `update_machine_firmware`.",
                 cause=exc,
             ) from exc
@@ -1809,7 +2053,7 @@ class MoonrakerAdapter(PrinterAdapter):
             raise
         except Exception as exc:
             raise PrinterError(
-                f"Firmware rollback failed: {exc}. "
+                f"The firmware rollback didn't finish: {_plain_words.said(exc)}. "
                 "Check Moonraker logs for details. Retry with `roll_back_machine_firmware`.",
                 cause=exc,
             ) from exc

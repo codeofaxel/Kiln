@@ -35,7 +35,7 @@ def _openscad_look_only(monkeypatch: pytest.MonkeyPatch):
     OpenSCAD -- the paint backend needs nothing but numpy, so unlike the
     browser path there is no environmental reason it would decline here.
     Opting the whole family out keeps every assertion below about the
-    code it was written to test.  Stage-look behaviour has its own
+    code it was written to test.  Stage-look behavior has its own
     files: test_stage_still.py and test_stage_paint.py.
     """
     monkeypatch.setenv("KILN_NO_STAGE_STILLS", "1")
@@ -70,15 +70,21 @@ def tmp_scad(tmp_path: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def test_find_openscad_on_path():
-    """Should find openscad if it's on PATH."""
-    with patch("shutil.which", side_effect=lambda p: "/usr/bin/openscad" if p == "openscad" else None):
-        assert _find_openscad() == "openscad"
+def test_find_openscad_on_path(tmp_path):
+    """Previews use the same OpenSCAD as every make: the shared finder's pick."""
+    program = tmp_path / "openscad"
+    program.write_text("#!/bin/sh\n")
+    program.chmod(0o755)
+    with patch("kiln.openscad_setup._candidates", return_value=[str(program)]):
+        assert _find_openscad() == str(program)
 
 
 def test_find_openscad_not_found():
     """Should raise FileNotFoundError when no openscad binary exists."""
-    with patch("shutil.which", return_value=None), pytest.raises(FileNotFoundError, match="OpenSCAD not found"):
+    with (
+        patch("kiln.openscad_setup._candidates", return_value=["/nowhere/openscad"]),
+        pytest.raises(FileNotFoundError, match="OpenSCAD not found"),
+    ):
         _find_openscad()
 
 
@@ -377,7 +383,7 @@ def _cube_stl(path: Path, x0: float) -> str:
 
 
 class TestAPaintedPartTheStageDeclines:
-    """A painted 3MF the stage does not draw is painted by the colour renderer,
+    """A painted 3MF the stage does not draw is painted by the color renderer,
     handed every angle this module picks -- which that renderer must draw.
 
     The autouse fixture above keeps the stage out, which is exactly the case:
@@ -436,7 +442,7 @@ def bambu_3mf(tmp_path: Path) -> Path:
 
 
 class TestBambuWrapped3MFDetection:
-    def test_recognises_bambu_wrapper(self, bambu_3mf: Path):
+    def test_recognizes_bambu_wrapper(self, bambu_3mf: Path):
         from kiln.model_visualizer import _is_bambu_wrapped_3mf
         assert _is_bambu_wrapped_3mf(str(bambu_3mf)) is True
 
@@ -546,7 +552,9 @@ class TestPreviewSupersample:
                     w, h = (int(x) for x in arg.split("=", 1)[1].split(","))
             for i, arg in enumerate(cmd):
                 if arg == "-o" and i + 1 < len(cmd):
-                    Image.new("RGB", (w, h), (170, 170, 170)).save(cmd[i + 1])
+                    stand_in = Image.new("RGB", (w, h), (170, 170, 170))
+                    stand_in.putpixel((0, 0), (51, 51, 77))  # a picture with something on it
+                    stand_in.save(cmd[i + 1])
             mock = MagicMock()
             mock.returncode = 0
             return mock
@@ -576,7 +584,9 @@ class TestPreviewSupersample:
             captured.append(cmd)
             for i, arg in enumerate(cmd):
                 if arg == "-o" and i + 1 < len(cmd):
-                    Image.new("RGB", (800, 600), (170, 170, 170)).save(cmd[i + 1])
+                    stand_in = Image.new("RGB", (800, 600), (170, 170, 170))
+                    stand_in.putpixel((0, 0), (51, 51, 77))  # a picture with something on it
+                    stand_in.save(cmd[i + 1])
             mock = MagicMock()
             mock.returncode = 0
             return mock
@@ -648,7 +658,9 @@ class TestDefaultOutputDirIsUnshared:
                     w, h = (int(x) for x in arg.split("=", 1)[1].split(","))
             for i, arg in enumerate(cmd):
                 if arg == "-o" and i + 1 < len(cmd) and cmd[i + 1].endswith(".png"):
-                    Image.new("RGB", (w, h), (170, 170, 170)).save(cmd[i + 1])
+                    stand_in = Image.new("RGB", (w, h), (170, 170, 170))
+                    stand_in.putpixel((0, 0), (51, 51, 77))  # a picture with something on it
+                    stand_in.save(cmd[i + 1])
             mock = MagicMock()
             mock.returncode = 0
             return mock
@@ -669,7 +681,7 @@ class TestDefaultOutputDirIsUnshared:
 
 
 # ---------------------------------------------------------------------------
-# The whole-call budget -- one clock every backend honours
+# The whole-call budget -- one clock every backend honors
 # ---------------------------------------------------------------------------
 
 
@@ -691,7 +703,7 @@ def _preview_run_advancing(clock: list[float], step_s: float, timeouts: list):
 
 
 class TestCallBudget:
-    """One budget for the whole ``visualize_model`` call, honoured by every backend.
+    """One budget for the whole ``visualize_model`` call, honored by every backend.
 
     One deadline for the call, handed to each backend and checked between
     views, keeps the call inside the MCP host's request window; the angles
@@ -831,7 +843,9 @@ class TestCallBudget:
             deadline=_time.monotonic() - 1.0, share_link=False,
         )
         assert result["skipped"] == 7
-        assert "0s" not in result["message"]
-        assert "no time left" in result["message"].lower()
+        # Nothing was drawn, so the person's sentence is the plain one and
+        # the count with its reason is the detail.
+        assert "0s" not in result["detail"]
+        assert "no time left" in result["detail"].lower()
         assert "0s" not in result["views"][0]["error"]
         assert "no time left" in result["views"][0]["error"].lower()

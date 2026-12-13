@@ -1,9 +1,7 @@
 """A slice is made for the nozzle that is fitted, and says which.
 
-Every bundled profile is written for its model's stock nozzle, and every
-slicing door resolved its profile from the model alone: a machine with a
-0.6 mm nozzle fitted and on record was sliced for 0.4.  These pin the one
-rule at the place every door resolves a profile -- the size comes from the
+These pin the one rule at the place every door resolves a profile -- the
+size comes from the
 nozzle on record or the machine's own setting, the layer heights stay
 inside the window that nozzle lays well, the flow ceiling is untouched --
 and that every slice's reply names the size and where it came from.  The
@@ -31,14 +29,13 @@ from kiln.slicer_orca import ini_to_settings
 from kiln.slicer_profiles import (
     nozzle_fit_of,
     profile_with_overrides,
-    resolve_multiextruder_profile,
     resolve_slicer_profile,
 )
 
 A1 = "bambu_a1"
 
 #: A hotend flow ceiling stated for the slices below, in mm3/s.  A1's slicer
-#: profile is bundled; its catalogue record (whose ceiling the slice would
+#: profile is bundled; its catalog record (whose ceiling the slice would
 #: otherwise state) is kiln-pro's, served per printer and absent from public
 #: CI.  So the ceiling under test is stated here, through the one door for
 #: printer limits, and below the PLA profile's own limit (12), so it is the
@@ -57,7 +54,7 @@ def _state_a_flow_ceiling(patch) -> None:
 
     def get_profile(printer_id, **kwargs):
         profile = real(printer_id, **kwargs)
-        if safety._normalise(printer_id) == A1:
+        if safety._normalize(printer_id) == A1:
             return dataclasses.replace(profile, max_volumetric_flow=_STATED_FLOW)
         return profile
 
@@ -349,12 +346,6 @@ class TestWhichMachineASliceIsFor:
 
 
 class TestEveryDoorCarriesIt:
-    def test_the_multi_extruder_door_changes_every_slot(self, monkeypatch):
-        _records(monkeypatch, **{A1: 0.6})
-        path = resolve_multiextruder_profile(A1, 4)
-        assert ini_to_settings(path)["nozzle_diameter"] == "0.6;0.6;0.6;0.6"
-        assert nozzle_fit_of(path)["changed"]["nozzle_diameter"] == "0.4 -> 0.6"
-
     def test_a_profile_derived_from_it_still_says_which_nozzle(self, monkeypatch):
         _records(monkeypatch, **{A1: 0.6})
         base = resolve_slicer_profile(A1)
@@ -686,9 +677,8 @@ class TestTheGcodeIsForTheFittedNozzle:
     @pytest.mark.parametrize("dialect", _dialects())
     @pytest.mark.parametrize("size", (0.4, 0.6, 0.8))
     def test_the_first_layer_is_not_laid_narrower_than_the_nozzle(self, slices, dialect, size):
-        """No bundled profile states a first-layer width, and the slicer's
-        own is twice the layer height whatever the nozzle: 0.4 mm lines
-        through a 0.8 mm nozzle."""
+        """No bundled profile states a first-layer width; the slice still
+        lays first-layer lines that suit the fitted nozzle."""
         reply, gcode = slices[(dialect, size)]
         width = _first_layer_line_width(gcode, layer_height=0.2)
         assert width >= size * 0.95, f"first-layer lines {width:.2f} mm wide through a {size:g} mm nozzle"

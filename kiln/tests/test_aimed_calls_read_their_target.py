@@ -1,34 +1,15 @@
 """An aimed call reads the machine it NAMES, not the default one.
 
-THE DEFECT
-----------
-``_PRINTER_MODEL`` and ``_PRINTER_TYPE`` are frozen at startup from the
-ACTIVE printer's config entry, so each describes exactly one machine.
-A door that accepts ``printer_name`` and reads them anyway carries the
-default printer's machine facts:
+A door that accepts ``printer_name`` uses the named machine's facts, never
+the default printer's: its slicer profile with the temperature cross-check
+(see test_slice_profile_per_printer.py), the printer-specific packaging of
+the slice (start/end handling, file wrapping, speed table and AMS routing),
+and ``print_plate_object``'s wrap.
 
-* the slicer profile and its temperature cross-check (see
-  test_slice_profile_per_printer.py),
-* the Bambu 3MF contract: ``slice_and_print`` emptied the start/end
-  gcode and switched to relative extrusion whenever the DEFAULT was a
-  Bambu.  Aimed at an Ender 3 from a Bambu default, the slice went out
-  with no homing and no heat-up; aimed at a Bambu from a non-Bambu
-  default, absolute-E gcode carrying PrusaSlicer's own start block got
-  wrapped into a 3MF that assumes the opposite,
-* the speed table: a Bambu's 250mm/s infill handed to an Ender 3,
-* ``print_plate_object``'s wrap: a raw .gcode sent to a Bambu (whose
-  firmware ignores it), or a Bambu 3MF sent to a printer that cannot
-  open one,
-* AMS routing, skipped for an aimed Bambu whenever the default was not
-  one — the silent external-spool fallthrough that block exists to
-  prevent.
-
-WHAT THIS PINS
---------------
 Two resolvers answer for the target — ``_resolve_target_printer_model``
 and ``_resolve_target_printer_type`` — and a process global is read
 only when the call is actually aimed at the default printer
-(``_targets_default_printer``).  A machine we cannot identify yields
+(``_targets_default_printer``).  A machine Kiln cannot identify yields
 ``None``/``""`` so callers skip machine-specific handling, rather than
 borrowing another printer's answer.
 """
@@ -247,9 +228,9 @@ class TestSliceAndPrintObeysTheTargetMachine:
     def test_an_aimed_ender_is_not_sliced_to_the_bambu_contract(
         self, tmp_path, two_machines, bambu_default
     ):
-        """The damaging direction: relative E + an emptied start block is
-        only safe because a Bambu 3MF wrap supplies its own.  On a machine
-        that is never wrapped it means no homing and no heat-up."""
+        """The damaging direction: a slice prepared for a Bambu target must
+        never reach a machine of another kind; there it would mean no homing
+        and no heat-up."""
         body = self._profile_reached_by(tmp_path, "bench-ender")
 
         assert "use_relative_e_distances = 1" not in body
@@ -257,10 +238,9 @@ class TestSliceAndPrintObeysTheTargetMachine:
             "a Bambu's infill speed reached an Ender 3 because a Bambu "
             "happened to be the default printer"
         )
-        # The Bambu branch injects EMPTY start/end blocks because the 3MF
-        # wrap supplies its own.  On a machine that is never wrapped that
-        # is a slice with no homing and no heat-up, so the injection must
-        # not have happened at all.
+        # The Bambu-specific contract must not be applied to a machine that
+        # is never wrapped; there it would be a slice with no homing and no
+        # heat-up.
         emptied = [
             ln for ln in body.splitlines()
             if ln.replace(" ", "") in ("start_gcode=", "end_gcode=")
@@ -273,16 +253,12 @@ class TestSliceAndPrintObeysTheTargetMachine:
     def test_an_aimed_bambu_still_gets_the_bambu_contract(
         self, tmp_path, two_machines, monkeypatch
     ):
-        """The mirror: a non-Bambu default must not strip the contract from
-        a slice bound for a Bambu, which IS wrapped.
+        """The mirror: a non-Bambu default must not strip the Bambu contract
+        from a slice bound for a Bambu.
 
-        Aimed at ``custom-bambu`` — a Bambu whose model string maps to no
-        bundled profile ("my-bambu").  A mappable Bambu
-        would hide the bug: its bundled profile already carries relative E
-        and empty start/end blocks, so the branch has nothing left to
-        prove.  Here the branch is the ONLY source of the contract, and
-        without it PrusaSlicer's own start block gets wrapped into a 3MF
-        that assumes the opposite.
+        Aimed at ``custom-bambu``, a Bambu whose model string maps to no
+        bundled profile ("my-bambu"), so the aimed branch is the only source
+        of that contract.
         """
         import kiln.server as srv
 
@@ -294,9 +270,8 @@ class TestSliceAndPrintObeysTheTargetMachine:
         )
 
         body = self._profile_reached_by(tmp_path, "custom-bambu")
-        # The EMPTIED start/end blocks are what this branch injects; the
-        # bundled Bambu profile carries relative E on its own, so asserting
-        # only on that would pass without the branch ever running.
+        # Assert on the part of the contract only this branch supplies, so
+        # the test cannot pass without the branch running.
         emptied = {ln.replace(" ", "") for ln in body.splitlines()} & {
             "start_gcode=", "end_gcode=",
         }
@@ -310,7 +285,7 @@ class TestPlateObjectWrapsForItsTarget:
     @pytest.fixture(autouse=True)
     def _preview_gate_is_not_under_test(self, monkeypatch):
         """About which printer's contract the file gets, not the sign-off
-        gate that now fronts the start door -- switched off the way CI does."""
+        gate in front of the start door, which is switched off the way CI does."""
         monkeypatch.setenv("KILN_SKIP_PREVIEW_GATE", "1")
 
     def _run(self, tmp_path, printer_name: str) -> bool:
@@ -367,7 +342,7 @@ class TestPlateObjectWrapsForItsTarget:
 
 
 class TestSecondaryDoorsAcceptTheAim:
-    """Doors that could not be aimed at all before this change."""
+    """Secondary doors that take a printer name and read its machine."""
 
     def test_slice_model_and_reslice_take_a_printer_name(self):
         import inspect

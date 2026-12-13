@@ -6,7 +6,7 @@ Covers:
 - Search with individual filter types (material, capability, location, lead
   time, quality, success rate, verified_only)
 - Combined filters
-- Sorting by composite score (quality * success_rate), verified first
+- Result ordering
 - Empty results
 - Stats aggregation
 - Accepting orders toggle
@@ -454,11 +454,11 @@ class TestSearchCombined:
 
 
 class TestSearchSorting:
-    """Verify composite-score sorting and verified-first tiebreaker."""
+    """Search results come back in a fixed order."""
 
     def test_sorted_by_composite_score(self) -> None:
         engine = DiscoveryEngine()
-        # score: 4.0 * 0.5 = 2.0
+        # Lowest
         engine.register_listing(
             _make_listing(
                 operator_id="low",
@@ -466,7 +466,7 @@ class TestSearchSorting:
                 success_rate=0.5,
             )
         )
-        # score: 3.0 * 0.9 = 2.7
+        # Middle
         engine.register_listing(
             _make_listing(
                 operator_id="mid",
@@ -474,7 +474,7 @@ class TestSearchSorting:
                 success_rate=0.9,
             )
         )
-        # score: 5.0 * 1.0 = 5.0
+        # Highest
         engine.register_listing(
             _make_listing(
                 operator_id="high",
@@ -488,7 +488,7 @@ class TestSearchSorting:
 
     def test_verified_operators_first(self) -> None:
         engine = DiscoveryEngine()
-        # Unverified with higher composite score
+        # Unverified, stronger record
         engine.register_listing(
             _make_listing(
                 operator_id="unverified-high",
@@ -497,7 +497,7 @@ class TestSearchSorting:
                 verified=False,
             )
         )
-        # Verified with lower composite score
+        # Verified, weaker record
         engine.register_listing(
             _make_listing(
                 operator_id="verified-low",

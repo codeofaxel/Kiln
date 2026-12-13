@@ -32,16 +32,16 @@ from kiln.slicer_supports import (  # noqa: E402
 _BED = (128.0, 128.0)
 
 
-def _hex_hole(centre_x: float, centre_z: float, across: float = 7.0):
+def _hex_hole(center_x: float, center_z: float, across: float = 7.0):
     hole = trimesh.creation.cylinder(radius=across / 2.0, height=10.0, sections=6)
     hole.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2.0, (1, 0, 0)))
-    hole.apply_translation((centre_x, 0.0, centre_z))
+    hole.apply_translation((center_x, 0.0, center_z))
     return hole
 
 
 def _toothed_wall(tmp_path: Path, holes=((-27.0, 20.0),), name: str = "wall.stl") -> str:
-    """A 60 x 4 x 40 mm wall with hexagonal *holes* through it (centre x, centre z).
-    A hole centred 3 mm in from an end leaves a tooth hanging from its top:
+    """A 60 x 4 x 40 mm wall with hexagonal *holes* through it (center x, center z).
+    A hole centered 3 mm in from an end leaves a tooth hanging from its top:
     the wall's end cuts the hexagon 0.5 mm short of its corner."""
     wall = trimesh.creation.box(extents=(60.0, 4.0, 40.0))
     wall.apply_translation((0.0, 0.0, 20.0))
@@ -91,9 +91,9 @@ def test_two_teeth_are_two_pieces_each_held_under_its_own(tmp_path: Path) -> Non
     judged = judge_supports(path, material="pla")
     assert printability.support_verdict(judged) == "2 pieces start in mid-air, lowest at 13mm"
     tris = _judged(path)
-    centres = tris[np.asarray(judged.support_under_faces, dtype=int)].mean(axis=1)
-    assert len(centres) == 4
-    assert (centres[:, 0] < _BED[0] - 28.0).sum() == 2 and (centres[:, 0] > _BED[0] + 28.0).sum() == 2
+    centers = tris[np.asarray(judged.support_under_faces, dtype=int)].mean(axis=1)
+    assert len(centers) == 4
+    assert (centers[:, 0] < _BED[0] - 28.0).sum() == 2 and (centers[:, 0] > _BED[0] + 28.0).sum() == 2
 
 
 def _tower_with_a_chamfered_foot(tmp_path: Path, up: float = 0.3) -> str:
@@ -187,7 +187,7 @@ def test_the_decision_carries_the_faces_and_the_paint_asks_for_support_there(tmp
     assert decision.enabled and decision.under and decision.kept_off
     assert "under" not in decision.to_dict() and "under_painted" not in decision.to_dict()
 
-    painted = asked_under_input(path, decision, str(tmp_path), bed_centre=_BED)
+    painted = asked_under_input(path, decision, str(tmp_path), bed_center=_BED)
     assert painted is not None
     out, count = painted
     assert count == len(decision.under)
@@ -201,9 +201,9 @@ def test_the_paint_is_all_or_nothing(tmp_path: Path) -> None:
     path = _toothed_wall(tmp_path)
     decision = decide_supports(path)
     short = replace(decision, under=(*decision.under, 10**6))
-    assert asked_under_input(path, short, str(tmp_path), bed_centre=_BED) is None
-    assert asked_under_input(path, replace(decision, under=()), str(tmp_path), bed_centre=_BED) is None
-    assert asked_under_input(path, replace(decision, enabled=False), str(tmp_path), bed_centre=_BED) is None
+    assert asked_under_input(path, short, str(tmp_path), bed_center=_BED) is None
+    assert asked_under_input(path, replace(decision, under=()), str(tmp_path), bed_center=_BED) is None
+    assert asked_under_input(path, replace(decision, enabled=False), str(tmp_path), bed_center=_BED) is None
 
 
 def test_witnessing_keeps_what_was_asked_for() -> None:
@@ -270,7 +270,7 @@ def test_the_slice_supports_only_what_is_painted_and_the_tooth_is_held(tmp_path:
     supports = result.supports
     assert supports.enabled and supports.under_painted == 2 and supports.kept_off_painted == 0
     assert supports.settings[PAINTED_ONLY_KEY] == "0"
-    assert supports.note == "supports on: starts in mid-air at 21mm; none on the parts that print on their own"
+    assert supports.note == "supports on: starts in mid-air at 21mm; asked for only under what starts in mid-air"
     assert gcode_support_lines(result.output_path) > 0
     written = _settings_in(result.output_path)
     if slicer == "PrusaSlicer":
@@ -295,4 +295,4 @@ def test_a_file_that_cannot_be_painted_whole_keeps_supports_for_the_whole_part(t
     if slicer == "PrusaSlicer":
         assert written["support_material_auto"] == "1"
     else:
-        assert written["support_type"] == "normal(auto)"
+        assert written["support_type"] == "tree(auto)"

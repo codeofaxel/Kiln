@@ -5,12 +5,8 @@ preview image of the STL and sends it to Gemini Vision to score how well
 the result matches the original prompt.  If the score is below a
 configurable threshold the caller can use the feedback to regenerate.
 
-Rendering goes through :mod:`kiln.colored_renderer` — the same
-smooth-shaded (Gouraud-lit) software renderer ``visualize_model`` uses —
-rather than OpenSCAD's flat-shaded preview mode.  A judge scoring
-"does this match the prompt" needs to see the model the way a person
-would; flat per-facet shading makes a good result look lumpy and can
-bias the score against geometry that is actually fine.
+Rendering goes through :mod:`kiln.colored_renderer`, the same
+smooth-shaded software renderer ``visualize_model`` uses.
 """
 
 from __future__ import annotations
@@ -26,6 +22,7 @@ from typing import Any
 
 import requests
 
+from kiln import plain_words as _plain_words
 from kiln.generation.base import GenerationError
 
 logger = logging.getLogger(__name__)
@@ -33,9 +30,7 @@ logger = logging.getLogger(__name__)
 _GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 _REQUEST_TIMEOUT = 60
 
-# Matches the flat gray ("#AAAAAA") the old OpenSCAD preview used — a
-# neutral material color that doesn't bias the vision judge toward or
-# away from any particular filament color.
+# A neutral gray ("#AAAAAA") material color for the preview.
 _DEFAULT_COLOR = (170, 170, 170)
 
 _VERIFICATION_PROMPT = """\
@@ -83,7 +78,7 @@ def _load_stl_as_colored_triangles(stl_path: str, color=_DEFAULT_COLOR) -> list:
     raw_triangles, _vertices = _parse_stl(Path(stl_path), errors)
     if errors:
         raise GenerationError(
-            f"Could not parse STL for rendering: {'; '.join(errors)}",
+            f"Kiln couldn't read the STL for rendering: {'; '.join(errors)}",
             code="STL_PARSE_ERROR",
         )
     if not raw_triangles:
@@ -158,7 +153,7 @@ class VisualVerifier:
             results = render_colored_mesh_multi_angle(triangles, angles=["isometric"])
         except Exception as exc:  # noqa: BLE001 — surface as GenerationError
             raise GenerationError(
-                f"Rendering STL preview failed: {exc}",
+                f"Kiln couldn't draw the preview: {_plain_words.said(exc)}.",
                 code="RENDER_FAILED",
             ) from exc
 
@@ -176,7 +171,7 @@ class VisualVerifier:
         )
         return png_path
 
-    # Angle order matches the historical 5-view contract callers rely on
+    # Angle order is the 5-view contract callers rely on
     # (kiln.plugins.generation_tools indexes the returned list
     # positionally: isometric, front, right/side, top, bottom).
     _MULTI_ANGLES: list[str] = ["isometric", "front", "right", "top", "bottom"]
@@ -208,7 +203,7 @@ class VisualVerifier:
             )
         except Exception as exc:  # noqa: BLE001 — surface as GenerationError
             raise GenerationError(
-                f"Rendering STL multi-angle preview failed: {exc}",
+                f"Kiln couldn't draw the previews from each side: {_plain_words.said(exc)}.",
                 code="RENDER_FAILED",
             ) from exc
 
@@ -274,7 +269,7 @@ class VisualVerifier:
             )
         except (requests.ConnectionError, requests.Timeout) as exc:
             raise GenerationError(
-                f"Gemini Vision API request failed: {exc}",
+                f"The request to Gemini didn't go through: {_plain_words.said(exc)}.",
                 code="VISION_API_ERROR",
             ) from exc
 

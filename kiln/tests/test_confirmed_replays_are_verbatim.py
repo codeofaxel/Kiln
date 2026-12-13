@@ -2,30 +2,15 @@
 
 ``KILN_CONFIRM_MODE`` works by interception: the destructive tool stores its
 arguments and returns a token, and ``confirm_action`` replays the tool with
-``fn(**stored_args)``.  Anything a tool leaves out of the stored dict silently
-reverts to its default on the replay — the action performed is not the action
-that was confirmed.
-
-That was not hypothetical.  Measured before the fix:
-
-  * ``clear_emergency_stop`` stored two of its three parameters and dropped
-    the REQUIRED ``acknowledgement_note`` — every confirmed replay died on a
-    TypeError, so with confirm mode on the latch could not be cleared through
-    the tool at all.  Confirm mode is exactly the deployment that cares most
-    about the e-stop lifecycle, and it was the one where half of it was
-    unusable.
-  * ``emergency_stop`` stored ``{}`` — a stop the user confirmed for ONE
-    printer replayed as ``printer_name=None``: stop ALL printers.
-  * ``cancel_print`` stored only ``printer_name`` — a
-    ``preserve_temperatures=True`` cancel (staged mid-print swap, bed must
-    stay hot) replayed as a plain cooling cancel.
-  * ``start_print`` stored only ``file_name`` — plate number, AMS mapping and
-    calibration switches all reverted to defaults on the confirmed start.
+``fn(**stored_args)``.  Each gated tool's stored arguments must cover every
+parameter, so a confirmed ``emergency_stop``, ``cancel_print``,
+``start_print`` or ``clear_emergency_stop`` replays with exactly the
+printer, flags and notes the user confirmed.
 
 The AST test is the engine-level pin: every ``_check_confirmation`` call site
 in server.py must store a dict whose keys are exactly the enclosing tool's
-parameters, so the next parameter added to a gated tool (this round it was
-``printer_name``) cannot be silently dropped from the replay again.
+parameters, so a parameter added to a gated tool cannot be dropped from the
+replay.
 """
 
 from __future__ import annotations

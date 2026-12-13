@@ -6,7 +6,7 @@ tier-based filtering so that weaker models receive a smaller, simpler
 tool set.
 
 All imports from :mod:`kiln.server` are lazy to avoid circular imports
-and heavy module initialisation at import time.
+and heavy module initialization at import time.
 
 Usage::
 
@@ -333,7 +333,7 @@ def get_all_tool_schemas(tier: str = "full") -> list[dict]:
         A list of OpenAI function-calling schema dicts, one per tool.
 
     Raises:
-        KeyError: If *tier* is not a recognised tier name.
+        KeyError: If *tier* is not a recognized tier name.
     """
     _ensure_loaded()
 

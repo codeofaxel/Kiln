@@ -81,7 +81,7 @@ class AutonomyConfig:
     constraints: AutonomyConstraints = field(default_factory=AutonomyConstraints)
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialise to a JSON-friendly dict."""
+        """Serialize to a JSON-friendly dict."""
         return {
             "level": self.level.value,
             "level_name": self.level.name.lower(),

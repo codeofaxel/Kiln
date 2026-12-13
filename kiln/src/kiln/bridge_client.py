@@ -8,11 +8,10 @@ reaches the local network; it talks only to ``api.kiln3d.com``, which forwards
 to this held-open socket (tenant-matched, server-side). No printer tech is
 reinvented here — this is transport + local execution of existing tools.
 
-Why dial OUT (not listen): an outbound socket opens no inbound port, needs no
-firewall change, and sidesteps the browser's local-network restrictions that
-make a listening localhost bridge fail in Safari. Auth is the user's sign-in;
-the relay server enforces tenant isolation + its own list of the tools it
-relays, so a call can only ever reach its own account's machine.
+The bridge dials out: it opens no inbound port and needs no firewall change.
+Auth is the user's sign-in; the relay server enforces tenant isolation + its
+own list of the tools it relays, so a call can only ever reach its own
+account's machine.
 
 This computer does not take the server's word for which tools may run: it
 keeps its own list (:data:`BRIDGE_ARGUMENTS`, each tool with the only
@@ -34,6 +33,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -46,8 +46,11 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
+from kiln.api_device import CLIENT_VERSION_HEADER, client_headers
 from kiln.cli_command import kiln_command
 from kiln.outbound_guard import scrub_relayed
+from kiln.plain_words import detail_field, detail_of, said, sentence
+from kiln.served_answer import read_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +73,10 @@ SUSTAINED_REFUSALS = 2
 #: the wait is a person running ``kiln signin``, which writes a fresh token
 #: file the next attempt picks up on its own.
 SIGNED_OUT_RETRY_S = 300.0
+
+#: How often a connected bridge looks at the printers saved on this computer,
+#: so one saved from another program is announced without a restart.
+SAVED_PRINTERS_CHECK_S = 15.0
 
 #: The session states a server-side probe can END on: the server answered.
 #: ``degraded`` is the server NOT answering (a proxy 502, a 429, a network
@@ -119,6 +126,8 @@ BRIDGE_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
                 "design_id",
                 "branch_id",
                 "account_sync_id",
+                # The person's own choice not to keep this one print.
+                "keep_record",
             }
         ),
         # Stopping, and resuming what was paused.
@@ -127,7 +136,7 @@ BRIDGE_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
         "cancel_print": frozenset({"printer_name"}),
         "cancel_queued_job": frozenset({"job_id"}),
         # The printer's own record on this computer: the web's rename button
-        # and its model picker, which names a catalogue model only.
+        # and its model picker, which names a catalog model only.
         "rename_printer": frozenset({"printer_name", "new_name"}),
         "set_printer_model": frozenset({"printer_model", "printer_name", "replace"}),
         # The file the printer is printing, for the web's live layer view.
@@ -194,6 +203,8 @@ def handle_relay_request(
     Print path: the web can't hand us a local file, so a ``slice_and_print``
     carrying a ``cloud_artifact_token`` is resolved HERE — fetch the geometry
     from the cloud to a temp file, then run the normal ``slice_and_print`` on it.
+    A print naming no saved make, or one Kiln's servers did not hand over, is
+    answered as the print's own refusal, with a code, before the tool runs.
     Every other tool is a straight passthrough.
 
     The yes: a relayed start may carry ``print_authority`` — the record the
@@ -204,7 +215,10 @@ def handle_relay_request(
     call (see :func:`_consent_from_authority`), and only after the bytes
     that arrived hash to the bytes that were approved.  Bytes that differ
     are refused before any tool runs: a consent by file name would let a
-    re-generated model print under the old approval.
+    re-generated model print under the old approval.  The person's own
+    approval of a print may also carry their word to print it anyway or
+    their yes to nozzles of different sizes; those become the slice's
+    keywords here (:func:`owner_words`), and never arrive as arguments.
 
     The list: a tool outside :data:`BRIDGE_ARGUMENTS`, or an argument its
     entry does not name, is refused here before anything else runs (no fetch,
@@ -220,11 +234,22 @@ def handle_relay_request(
         return {"request_id": request_id, "ok": False, "error": refusal}
     args = dict(raw_args or {})
     reset = None
+    ran = False
     try:
         token = args.pop("cloud_artifact_token", None)
         authority = args.pop("print_authority", None)
-        if tool == "slice_and_print" and token:
-            args["input_path"] = fetch_artifact(str(token))
+        if tool == "slice_and_print" and not token:
+            # The only file a relayed print can name is a saved make.
+            return {"request_id": request_id, "ok": True, "result": _print_refusal(
+                NO_MAKE_TO_PRINT_CODE,
+                "This print request named no saved make, so there was nothing to print. "
+                "Choose the make again and press Print. Nothing was sent to the printer.",
+            )}
+        if tool == "slice_and_print":
+            try:
+                args["input_path"] = fetch_artifact(str(token))
+            except MakeNotHandedOver as refused:
+                return {"request_id": request_id, "ok": True, "result": scrub_relayed(refused.result())}
         if authority:
             consent = _consent_from_authority(
                 authority, file_name=str(args.get("input_path") or args.get("model_path") or ""),
@@ -234,21 +259,204 @@ def handle_relay_request(
                 from kiln.print_consent import set_consent
 
                 reset = set_consent(consent)
+            if tool == "slice_and_print":
+                args.update(owner_words(authority))
+        ran = True
         result = call_tool(tool, args)
         # The answer leaves this computer here, whichever tool gave it.
         return {"request_id": request_id, "ok": True, "result": scrub_relayed(result)}
     except Exception as exc:  # deliberately broad — one call must not kill the ws
         logger.info("relay tool %r failed: %s", tool, exc)
-        return {
-            "request_id": request_id,
-            "ok": False,
-            "error": {"message": scrub_relayed(str(exc)), "tool": tool},
-        }
+        return {"request_id": request_id, "ok": False, "error": relayed_failure(exc, tool, ran=ran)}
     finally:
         if reset is not None:
             from kiln.print_consent import reset_consent
 
             reset_consent(reset)
+
+
+#: The code a relayed print that names no saved make is answered with.
+NO_MAKE_TO_PRINT_CODE = "NO_MAKE_TO_PRINT"
+#: The code for a saved make Kiln's servers do not hold for the account.
+MAKE_NOT_FOUND_CODE = "NOT_FOUND"
+#: The code for a sign-in Kiln's servers did not accept (``kiln.served_answer``'s).
+SIGN_IN_REFUSED_CODE = "KILN_AUTH_REJECTED"
+#: The code for any other refusal that names no code of its own.
+MAKE_UNAVAILABLE_CODE = "MAKE_UNAVAILABLE"
+_CODE_SHAPE = re.compile(r"[A-Z][A-Z0-9_]{2,63}")
+#: The most of a refusal's body read to find its words.
+_REFUSAL_BODY_MAX = 64 * 1024
+
+
+def _print_refusal(code: str, message: str, *, retryable: bool = False, detail: str = "") -> dict[str, Any]:
+    """A relayed print's refusal from this computer, before the print tool
+    ran, in the shape the print's own refusals take."""
+    error: dict[str, Any] = {"code": code, "message": message, "retryable": retryable}
+    if detail:
+        error["detail"] = detail
+    return {"success": False, "error": error}
+
+
+class MakeNotHandedOver(Exception):
+    """Kiln's servers did not hand over the saved make a relayed print
+    names.  The message is the sentence a person reads; ``code`` and
+    ``retryable`` follow the servers' answer."""
+
+    def __init__(self, message: str, *, code: str, retryable: bool = False, detail: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
+        self.detail = detail
+
+    def result(self) -> dict[str, Any]:
+        """The print's refusal for this answer."""
+        return _print_refusal(self.code, str(self), retryable=self.retryable, detail=self.detail)
+
+
+def make_not_handed_over(status: int, body: bytes | None) -> MakeNotHandedOver:
+    """What a refusal to hand over a saved make means for the person: the
+    servers' own words, or Kiln's standard words for their code, and a stable
+    code; never the status line."""
+    try:
+        answer = json.loads(body.decode("utf-8")) if body else {}
+    except (ValueError, UnicodeDecodeError):
+        answer = {}
+    refusal = read_refusal(answer)
+    own = refusal.code.upper()
+    if status == 401:
+        code = SIGN_IN_REFUSED_CODE
+        default = (
+            "Kiln's servers didn't accept this computer's sign-in. "
+            f"Run `{kiln_command('signin')}` on it, then print again."
+        )
+    elif status == 404:
+        code = MAKE_NOT_FOUND_CODE
+        default = "That saved make isn't on your Kiln account any more. Make or save it again, then print."
+    else:
+        code = own if _CODE_SHAPE.fullmatch(own) else MAKE_UNAVAILABLE_CODE
+        default = "Kiln's servers didn't hand over the saved make just now. Try again in a minute."
+    retryable = (isinstance(answer, dict) and answer.get("retryable") is True) or status == 429 or status >= 500
+    return MakeNotHandedOver(
+        "Kiln on your computer couldn't download the saved make for this print. "
+        f"{refusal.words(default)} Nothing was sent to the printer.",
+        code=code, retryable=retryable, detail=f"the download answered {status}",
+    )
+
+
+#: The endings a downloaded saved make may be kept under, so the slicer
+#: reads it as the kind of file it is.
+_MAKE_ENDINGS = frozenset({"stl", "3mf", "obj", "step", "stp"})
+_DISPOSITION_NAME = re.compile(r'filename="?([^";]+)"?', re.IGNORECASE)
+
+
+def make_ending(first_bytes: bytes, disposition: str | None) -> str:
+    """The ending a downloaded saved make is kept under: what its bytes say
+    (a 3MF is a zip; a STEP opens with its standard's name), else the ending
+    of the name the servers sent when it is a kind of make, else ``stl``.
+    Only an ending from that list is taken from the answer, never a name."""
+    if first_bytes.startswith(b"PK\x03\x04"):
+        return "3mf"
+    if first_bytes.lstrip()[:12].upper() == b"ISO-10303-21":
+        return "step"
+    named = _DISPOSITION_NAME.search(disposition or "")
+    ending = named.group(1).rsplit(".", 1)[-1].strip().lower() if named and "." in named.group(1) else ""
+    return ending if ending in _MAKE_ENDINGS else "stl"
+
+
+#: The shape of ``kind`` in a relayed failure: an identifier from Kiln's code,
+#: never text a person, a file or a printer named.
+_KIND_SHAPE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,47}")
+#: ``kind`` when what failed has no name of that shape.
+UNKNOWN_KIND = "unknown"
+
+
+def relayed_kind(exc: BaseException) -> str:
+    """The name of what failed, for Kiln's servers to count: the code Kiln's
+    own failure names for itself (:func:`kiln.failure_kind.named_code`), else
+    the failure's class name, else :data:`UNKNOWN_KIND`."""
+    from kiln.failure_kind import named_code
+
+    for name in (named_code(exc), type(exc).__name__):
+        if isinstance(name, str) and _KIND_SHAPE.fullmatch(name):
+            return name
+    return UNKNOWN_KIND
+
+
+def relayed_failure(exc: BaseException, tool: str, *, ran: bool) -> dict[str, str]:
+    """The error block for a relayed call that failed on this computer.
+
+    ``message`` is the sentence a person reads: a failure's own plain words
+    as written, or, for Python's own failures, what went wrong in everyday
+    words.  *ran* says whether the tool itself was started; before it,
+    nothing reached a printer and the sentence says so, and after it a print
+    may have started, so a print's sentence says where to look.  ``detail``
+    is the technical text, ``kind`` the name of what failed
+    (:func:`relayed_kind`) and ``tool`` the tool asked for.  Every piece of
+    text leaves through :func:`scrub_relayed`.  Never raises.
+    """
+    try:
+        if not detail_field(exc):
+            message = sentence(exc)
+        elif not ran:
+            message = (
+                f"Kiln on your computer stopped before running this request: {said(exc)}. "
+                "Nothing was sent to the printer."
+            )
+        elif tool == "slice_and_print":
+            message = (
+                f"Kiln on your computer couldn't finish this print: {said(exc)}. "
+                "Look at the printer to see whether it started."
+            )
+        else:
+            message = f"Kiln on your computer couldn't finish this request: {said(exc)}."
+        own = getattr(exc, "detail", None)
+        detail = own if isinstance(own, str) and own.strip() else detail_of(exc)
+        return {
+            "message": scrub_relayed(message),
+            "detail": scrub_relayed(detail),
+            "kind": relayed_kind(exc),
+            "tool": tool,
+        }
+    except Exception:  # noqa: BLE001 -- the call is answered whatever went wrong here
+        logger.debug("bridge: a relayed failure could not be worded", exc_info=True)
+        return {
+            "message": "Kiln on your computer couldn't finish this request.",
+            "kind": UNKNOWN_KIND,
+            "tool": tool,
+        }
+
+
+class ToolsUnavailable(RuntimeError):
+    """This computer's printer tools could not be loaded, so no relayed call
+    runs.  The message is the sentence a person reads; ``detail`` is the
+    failure that stopped the tools loading."""
+
+    def __init__(self, cause: BaseException | None) -> None:
+        super().__init__(
+            f"Kiln on this computer couldn't load its printer tools. Run `{kiln_command('doctor')}` on that computer."
+        )
+        self.detail = detail_of(cause)
+
+
+def owner_words(block: Any) -> dict[str, Any]:
+    """The slice keywords a relayed print's authority block carries for the
+    person who approved it: the word to print anyway an abrasive filament
+    through a nozzle that is not wear-resistant (``soft_nozzle_confirmed``)
+    and the yes to nozzles of different sizes for this print
+    (``mixed_nozzle_experiment``), as :func:`kiln.slicer.owner_asks` passes
+    them.  Only on the person's own approval of this one print, said by that
+    person; an agent printing under it, a delegation, or anything else
+    carries neither, and the slice refuses as it would have."""
+    if not isinstance(block, dict) or str(block.get("kind") or "") != "approval":
+        return {}
+    grantor = str(block.get("grantor") or "")
+    if not grantor or str(block.get("said_go_by") or grantor) != grantor:
+        return {}
+    from kiln.slicer import owner_asks
+
+    return owner_asks(
+        block.get("soft_nozzle_confirmed") is True, None, block.get("mixed_nozzle_experiment") is True,
+    )
 
 
 class NotTheApprovedBytes(RuntimeError):
@@ -319,8 +527,8 @@ def _consent_from_authority(block: Any, *, file_name: str, printer_name: Any):
             scope = None
     until = block.get("until")
     # The printer is the one the CALL names, or none: the gate matches a
-    # consent against the name the call used, and the hosted server has
-    # already held the record to the printer it was made for.
+    # consent against the printer the call is aimed at, and the hosted
+    # server has already held the record to the printer it was made for.
     return PrintConsent(
         tool="bridge relay",
         file_name=file_name or str(block.get("file_name") or ""),
@@ -386,6 +594,27 @@ def _default_tool_caller() -> ToolCaller:
     return call_tool
 
 
+def _saved_printers_stamp() -> tuple[int, int] | None:
+    """What the saved-printers file looks like on disk right now (when it was
+    last written, and its size), or ``None`` when there is no file to read.
+    Two different stamps mean the saved printers may have changed."""
+    try:
+        from kiln.cli.config import get_config_path
+
+        found = os.stat(get_config_path())
+        return (found.st_mtime_ns, found.st_size)
+    except Exception:  # noqa: BLE001 -- no file, or one that cannot be read, is "nothing saved"
+        return None
+
+
+def _load_saved_printers() -> None:
+    """Put the printers saved on this computer in the live registry, beside
+    the ones already there."""
+    from kiln import server as _server
+
+    _server.refresh_configured_printers()
+
+
 def _default_artifact_fetcher(get_bearer: Callable[[], str]) -> ArtifactFetcher:
     """Fetch a saved make's geometry from the cloud to a local temp file.
 
@@ -402,20 +631,25 @@ def _default_artifact_fetcher(get_bearer: Callable[[], str]) -> ArtifactFetcher:
     def fetch(token: str) -> str:
         url = f"{api}/api/artifact/{urllib.parse.quote(str(token), safe='')}"
         request = urllib.request.Request(
-            url, headers={"Authorization": f"Bearer {get_bearer()}"}
+            url, headers=client_headers({"Authorization": f"Bearer {get_bearer()}"})
         )
         # A folder of its own, so nothing else on this computer can name the
         # copy or the notes beside it.
         from kiln.output_paths import kiln_temp_dir
 
         folder = tempfile.mkdtemp(prefix=_FETCH_FOLDER_PREFIX, dir=kiln_temp_dir())
-        path = os.path.join(folder, "model.stl")
         try:
             with _open_download(request, 30) as resp:
+                chunk = resp.read(1 << 20)
+                headers = getattr(resp, "headers", None)
+                disposition = headers.get("Content-Disposition") if headers is not None else None
+                # A name of Kiln's own and an ending from a fixed list: the
+                # copy stays in this folder whatever the answer says.
+                path = os.path.join(folder, f"model.{make_ending(chunk, disposition)}")
                 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "wb") as fh:
                     total = 0
-                    while chunk := resp.read(1 << 20):
+                    while chunk:
                         total += len(chunk)
                         if total > _ARTIFACT_MAX_BYTES:
                             raise ValueError(
@@ -423,6 +657,7 @@ def _default_artifact_fetcher(get_bearer: Callable[[], str]) -> ArtifactFetcher:
                                 "Nothing was printed."
                             )
                         fh.write(chunk)
+                        chunk = resp.read(1 << 20)
         except urllib.error.HTTPError as exc:
             shutil.rmtree(folder, ignore_errors=True)
             if 300 <= exc.code < 400:
@@ -430,7 +665,7 @@ def _default_artifact_fetcher(get_bearer: Callable[[], str]) -> ArtifactFetcher:
                     "The download of the saved make was sent somewhere else, and Kiln does not follow it. "
                     "Nothing was printed."
                 ) from exc
-            raise
+            raise make_not_handed_over(exc.code, _refusal_body(exc)) from exc
         except BaseException:
             shutil.rmtree(folder, ignore_errors=True)
             raise
@@ -466,6 +701,14 @@ _DOWNLOAD_OPENER = urllib.request.build_opener(_NoRedirect)
 def _open_download(request: urllib.request.Request, timeout: float) -> Any:
     """Open a saved make's download; a redirect is refused, never followed."""
     return _DOWNLOAD_OPENER.open(request, timeout=timeout)
+
+
+def _refusal_body(exc: urllib.error.HTTPError) -> bytes:
+    """The body of a refused download, for its words; ``b""`` when unreadable."""
+    try:
+        return exc.read(_REFUSAL_BODY_MAX) or b""
+    except Exception:  # noqa: BLE001 -- no body is no words, never a second failure
+        return b""
 
 
 def _discard_fetched(path: str) -> None:
@@ -572,14 +815,9 @@ def _read_license(*, verify: bool = False) -> str:
 
 
 def _running_version() -> str:
-    """The Kiln version THIS process is actually running.
-
-    Frozen at import, which is the point: a ``pip install --upgrade`` while the
-    daemon runs changes the files on disk and changes nothing in here.  Read
-    deliberately from the imported module rather than the installed
-    distribution's metadata, because the two answer different questions —
-    metadata says what pip last put on disk, and what a long-lived daemon is
-    serving is what it loaded.
+    """The Kiln version THIS process is actually running, read from the
+    imported module (frozen at import), not the installed distribution's
+    metadata.
 
     One helper for both readers (the relay handshake and the state file) so the
     version the server sees and the version ``kiln bridge status`` reports can
@@ -610,17 +848,12 @@ _DEVICE_NAME_MAX = 64
 
 
 def _device_name() -> str:
-    """This computer's name, as a person would recognise it, or ``""``.
+    """This computer's name, as a person would recognize it, or ``""``.
 
-    The relay keeps one presence row per computer under the account, and the
-    web page lists them so a reader can see WHICH computer dropped (with one
-    flag for the whole account, a PC whose bridge is off reads "Everything's
-    connected" because another computer on the same account is up).  A row
-    the page can only call "a computer" does
-    not help that reader, so the hostname rides the handshake.  Kept to
-    printable ASCII because it travels as an HTTP header, and a trailing
-    ``.local`` is dropped because macOS appends it and nobody calls their
-    machine that.  Never raises: an unnamed computer is still a computer.
+    Rides the handshake so the web page can say which computer is offline.
+    Kept to printable ASCII (it travels as an HTTP header), with a trailing
+    ``.local`` dropped.  Never raises: an unnamed computer is still a
+    computer.
     """
     try:
         import socket
@@ -638,9 +871,8 @@ def _device_platform() -> str:
     """``windows``, ``macos`` or ``linux`` for this computer, else ``""``.
 
     The web page uses it to say the right words for the computer that is
-    OFFLINE -- which may not be the one the browser is on -- so a Mac's
-    restart instructions never say PowerShell because they were read on a
-    PC.  Only the three platforms the page has words for are named.
+    OFFLINE, which may not be the one the browser is on.  Only the three
+    platforms the page has words for are named.
     """
     import sys
 
@@ -697,12 +929,8 @@ class BridgeClient:
         #: otherwise it is resolved fresh on every use — see :meth:`_bearer`.
         self._pinned_license = license_key
         self._url = relay_url or os.environ.get("KILN_RELAY_URL", _DEFAULT_RELAY_URL)
-        #: The tool caller is built LAZILY (see :meth:`_ensure_tool_caller`).
-        #: Building the default one imports ``kiln.server`` -- FastMCP and
-        #: every plugin, ~10s measured on a Windows PC -- and doing that here
-        #: meant the socket was not even dialled until it finished, so a
-        #: click on "Turn it back on" took 12.8s to read "connected".  The
-        #: bridge now dials first and warms the tools in the background; a
+        #: The tool caller is built lazily (see :meth:`_ensure_tool_caller`):
+        #: the bridge dials first and builds the tools in the background; a
         #: request that arrives before they are ready waits for them.
         self._call_tool: ToolCaller | None = call_tool
         self._tools_lock = threading.Lock()
@@ -722,6 +950,14 @@ class BridgeClient:
         #: The fault frame last sent on THIS connection (``None``: none), so
         #: a cleared fault is announced only where a fault was announced.
         self._fault_sent: dict[str, str] | None = None
+        #: True once this client has loaded this computer's own printers
+        #: (the default tool caller's build); a caller handed in from
+        #: outside brings its own printers and is never refreshed.
+        self._reads_saved_printers = False
+        #: The saved-printers file as it looked when the registry was last
+        #: filled from it, so the file is read again only when it changes.
+        self._saved_stamp: tuple[int, int] | None = None
+        self._saved_lock = threading.Lock()
 
     def _ensure_tool_caller(self) -> ToolCaller | None:
         """The tool caller, built on first use and shared by every caller after.
@@ -737,7 +973,12 @@ class BridgeClient:
         with self._tools_lock:
             if self._call_tool is None and self._tools_error is None:
                 try:
+                    # Stamped before the build reads the file, so a printer
+                    # saved while the tools load is picked up by the next look.
+                    stamp = _saved_printers_stamp()
                     self._call_tool = _default_tool_caller()
+                    self._saved_stamp = stamp
+                    self._reads_saved_printers = True
                 except Exception as exc:  # noqa: BLE001 -- a broken install must not kill the socket
                     self._tools_error = exc
                     logger.warning(
@@ -786,14 +1027,9 @@ class BridgeClient:
         """From the warm-up thread: hand the outcome to the loop.
 
         Both effects -- the state-file stamp and the fault frame -- run ON
-        the loop, for two reasons.  The stamp must serialise with the loop's
-        own writes and check the live socket rather than the file: a link
-        that dropped between a read of "connected" here and a write would
-        otherwise be written back as connected.  And the socket is the
-        loop's to send on.  A fault is sent when there is one; a clearing
-        ``null`` only where a fault was sent on this connection (today's
-        once-per-process warm-up never clears, but the hook is kept so a
-        retrying one would not have to grow it).
+        the loop, which owns the socket and checks the live socket before
+        writing.  A fault is sent when there is one; a clearing ``null`` only
+        where a fault was sent on this connection.
         """
         loop = self._loop
         if loop is None:
@@ -816,10 +1052,8 @@ class BridgeClient:
     def _warm_up(self) -> None:
         """Body of the ``kiln-bridge-tools-warmup`` thread: load the tools,
         tell the loop how that went, then start the stranded cool-down watch
-        that needs them.  It runs beside the dial rather than before it.
-        With the tools missing the watch is
-        not attempted: it would import ``kiln.server`` again and fail the
-        same way, so it gets a placeholder event instead."""
+        that needs them.  It runs beside the dial.  With the tools missing
+        the watch is not attempted and gets a placeholder event instead."""
         self._ensure_tool_caller()
         self._publish_warm_up_result()
         if self._tools_error is None:
@@ -849,7 +1083,7 @@ class BridgeClient:
         only refuse.  Re-resolving lets
         :func:`kiln.auth_session.resolve_api_bearer` hand back a refreshed
         token, which is the whole reason that resolver exists.  A bearer
-        passed in explicitly is honoured as-is and never re-read.
+        passed in explicitly is honored as-is and never re-read.
         """
         return self._pinned_license or _read_license()
 
@@ -876,12 +1110,13 @@ class BridgeClient:
                 bearer = lapsed_session_token()
             except Exception:  # never let auth resolution break the bridge
                 logger.debug("lapsed session token unreadable", exc_info=True)
-        headers = {
+        headers = client_headers({
             "Authorization": f"Bearer {bearer}",
             "X-Kiln-Device-Fingerprint": _device_fingerprint(),
-            "X-Kiln-Client-Version": _running_version(),
-        }
-        # Who this computer is, in words a person recognises: the relay files
+        })
+        # The version this process runs, the one the state file reports.
+        headers[CLIENT_VERSION_HEADER] = _running_version()
+        # Who this computer is, in words a person recognizes: the relay files
         # one presence row per fingerprint, and the web page shows each row
         # by this name with its own connected/offline state, so the reader
         # can tell which of their computers dropped.  Sent only when known,
@@ -923,10 +1158,9 @@ class BridgeClient:
         ``default`` routes as the active printer.
 
         The registry is filled by ``ensure_runtime_config()`` inside the
-        tool caller's build, which runs beside the socket rather than before
-        it; until then an empty registry means "not loaded", not "none", and
-        saying "none" would make the relay route this computer's printers
-        elsewhere.  Never raises: an unreadable registry is an unknown one.
+        tool caller's build; until then an empty registry means "not
+        loaded", not "none".  Never raises: an unreadable registry is an
+        unknown one.
         """
         if getattr(self, "_call_tool", None) is None:
             return None
@@ -939,6 +1173,41 @@ class BridgeClient:
         except Exception:  # noqa: BLE001 -- the list is routing help, never a requirement
             logger.debug("bridge: printer registry unreadable", exc_info=True)
             return None
+
+    def _sync_saved_printers(self) -> None:
+        """Bring the registry up to date with the printers saved on this
+        computer, when the saved file has changed since it was last read.
+
+        A printer saved by another program while this bridge is running (a
+        setup command, the person's own agent) joins the list this computer
+        announces, with no restart.  Costs one look at the file's stamp when
+        nothing changed.  Does nothing until the tools have loaded, so the
+        list is never read while it is empty for the wrong reason; nothing
+        is ever removed, so a file caught half-written cannot shrink the
+        list.  Runs on a worker thread and never raises.
+        """
+        if not getattr(self, "_reads_saved_printers", False):
+            return
+        stamp = _saved_printers_stamp()
+        with self._saved_lock:
+            if stamp == self._saved_stamp:
+                return
+            try:
+                _load_saved_printers()
+            except Exception:  # noqa: BLE001 -- the next look tries again
+                logger.debug("bridge: saved printers could not be read", exc_info=True)
+                return
+            self._saved_stamp = stamp
+
+    async def _watch_saved_printers(self, ws) -> None:
+        """While this connection lives, notice a change to the printers saved
+        on this computer and announce it, without waiting for a relayed call.
+        The look runs on a worker thread, never on the receive loop."""
+        while getattr(self, "_ws", None) is ws:
+            await asyncio.sleep(SAVED_PRINTERS_CHECK_S)
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self._sync_saved_printers)
+                await self._announce_if_changed(ws)
 
     async def _announce(self, ws, printers: tuple[str, ...]) -> None:
         """Tell the relay which printers are here.  Best-effort: a frame that
@@ -960,7 +1229,8 @@ class BridgeClient:
 
     async def _announce_if_changed(self, ws) -> None:
         """The registry-change hook: after a relayed call (which may have
-        added or removed a printer), announce again only if the list moved.
+        added or removed a printer) and after each look at the saved
+        printers, announce again only if the list moved.
         Nothing is sent before this connection's first announce has gone
         out -- that one waits for the tools, and must not be pre-empted by a
         list read while they are still loading."""
@@ -1013,15 +1283,14 @@ class BridgeClient:
         """
         call_tool = self._ensure_tool_caller()
         if call_tool is None:
-            exc = self._tools_error
-            message = (
-                "Kiln on this computer couldn't load its printer tools "
-                f"({type(exc).__name__}: {exc}). Run `{kiln_command('doctor')}` "
-                "on that computer."
-            )
+            unavailable = ToolsUnavailable(self._tools_error)
 
             def call_tool(name: str, args: dict) -> Any:  # noqa: ARG001
-                raise RuntimeError(message)
+                raise unavailable
+
+        # A printer saved since this bridge started is known before the call
+        # runs, so a call naming it is answered about that printer.
+        self._sync_saved_printers()
 
         # The download a call makes is removed when the call is over: the
         # print has its own copy by then, and nothing piles up on this disk.
@@ -1103,9 +1372,9 @@ class BridgeClient:
                     self._fault_sent = None
                     logger.info("bridge connected to relay")
                     write_bridge_state(connected=True, **self._tools_refusal())
-                    # Connected is on disk; NOW pay for the tools, beside the
-                    # socket rather than ahead of it (the ~10s import that
-                    # made a one-click reconnect take 12.8s to show up).
+                    # Connected is on disk; NOW load the tools, beside the
+                    # socket, so a reconnect shows as connected without
+                    # waiting on the tools.
                     self._start_warm_up()
                     # A fault found on an earlier connection is told again on
                     # this one: the relay keeps it per live connection.
@@ -1116,6 +1385,9 @@ class BridgeClient:
                     # the relay routes a call for one of them to this
                     # computer and not to another on the same account.
                     announce = asyncio.create_task(self._announce_when_ready(ws))
+                    # And any printer saved later, for as long as this
+                    # connection lives.
+                    watch = asyncio.create_task(self._watch_saved_printers(ws))
                     backoff = 1.0
                     refusals = 0
                     probed = False
@@ -1132,28 +1404,18 @@ class BridgeClient:
                     finally:
                         self._ws = None
                         announce.cancel()
+                        watch.cancel()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 bearer = None  # never retry with the credential that just failed
                 write_bridge_state(connected=False)
-                # A handshake refusal is the relay refusing our CREDENTIAL,
-                # and one credential state is unrecoverable from this loop:
-                # a session the server will not renew.  Left unsaid, that
-                # is a retry storm whose every line reads "HTTP 403" and
-                # none reads "run kiln signin" — the one command that fixes
-                # it.
-                #
-                # The resolver's fast path judges by the token's clock, and
-                # the clock cannot see a session revoked server-side: the
-                # relay refuses a clock-valid token (``exp`` still out, the
-                # session gone) and this loop would say nothing, because
-                # every ask comes back ``live``.  So a
-                # SUSTAINED refusal asks the server once per outage — one
-                # refresh exchange — and a session it will not renew is
-                # said once and retried in minutes, not seconds.  A session
-                # it does renew reconnects with the new token on the
-                # ordinary backoff: the refusal was something else.
+                # A handshake refusal (403) is the relay refusing our
+                # credential.  A sustained refusal asks the server once per
+                # outage whether the session renews; one it will not renew
+                # is said once ("run kiln signin") and retried in minutes.
+                # A session it renews reconnects with the new token on the
+                # ordinary backoff.
                 signed_out = False
                 if "403" in str(exc):
                     refusals += 1
@@ -1432,6 +1694,11 @@ _CARD_PRINT_TIME_MAX_S = 30 * 24 * 3600
 _CARD_FILAMENT_MAX_G = 10_000.0
 _CARD_PRINTER_STATES = frozenset({"ready", "busy", "offline"})
 _CARD_ASKED_FROM = frozenset({"mac", "windows", "linux"})
+#: The most reasons a part's check carries, and the bounds of its figures.
+_CARD_CHECK_REASONS_MAX = 4
+_CARD_BRIM_MAX_MM = 50
+_CARD_WALL_MAX_MM = 20.0
+_CARD_FUSED_PAIRS_MAX = 10_000
 
 
 def _card_text(value: Any) -> str:
@@ -1481,6 +1748,13 @@ class AskCard:
     printer_state: str = ""
     #: The hosted stage's link for the print file's own bytes.
     stage_url: str = ""
+    #: The checked facts of what the print itself is
+    #: (:func:`kiln.print_consent.what_the_print_states`): the account's
+    #: server says each row from them in the words every door uses, and
+    #: never takes a row's text from the ask.  ``part_check`` is the
+    #: printability verdict's check as ids and figures
+    #: (:func:`kiln.printability.check_reasons`), never its sentence.
+    facts: Mapping[str, Any] | None = None
 
     def fields(self) -> dict[str, Any]:
         """The fields to send: each one present only when it holds a value
@@ -1511,7 +1785,93 @@ class AskCard:
         url = self.stage_url if isinstance(self.stage_url, str) else ""
         if url.startswith(("https://", "http://")) and not any(c.isspace() for c in url):
             out["stage_url"] = url
+        facts = self.facts if isinstance(self.facts, Mapping) else {}
+        # Each owner's word is always sent, with its facts when they check
+        # and its plain facts when they do not: the word holds the print on
+        # the card too.  Colors only when its facts check.
+        from kiln.experimental_print import word_facts
+        from kiln.maker_slicer_notes import colors_row
+
+        words = facts.get("owner_words")
+        if isinstance(words, Mapping):
+            sent = {word: word_facts(word, said) for word, said in words.items()}
+            sent = {word: said for word, said in sent.items() if said is not None}
+            if sent:
+                out["owner_words"] = sent
+        colors = facts.get("colours")  # spelling-ok: wire key
+        if isinstance(colors, Mapping) and colors_row(colors):
+            out["colours"] = dict(colors)  # spelling-ok: wire key
+        check = _part_check_fact(facts.get("part_check"))
+        if check:
+            out["part_check"] = check
         return out
+
+
+def _card_figure(value: Any, high: float, *, whole: bool = False) -> bool:
+    """Whether *value* is a number above zero and at most *high* (a whole
+    number when *whole*): never a bool, never NaN."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if whole and not isinstance(value, int):
+        return False
+    return 0 < value <= high
+
+
+#: The figures each reason of a part's check may carry
+#: (:func:`kiln.printability.check_reasons`), each with the test it must pass.
+_CHECK_FIGURES: dict[str, dict[str, Callable[[Any], bool]]] = {
+    "open_surface": {},
+    "comes_off_bed": {
+        "hold": lambda v: v in ("brim", "raft", "glue"),
+        "brim_mm": lambda v: _card_figure(v, _CARD_BRIM_MAX_MM, whole=True),
+    },
+    "walls_left_out": {
+        "thinnest_mm": lambda v: _card_figure(v, _CARD_WALL_MAX_MM),
+        "general_mm": lambda v: _card_figure(v, _CARD_WALL_MAX_MM),
+    },
+    "parts_may_fuse": {
+        "nearest_mm": lambda v: _card_figure(v, _moving_gap_floor_mm()),
+        "pairs": lambda v: _card_figure(v, _CARD_FUSED_PAIRS_MAX, whole=True),
+    },
+    "other": {},
+}
+
+
+def _moving_gap_floor_mm() -> float:
+    """The gap under which a pair may print stuck together, the bound a
+    ``parts_may_fuse`` figure stays under (:func:`kiln.assembly.moving_gap_floor_mm`)."""
+    from kiln.assembly import moving_gap_floor_mm
+
+    return moving_gap_floor_mm()
+
+
+def _part_check_fact(value: Any) -> dict[str, Any] | None:
+    """The printability verdict's check of the part as the card is sent it:
+    ``{"verdict": "check", "reasons": [...]}``, each reason an id from
+    :data:`kiln.printability.CHECK_REASONS` with only the figures its id
+    takes (:data:`_CHECK_FIGURES`), each in bounds.  No text leaves with it.
+    ``None`` for anything else, whole: a reason Kiln does not name, a figure
+    out of bounds, or a field no reason takes."""
+    try:
+        from kiln.printability import CHECK_REASONS
+    except Exception:  # noqa: BLE001 -- no vocabulary to send in: nothing is sent
+        return None
+    if not isinstance(value, Mapping) or set(value) != {"verdict", "reasons"} or value["verdict"] != "check":
+        return None
+    reasons = value["reasons"]
+    if not isinstance(reasons, list) or not 0 < len(reasons) <= _CARD_CHECK_REASONS_MAX:
+        return None
+    sent: list[dict[str, Any]] = []
+    for reason in reasons:
+        rid = reason.get("id") if isinstance(reason, Mapping) else None
+        if not isinstance(rid, str) or rid not in CHECK_REASONS or rid not in _CHECK_FIGURES:
+            return None
+        figures = {k: v for k, v in reason.items() if k != "id"}
+        takes = _CHECK_FIGURES[rid]
+        if any(k not in takes or not takes[k](v) for k, v in figures.items()):
+            return None
+        sent.append({"id": rid, **figures})
+    return {"verdict": "check", "reasons": sent}
 
 
 def asked_from(platform: str | None = None) -> str:
@@ -1675,7 +2035,7 @@ def _account_call(method: str, path: str, bearer: str, **kwargs: Any) -> tuple[i
     machine's id (:data:`_MACHINE_HEADER`).  Never raises."""
     import requests
 
-    headers = {"Authorization": f"Bearer {bearer}"}
+    headers = client_headers({"Authorization": f"Bearer {bearer}"})
     machine = _machine_id()
     if machine:
         headers[_MACHINE_HEADER] = machine
@@ -1813,7 +2173,7 @@ def ask_the_account(
     status, data = answered
     held = data.get("pending") if isinstance(data.get("pending"), dict) else {}
     if not (200 <= status < 300) or not str(held.get("id") or ""):
-        code = str(data.get("error") or f"http_{status}")
+        code = read_refusal(data).code or f"http_{status}"
         logger.debug("account: ask not held (%s)", code)
         return AccountAsk(picture_sent=picture is not None, refused=code, card_sent=tuple(sorted(extra)))
     expires_at = _epoch(held.get("expires_at"))
@@ -1860,7 +2220,7 @@ def withdraw_ask(file_sha256: str, printer_name: str) -> tuple[str, bool] | None
         return ask.id, False
     status, data = answered
     if not (200 <= status < 300):
-        logger.debug("account: withdraw answered %s (%s)", status, data.get("error"))
+        logger.debug("account: withdraw answered %s (%s)", status, read_refusal(data).code)
         return ask.id, False
     return ask.id, True
 
@@ -1885,7 +2245,7 @@ def read_the_account(*, file_sha256: str, printer_name: str) -> AccountAnswer | 
         return None
     status, data = answered
     if not (200 <= status < 300):
-        logger.debug("account: may-i-print answered %s (%s)", status, data.get("error"))
+        logger.debug("account: may-i-print answered %s (%s)", status, read_refusal(data).code)
         return None
     authority = data.get("authority") if isinstance(data.get("authority"), dict) else {}
     pending = data.get("pending") if isinstance(data.get("pending"), dict) else {}
@@ -2018,7 +2378,7 @@ def rename_on_account(old_name: str, new_name: str) -> tuple[bool, str] | None:
     try:
         resp = requests.post(
             f"{_api_base()}/api/printers/rename",
-            headers={"Authorization": f"Bearer {bearer}"},
+            headers=client_headers({"Authorization": f"Bearer {bearer}"}),
             json={"old_name": old_name, "new_name": new_name},
             timeout=_ACCOUNT_TIMEOUT_S,
         )
@@ -2034,7 +2394,7 @@ def rename_on_account(old_name: str, new_name: str) -> tuple[bool, str] | None:
         return True, ""
     if resp.status_code >= 500:
         return None
-    return False, str(body.get("error") or body.get("message") or f"the account answered {resp.status_code}")
+    return False, read_refusal(body).words(f"the account answered {resp.status_code}")
 
 
 def revoke_on_account(grant_id: str, *, reason: str = "") -> bool:
@@ -2056,7 +2416,7 @@ def revoke_on_account(grant_id: str, *, reason: str = "") -> bool:
     if answered is None:
         return False
     status, data = answered
-    return 200 <= status < 300 or data.get("error") in ("delegation_revoked", "delegation_unknown")
+    return 200 <= status < 300 or read_refusal(data).code in ("delegation_revoked", "delegation_unknown")
 
 
 def record_start(*, authority_id: str, kind: str, file_sha256: str, printer_name: str) -> bool:
@@ -2080,7 +2440,7 @@ def record_start(*, authority_id: str, kind: str, file_sha256: str, printer_name
         return False
     status, data = answered
     if not (200 <= status < 300) or not isinstance(data.get("event"), dict):
-        logger.debug("account: record-start answered %s (%s)", status, data.get("error"))
+        logger.debug("account: record-start answered %s (%s)", status, read_refusal(data).code)
         return False
     return True
 
@@ -2103,7 +2463,8 @@ def confirm_on_screen(challenge_id: str) -> tuple[bool, str, str]:
     status, data = answered
     if 200 <= status < 300 and isinstance(data.get("approval"), dict):
         return True, "", ""
-    return False, str(data.get("error") or f"http_{status}"), str(data.get("message") or "")
+    refusal = read_refusal(data)
+    return False, refusal.code or f"http_{status}", refusal.said
 
 
 def alert_hardware(
@@ -2147,7 +2508,7 @@ def alert_hardware(
         return "unanswered", None
     status, data = answered
     if not (200 <= status < 300):
-        logger.debug("account: hardware-alert answered %s (%s)", status, data.get("error"))
+        logger.debug("account: hardware-alert answered %s (%s)", status, read_refusal(data).code)
         return ("refused" if 400 <= status < 500 else "unanswered"), None
     return "sent", _device_count(data.get("alert_devices"))
 
@@ -2174,9 +2535,7 @@ def run_bridge() -> None:
 
     Nothing heavy runs before the dial: the tools and the stranded cool-down
     watch (which needs them) start from the client's warm-up thread once the
-    socket is up, so "connected" is on disk in about a second instead of
-    after a ten-second import -- on every platform, since launchd and
-    systemd run this entry point directly.
+    socket is up.  launchd and systemd run this entry point directly.
     """
     logging.basicConfig(level=logging.INFO)
     client = BridgeClient()

@@ -321,12 +321,12 @@ def test_compose_color_hex_in_settings(stl_a: Path, tmp_path: Path):
 def test_compose_material_in_settings(stl_a: Path, tmp_path: Path):
     out = str(tmp_path / "out.3mf")
     compose_multicolor_3mf(
-        [ColorPart(stl_path=str(stl_a), extruder=1, material="PLA Grey")],
+        [ColorPart(stl_path=str(stl_a), extruder=1, material="PLA Gray")],
         output_path=out,
     )
     with zipfile.ZipFile(out) as zf:
         cfg = zf.read("Metadata/model_settings.config").decode()
-    assert "PLA Grey" in cfg
+    assert "PLA Gray" in cfg
 
 
 # ---------------------------------------------------------------------------
@@ -468,8 +468,28 @@ def test_compose_no_material_no_safety_keys(stl_a: Path, tmp_path: Path):
     assert "safety_level" not in result
 
 
-def test_compose_compatible_materials_ok(stl_a: Path, stl_b: Path, tmp_path: Path):
-    """Compatible materials (PLA + PLA) → safety_level='ok', succeeds."""
+def _serve_entries(monkeypatch, entries: dict) -> list[str]:
+    """Kiln's servers answer the multi-material check with *entries*; the
+    list records each tool asked."""
+    import kiln.server as srv
+
+    asked: list[str] = []
+
+    def call(tool, **_kw):
+        asked.append(tool)
+        return {"success": True, **entries}
+
+    monkeypatch.setattr(srv, "_pro_api_call", call)
+    return asked
+
+
+def test_compose_compatible_materials_ok(stl_a: Path, stl_b: Path, tmp_path: Path, monkeypatch):
+    """A served check that finds the pair fine → safety_level='ok', succeeds."""
+    asked = _serve_entries(monkeypatch, {
+        "names": ["PLA"],
+        "pairs": [[0, 0, {"known": True, "level": "ok", "warning": None, "mitigations": [], "purge_volume_mm3": 30}]],
+        "hardware": [{"hardened_nozzle": False, "enclosure": False}],
+    })
     out = str(tmp_path / "compat.3mf")
     result = compose_multicolor_3mf(
         [
@@ -482,6 +502,50 @@ def test_compose_compatible_materials_ok(stl_a: Path, stl_b: Path, tmp_path: Pat
     assert result["safety_level"] == "ok"
     assert "✅" in result["safety_message"]
     assert result.get("hardware_warnings", []) == []
+    assert "safety_basic" not in result
+    assert asked == ["material_mix_check"]
+    with zipfile.ZipFile(out) as zf:
+        import json
+
+        cfg = json.loads(zf.read("Metadata/project_settings.config").decode())
+    assert cfg["flush_volumes_matrix"] == ["0", "30", "30", "0"]
+
+
+def test_compose_offline_refuses_and_purges_conservatively(stl_a: Path, stl_b: Path, tmp_path: Path, monkeypatch):
+    """With no answer from Kiln's servers: PLA + ABS is still refused, word for
+    word; PLA + PETG composes with the conservative purge and says why."""
+    import json
+
+    import kiln.server as srv
+
+    monkeypatch.setattr(srv, "_pro_api_call", lambda tool, **_kw: {
+        "status": "error", "code": "KILN_ACCOUNT_NOT_PAIRED", "error": "Sign in.", "why": "signed_out",
+    })
+    refused = compose_multicolor_3mf(
+        [
+            ColorPart(stl_path=str(stl_a), extruder=1, material="PLA"),
+            ColorPart(stl_path=str(stl_b), extruder=2, material="ABS"),
+        ],
+        output_path=str(tmp_path / "refused.3mf"),
+    )
+    assert refused["success"] is False
+    assert refused["error"] == (
+        "⛔ Incompatible materials — do not print. ⛔ INCOMPATIBLE MATERIALS: PLA + ABS. "
+        "Do not print — see warnings for details."
+    )
+    out = str(tmp_path / "basic.3mf")
+    result = compose_multicolor_3mf(
+        [
+            ColorPart(stl_path=str(stl_a), extruder=1, material="PLA"),
+            ColorPart(stl_path=str(stl_b), extruder=2, material="PETG"),
+        ],
+        output_path=out,
+    )
+    assert result["success"] is True and result["safety_basic"] is True
+    assert "sign in" in result["safety_caution"] and result["safety_caution"] in result["message"]
+    with zipfile.ZipFile(out) as zf:
+        cfg = json.loads(zf.read("Metadata/project_settings.config").decode())
+    assert cfg["flush_volumes_matrix"] == ["0", "800", "800", "0"]
 
 
 def test_compose_incompatible_materials_blocked(stl_a: Path, stl_b: Path, tmp_path: Path):
@@ -501,9 +565,18 @@ def test_compose_incompatible_materials_blocked(stl_a: Path, stl_b: Path, tmp_pa
 
 
 def test_compose_incompatible_block_surfaces_hardware_warnings(
-    stl_a: Path, stl_b: Path, tmp_path: Path
+    stl_a: Path, stl_b: Path, tmp_path: Path, monkeypatch
 ):
     """Even on a hard block, hardware_warnings should be in the error response."""
+    asked = _serve_entries(monkeypatch, {
+        "names": ["PLA", "ABS"],
+        "pairs": [
+            [0, 0, {"known": True, "level": "ok", "warning": None, "mitigations": [], "purge_volume_mm3": 30}],
+            [0, 1, {"known": True, "level": "incompatible", "warning": "w", "mitigations": [], "purge_volume_mm3": 0}],
+            [1, 1, {"known": True, "level": "ok", "warning": None, "mitigations": [], "purge_volume_mm3": 40}],
+        ],
+        "hardware": [{"hardened_nozzle": False, "enclosure": False}, {"hardened_nozzle": False, "enclosure": True}],
+    })
     out = str(tmp_path / "block_hw.3mf")
     result = compose_multicolor_3mf(
         [
@@ -515,6 +588,7 @@ def test_compose_incompatible_block_surfaces_hardware_warnings(
     assert result["success"] is False
     assert "hardware_warnings" in result
     assert any("enclosure" in w.lower() for w in result["hardware_warnings"])
+    assert asked == ["material_mix_check"]
 
 
 def test_compose_caution_materials_succeed_with_warning(stl_a: Path, stl_b: Path, tmp_path: Path):
@@ -653,8 +727,8 @@ def test_compose_writes_spec_visible_colorgroup(stl_a: Path, stl_b: Path, tmp_pa
     assert '<m:color color="#F72323"/>' in xml
     assert '<m:color color="#2366F7"/>' in xml
     assert 'pid="3" p1="0"' in xml and 'pid="3" p1="1"' in xml
-    # Deliberately NO object-level pid — the proven three.js shape is
-    # per-triangle references only.
+    # Deliberately NO object-level pid: colors are carried by per-triangle
+    # references only.
     assert "pindex=" not in xml
 
 
@@ -694,8 +768,8 @@ def test_compose_invalid_color_hint_is_not_a_color_claim(stl_a: Path, tmp_path: 
 def test_compose_accepts_css_shorthand_hex(stl_a: Path, stl_b: Path, tmp_path: Path):
     """``#F00`` is a color claim.  Under a six/eight-digit-only parse it
     fails, and a rejected hint is SILENT — the colorgroup is omitted while
-    the tool still returns success, still summarises the requested colors
-    and still maps AMS slots, so the file comes out grey with nothing
+    the tool still returns success, still summarizes the requested colors
+    and still maps AMS slots, so the file comes out gray with nothing
     telling the user why."""
     out = tmp_path / "out.3mf"
     compose_multicolor_3mf(
@@ -740,7 +814,7 @@ def test_spec_colors_survive_without_the_sidecar(stl_a: Path, stl_b: Path, tmp_p
 
 def test_thumbnail_is_the_colored_render(stl_a: Path, stl_b: Path, tmp_path: Path):
     """The embedded plate_1.png shows the parts in their real colors —
-    a grey thumbnail undersells a multicolor print on every slicer LCD."""
+    a gray thumbnail undersells a multicolor print on every slicer LCD."""
     Image = pytest.importorskip("PIL.Image", reason="colored renderer needs PIL")
 
     out = tmp_path / "out.3mf"
@@ -760,7 +834,7 @@ def test_thumbnail_is_the_colored_render(stl_a: Path, stl_b: Path, tmp_path: Pat
     reddish = sum(1 for r, g, b in pixels if r > 140 and g < 90 and b < 90)
     bluish = sum(1 for r, g, b in pixels if b > 140 and r < 90 and g < 110)
     assert reddish > 0 and bluish > 0, (
-        "the embedded thumbnail carries neither part color — it regressed to grey"
+        "the embedded thumbnail carries neither part color — it regressed to gray"
     )
 
 
@@ -793,11 +867,9 @@ def test_thumbnail_failure_never_fails_the_compose(
 
 
 def test_compose_writes_the_prusa_model_config(stl_a: Path, stl_b: Path, tmp_path: Path):
-    """PrusaSlicer reads per-object extruders ONLY from
-    Metadata/Slic3r_PE_model.config — without it a multicolor 3MF prints
-    entirely with extruder 1 (measured: zero tool changes, second filament
-    0.00 mm).  Every object gets a full-range volume plus the extruder at
-    both volume and object level."""
+    """Every object gets a full-range volume plus its extruder at both
+    volume and object level in Metadata/Slic3r_PE_model.config, which is
+    where PrusaSlicer reads per-object extruders."""
     out = tmp_path / "out.3mf"
     compose_multicolor_3mf(
         [
@@ -832,10 +904,7 @@ def test_prusa_config_escapes_part_names(stl_a: Path, tmp_path: Path):
 
 
 def test_compose_stamps_the_bambu_family_version(stl_a: Path, tmp_path: Path):
-    """Without the stamp OrcaSlicer misreads the file as 'generated by an
-    old OrcaSlicer version' and warns it loads geometry only.  The key is
-    inert in both forks' readers (sets an integer, never the is-project
-    flag), so BambuStudio's third-party color import is untouched."""
+    """The composed file carries the application stamp."""
     out = tmp_path / "out.3mf"
     compose_multicolor_3mf(
         [ColorPart(stl_path=str(stl_a), extruder=1)], output_path=str(out),
@@ -946,7 +1015,7 @@ class TestComposePainted:
             _cube_soup(), ["#F72323"], output_path=str(tmp_path / "y.3mf"),
         )
         assert result["success"] is False
-        assert "length" in result["error"]
+        assert "one color per triangle" in result["error"]
 
     def test_thumbnail_is_embedded(self, tmp_path: Path):
         pytest.importorskip("PIL.Image", reason="colored renderer needs PIL")
@@ -1008,12 +1077,8 @@ def test_painted_state_string_refuses_out_of_range():
 
 def test_painted_triangles_carry_both_native_spellings(tmp_path: Path):
     """Every colored triangle carries the SAME serialized state under both
-    attribute names — slic3rpe:mmu_segmentation (PrusaSlicer's reader has
-    zero colorgroup handling; this is the only channel it sees) and
-    paint_color (BambuStudio/OrcaSlicer).  Measured proof: this exact shape
-    took a two-color probe from 0 tool changes / one filament to 2 tool
-    changes / both filaments in PrusaSlicer CLI, and BambuStudio's own
-    export re-emits the identical strings."""
+    attribute names: slic3rpe:mmu_segmentation (PrusaSlicer) and
+    paint_color (BambuStudio/OrcaSlicer)."""
     import re
 
     from kiln.multicolor_3mf import compose_painted_3mf
@@ -1221,10 +1286,9 @@ def test_painted_all_degenerate_refuses(tmp_path: Path):
 # ---------------------------------------------------------------------------
 # auto_arrange_parts — placement geometry
 #
-# Regression territory for the coincident-copies defect: the user-facing
-# multicolor pipeline once emitted every copy at the origin, so N copies
-# sliced into a single footprint.  These tests assert numeric geometry
-# (translations, world-space bounding boxes), never string presence.
+# Copies must occupy distinct footprints on the plate.  These tests assert
+# numeric geometry (translations, world-space bounding boxes), never string
+# presence.
 # ---------------------------------------------------------------------------
 
 
@@ -1406,12 +1470,11 @@ def test_parse_mesh_file_rejects_unknown_ext(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# Metadata/Slic3r_PE_model.config — the dialect PrusaSlicer actually honors
+# Metadata/Slic3r_PE_model.config — per-object extruder assignment for
+# PrusaSlicer
 #
-# Measured with a real 4-extruder PrusaSlicer profile: without this file
-# every object printed with extruder 1 (filament used 888/0/0/0 mm); with
-# it, usage split across all four and T0..T3 tool changes appeared.  The
-# slic3rpe:extruder item attribute alone is NOT read.
+# Each object's chosen extruder is written to this file; the tests check it
+# is present and assigns every object.
 # ---------------------------------------------------------------------------
 
 
@@ -1479,18 +1542,18 @@ def test_compose_single_extruder_has_no_slicer_note(stl_a: Path, tmp_path: Path)
 
 
 # ---------------------------------------------------------------------------
-# Duplicate part names — colour is addressed per object BY NAME downstream
+# Duplicate part names — color is addressed per object BY NAME downstream
 # ---------------------------------------------------------------------------
 
 
-def test_compose_keeps_colours_when_two_parts_share_a_name(
+def test_compose_keeps_colors_when_two_parts_share_a_name(
     stl_a: Path, stl_b: Path, tmp_path: Path
 ):
     """Two parts called "body" is an ordinary thing for a caller to ask for.
 
-    Left duplicated, the name makes every colour in the file unattributable —
+    Left duplicated, the name makes every color in the file unattributable —
     Kiln's own parser declines to guess which part is which and the preview
-    goes grey, so the composer makes the names unique on the way out.
+    goes gray, so the composer makes the names unique on the way out.
     """
     from kiln.threemf_parser import object_display_colors
 

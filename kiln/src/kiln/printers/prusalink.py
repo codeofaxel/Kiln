@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar
 from urllib.parse import quote
 
@@ -12,10 +13,13 @@ import requests
 from requests.exceptions import ConnectionError as ReqConnectionError
 from requests.exceptions import RequestException, Timeout
 
+from kiln import plain_words as _plain_words
 from kiln.cli_command import kiln_command
 from kiln.printer_backends import PRUSALINK_PI_KEY_WHERE, need_where
+from kiln.printers import read_back
 from kiln.printers.base import (
     CameraHandshake,
+    CameraStreamError,
     FilamentHandlingUnsupported,
     FilamentOpPlan,
     FilamentOpResult,
@@ -32,6 +36,8 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    may_send_again,
+    not_sent_again,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
@@ -42,7 +48,26 @@ _RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({502, 503, 504})
 _FILE_ROOTS: tuple[str, ...] = ("usb", "local")
 _FILE_ROOT_FALLBACK_HTTP_CODES: tuple[int, ...] = (403, 404)
 
+#: How much of a print file is read from the socket at a time when it is
+#: handed back.
+_READ_BACK_CHUNK_BYTES: int = 64 * 1024
+
 _BAD_API_KEY_MARKER = "Bad X-Api-Key"
+
+#: How long the printer's answer about its camera is kept before it is asked again.
+_CAMERA_ANSWER_KEPT_SECONDS: float = 60.0
+
+#: The longest Kiln waits for that answer, which a camera question waits on.
+_CAMERA_LIST_TIMEOUT_SECONDS: float = 5.0
+
+#: A camera with no current picture: none taken yet, or the last one too old.
+_NO_CURRENT_PICTURE = "CAMERA_NO_CURRENT_PICTURE"
+
+#: What keeps a current picture ready, in the words of PrusaLink's own camera settings.
+_CAMERA_SCHEDULE_FIX = (
+    "In PrusaLink's Camera Settings, set Trigger Scheme to Every 10, 30 or 60 seconds, "
+    "then try again."
+)
 
 
 class PrusaLinkAuthError(PrinterError):
@@ -174,6 +199,40 @@ def _safe_get(data: Any, *keys: str, default: Any = None) -> Any:
     return current
 
 
+def _ago(seconds: float) -> str:
+    """``45 seconds ago`` / ``12 minutes ago`` / ``3 hours ago`` / ``2 days ago``."""
+    if seconds < 120:
+        return f"{int(seconds)} seconds ago"
+    minutes = int(seconds // 60)
+    if minutes < 120:
+        return f"{minutes} minutes ago"
+    hours = minutes // 60
+    return f"{hours} hours ago" if hours < 48 else f"{hours // 24} days ago"
+
+
+def _picture_too_old(headers: Any) -> str | None:
+    """Why a camera picture does not show the printer now, in words, or ``None`` when it does.
+
+    The printer stamps each picture ``Last-Modified`` (taken), ``Expires`` (taken,
+    plus the camera's picture interval and a second) and ``Date`` (sent), on its
+    own clock.  A picture is current for twice that span, for a slow camera.
+    """
+    try:
+        taken = parsedate_to_datetime(headers["Last-Modified"])
+        until = parsedate_to_datetime(headers["Expires"])
+        sent = parsedate_to_datetime(headers["Date"])
+        age = (sent - taken).total_seconds()
+        current = age <= 2 * (until - taken).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        return "The printer's camera didn't say when it took its picture, so Kiln can't tell it shows the printer now."
+    if current:
+        return None
+    return (
+        f"The printer's camera last took a picture {_ago(age)}, so it doesn't show the printer now. "
+        f"{_CAMERA_SCHEDULE_FIX}"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Adapter
 # ---------------------------------------------------------------------------
@@ -223,13 +282,54 @@ class PrusaLinkAdapter(PrinterAdapter):
 
     @property
     def capabilities(self) -> PrinterCapabilities:
-        """Capabilities supported by the Prusa Link backend."""
+        """Capabilities supported by the Prusa Link backend; a camera when the printer last listed one."""
         return PrinterCapabilities(
             can_upload=True,
             can_set_temp=False,
             can_send_gcode=False,
             can_pause=True,
+            can_snapshot=self._camera_listed,
             supported_extensions=(".gcode", ".gco", ".g", ".bgcode"),
+        )
+
+    #: The printer's last answer to whether it lists a connected camera, and when it gave it.
+    _camera_listed: bool = False
+    _camera_listed_at: float | None = None
+
+    _CAMERA_LIST_PATH: ClassVar[str] = "/api/v1/cameras"
+
+    def _has_own_camera(self) -> bool:
+        """Whether the printer lists a connected camera, asked again once its last answer is a minute old."""
+        asked = self._camera_listed_at
+        if asked is None or time.monotonic() - asked >= _CAMERA_ANSWER_KEPT_SECONDS:
+            listed = self._ask_camera_list()
+            self._camera_listed, self._camera_listed_at = listed, time.monotonic()
+        return self._camera_listed
+
+    def _ask_camera_list(self) -> bool:
+        """Whether ``GET /api/v1/cameras`` names a camera marked ``connected``.
+
+        PrusaLink on a Raspberry Pi answers ``{"camera_list": [...]}`` (Prusa's
+        published API spec shows a bare list, which is read too); the printer's
+        own firmware answers 404.  Any other answer is no camera.
+        """
+        try:
+            response = self._session.request(
+                "GET",
+                self._url(self._CAMERA_LIST_PATH),
+                timeout=min(self._timeout, _CAMERA_LIST_TIMEOUT_SECONDS),
+                allow_redirects=False,
+            )
+            try:
+                body = response.json() if response.status_code == 200 else None
+            finally:
+                response.close()
+        except Exception:  # noqa: BLE001 -- an answer Kiln cannot read is no camera, never a fault
+            logger.debug("Prusa Link camera list not read", exc_info=True)
+            return False
+        cameras = body.get("camera_list") if isinstance(body, dict) else body
+        return isinstance(cameras, list) and any(
+            isinstance(camera, dict) and camera.get("connected") is True for camera in cameras
         )
 
     def get_printer_info(self) -> PrinterInfo | None:
@@ -301,12 +401,18 @@ class PrusaLinkAdapter(PrinterAdapter):
         params: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
         data: Any | None = None,
+        stream: bool = False,
+        allow_redirects: bool = True,
     ) -> requests.Response:
-        """Execute an HTTP request with exponential-backoff retry logic."""
+        """Execute an HTTP request with exponential-backoff retry logic.
+
+        *stream* leaves the body unread for the caller to take in pieces;
+        *allow_redirects* False keeps the session's API key on this host."""
         url = self._url(path)
         last_exc: Exception | None = None
 
         for attempt in range(self._retries):
+            cause: Exception | None = None
             try:
                 response = self._session.request(
                     method,
@@ -316,6 +422,8 @@ class PrusaLinkAdapter(PrinterAdapter):
                     headers=headers,
                     data=data,
                     timeout=self._timeout,
+                    stream=stream,
+                    allow_redirects=allow_redirects,
                 )
 
                 if response.ok:
@@ -324,81 +432,90 @@ class PrusaLinkAdapter(PrinterAdapter):
                 if response.status_code not in _RETRYABLE_STATUS_CODES:
                     if response.status_code == 401:
                         raise PrinterError(
-                            f"Authentication failed (HTTP 401) for Prusa Link at {self._host}. "
-                            f"Your API key is invalid or missing. The key is the PrusaLink "
-                            f"password, {need_where('prusalink', 'api_key')}. Then update "
-                            f"with: {kiln_command('auth --name <name> --host', self._host)} "
+                            f"Prusa Link at {self._host} didn't accept the API key: it's wrong "
+                            f"or missing. The key is the PrusaLink password, "
+                            f"{need_where('prusalink', 'api_key')}. Then update it with: "
+                            f"{kiln_command('auth --name <name> --host', self._host)} "
                             f"--type prusalink --api-key <YOUR_KEY>",
+                            detail="HTTP 401",
                         )
                     if response.status_code == 403 and _BAD_API_KEY_MARKER in (response.text or ""):
                         raise PrusaLinkAuthError(
-                            f"Prusa Link at {self._host} refused the API key (HTTP 403, "
-                            f"'{_BAD_API_KEY_MARKER}'). That is how PrusaLink on a Raspberry Pi "
+                            f"Prusa Link at {self._host} refused the API key. That is how PrusaLink on a Raspberry Pi "
                             f"(MK3S/MK2.5) answers a wrong or empty key. Its API key is not the "
                             f"login the setup wizard made and is empty until you make one, "
                             f"{PRUSALINK_PI_KEY_WHERE}, not on the printer's screen. Then update "
                             f"with: {kiln_command('auth --name <name> --host', self._host)} "
                             f"--type prusalink --api-key <YOUR_KEY>",
+                            detail=f"HTTP 403: {_BAD_API_KEY_MARKER}",
                         )
                     if response.status_code == 403:
                         endpoint_hint = (
-                            " This endpoint is under /api/v1/files; if status/cancel work but "
-                            "files/print fail, verify the storage root/path and use the API "
-                            f"filename (often 8.3) shown by `{kiln_command('files')}`."
+                            " This was a file request: if checking status and cancelling work "
+                            "but files and printing don't, check the storage folder and use the "
+                            f"file's short name, as `{kiln_command('files')}` shows it."
                             if path.startswith("/api/v1/files/")
                             else ""
                         )
                         raise PrinterError(
-                            f"Access forbidden (HTTP 403) for Prusa Link at {self._host} "
-                            f"on {method} {path}. Your API key may lack required permissions, "
-                            f"or this firmware may reject the requested operation/path. "
-                            f"Check the key: it is the PrusaLink password, "
+                            f"Prusa Link at {self._host} refused this request. The API key "
+                            f"may not allow it, or this firmware may not support it. Check "
+                            f"the key: it is the PrusaLink password, "
                             f"{need_where('prusalink', 'api_key')}.{endpoint_hint}",
+                            detail=f"HTTP 403 on {method} {path}",
                         )
                     if response.status_code == 404:
                         raise PrinterError(
-                            f"Endpoint not found (HTTP 404) for {method} {path} on {self._host}. "
-                            f"This may indicate an unsupported Prusa Link firmware version. "
-                            f"Ensure your printer firmware is up to date.",
+                            f"{self._host} doesn't offer what Kiln asked for, which usually "
+                            f"means older Prusa Link firmware. Update the printer's firmware "
+                            f"and try again.",
+                            detail=f"HTTP 404 on {method} {path}",
                         )
                     if response.status_code == 409:
                         raise PrinterError(
-                            f"Conflict (HTTP 409) for {method} {path} — the printer may be busy "
-                            f"with another operation. Wait a moment and try again.",
+                            "The printer is busy with something else. Wait a moment and try again.",
+                            detail=f"HTTP 409 on {method} {path}",
                         )
                     raise PrinterError(
-                        f"Prusa Link returned HTTP {response.status_code} for {method} {path}: {response.text[:300]}",
+                        "Prusa Link didn't complete the request.",
+                        detail=f"HTTP {response.status_code} on {method} {path}: {response.text[:300]}",
                     )
 
                 last_exc = PrinterError(
-                    f"Prusa Link returned HTTP {response.status_code} "
-                    f"for {method} {path} "
-                    f"(attempt {attempt + 1}/{self._retries})"
+                    "Prusa Link didn't complete the request.",
+                    detail=f"HTTP {response.status_code} on {method} {path} (try {attempt + 1} of {self._retries})",
                 )
+                if stream:
+                    response.close()
 
             except Timeout as exc:
+                cause = exc
                 last_exc = PrinterError(
-                    f"Request to Prusa Link at {self._host} timed out after {self._timeout}s "
-                    f"(attempt {attempt + 1}/{self._retries}). "
-                    f"The printer may be busy, overloaded, or on a slow network. "
-                    f"Try: (1) check the printer's LCD for errors, "
-                    f"(2) restart the printer, (3) verify the IP is correct.",
+                    f"Prusa Link at {self._host} took longer than {self._timeout:g}s to answer. "
+                    f"The printer may be busy, or on a slow network. Check its screen for "
+                    f"errors, restart it, or check that the address is right.",
                     cause=exc,
+                    detail=f"try {attempt + 1} of {self._retries}",
                 )
             except ReqConnectionError as exc:
+                cause = exc
                 last_exc = PrinterError(
-                    f"Could not connect to Prusa Link at {self._host} "
-                    f"(attempt {attempt + 1}/{self._retries}). "
-                    f"Check: (1) printer is powered on and connected to LAN (Ethernet or Wi-Fi), "
-                    f"(2) IP address is correct (find it on the printer's LCD under "
-                    f"Settings > Network), (3) Prusa Link is enabled.",
+                    f"Kiln couldn't reach Prusa Link at {self._host}. Check that the printer "
+                    f"is on and connected to your network, that the address is right (it's "
+                    f"on the printer's screen under Settings > Network), and that Prusa Link "
+                    f"is turned on.",
                     cause=exc,
+                    detail=f"try {attempt + 1} of {self._retries}",
                 )
             except RequestException as exc:
                 raise PrinterError(
-                    f"Request error for {method} {path}: {exc}",
+                    f"Kiln couldn't reach Prusa Link: {_plain_words.said(exc)}.",
+                    detail=f"{method} {path}",
                     cause=exc,
                 ) from exc
+
+            if not may_send_again(method, cause):
+                raise not_sent_again(last_exc) from cause
 
             if attempt < self._retries - 1:
                 backoff = 2**attempt
@@ -422,8 +539,9 @@ class PrusaLinkAdapter(PrinterAdapter):
             return response.json()
         except ValueError as exc:
             raise PrinterError(
-                f"Invalid JSON in response from GET {path}",
+                "The printer sent back a reply Kiln couldn't read.",
                 cause=exc,
+                detail=f"invalid JSON from GET {path}",
             ) from exc
 
     # ------------------------------------------------------------------
@@ -440,7 +558,7 @@ class PrusaLinkAdapter(PrinterAdapter):
 
     @staticmethod
     def _is_http_error(exc: PrinterError, status_code: int) -> bool:
-        return f"HTTP {status_code}" in str(exc)
+        return f"HTTP {status_code}" in f"{exc} {getattr(exc, 'detail', '') or ''}"
 
     @classmethod
     def _is_storage_fallback_error(cls, exc: PrinterError) -> bool:
@@ -560,6 +678,9 @@ class PrusaLinkAdapter(PrinterAdapter):
 
         self._maybe_fire_flow_anomaly(prior=self._prior_state, current=state_str, printer=printer)
         self._prior_state = state_str
+        if isinstance(data, dict) and data.get("camera"):
+            # The status names a camera: the list settles it now, so every reader after agrees.
+            self._has_own_camera()
 
         return PrinterState(
             connected=True,
@@ -682,7 +803,7 @@ class PrusaLinkAdapter(PrinterAdapter):
             roots = ", ".join(root for root, _ in fallback_errors)
             detail = "; ".join(str(exc) for _, exc in fallback_errors)
             raise PrinterError(
-                f"Unable to list files from Prusa Link storage roots ({roots}). {detail}",
+                f"Kiln couldn't list the files from Prusa Link storage roots ({roots}). {detail}",
             )
 
         deduped: list[PrinterFile] = []
@@ -779,7 +900,7 @@ class PrusaLinkAdapter(PrinterAdapter):
             root_list = ", ".join(_FILE_ROOTS)
             detail = f" Last error: {last_fallback_error}" if last_fallback_error else ""
             raise PrinterError(
-                f"Failed to upload {filename} to Prusa storage roots ({root_list}).{detail}",
+                f"Kiln couldn't upload {filename} to Prusa storage roots ({root_list}).{detail}",
             )
 
         return UploadResult(
@@ -792,13 +913,18 @@ class PrusaLinkAdapter(PrinterAdapter):
     # PrinterAdapter -- print control
     # ------------------------------------------------------------------
 
-    def _start_print_impl(self, file_name: str, **_kwargs: Any) -> PrintResult:
-        """Begin printing a file on the printer."""
+    def _print_target(self, file_name: str) -> tuple[list[str], str, str]:
+        """Where a print of *file_name* is looked for: the storage roots in
+        the order they are tried, the file's API path quoted for a URL, and
+        that path as resolved.  ``start_print`` and the read-back share it,
+        so a file read back is the file a start by that name prints."""
         preferred_root, _ = self._split_storage_root(file_name)
         resolved_path = self._resolve_print_path(file_name)
-        encoded = quote(resolved_path, safe="/")
+        return self._iter_file_roots(preferred=preferred_root), quote(resolved_path, safe="/"), resolved_path
 
-        roots = self._iter_file_roots(preferred=preferred_root)
+    def _start_print_impl(self, file_name: str, **_kwargs: Any) -> PrintResult:
+        """Begin printing a file on the printer."""
+        roots, encoded, resolved_path = self._print_target(file_name)
         last_fallback_error: PrinterError | None = None
         for root in roots:
             try:
@@ -813,7 +939,7 @@ class PrusaLinkAdapter(PrinterAdapter):
             root_list = ", ".join(roots)
             detail = f" Last error: {last_fallback_error}" if last_fallback_error else ""
             raise PrinterError(
-                f"Failed to start print for '{file_name}' from Prusa storage roots "
+                f"Kiln couldn't start the print for '{file_name}' from Prusa storage roots "
                 f"({root_list}). The file may require its API path/8.3 name.{detail}",
             )
 
@@ -826,20 +952,47 @@ class PrusaLinkAdapter(PrinterAdapter):
         """Cancel the currently running print job."""
         job_id = self._get_active_job_id()
         if job_id is None:
-            raise PrinterError("No active job to cancel.")
+            raise PrinterError("No active job to cancel.", code="NO_ACTIVE_JOB")
 
         self._request("DELETE", f"/api/v1/job/{job_id}")
         return PrintResult(success=True, message="Print cancelled.")
 
     def emergency_stop(self) -> PrintResult:
-        """Perform emergency stop by cancelling the active job."""
+        """Stop the active print by cancelling its job: Prusa Link has no
+        command that halts the machine itself.  When the cancel cannot be
+        confirmed, the printer is read: no job running is a stop; anything
+        else is said, with what to do at the printer."""
         try:
             return self.cancel_print()
-        except PrinterError:
+        except PrinterError as exc:
+            if exc.code == "NO_ACTIVE_JOB":
+                raise PrinterError(
+                    "No print is running on this printer, so there was no print to stop. Prusa Link has no "
+                    "command that turns the heaters or motors off: if the printer is heating or moving, turn "
+                    "it off at its power switch.",
+                    code="NOTHING_TO_STOP",
+                ) from None
+            if self._get_active_job_id() is None and self._printer_answers():
+                return PrintResult(
+                    success=True,
+                    message=(
+                        "Print stopped. Prusa Link was slow to answer, so Kiln read the printer: "
+                        "no print is running now."
+                    ),
+                )
             raise PrinterError(
-                "Emergency stop failed — Prusa Link does not support "
-                "raw G-code commands.  Power off the printer manually."
+                f"Kiln could not confirm the stop: {_plain_words.said(exc)} Look at the printer now. If it is "
+                "still printing, moving or heating, turn it off at its power switch.",
+                cause=exc, detail=getattr(exc, "detail", ""), code="STOP_NOT_CONFIRMED",
             ) from None
+
+    def _printer_answers(self) -> bool:
+        """Whether Prusa Link answers a status read right now."""
+        try:
+            self._get_json("/api/v1/status")
+            return True
+        except PrinterError:
+            return False
 
     def pause_print(self) -> PrintResult:
         """Pause the currently running print job."""
@@ -914,24 +1067,147 @@ class PrusaLinkAdapter(PrinterAdapter):
         root_list = ", ".join(roots)
         detail = f" Last error: {last_fallback_error}" if last_fallback_error else ""
         raise PrinterError(
-            f"Failed to delete '{file_path}' from Prusa storage roots ({root_list}).{detail}",
+            f"Kiln couldn't delete '{file_path}' from Prusa storage roots ({root_list}).{detail}",
         )
+
+    # ------------------------------------------------------------------
+    # PrinterAdapter -- reading a print file back
+    # ------------------------------------------------------------------
+
+    def _print_file_info(self, file_name: str) -> dict[str, Any]:
+        """The printer's own record of *file_name* (``GET
+        /api/v1/files/{storage}/{path}``), from the first storage root a
+        start by that name would print it from."""
+        roots, encoded, _ = self._print_target(file_name)
+        for root in roots:
+            try:
+                info = self._get_json(f"/api/v1/files/{root}/{encoded}")
+            except PrinterError as exc:
+                if self._is_storage_fallback_error(exc):
+                    continue
+                raise
+            if not isinstance(info, dict):
+                raise PrinterError(
+                    "The printer sent back a reply Kiln couldn't read.",
+                    detail=f"file record for {root}/{encoded} is not an object",
+                )
+            return info
+        raise PrinterError(
+            f"the printer has no file by that name in its {' or '.join(roots)} storage",
+        )
+
+    @staticmethod
+    def _is_folder(info: dict[str, Any]) -> bool:
+        return str(info.get("type") or "").strip().upper() == "FOLDER"
+
+    @staticmethod
+    def _reported_size(info: dict[str, Any]) -> int | None:
+        size = info.get("size")
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+            return None
+        return size
+
+    @staticmethod
+    def _download_path(info: dict[str, Any]) -> str | None:
+        """The download address the printer's record names for the file
+        (``refs.download``), quoted for a URL on this printer, or ``None``
+        when it names none.  Only an address on this printer is followed,
+        so the API key never goes to another host."""
+        refs = info.get("refs")
+        href = refs.get("download") if isinstance(refs, dict) else None
+        if not isinstance(href, str):
+            return None
+        href = href.strip()
+        if not href.startswith("/") or href.startswith("//"):
+            return None
+        return quote(href, safe="/")
+
+    def read_print_file(self, file_name: str) -> bytes | None:
+        """The printer's own copy of *file_name*: the file a start by that
+        name prints, fetched from the download address the printer's record
+        of it names.  ``None`` when the printer names no download for it."""
+        cap = read_back.READ_BACK_CAP_BYTES
+        try:
+            info = self._print_file_info(file_name)
+        except PrinterError as exc:
+            raise read_back.read_failed(file_name, exc) from exc
+        if self._is_folder(info):
+            raise read_back.read_failed(file_name, "that name is a folder on the printer, not a print file")
+        href = self._download_path(info)
+        if href is None:
+            logger.debug("Prusa Link names no download for %s", file_name)
+            return None
+        size = self._reported_size(info)
+        if size is not None and size > cap:
+            raise read_back.too_big(file_name, cap)
+        try:
+            response = self._request("GET", href, stream=True, allow_redirects=False)
+        except PrinterError as exc:
+            raise read_back.read_failed(file_name, exc) from exc
+        try:
+            if response.status_code != 200:
+                raise read_back.read_failed(
+                    file_name, "the printer sent the download somewhere else instead of the file"
+                )
+            return read_back.collect_capped(
+                response.iter_content(chunk_size=_READ_BACK_CHUNK_BYTES), file_name, cap
+            )
+        except RequestException as exc:
+            raise read_back.read_failed(file_name, exc) from exc
+        finally:
+            response.close()
+
+    def print_file_identity(self, file_name: str) -> tuple[int | None, int | None] | None:
+        """``(size, time stamp)`` from the printer's record of *file_name*
+        (``size`` and ``m_timestamp``), without sending the file; ``None``
+        when the record is unreadable or carries neither."""
+        try:
+            info = self._print_file_info(file_name)
+        except Exception:  # noqa: BLE001 -- an unknown identity is no identity
+            logger.debug("Prusa Link record of %s not read", file_name, exc_info=True)
+            return None
+        if self._is_folder(info):
+            return None
+        size = self._reported_size(info)
+        stamp = read_back.unix_time(info.get("m_timestamp"))
+        if size is None and stamp is None:
+            return None
+        return size, stamp
 
     # ------------------------------------------------------------------
     # PrinterAdapter -- webcam snapshot
     # ------------------------------------------------------------------
 
-    def get_snapshot(self) -> bytes | None:
-        """Capture a webcam snapshot from Prusa Link."""
-        try:
-            response = self._request("GET", "/api/v1/cameras/snap")
-            if response.ok and response.content:
-                return response.content
-        except Exception:
-            logger.debug("Webcam snapshot failed", exc_info=True)
-        return None
-
     _CAMERA_SNAP_PATH: ClassVar[str] = "/api/v1/cameras/snap"
+
+    def get_snapshot(self) -> bytes | None:
+        """The printer's current camera picture, or ``None`` when it lists no camera."""
+        if not self._has_own_camera():
+            return None
+        try:
+            response = self._request("GET", self._CAMERA_SNAP_PATH)
+        except PrinterError as exc:
+            if self._is_http_error(exc, 404):
+                # The printer says it has no camera now, whatever its list said before.
+                self._camera_listed, self._camera_listed_at = False, time.monotonic()
+                return None
+            unreached = isinstance(exc.cause, (ReqConnectionError, Timeout))
+            raise CameraStreamError(
+                _plain_words.sentence(exc),
+                code="CAMERA_UNREACHABLE" if unreached else "CAMERA_REFUSED",
+                detail=exc.detail,
+            ) from exc
+        if response.status_code == 204 or not response.content:
+            raise CameraStreamError(
+                f"The printer's camera hasn't taken a picture yet. {_CAMERA_SCHEDULE_FIX}",
+                code=_NO_CURRENT_PICTURE,
+                detail=f"HTTP {response.status_code} from {self._CAMERA_SNAP_PATH}",
+            )
+        too_old = _picture_too_old(response.headers)
+        if too_old:
+            stamps = ", ".join(f"{name} {response.headers.get(name)}" for name in ("Last-Modified", "Expires", "Date"))
+            raise CameraStreamError(too_old, code=_NO_CURRENT_PICTURE, detail=f"{self._CAMERA_SNAP_PATH}: {stamps}")
+        return response.content
 
     def _own_camera_handshake(self) -> CameraHandshake:
         """Headers only, through the authenticated session: no picture is read."""

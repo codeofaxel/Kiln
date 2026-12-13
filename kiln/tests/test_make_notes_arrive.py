@@ -3,10 +3,9 @@
 A part keeps small notes beside its file, the layer height a relief was
 designed in among them, and Kiln's servers keep them with the make.  The
 three doors that bring a make's file to this computer (keeping it, a file a
-served tool hands over, and the bridge fetching a make to print) wrote the
-file alone, so a relief made on the web and printed through this computer
-was sliced at the profile's layer and printed fewer levels than it was cut
-in.  Each now writes the notes beside the copy.
+served tool hands over, and the bridge fetching a make to print) each write
+the notes beside the copy, so the print uses the layer height the part was
+designed in.
 """
 
 from __future__ import annotations

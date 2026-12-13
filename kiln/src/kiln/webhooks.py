@@ -36,6 +36,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.events import Event, EventBus
 
 logger = logging.getLogger(__name__)
@@ -139,7 +140,7 @@ def _validate_webhook_url(url: str) -> tuple[bool, str]:
     try:
         addrinfos = socket.getaddrinfo(hostname, parsed.port or 443, proto=socket.IPPROTO_TCP)
     except socket.gaierror as exc:
-        return False, f"DNS resolution failed for '{hostname}': {exc}"
+        return False, f"DNS resolution failed for '{hostname}': {_plain_words.said(exc)}"
 
     for _family, _type, _proto, _canonname, sockaddr in addrinfos:
         ip_str = sockaddr[0]
@@ -371,6 +372,16 @@ class WebhookManager:
             endpoints = list(self._endpoints.values())
 
         event_value = event.type.value
+        # A print the person asked not to keep sends nothing, named or not;
+        # a safety event about it still reaches the person, without its name.
+        from kiln.print_keeping import event_about_a_print_not_kept, without_names
+
+        if event_about_a_print_not_kept(event_value, event.data):
+            if not event_value.startswith("safety."):
+                return
+            import dataclasses
+
+            event = dataclasses.replace(event, data=without_names(event.data))
         for endpoint in endpoints:
             if not endpoint.active:
                 continue

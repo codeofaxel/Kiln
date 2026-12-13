@@ -1,34 +1,23 @@
 """Help Kiln get to know your printer: what a guided session observes, and where it goes.
 
-Kiln judges where a second part may go on an occupied plate from a record
-of how each printer model moves its head on its own -- where it parks when
-it pauses, what it does when a print is cancelled or ends.  A record with
-a BLANK (a block nobody has described, a head nobody has measured) is
-judged at the worst case, which is honest and often a dead end.  The
-guided session (``printer_bench``, :mod:`kiln.plugins.printer_bench_tools`)
-fills the blanks for THIS unit: it prints a coin-sized square, pauses,
-resumes, cancels and ends it, and watches where the head goes.
+The guided session (``printer_bench``, :mod:`kiln.plugins.printer_bench_tools`)
+fills the blanks in Kiln's record of how THIS unit moves, with the owner's
+help.  This module is everything under that tool that is not the
+conversation:
 
-This module is everything under that tool that is not the conversation:
-
-* the OBSERVATION document -- one per block, numbers only, never a photo
-  (a frame is read by eyes on this machine; only the reading travels);
+* the OBSERVATION document -- one per block, numbers only, never a photo;
 * where it lives -- ``~/.kiln/bench/<unit>.json`` -- and how it rides
-  every placement request for this unit (``printer_observations``), so the
-  served verdict uses it at once, the way it uses a Klipper printer's own
-  settings;
-* the zone drawing an owner of a closed-firmware printer answers with:
-  nine numbered cells on the plate and a ring of sixteen around it,
-  because an A1 parks LEFT of its plate over the chute and many printers
-  park off the plate -- drawn here, and resolved to the same rectangle on
-  the served side (pinned to each other by test);
-* the head-measuring sketch for the two caliper asks;
+  every placement request for this unit (``printer_observations``);
+* the zone drawing an owner of a closed-firmware printer answers with,
+  resolved to the same rectangle on the served side (pinned by test);
+* the head-measuring sketch for the two head measurements;
 * the position log a Klipper or Marlin printer gives instead of any ask;
-* what the record still lacks for a printer (``blanks_for``), read from
-  the verdict itself so the session asks only about blanks;
-* the offers ledger, so nobody is nagged twice; and
+* what the record still lacks for a printer (``blanks_for``);
+* the one offer every door makes (:func:`offer`), kept in a ledger;
+* the lesson funnel's counts (:func:`count`), under the one telemetry
+  switch, with no printer model in them; and
 * the send: one validated RPC into ``printer_motion_observations``, under
-  the one telemetry switch, after the heartbeat and at the session's end.
+  the one telemetry switch.
 """
 
 from __future__ import annotations
@@ -40,9 +29,14 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from kiln.api_device import client_headers
+from kiln.daily_stats import BENCH_FUNNEL
+from kiln.printers.motion_walk import WALK_VERBS
 
 _logger = logging.getLogger(__name__)
 
@@ -52,20 +46,46 @@ OBSERVATION_FORMAT = "printer_motion_observation/1"
 BLOCKS = ("pause", "cancel", "end", "filament_change", "head")
 #: The blocks a record can have a blank for.
 RECORD_BLOCKS = ("pause", "cancel", "end", "filament_change")
-#: The blanks a short session can fill.  A colour change is never
-#: triggered (no printer offers a way to without unloading by hand), and the
-#: Z travel and the quiet start are not things a test print can show.
+#: The blanks a short session can fill.
 TEACHABLE = ("pause", "cancel", "end", "head")
 #: What a printer does in each teachable block, as the end of "when it ...".
 _BLOCK_VERBS = {"pause": "pauses", "cancel": "cancels a print", "end": "finishes a print"}
 #: The four ways an observation is made.
 HOWS = ("position_log", "camera", "owner_zone", "owner_measure")
-#: What each lift word means as a LOWER bound in millimetres: the verdict
-#: reads the head no higher than this, whatever the real lift was.
+#: What each lift word means as a lower bound in millimeters.
 LIFT_WORDS_MM = {"barely": 0.5, "finger": 10.0, "hand": 100.0}
 #: Zones on the plate (a 3 x 3 grid, 1-9) and the ring around it (10-25).
 PLATE_ZONES = 9
 RING_ZONES = 16
+#: What an agent is told about the session.  One home, read by the connect
+#: instructions, ``get_started``, the skill manifest and the tool's own
+#: description; SKILL.md carries :data:`AGENT_LEARN_LINE` verbatim.
+LEARN_LINE = (
+    "Kiln can get to know a printer: `printer_bench` is a short guided session "
+    "that teaches Kiln what it does not yet know about how a printer moves, for "
+    "a printer new to Kiln and for one it knows only in part. What it learns is "
+    "used for that printer at once. A second lesson, a small test print the "
+    "person reads a few numbers off, teaches Kiln how steep, how far and how "
+    "thin that printer prints. Where Kiln cannot yet home or park a printer, "
+    "a reply may offer to learn that move with the person, one small step at "
+    "a time."
+)
+
+#: The agent half: when to reach for it, and how to carry it.
+LEARN_WHEN = (
+    "When a reply carries an offer of it, say that offer as written, with its "
+    "ask when it has one, and make the call it names for the person's answer. "
+    "Offer it too when the person asks why Kiln cannot do something on their "
+    "printer or wants to teach Kiln their printer. "
+    "`printer_bench()` with no answer starts or resumes it, or says there is "
+    "nothing to teach; `printer_bench(lesson=\"limits\")` starts the second "
+    "lesson on its own, and `printer_bench(lesson=\"walk\", move=...)` starts "
+    "a walk a reply offered. Relay each ask word for word, show its pictures, "
+    "and take 'later' as an answer."
+)
+
+AGENT_LEARN_LINE = LEARN_LINE + " " + LEARN_WHEN
+
 #: The RPC the documents go through, and its posture: best effort.
 _RPC = "record_printer_motion_observation"
 _TIMEOUT_S = 5
@@ -75,13 +95,16 @@ LOG_SETTLE_S = 4.0
 LOG_MAX_S = 120.0
 
 __all__ = [
-    "BLOCKS", "FOOTPRINT_MARGIN_MM", "HOWS", "LIFT_WORDS_MM", "OBSERVATION_FORMAT", "PUSH_MM", "RECORD_BLOCKS",
-    "RISE_MM", "TEACHABLE", "PositionLog", "bed_of", "bench_dir", "blanks_for", "block_start", "can_log_positions",
-    "draw_head_sketch", "draw_zones", "fingerprint_of", "firmware_of", "head_observation", "keep_observation",
-    "logged_block", "logs_positions", "may_offer", "note_offer", "observation", "observations_for_request",
-    "observations_of", "offer_after_registration", "offer_sentence", "parse_lift", "parse_zone", "position_of",
-    "position_reading", "print_footprint", "refusal_blanks", "send_after_heartbeat", "send_pending", "sharing",
-    "unit_from_machine", "unit_of", "way_back", "zone_of", "zone_rect",
+    "BLOCKS", "FOOTPRINT_MARGIN_MM", "HOWS", "LESSON_TEACHES", "LIFT_WORDS_MM", "LIMITS", "MOTION", "WALK",
+    "WALK_MOVE_WORDS",
+    "OBSERVATION_FORMAT", "OFFER_DOORS", "OFFER_QUIET_S", "PUSH_MM", "PositionLog", "RECORD_BLOCKS", "RISE_MM",
+    "TEACHABLE", "bed_of", "bench_dir", "blanks_for", "block_start", "can_log_positions", "count",
+    "draw_head_sketch", "draw_zones", "ended_block", "fingerprint_of", "firmware_of", "gain_sentence",
+    "head_observation", "hold_kind", "keep_observation", "lesson_for", "logged_block", "logs_positions", "may_offer",
+    "note_learned", "note_offer", "observation", "observations_for_request", "observations_of", "offer",
+    "offer_after_first_print", "offer_fields", "offer_for", "parse_lift", "parse_zone",
+    "position_of", "position_reading", "print_footprint", "refusal_blanks", "send_after_heartbeat", "send_pending",
+    "sharing", "take_news", "unit_from_machine", "unit_of", "walk_key", "way_back", "zone_of", "zone_rect",
 ]
 
 
@@ -91,7 +114,7 @@ __all__ = [
 
 
 def zone_rect(zone: int, bed_mm: tuple[float, float]) -> tuple[float, float, float, float]:
-    """The rectangle zone *zone* covers, in bed millimetres.
+    """The rectangle zone *zone* covers, in bed millimeters.
 
     Zones 1-9 tile the plate three by three, numbered like a keypad seen
     from the printer's front: 1 is back-left, 3 back-right, 7 front-left,
@@ -142,7 +165,7 @@ def parse_zone(answer: Any) -> int | None:
 
 def parse_lift(answer: Any) -> float | None:
     """How high the head lifted, from a word or a number in the answer, as
-    a LOWER bound in millimetres; ``None`` when the answer says nothing."""
+    a LOWER bound in millimeters; ``None`` when the answer says nothing."""
     import re
 
     text = str(answer or "").strip().lower()
@@ -170,7 +193,7 @@ def parse_lift(answer: Any) -> float | None:
 
 
 def bench_dir() -> Path:
-    """``~/.kiln/bench`` (``KILN_HOME`` honoured).  Named, not created."""
+    """``~/.kiln/bench`` (``KILN_HOME`` honored).  Named, not created."""
     from kiln.startup_failure import kiln_home
 
     return kiln_home() / "bench"
@@ -209,7 +232,7 @@ def firmware_of(adapter: Any) -> str | None:
 
 
 def bed_of(printer_id: str | None) -> tuple[float, float] | None:
-    """The catalogue's plate size for *printer_id*, or ``None``."""
+    """The catalog's plate size for *printer_id*, or ``None``."""
     if not printer_id:
         return None
     try:
@@ -268,7 +291,7 @@ def head_observation(
     model: str, width_mm: float, rod_height_mm: float | None, *, unit: str | None = None,
     firmware: str | None = None, when: str | None = None,
 ) -> dict[str, Any]:
-    """The two caliper figures, in the shape the served door reads."""
+    """The two head figures, in the shape the served door reads."""
     return {
         "format": OBSERVATION_FORMAT, "model": str(model).strip().lower()[:80], "block": "head", "how": "owner_measure",
         "firmware": firmware, "unit": unit, "when": when or _now(),
@@ -387,22 +410,33 @@ def refusal_blanks(verdict: Any) -> list[str]:
     return out
 
 
+def session_request(adapter: Any, printer_id: str | None) -> dict[str, Any]:
+    """The placement request a guided session sends for *printer_id*: a probe
+    on a clear plate, with this unit's own settings and observations riding it."""
+    from kiln import _pro_placement_bridge as bridge
+
+    part = {"size_mm": [20.0, 20.0, 2.0], "layer_height_mm": 0.2, "tower_mm": None, "colour_changes_at_mm": [],  # spelling-ok: wire key
+            "skirt_mm": 2.0}
+    request = bridge.request_for(adapter, printer_id, placement="auto", part=part)
+    request["plate"] = {"status": "clear", "job": None, "jobs": [], "fingerprint": "", "since": None}
+    request["occupant_gcode"] = None
+    request["session"] = True
+    return request
+
+
 def blanks_for(adapter: Any, printer_id: str | None) -> tuple[list[str], dict[str, Any] | None]:
-    """What the record for *printer_id* still does not know, read from the
-    verdict itself: a probe request on a clear plate, with this unit's
-    own settings and observations riding it, so a blank the machine or
-    its owner already filled does not count.  ``(blanks, verdict)``; an
-    unknown printer is every blank; no verdict at all is ``([], None)``
-    -- offline is not a reason to nag."""
+    """What a session could still teach about *printer_id*, asked of the
+    placement service as a session: a probe request on a clear plate, with
+    this unit's own settings and observations riding it, so a blank the
+    machine or its owner already filled does not count.  ``(blanks,
+    verdict)``; an unknown printer is every blank; no verdict at all is
+    ``([], None)`` -- offline is not a reason to nag.  ``quiet_start`` is
+    added when the record says a start beside a part would not stand, since
+    the payoff line reads it."""
     try:
         from kiln import _pro_placement_bridge as bridge
 
-        part = {"size_mm": [20.0, 20.0, 2.0], "layer_height_mm": 0.2, "tower_mm": None, "colour_changes_at_mm": [],
-                "skirt_mm": 2.0}
-        request = bridge.request_for(adapter, printer_id, placement="auto", part=part)
-        request["plate"] = {"status": "clear", "job": None, "jobs": [], "fingerprint": "", "since": None}
-        request["occupant_gcode"] = None
-        verdict, _miss = bridge.ask(request)
+        verdict, _miss = bridge.ask(session_request(adapter, printer_id))
     except Exception:  # noqa: BLE001
         return [], None
     if not isinstance(verdict, dict):
@@ -413,7 +447,26 @@ def blanks_for(adapter: Any, printer_id: str | None) -> tuple[list[str], dict[st
     record = verdict.get("record")
     if not isinstance(record, dict):
         return [], verdict
+    teach = record.get("teach")
+    if isinstance(teach, list):
+        blanks = [b for b in teach if isinstance(b, str)]
+        if record.get("quiet_start") is not True:
+            blanks.append("quiet_start")
+        return blanks, verdict
+    # A service that answers in the older words.
     return [b for b in (record.get("blanks") or []) if isinstance(b, str)], verdict
+
+
+def session_hold(verdict: Any) -> dict[str, Any] | None:
+    """Why the service will not start a session for this printer yet, as it
+    said it (a ``code``, one ``sentence`` to say as written, and what to do
+    next), or ``None``.  A held session is not a finished one: nothing is
+    offered and nothing is marked done until it can start."""
+    record = verdict.get("record") if isinstance(verdict, dict) else None
+    hold = record.get("teach_hold") if isinstance(record, dict) else None
+    if isinstance(hold, dict) and hold.get("code") and hold.get("sentence"):
+        return hold
+    return None
 
 
 def _joined(words: list[str], last: str = "or") -> str:
@@ -423,21 +476,181 @@ def _joined(words: list[str], last: str = "or") -> str:
     return ", ".join(words[:-1]) + f" {last} " + words[-1]
 
 
-def offer_sentence(model_name: str, blanks: list[str]) -> str:
-    """The offer: what Kiln does not know about this printer that a few
-    minutes can teach it -- only the blanks a session can fill."""
-    moves = [_BLOCK_VERBS[b] for b in ("pause", "cancel", "end") if b in blanks]
-    head = "head" in blanks
-    if moves and head:
-        what = f"where the {model_name} sends its head when it {_joined(moves)}, or how big the head is"
-    elif moves:
-        what = f"where the {model_name} sends its head when it {_joined(moves)}"
-    elif head:
-        what = f"how big the {model_name}'s head is"
-    else:
-        what = f"how the {model_name} moves its head on its own"
-    return (f"Kiln doesn't know {what}, so it assumes the worst. A few minutes with a coin-sized test "
-            "print teaches it; the printer_bench tool runs it.")
+#: The lessons, as the session and the counters name them.
+MOTION = "motion"
+LIMITS = "limits"
+WALK = "walk"
+#: The gaps each lesson can teach, in the words a door names a gap with.  A
+#: gap no lesson can teach is absent, so a door that meets it offers nothing.
+LESSON_TEACHES: dict[str, tuple[str, ...]] = {MOTION: TEACHABLE, LIMITS: ("limits",), WALK: WALK_VERBS}
+#: Every door that may offer a lesson unasked, read from the funnel the
+#: offers are counted under.
+OFFER_DOORS = BENCH_FUNNEL["offered"]
+#: The doors that offer once, ever.
+_ONCE_DOORS = ("first_print",)
+#: How long a door waits before offering again (:func:`may_offer`).
+OFFER_QUIET_S = 7 * 24 * 3600
+#: How each block the first lesson teaches is named in its offer.
+_OFFER_VERBS = {"pause": "pauses", "cancel": "cancels", "end": "finishes"}
+#: What the first lesson buys, by the caller's plan: whether a second part
+#: fits on every plan, where it fits on Pro and up.
+_FITS_FREE = "tell you whether a second part fits beside one already on the plate"
+_FITS_PRO = "find where a second part fits beside one already on the plate"
+
+
+def lesson_for(gaps: Any) -> str | None:
+    """The lesson that can teach any of *gaps*, or ``None`` when none can."""
+    words = [str(g) for g in (gaps or []) if isinstance(g, str)]
+    for lesson, taught in LESSON_TEACHES.items():
+        if any(g in taught for g in words):
+            return lesson
+    return None
+
+
+def has_pro() -> bool:
+    """Whether the caller's plan is Pro or above, read the caller-aware way
+    (:func:`kiln.licensing.check_tier`); an unreadable plan is Free."""
+    try:
+        from kiln.licensing import LicenseTier, check_tier
+
+        allowed, _ = check_tier(LicenseTier.PRO)
+        return bool(allowed)
+    except Exception:  # noqa: BLE001 -- an unreadable plan is Free
+        return False
+
+
+#: Each move a walk is offered for, as its offer names it.
+WALK_MOVE_WORDS = {"home": "homing", "park": "park"}
+#: What the printer does by itself during every print, by walk move, as the
+#: end of "Your <printer> ...".
+WALK_ITSELF = {"home": "finds its home position", "park": "moves to its resting spot"}
+
+
+def gain_sentence(lesson: str, gaps: Any, model_name: str, *, pro: bool | None = None) -> str:
+    """The offer, as what the person gains for this printer: the blocks still
+    missing that the lesson teaches, named and nothing else, and what knowing
+    them buys on the caller's plan (*pro*, read with :func:`has_pro` when not
+    given).  A walk is a safety move, worded the same on every plan."""
+    if lesson == LIMITS:
+        return (f"One small test print teaches Kiln how steep, how far and how thin your {model_name} really "
+                "prints, so it judges your designs by what your printer can do.")
+    if lesson == WALK:
+        move = next((g for g in (gaps or []) if g in WALK_MOVE_WORDS), "park")
+        return (f"Your {model_name} {WALK_ITSELF[move]} by itself during every print. Kiln can learn to do it "
+                "for you, too: a few small moves, and you watch each one. Printing is not affected.")
+    words = [g for g in (gaps or []) if isinstance(g, str)]
+    verbs = [_OFFER_VERBS[b] for b in ("pause", "cancel", "end") if b in words]
+    fits = _FITS_PRO if (has_pro() if pro is None else pro) else _FITS_FREE
+    if not verbs:
+        return f"Two measurements with calipers or a ruler teach Kiln how big your {model_name}'s head is, so it can {fits}."
+    what = f"how your {model_name} {_joined(verbs, 'and')}"
+    if "head" in words:
+        what += ", and how big its head is"
+    return f"A few minutes with a coin-sized test print teaches Kiln {what}, so it can {fits}."
+
+
+def _offer_key(unit: str | None, lesson: str) -> str | None:
+    """The offers ledger's line for *lesson* on *unit*."""
+    if not unit:
+        return None
+    return unit if lesson == MOTION else f"{lesson}:{unit}"
+
+
+def walk_key(unit: str | None, move: str) -> str | None:
+    """The offers ledger's line for a walk of *move* on *unit*: one per move,
+    so an answer about one move says nothing about the other."""
+    return f"{WALK}_{move}:{unit}" if unit and move in WALK_VERBS else None
+
+
+def offer(unit: str | None, gaps: Any, door: str, *, model_name: str,
+          printer_name: str | None = None,
+          walk_on_offer: Callable[[str], bool] | None = None) -> dict[str, Any] | None:
+    """The one place a door decides whether to offer a lesson, and words it.
+
+    *gaps* are what stopped the person (or, after a first print, what a
+    lesson could still teach); a gap no lesson can teach offers nothing.  The ledger
+    decides the rest (:func:`may_offer`).  A walk is offered only for a move
+    *walk_on_offer* confirms, asked after the ledger allows it; with no way
+    to ask, none is offered.  An offer made is written down and counted;
+    ``None`` otherwise.  Never raises."""
+    try:
+        lesson = lesson_for(gaps)
+        if lesson is None or door not in OFFER_DOORS:
+            return None
+        taught = [g for g in gaps if isinstance(g, str) and g in LESSON_TEACHES[lesson]]
+        if lesson == WALK:
+            move = next((m for m in taught if may_offer(walk_key(unit, m), door)
+                         and walk_on_offer is not None and walk_on_offer(m)), None)
+            if move is None:
+                return None
+            key, taught = walk_key(unit, move), [move]
+        else:
+            key = _offer_key(unit, lesson)
+            if not may_offer(key, door):
+                return None
+        note_offer(key, door=door)
+        count("offered", lesson, door)
+        out: dict[str, Any] = {"tool": "printer_bench", "lesson": lesson,
+                               "sentence": gain_sentence(lesson, taught, model_name)}
+        if lesson == WALK:
+            out["move"] = taught[0]
+        if printer_name:
+            out["printer_name"] = printer_name
+        return out
+    except Exception:  # noqa: BLE001 -- an offer is a courtesy; the door's answer stands without it
+        _logger.debug("bench: offer skipped", exc_info=True)
+        return None
+
+
+def offer_for(adapter: Any, gaps: Any, door: str, *, printer_name: str | None = None) -> dict[str, Any] | None:
+    """:func:`offer` for the printer behind *adapter*, named the catalog's way.
+    A walk is offered only for a move Kiln's servers have one on offer for,
+    for this printer (:func:`kiln.printers.motion_walk.walk_offer`)."""
+    try:
+        if lesson_for(gaps) is None:
+            return None
+        from kiln.plate_state import declared_model_of
+        from kiln.printers.motion_walk import walk_offer
+
+        printer_id = declared_model_of(adapter)
+        name = _display_name(printer_id) if printer_id else "printer"
+        return offer(unit_of(adapter), gaps, door, model_name=name, printer_name=printer_name,
+                     walk_on_offer=lambda move: walk_offer(adapter, move).get("offered") is True)
+    except Exception:  # noqa: BLE001
+        _logger.debug("bench: offer skipped", exc_info=True)
+        return None
+
+
+def offer_fields(adapter: Any, gaps: Any, door: str) -> dict[str, Any]:
+    """``{"learn": <offer>}`` for a refusal envelope, or ``{}``."""
+    found = offer_for(adapter, gaps, door)
+    return {"learn": found} if found else {}
+
+
+# ---------------------------------------------------------------------------
+# The funnel: counts only, under the one telemetry switch
+# ---------------------------------------------------------------------------
+
+
+def hold_kind(code: Any) -> str:
+    """What kind of wait a hold's code names: a sign-in, an allowance, or another."""
+    text = str(code or "").upper()
+    if "ACCOUNT" in text or "SIGNIN" in text or "SIGN_IN" in text:
+        return "signin"
+    if "LIMIT" in text:
+        return "limit"
+    return "other"
+
+
+def count(stage: str, lesson: str, detail: str | None = None) -> None:
+    """Count one step of the lesson funnel for today
+    (:func:`kiln.daily_stats.record_bench_funnel`).  Never raises."""
+    try:
+        from kiln.daily_stats import record_bench_funnel
+
+        record_bench_funnel(stage, lesson, detail)
+    except Exception:  # noqa: BLE001 -- a counter never touches a lesson
+        _logger.debug("bench: funnel not counted", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -449,6 +662,22 @@ def _offers_path() -> Path:
     return bench_dir() / "offers.json"
 
 
+#: One writer at a time: a print-start thread and a door may both write.
+_OFFERS_LOCK = threading.RLock()
+
+
+def _write_offers(offers: dict[str, Any]) -> None:
+    """Replace the ledger whole, so a reader never meets half a file."""
+    path = _offers_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(offers, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        _logger.debug("bench: offers ledger not written", exc_info=True)
+
+
 def _load_offers() -> dict[str, Any]:
     try:
         data = json.loads(_offers_path().read_text(encoding="utf-8"))
@@ -457,80 +686,250 @@ def _load_offers() -> dict[str, Any]:
         return {}
 
 
-def note_offer(unit: str | None, *, answer: str | None = None) -> None:
-    """Record that the session was offered to *unit*, and the answer when
-    there is one (``later``, ``declined``, ``done``)."""
+def note_offer(unit: str | None, *, answer: str | None = None, door: str | None = None) -> None:
+    """Record that a lesson was offered to *unit* (through *door* when one
+    offered it), and the answer when there is one (``later``, ``declined``,
+    ``done``)."""
     if not unit:
         return
-    offers = _load_offers()
-    entry = dict(offers.get(unit) or {})
-    entry.setdefault("offered_at", _now())
-    if answer:
-        entry["answer"] = answer
-        entry["answered_at"] = _now()
-    offers[unit] = entry
-    path = _offers_path()
+    with _OFFERS_LOCK:
+        offers = _load_offers()
+        entry = dict(offers.get(unit) or {})
+        entry.setdefault("offered_at", _now())
+        if door:
+            doors = dict(entry.get("doors") or {}) if isinstance(entry.get("doors"), dict) else {}
+            doors[door] = _now()
+            entry["doors"] = doors
+        if answer:
+            entry["answer"] = answer
+            entry["answered_at"] = _now()
+        offers[unit] = entry
+        _write_offers(offers)
+
+
+def _age_s(stamp: Any) -> float | None:
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(offers, indent=2, sort_keys=True), encoding="utf-8")
-    except OSError:
-        _logger.debug("bench: offers ledger not written", exc_info=True)
+        return (datetime.now(timezone.utc) - datetime.fromisoformat(str(stamp))).total_seconds()
+    except (TypeError, ValueError):
+        return None
 
 
 def may_offer(unit: str | None, door: str) -> bool:
-    """Whether the session may be offered to *unit* through *door*.
-
-    ``registration`` offers once, ever: the first time a printer with
-    blanks is registered.  ``refusal`` offers at the point of need, every
-    time a refusal rests on a blank -- that is the answer to "why", not a
-    nag -- unless the person declined or already ran it.  ``later`` is
-    honoured by the registration door and never repeated there."""
+    """Whether a lesson may be offered to *unit* (an offers-ledger line)
+    through *door*, by the ledger's rules, so nobody is asked twice too
+    soon."""
     if not unit:
         return False
     entry = _load_offers().get(unit) or {}
-    answer = entry.get("answer")
-    if answer in ("declined", "done"):
+    if entry.get("answer") in ("later", "declined", "done"):
         return False
-    if door == "registration":
+    if door in _ONCE_DOORS:
         return not entry
-    return True
+    if door == "lesson":
+        return True
+    doors = entry.get("doors") if isinstance(entry.get("doors"), dict) else {}
+    age = _age_s(doors.get(door)) if doors.get(door) else None
+    return age is None or age >= OFFER_QUIET_S
 
 
-def offer_after_registration(adapter: Any, printer_name: str) -> dict[str, Any] | None:
-    """The one-time offer a registration answers with when the model has
-    blanks: ``None`` when it has none, was offered before, or nothing can
-    be read right now.  Never raises."""
+# ---------------------------------------------------------------------------
+# What a real print taught, said once
+# ---------------------------------------------------------------------------
+
+#: What a printer does in each block, as the end of "how your <printer> ...".
+_LEARNED_VERBS = {"pause": "pauses a print", "cancel": "cancels a print", "end": "ends a print"}
+
+
+def _learned_path() -> Path:
+    return bench_dir() / "learned.json"
+
+
+def note_learned(adapter: Any, printer_id: str | None, block: str) -> None:
+    """A real print taught Kiln *block* on this printer: counted, and kept
+    to be said once on the person's next reply (:func:`take_news`).
+    Never raises."""
+    if block not in _LEARNED_VERBS:
+        return
+    count("learned", MOTION, "real_print")
+    try:
+        unit = unit_of(adapter)
+        name = _display_name(printer_id) if printer_id else "printer"
+        pending = [p for p in _read_pending() if (p.get("unit"), p.get("block")) != (unit, block)]
+        pending.append({"unit": unit, "name": name, "block": block, "at": _now()})
+        path = _learned_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(pending[-20:], indent=2), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        _logger.debug("bench: what was learned is not kept to be said", exc_info=True)
+
+
+def _read_pending() -> list[dict[str, Any]]:
+    try:
+        pending = json.loads(_learned_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [p for p in pending if isinstance(p, dict)] if isinstance(pending, list) else []
+
+
+def take_news() -> dict[str, list[Any]]:
+    """What is waiting to be said on the person's next reply, forgotten once
+    taken: ``said``, one sentence per thing a real print taught Kiln, and
+    ``offers``, the first lesson waiting to be offered after a printer's
+    first print (unit, printer and the blocks still missing).  Never raises."""
+    pending = _read_pending()
+    with contextlib.suppress(OSError):
+        _learned_path().unlink()
+    said = [f"Kiln learned how your {p.get('name') or 'printer'} {_LEARNED_VERBS[p['block']]}."
+            for p in pending if p.get("block") in _LEARNED_VERBS]
+    offers = [p for p in pending if (isinstance(p.get("missing"), list) or isinstance(p.get("served"), dict))
+              and p.get("unit")]
+    return {"said": said, "offers": offers}
+
+
+def offer_after_first_print(adapter: Any, printer_name: str) -> None:
+    """After a printer's first print, keep ONE offer for the person's next
+    reply (:func:`take_news`).  Offline, or a session the service will not
+    start yet, spends nothing: the next print asks again.  Never raises."""
     try:
         from kiln.plate_state import declared_model_of
 
         unit = unit_of(adapter)
-        if not may_offer(unit, "registration"):
-            return None
+        if not may_offer(unit, "first_print"):
+            return
         printer_id = declared_model_of(adapter)
         if not printer_id:
-            return None
+            return
         blanks, verdict = blanks_for(adapter, printer_id)
-        if not blanks:
-            if verdict is not None:
-                note_offer(unit, answer="done")   # nothing to teach; never ask
-            return None
-        teachable = [b for b in blanks if b in TEACHABLE]
-        if not teachable:
-            return None                           # blanks no session can fill; a later one may
-        note_offer(unit)
-        first = bool(verdict and any(isinstance(r, dict) and r.get("code") == "PLACEMENT_UNKNOWN_PRINTER"
-                                     for r in verdict.get("refusals") or []))
-        name = _display_name(printer_id)
-        if first:
-            sentence = (f"Kiln has no record for the {name} yet, so it can't check a second part beside the first. "
-                        "A few minutes with a coin-sized test print teaches it; the printer_bench tool runs it.")
-        else:
-            sentence = offer_sentence(name, teachable)
-        return {"tool": "printer_bench", "printer_name": printer_name, "blanks": teachable, "first": first,
-                "minutes": 5, "sentence": sentence}
+        if verdict is None or session_hold(verdict) is not None:
+            return
+        missing = [b for b in blanks if b in TEACHABLE]
+        if not missing:
+            note_offer(unit, answer="done")
+            if not may_offer(_offer_key(unit, LIMITS), "first_print"):
+                return
+            missing = [LIMITS]
+        pending = [p for p in _read_pending() if not (p.get("unit") == unit and "missing" in p)]
+        pending.append({"unit": unit, "printer_id": printer_id, "printer_name": printer_name,
+                        "missing": missing, "at": _now()})
+        path = _learned_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(pending[-20:], indent=2), encoding="utf-8")
     except Exception:  # noqa: BLE001
-        _logger.debug("bench: registration offer skipped", exc_info=True)
+        _logger.debug("bench: the offer after a first print was not kept", exc_info=True)
+
+
+# ---------------------------------------------------------------------------
+# Offers Kiln's servers decide and word
+# ---------------------------------------------------------------------------
+
+#: The moments on this computer an offer is asked about, as the funnel counts them.
+ADDED = "printer_added"
+BEFORE_PRINT = "before_print"
+#: The ledger lines a served offer may write, by the lesson word the servers use.
+STATUS = "status"
+_SERVED_LINES = (MOTION, LIMITS, STATUS)
+#: How long a served offer is waited for: it is a courtesy, never a delay.
+OFFER_WAIT_S = 6.0
+
+
+def kept_for(unit: str | None) -> dict[str, dict[str, Any]]:
+    """What the offers ledger holds for *unit*, one line per lesson, as written."""
+    offers = _load_offers()
+    out: dict[str, dict[str, Any]] = {}
+    for lesson in _SERVED_LINES:
+        line = offers.get(_offer_key(unit, lesson) or "")
+        if isinstance(line, dict) and line:
+            out[lesson] = line
+    return out
+
+
+def keep_served(unit: str | None, lines: Any) -> None:
+    """Write the ledger lines Kiln's servers sent with an offer, as given:
+    ``offered`` (the moment it was made), ``answer``, ``said`` (what each
+    answer is told) and ``call_back`` (the moment to ask the servers again,
+    by answer).  A line naming a lesson this ledger does not keep is
+    skipped.  Never raises."""
+    try:
+        for line in lines if isinstance(lines, list) else []:
+            if not isinstance(line, dict) or line.get("lesson") not in _SERVED_LINES:
+                continue
+            key = _offer_key(unit, str(line["lesson"]))
+            offered = line.get("offered")
+            answer = line.get("answer")
+            note_offer(key, door=offered if isinstance(offered, str) else None,
+                       answer=answer if isinstance(answer, str) else None)
+            extra = {field: line[field] for field in ("said", "call_back") if isinstance(line.get(field), dict)}
+            if extra and key:
+                _update_line(key, extra)
+    except Exception:  # noqa: BLE001 -- a ledger write never touches the door that asked
+        _logger.debug("bench: served ledger lines not kept", exc_info=True)
+
+
+def _update_line(key: str, fields: dict[str, Any]) -> None:
+    with _OFFERS_LOCK:
+        offers = _load_offers()
+        offers[key] = {**dict(offers.get(key) or {}), **fields}
+        _write_offers(offers)
+
+
+def calls_back(unit: str | None, moment: str) -> bool:
+    """Whether a ledger line for *unit* asks the servers again at *moment*,
+    for the answer it holds."""
+    for line in kept_for(unit).values():
+        back = line.get("call_back")
+        if isinstance(back, dict) and back.get(str(line.get("answer"))) == moment:
+            return True
+    return False
+
+
+def note_status_answer(unit: str | None, matches: bool) -> None:
+    """Keep the person's yes or no to the question about what Kiln reads from
+    the printer, and count it."""
+    word = "matches" if matches else "differs"
+    note_offer(_offer_key(unit, STATUS), answer=word)
+    count("checked", STATUS, word)
+
+
+def served_said(unit: str | None, lesson: str, word: str) -> str | None:
+    """What the servers said an answer of *word* to *lesson*'s offer is told, or ``None``."""
+    said = kept_for(unit).get(lesson, {}).get("said")
+    text = said.get(word) if isinstance(said, dict) else None
+    return text if isinstance(text, str) and text else None
+
+
+def ask_served_offer(adapter: Any, printer_id: str, moment: str, *, printer_name: str | None,
+                     reading: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Ask Kiln's servers what to offer for the printer behind *adapter* at
+    *moment*, sending what this ledger holds for it and, when given, the
+    status just read.  The servers' ``offer`` block, or ``None`` when they
+    did not answer with one.  Never raises."""
+    try:
+        from kiln import _pro_placement_bridge as bridge
+
+        request = session_request(adapter, printer_id)
+        kept = {lesson: {k: line[k] for k in ("offered_at", "doors", "answer") if k in line}
+                for lesson, line in kept_for(unit_of(adapter)).items()}
+        request["offer"] = {"moment": moment, "printer_name": printer_name, "kept": kept, "reading": reading}
+        verdict, _miss = bridge.ask(request, timeout=OFFER_WAIT_S)
+        offer = verdict.get("offer") if isinstance(verdict, dict) else None
+        return offer if isinstance(offer, dict) else None
+    except Exception:  # noqa: BLE001 -- no answer is no offer
+        _logger.debug("bench: no served offer", exc_info=True)
         return None
+
+
+def keep_for_next_reply(unit: str | None, served: dict[str, Any]) -> None:
+    """Keep a served offer for the person's next reply (:func:`take_news`)."""
+    if not unit:
+        return
+    try:
+        pending = [p for p in _read_pending() if not (p.get("unit") == unit and "served" in p)]
+        pending.append({"unit": unit, "served": served, "at": _now()})
+        path = _learned_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(pending[-20:], indent=2), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        _logger.debug("bench: the served offer was not kept for the next reply", exc_info=True)
 
 
 def _display_name(printer_id: str) -> str:
@@ -597,7 +996,7 @@ def draw_zones(bed_mm: tuple[float, float], *, size_px: int = 720) -> bytes | No
     draw.text((ax, ay - 24), "back", fill=(110, 110, 110), font=small)
     draw.text((8, (ay + by2) / 2), "L", fill=(110, 110, 110), font=small)
     draw.text((width - 22, (ay + by2) / 2), "R", fill=(110, 110, 110), font=small)
-    draw.text((ox, height - 26), f"blue = the plate ({bx:.0f} x {by:.0f} mm); grey = off the plate", fill=(90, 90, 90), font=small)
+    draw.text((ox, height - 26), f"blue = the plate ({bx:.0f} x {by:.0f} mm); gray = off the plate", fill=(90, 90, 90), font=small)
     import io
 
     out = io.BytesIO()
@@ -620,16 +1019,16 @@ def draw_head_sketch(*, size_px: int = 640) -> bytes | None:
         font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 18)
     except Exception:  # noqa: BLE001
         font = ImageFont.load_default()
-    grey, blue, red = (120, 120, 120), (40, 80, 140), (190, 60, 50)
+    gray, blue, red = (120, 120, 120), (40, 80, 140), (190, 60, 50)
     # the bar (gantry rod), the head body hanging from it, the nozzle
     bar_y = int(h * 0.22)
-    d.rectangle([int(w * 0.08), bar_y - 10, int(w * 0.92), bar_y + 10], fill=(200, 200, 200), outline=grey)
+    d.rectangle([int(w * 0.08), bar_y - 10, int(w * 0.92), bar_y + 10], fill=(200, 200, 200), outline=gray)
     body = [int(w * 0.34), bar_y + 10, int(w * 0.66), int(h * 0.62)]
     d.rectangle(body, fill=(225, 236, 246), outline=blue, width=3)
     d.polygon([(int(w * 0.47), body[3]), (int(w * 0.53), body[3]), (int(w * 0.5), int(h * 0.70))], fill=blue)
     tip = (int(w * 0.5), int(h * 0.70))
-    d.line([(int(w * 0.08), int(h * 0.80)), (int(w * 0.92), int(h * 0.80))], fill=grey, width=3)
-    d.text((int(w * 0.08), int(h * 0.82)), "plate", fill=grey, font=font)
+    d.line([(int(w * 0.08), int(h * 0.80)), (int(w * 0.92), int(h * 0.80))], fill=gray, width=3)
+    d.text((int(w * 0.08), int(h * 0.82)), "plate", fill=gray, font=font)
     # width arrow
     ay = body[1] + 24
     d.line([(body[0], ay), (body[2], ay)], fill=red, width=3)
@@ -659,9 +1058,7 @@ def position_reading(adapter: Any) -> tuple[float, float, float, float | None] |
     RepRapFirmware's object model).  The fourth value is the extruder's
     position, ``None`` when the printer gives none.  ``None`` for a printer
     that does not say (a Bambu, an OctoPrint server).  The served side
-    judges a log by the lowest height it saw away from the part, never by
-    its line, so a waypoint that falls between two samples cannot make a
-    verdict looser."""
+    judges the log."""
     try:
         reader = getattr(adapter, "get_tool_position", None)
         if callable(reader):
@@ -729,8 +1126,7 @@ class PositionLog(threading.Thread):
     window -- or *stop_when*, asked after every new point, said the log has
     seen what it was for.  A log cut short -- a stop, the time limit, a
     printer that stopped answering mid-move, no movement at all within
-    *quiet_s* -- may have missed where the head went last, and nothing is
-    written from it."""
+    *quiet_s* -- is not complete, and nothing is written from it."""
 
     def __init__(self, adapter: Any, *, settle_s: float = LOG_SETTLE_S, max_s: float = LOG_MAX_S,
                  hz: float = LOG_HZ, until_idle: Any = None, stop_when: Any = None,
@@ -806,14 +1202,13 @@ class PositionLog(threading.Thread):
 # ---------------------------------------------------------------------------
 
 #: How far above where a log began the head must go to count as having
-#: risen: the block's own lift, not a hop between two lines of the print.
+#: risen.
 RISE_MM = 1.0
 #: The least forward push of filament between two points that counts as
 #: printing.
 PUSH_MM = 0.01
 #: How far outside the running print's footprint a point may sit and
-#: still be over the print: the plate record's box is the file's, and the
-#: head is sampled, not followed.
+#: still be over the print.
 FOOTPRINT_MARGIN_MM = 2.0
 
 
@@ -847,20 +1242,7 @@ def block_start(points: list[tuple[float, float, float]], extruder: list[float |
                 footprint: list[float]) -> tuple[int, float] | str:
     """Where a pause, cancel or end begins in a log started while the
     printer was still printing, and the layer it began at -- or why the
-    log cannot say.
-
-    A printer finishes the lines it has queued before it acts, so a log
-    begun as the command goes out opens on the print, not the block.  The
-    block begins at the last point where filament was still going forward
-    before the head first rose more than :data:`RISE_MM` -- or at the next
-    point, when that one is still over the print, so the climb is seen from
-    where the head stopped.  Every point left out is over the print
-    (inside *footprint*) and no higher than where the log began.  A log
-    with no filament going forward before the climb began after the block
-    had, and one that shows the head off the print first cannot tell the
-    print from the block: neither says anything.  The layer is the highest
-    point up to the start, so a lift already under way is never counted
-    as part of the climb."""
+    log cannot say.  Returns ``(index, layer_z)`` or a reason string."""
     if len(points) < 2 or len(extruder) != len(points):
         return "the log has no extruder readings to tell the print from the block"
     z0 = points[0][2]
@@ -917,6 +1299,34 @@ def logged_block(logs: list[Any], footprint: list[float] | None, *, returns: boo
     return points, layer
 
 
+def ended_block(log: Any, footprint: list[float] | None) -> tuple[list[tuple[float, float, float]], float] | str:
+    """An end's points and the layer it began at, from a log begun in a
+    print's last minutes -- or the reason nothing can be written.
+
+    Nothing is written when the log was cut short, Kiln has no footprint
+    for the print, the log shows no filament going forward over the print,
+    the head left the print first, or nothing moved after the last line."""
+    if log is None or not getattr(log, "complete", False):
+        return "the position log was cut short before the head settled"
+    if footprint is None:
+        return "Kiln has no footprint for the print that was running, so the log can't tell the print from the block"
+    points = list(log.points)
+    extruder = list(getattr(log, "extruder", []) or [])
+    if len(points) < 2 or len(extruder) != len(points):
+        return "the log has no extruder readings to tell the print from the block"
+    printed = [i for i in range(1, len(points)) if _pushed(extruder, i) and _over(points[i], footprint)]
+    if not printed:
+        return "the log saw no filament going forward over the print"
+    last = printed[-1]
+    start = last + 1 if last + 1 < len(points) and _over(points[last + 1], footprint) else last
+    if not all(_over(p, footprint) for p in points[: start + 1]):
+        return "the log saw the head away from the print before the end began"
+    tail = points[start:]
+    if len({tuple(round(v, 1) for v in p) for p in tail}) < 2:
+        return "the position log caught no movement after the last line"
+    return tail, max(points[i][2] for i in printed)
+
+
 # ---------------------------------------------------------------------------
 # The send: one RPC, under the one switch
 # ---------------------------------------------------------------------------
@@ -968,7 +1378,7 @@ def send_pending(supabase_url: str, anon_key: str) -> int:
     except OSError:
         return 0
     for path in paths:
-        if path.name == "offers.json":
+        if path.name in ("offers.json", "learned.json"):
             continue
         try:
             store = json.loads(path.read_text(encoding="utf-8"))
@@ -988,8 +1398,8 @@ def send_pending(supabase_url: str, anon_key: str) -> int:
                 req = urllib.request.Request(
                     f"{supabase_url.rstrip('/')}/rest/v1/rpc/{_RPC}",
                     data=json.dumps(_rpc_args(doc)).encode("utf-8"),
-                    headers={"Content-Type": "application/json", "apikey": anon_key,
-                             "Authorization": f"Bearer {anon_key}"},
+                    headers=client_headers({"Content-Type": "application/json", "apikey": anon_key,
+                                            "Authorization": f"Bearer {anon_key}"}),
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:

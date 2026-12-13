@@ -759,9 +759,8 @@ class TestScanGcodeFileMissingTemps:
 
 class TestAxisWords:
     """The one number spelling every G-code reader shares (``axis_value`` /
-    ``has_axis_word``).  OrcaSlicer and Bambu Studio write no leading zero
-    on most lines; a reader that wanted a digit first read a quarter of a
-    plate."""
+    ``has_axis_word``): numbers with or without a leading zero (``.5``,
+    ``-.5``) are read the same."""
 
     @pytest.mark.parametrize(
         ("line", "letter", "expected"),
@@ -816,9 +815,8 @@ class TestAxisWords:
 
 
 class TestExtrudedMmPerTool:
-    """Counted the way slicers count their own total: positive E on a move
-    that travels, per selected tool; retract, unretract and prime are not
-    plastic; Bambu's pseudo-tools keep the current filament."""
+    """Extruded filament is totalled per tool and matches the slicer's own
+    reported total."""
 
     def _count(self, text):
         from kiln.gcode import extruded_mm_per_tool
@@ -848,10 +846,8 @@ class TestExtrudedMmPerTool:
         assert self._count(text) == [pytest.approx(15.0)]
 
     def test_per_tool_and_pseudo_tools_keep_the_current_filament(self):
-        # Bambu's start sequence purges under T1000 and unloads under T255;
-        # the slicer counts those moves against the filament already
-        # selected, and so does Kiln.  A reader that dropped them read a
-        # Bambu Studio plate at 9% of its filament.
+        # Extrusion under a tool number with no filament of its own counts
+        # against the filament already selected.
         text = (
             "M83\nT0\nG1 X1 Y1 E100\nT1000\nG1 X240 E15 F4800\nG1 E7\n"
             "T1\nG1 X2 Y2 E50\nT0\nG1 X3 Y3 E25\nT255\nG1 X65 F12000\n"
@@ -862,7 +858,7 @@ class TestExtrudedMmPerTool:
         assert self._count(["M83", "G1X10Y10E.5", "G01 X20 Y10 E.5", "G2 X0 Y0 I-5 J0 E1"]) == [pytest.approx(2.0)]
 
     def test_an_arc_mode_subcode_does_not_change_how_e_is_read(self):
-        # G91.1 sets arc centres relative on firmware that has it; read as
+        # G91.1 sets arc centers relative on firmware that has it; read as
         # G91 it would turn absolute E relative and count 6 as a 6 mm move.
         assert self._count("M82\nG1 X1 E5\nG91.1\nG1 X2 E6\n") == [pytest.approx(6.0)]
 
@@ -904,7 +900,7 @@ class TestSlicerFilamentTotals:
         t = self._read("; total filament length [mm] : 1227.58\n; total filament weight [g] : 3.66\n")
         assert t.mm == (1227.58,) and t.grams == (3.66,)
 
-    def test_cura_and_simplify3d_write_metres(self):
+    def test_cura_and_simplify3d_write_meters(self):
         assert self._read(";Filament used: 4.523m\n").mm == (4523.0,)
         assert self._read("; Filament length: 4523.4 mm (4.52 m)\n").mm == (4523.4,)
         assert self._read("; Filament length: 4.523 m\n").mm == (4523.0,)

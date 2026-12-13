@@ -42,17 +42,39 @@ _SERVED = sorted(path for path in _BRIDGES if _served_calls(path))
 
 #: Bridges whose served call IS the person's ask, with why.
 _PERSONS_OWN_ASK = {
+    "_pro_limits_bridge": (
+        "runs only when the person runs the design-limits lesson in printer_bench; "
+        "the test print and what they read off it are what they reached for"
+    ),
+    "_pro_environment_bridge": (
+        "runs only when the person asks check_material_environment whether a material "
+        "suits where a part will live; that answer is the feature they reached for"
+    ),
     "_pro_material_rules_bridge": (
         "runs only when the person names the rules on check_material_environment; "
         "the per-requirement verdict is the feature they reached for"
+    ),
+    "_pro_adaptive_bridge": (
+        "runs only when the person asks an adaptive slicing tool for a plan, a "
+        "material's settings or the materials Kiln tunes; the tuned answer is what "
+        "they reached for"
     ),
     "_pro_fleet_materials_bridge": (
         "runs only when the person asks a material inventory door about several "
         "machines on Kiln Business; the cross-machine answer is what they reached for"
     ),
+    "_pro_substitution_bridge": (
+        "runs only when the person asks find_material_substitute or "
+        "get_best_material_substitute; the ranked substitutes are the feature they reached for"
+    ),
     "_pro_material_pick_bridge": (
-        "runs only when the person asks what material a part should be, on a "
-        "plan that includes Kiln Pro; the pick is the feature they reached for"
+        "runs only when the person asks what material a part should be "
+        "(recommend_design_material, or an analysis of what a part needs); the "
+        "pick is the feature they reached for"
+    ),
+    "_pro_routing_bridge": (
+        "runs only when the person asks recommend_material for a material or "
+        "list_available_materials for the list; the answer is what they reached for"
     ),
     "_pro_orientation_bridge": (
         "runs only when the person asks how to lay a part on the bed, on a plan "
@@ -62,6 +84,11 @@ _PERSONS_OWN_ASK = {
         "runs only when the person asks what to do about a failed print (a recovery "
         "plan, a fix plan, a failure analysis), on a plan that includes Kiln Pro; the "
         "plan is the feature they reached for"
+    ),
+    "_pro_speed_plan_bridge": (
+        "asked only when a slice is asked for with speed_by_height=\"kiln\", or a running print's "
+        "schedule with run_speed_schedule(\"kiln\"): the person asked Kiln to choose the speeds, "
+        "which is exactly what this fetches"
     ),
     "_pro_load_bridge": (
         "runs only when the person asks estimate_structural_load for a part at "
@@ -104,12 +131,22 @@ _CALLER_DECIDES = {
     # (True: adding the model to it is what the make was asked to do) and a
     # goal Kiln opens or finds on its own for a model from outside (False).
     "_pro_goal_bridge": "asked_by_user",
+    # The finishing bridge carries the guide the person asked
+    # get_post_processing_guide for (True) and the strengthening tips the
+    # diagnostic fetches on its own (False).
+    "_pro_finishing_bridge": "asked_by_user",
 }
 
 #: Bridges with more than one served call where the calls answer differently,
 #: keyed by the name each call passes as its tool (its first argument): who
 #: asked, and why.
 _PER_CALL = {
+    "_pro_material_pairing_bridge": {
+        # The pairing verdict is what the person asked check_multi_material_pairing for.
+        "WIRE_TOOL": True,
+        # The multi-material check is fetched on the way to a compose or a print.
+        "MIX_TOOL": False,
+    },
     "_pro_assembly_bridge": {
         # The joint sweep IS the check the person asked for when they
         # validate or compose an assembly, and the parts' files are theirs.

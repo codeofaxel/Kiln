@@ -5,14 +5,9 @@ Pins:
 - :func:`fit_text_to_strip` returns ``fits=False`` when text would
   shrink below the FDM legibility floor.
 - :func:`emboss_text_lines_on_face` chooses sizes that respect the
-  hierarchy (primary > secondary > tertiary) — the bug class was
-  "CEO ends up bigger than Josh Beckham" because the engine's
-  width/height-coupled auto-sizer width-clamped the long line and
-  height-clamped the short one.
+  hierarchy (primary > secondary > tertiary).
 - The same helper produces visible deboss cuts on non-cardinal faces
-  (the wedge angled face) — the bug class was a 0.16mm face-centroid
-  jitter on the second deboss pass that left the prism entirely
-  inside the body, leaving the face surface untouched.
+  (the wedge angled face).
 """
 
 from __future__ import annotations
@@ -85,13 +80,8 @@ _NEEDS_OPENSCAD = pytest.mark.skipif(
 
 @_NEEDS_OPENSCAD
 def test_emboss_text_lines_hierarchy_primary_larger_than_secondary(tmp_path):
-    """Two-line layout: primary line ends up larger than secondary.
-
-    Pre-fix bug: 'CEO' (3 chars) auto-sized to 50mm while 'Josh Beckham'
-    (12 chars) auto-sized to 22mm because each line was independently
-    fit to the face — width-clamping the long line, height-clamping the
-    short one.
-    """
+    """Two-line layout: the primary line ends up larger than the
+    secondary, even when the primary is much shorter."""
     # Build a simple cube as the host
     body_scad = tmp_path / "body.scad"
     body_scad.write_text("$fn=80;\ncube([200, 50, 10]);\n")
@@ -140,12 +130,8 @@ def test_emboss_text_lines_hierarchy_primary_larger_than_secondary(tmp_path):
 
 @_NEEDS_OPENSCAD
 def test_deboss_on_non_cardinal_face_actually_cuts(tmp_path):
-    """Chained deboss on the wedge's angled face produces visible cuts.
-
-    Pre-fix bug: the engine used world-Z shift (z_offset = -depth_mm)
-    for non-cardinal faces, leaving the prism entirely inside the body
-    — the difference() was a silent no-op.
-    """
+    """Chained deboss on the wedge's angled face produces visible cuts:
+    the difference() changes the face surface."""
     # Build a wedge: angled face from front-bottom (y=0,z=0) to
     # back-top (y=50,z=60), width 200.
     body_scad = tmp_path / "wedge.scad"
@@ -187,12 +173,8 @@ def test_deboss_on_non_cardinal_face_actually_cuts(tmp_path):
 
 @_NEEDS_OPENSCAD
 def test_emboss_text_on_face_emits_inner_translate_for_tilted_face(tmp_path):
-    """Generated SCAD includes the local-frame inner translate clause.
-
-    Pre-fix bug: only the outer (world-frame) translate was emitted,
-    so offsets and depth-shift used world axes — wrong for any face
-    whose normal isn't axis-aligned.
-    """
+    """Generated SCAD includes the local-frame inner translate clause, so
+    offsets and depth-shift follow the face's own axes."""
     # Wedge with non-cardinal face
     body_scad = tmp_path / "wedge.scad"
     body_scad.write_text(
@@ -252,8 +234,7 @@ def _make_cube_stl(stl_path: Path, *, side_mm: float) -> Path:
 
 
 def test_depth_legibility_floor_default_nozzle_matches_a1_empirical():
-    """Default 0.4mm nozzle floor is 1.2mm (matches the empirical
-    floor for the Bambu A1)."""
+    """Default 0.4mm nozzle floor is 1.2mm."""
     from kiln.decoration_helpers import _depth_legibility_floor_mm
 
     assert _depth_legibility_floor_mm(0.4) == pytest.approx(1.2)
@@ -467,9 +448,7 @@ def test_self_inspect_rotate_with_y_flip_fails():
 
 def test_self_inspect_mirror_with_x_flip_fails():
     """mirror pre-transform + X-axis user flip = text appears reversed.
-    This is the exact failure mode the swarm refactor inadvertently
-    fixed — sub-face inspections for soap_dish / jewelry_tray / ashtray
-    all sit in this category before the refactor."""
+    Self-inspection catches the mismatch."""
     from kiln.decoration_helpers import _self_inspect_flip_orientation
 
     result = _self_inspect_flip_orientation("mirror([1, 0, 0])", "x")
@@ -575,9 +554,7 @@ def test_multiline_bottom_face_emits_single_post_flip_preview(tmp_path):
 @_NEEDS_OPENSCAD
 def test_default_emboss_leaves_visible_edge_margin_on_100mm_face(tmp_path):
     """On a 100mm-wide face, default scale=0.7 produces text occupying
-    ≤ 70mm width — leaves ≥ 15mm padding per side.  Tighter defaults
-    (e.g. 0.85) make characters hug the edge and visually appear to
-    "almost fall off"."""
+    ≤ 70mm width, leaving ≥ 15mm padding per side."""
     body_scad = tmp_path / "body.scad"
     body_scad.write_text("$fn=80;\ncube([100, 60, 10]);\n")
     body_stl = tmp_path / "body.stl"
@@ -867,8 +844,7 @@ def test_seam_requested_margin_ships_to_the_mesh(tmp_path):
     """Property 1: the helper's 0.85 visual margin survives to the mesh.
 
     Intent on a 70mm face at line_scale 0.7 is a run of 0.85 x 49 =
-    41.65mm.  The pre-fix pipeline shipped 49.00mm — exactly 1/0.85
-    wider, the margin silently destroyed by the engine's re-fit.
+    41.65mm.
     """
     from kiln.decoration_helpers import emboss_text_lines_on_face
 
@@ -889,14 +865,8 @@ def test_seam_requested_margin_ships_to_the_mesh(tmp_path):
 
 @_NEEDS_OPENSCAD
 def test_seam_wide_narrow_hierarchy_never_inverts(tmp_path):
-    """Property 2: ["WWWW", "IIIII"] — the measured inversion case.
-
-    W really renders 1.31mm of run per font-mm (not 0.6), so the old
-    estimate over-sized the primary, the engine clamped it below the
-    honoured secondary, and the secondary shipped LARGER (9.72 vs
-    9.35mm font; 9.29 vs 8.93mm caps).  Sizes must now come out in
-    hierarchy order, in the SCAD and in the mesh.
-    """
+    """Property 2: ["WWWW", "IIIII"]: sizes come out in hierarchy order,
+    in the SCAD and in the mesh."""
     import re
 
     from kiln.decoration_helpers import emboss_text_lines_on_face
@@ -934,13 +904,8 @@ def test_seam_wide_narrow_hierarchy_never_inverts(tmp_path):
 
 @_NEEDS_OPENSCAD
 def test_seam_round_monogram_stays_inside_the_rim(tmp_path):
-    """Property 3: no silent rim clip on a round face.
-
-    The measured failure: a single "W" at line_scale 0.9 on an 80mm
-    disc auto-filled the 72mm bbox and shipped its corners at radius
-    44.58mm — 4.58mm past the rim, warnings=None.  Every text vertex
-    must stay inside the rim now.
-    """
+    """Property 3: no silent rim clip on a round face: every text vertex
+    of a single "W" at line_scale 0.9 stays inside an 80mm disc's rim."""
     import math
 
     from kiln.decoration_helpers import emboss_text_lines_on_face
@@ -961,12 +926,8 @@ def test_seam_round_monogram_stays_inside_the_rim(tmp_path):
 
 @_NEEDS_OPENSCAD
 def test_seam_offset_band_survives_and_clears_the_rim(tmp_path):
-    """Offsets clamp against the measured text, not the target box.
-
-    Box-based clamping would yank a +24mm band placement to +4mm on
-    an 80mm disc (the box is 72mm tall), silently relocating the
-    engraving to the middle of the face.
-    """
+    """Offsets clamp against the measured text, not the target box: a
+    +24mm band placement on an 80mm disc stays at +24mm."""
     import math
 
     from kiln.decoration_helpers import emboss_text_on_face
@@ -1099,9 +1060,8 @@ def test_layout_floor_refusal_uses_real_widths(monkeypatch):
         compute_text_line_layout,
     )
 
-    # 20 wide glyphs on a 40mm face: measured width forces the size far
-    # below the 4mm floor.  The old estimate-based check could approve a
-    # size the engine then silently clamped below the floor.
+    # 20 wide glyphs on a 40mm face: the fitted size falls below the 4mm
+    # floor, so the check refuses it.
     _fake_metrics(monkeypatch, {"W" * 20: (26.2, 0.96)})
     with pytest.raises(TextDoesNotFitError) as exc:
         compute_text_line_layout(["W" * 20], face=_rect_face(40.0, 40.0))

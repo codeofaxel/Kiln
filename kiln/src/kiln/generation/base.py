@@ -87,10 +87,17 @@ class GenerationJob:
     settings_read: list[str] = field(default_factory=list)
     #: The code the part was built from, when Kiln corrected it; else None.
     corrected_source: str | None = None
-    #: Sentences the source asked to have said with the part, one per
-    #: ``echo("KILN NOTE: ...")`` (a template that builds what was asked
-    #: but has something to say about it).
+    #: Sentences said with the part: one per ``echo("KILN NOTE: ...")`` the
+    #: source wrote (a template that builds what was asked but has something
+    #: to say about it), and :attr:`fast_engine_kept` when it is set.
     notes: list[str] = field(default_factory=list)
+    #: The sentence said when the file is OpenSCAD's fast engine's although
+    #: that engine left it open (:func:`kiln.openscad_runner.fast_engine_kept_sentence`);
+    #: None otherwise.
+    fast_engine_kept: str | None = None
+    #: Set when :attr:`error` is Kiln's own sentence (a setting ignored, a
+    #: part left out), so it is said as written; None otherwise.
+    error_code: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -100,6 +107,10 @@ class GenerationJob:
             data.pop("corrected_source")
         if not self.notes:
             data.pop("notes")
+        if not self.fast_engine_kept:
+            data.pop("fast_engine_kept")
+        if not self.error_code:
+            data.pop("error_code")
         return data
 
 
@@ -133,13 +144,24 @@ class MeshValidationResult:
     notes: list[str] = field(default_factory=list)
     triangle_count: int = 0
     vertex_count: int = 0
-    # Every piece is closed (watertight).  Separate pieces in contact still
-    # count: each is closed, and a note says they touch.
+    # Every piece is closed (watertight) and meets itself nowhere: each of
+    # its edges is shared by exactly two of its triangles.  Separate pieces
+    # in contact still count: each is closed, and a note says how they print.
     is_manifold: bool = False
     bounding_box: dict[str, float] | None = None
+    # What a person is told about the surface (kiln.mesh_closure): the
+    # sentences beside ``closed`` and ``manifold``.  Empty when the mesh was
+    # not read.
+    closure: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def closed_solid(self) -> bool:
+        """Whether the mesh is a closed solid: it reads, and every piece of
+        it is closed.  ``valid`` says only that the file reads as a mesh."""
+        return bool(self.valid and self.is_manifold)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {**asdict(self), "closed_solid": self.closed_solid}
 
 
 @dataclass
@@ -175,6 +197,9 @@ class MeshAnalysis:
     #: ``None`` when it can.  Every print verdict asks this before judging anything else
     #: (:func:`kiln.generation.validation.unprintable_geometry_reason`).
     unprintable_geometry: str | None = None
+    #: Whether the surface is closed, in the words every door says
+    #: (:mod:`kiln.mesh_closure`); empty when the mesh was not read.
+    closure: dict[str, Any] = field(default_factory=dict)
 
     def has_geometry(self) -> bool:
         """True when the analysis is about an actual mesh.
@@ -241,10 +266,10 @@ class GenerationProvider(ABC):
     noted with no further wiring.
     """
 
-    #: The provider draws in millimetres, so the size a file arrives at is
+    #: The provider draws in millimeters, so the size a file arrives at is
     #: the size it was designed at.  Kiln sends Tripo, Meshy and Stability a
     #: prompt and never a size, so each picks its own scale and the file's
-    #: size is not taken as millimetres.
+    #: size is not taken as millimeters.
     sets_real_size: ClassVar[bool] = False
 
     #: The model is drawn by a service outside this machine, so where it came

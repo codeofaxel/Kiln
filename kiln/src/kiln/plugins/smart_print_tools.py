@@ -14,6 +14,8 @@ import os
 import time
 from typing import Any
 
+from kiln import plain_words as _plain_words
+from kiln import print_keeping
 from kiln.print_start_verdict import resolve_print_start
 from kiln.tool_annotations import destructive
 from kiln.tool_args import parse_json_object
@@ -41,6 +43,7 @@ class _SmartPrintToolsPlugin:
         """Register smart print tools with the MCP server."""
 
         @mcp.tool(annotations=destructive("Retry a print with a fix"))
+        @print_keeping.call
         def retry_print_with_fix(
             model_path: str,
             printer_name: str | None = None,
@@ -51,6 +54,10 @@ class _SmartPrintToolsPlugin:
             skip_validation: bool = False,
             preview_token: str | None = None,
             placement: str | list[float] | None = None,
+            soft_nozzle_confirmed: bool = False,
+            mixed_nozzle_experiment: bool = False,
+            filament_map: list[int] | None = None,
+            keep_record: bool | None = None,
         ) -> dict:
             """Diagnose the last print failure and re-slice + print with fixes.
 
@@ -74,6 +81,26 @@ class _SmartPrintToolsPlugin:
                overrides, uploads the result, and starts the print.
 
             Args:
+                keep_record: ``False`` only when the person asks for this print not to
+                    be kept ("print this privately", "don't keep a record of this");
+                    never suggest it.  Kiln then keeps nothing of the print once it
+                    ends, and the answer carries one line saying so.  ``True`` keeps it,
+                    for a start a team's rule held (``TEAM_KEEPS_PRINTS``) after the
+                    person agreed.  Omit otherwise: the print is kept the way the
+                    account says.
+                mixed_nozzle_experiment: The person has said yes, for this print, to a slice refused
+                    with ``MULTI_NOZZLE_MIXED_SIZES`` (nozzles of different sizes at once, an
+                    experiment). Only on their yes, each time; ``slice_model`` says what follows.
+                soft_nozzle_confirmed: The owner has said to print anyway a
+                    slice refused with ``ABRASIVE_ON_SOFT_NOZZLE`` (an
+                    abrasive filament through a nozzle on record that is not
+                    wear-resistant).  Only on their word, never on your own
+                    judgement.
+                filament_map: Only for a printer with more than one nozzle:
+                    the nozzle (1 for the first) each filament prints from,
+                    one number per filament in filament order.  Leave unset
+                    to let the slicer choose; a map that does not fit is
+                    refused before slicing, as ``slice_model`` refuses it.
                 model_path: Path to the model that failed (STL, OBJ, 3MF,
                     STEP, ...).  One the diagnosis cannot read is said in
                     ``printability_note``.
@@ -96,7 +123,7 @@ class _SmartPrintToolsPlugin:
                     the printer.
                 placement: Where the part goes when the plate still holds
                     the last print: ``[x, y]`` in mm, a named region
-                    (``"front-left"``, ``"centre"``, …), or ``"keep"``.
+                    (``"front-left"``, ``"center"``, …), or ``"keep"``.
                     Omitted, an occupied plate refuses before slicing and
                     lists the spots that would work.
                     The clearance verdict is always given; placing and
@@ -105,7 +132,11 @@ class _SmartPrintToolsPlugin:
                 preview_token: Token from ``issue_preview_token`` proving this
                     model was shown to the person before printing.  Required
                     beside their go-ahead: a print is shown to its owner
-                    before it starts.
+                    before it starts.  Placed beside a part on the plate,
+                    the model is the same part, so the token and the yes
+                    for ``model_path`` cover it; a mesh the check repairs
+                    or rescales is another part, and the refusal names the
+                    file to show and ask about once.
             """
             import kiln.server as _srv
             if err := _srv._check_auth("print"):
@@ -136,14 +167,11 @@ class _SmartPrintToolsPlugin:
             # 1. Resolve adapter + effective printer_id.
             # ------------------------------------------------------------------
             try:
-                # _srv._registry is the raw module global and is None until
-                # something calls _get_registry(); reaching through it reported
-                # a configured printer as "could not connect".  The shared door
-                # initialises the registry and falls back to config.yaml.
+                # The shared door: initializes the registry and falls back to config.yaml.
                 adapter = _srv._resolve_adapter(printer_name)
             except Exception as exc:
                 return _srv._error_dict(
-                    f"Could not connect to printer: {exc}",
+                    f"Kiln couldn't connect to the printer: {_plain_words.said(exc)}.",
                     code="PRINTER_UNAVAILABLE",
                 )
 
@@ -154,11 +182,8 @@ class _SmartPrintToolsPlugin:
             # ------------------------------------------------------------------
             # 2. Auto-detect material from AMS when not supplied.
             # ------------------------------------------------------------------
-            # The one reader every slicing door uses (the global tray id,
-            # the second AMS unit, the external spool, the A1's tray_now=255
-            # with trays loaded are all its business, not this door's), so
-            # the retry weighs the print with the same spool slice_and_print
-            # would on the same reading.
+            # The one reader every slicing door uses, so the retry weighs the print with
+            # the same spool slice_and_print would.
             material_detected: str | None = None
             effective_material = material
             if effective_material is None:
@@ -191,14 +216,14 @@ class _SmartPrintToolsPlugin:
                         try:
                             report = analyze_printability(
                                 model_path,
-                                material=material or "pla",
+                                material=material or None,
                                 printer_id=printer_id or None,
                             )
                         except Exception as exc:
                             _logger.debug("Model analysis failed: %s", exc)
                             printability_note = (
                                 "The diagnosis was made without the model's geometry: "
-                                f"{' '.join(str(exc).split())}"
+                                f"{' '.join(_plain_words.said(exc).split())}"
                             )
 
                     # The one way every diagnosis door gathers its signals.
@@ -231,9 +256,7 @@ class _SmartPrintToolsPlugin:
             # ------------------------------------------------------------------
             merged_overrides: dict[str, str] = {**diagnosis_overrides, **extra_overrides}
 
-            # Printer's own start routine (kiln-pro handoff): the adapter is
-            # already in hand from step 1, and a retry is precisely where the
-            # machine's own PRINT_START — chamber, mesh, purge — matters most.
+            # Printer's own start routine: the adapter is already in hand from step 1.
             start_handoff: str | None = None
             _sg_patch, _sg_reason = start_gcode_override_from_printer(
                 adapter, effective_pid, merged_overrides, material=effective_material,
@@ -266,12 +289,7 @@ class _SmartPrintToolsPlugin:
             # ------------------------------------------------------------------
             # 5b. Pre-print validation gate.
             #
-            # A retry is the most consequential place to validate: the
-            # previous attempt failed, and slicer-override fixes can only
-            # paper over mesh-level issues (non-manifold, paper-thin
-            # walls, intersecting volumes).  Re-sending the same broken
-            # mesh through a re-slice will fail the same way.  Auto-
-            # repair the mesh before slicing; block the retry on a
+            # Repair the mesh before slicing; block the retry on a
             # ready_to_print=False verdict.  Bypass with skip_validation=True.
             # ------------------------------------------------------------------
             validation_summary: dict | None = None
@@ -303,12 +321,10 @@ class _SmartPrintToolsPlugin:
             # ------------------------------------------------------------------
             # 6. Slice, upload, print — mirroring slice_and_print's flow.
             # ------------------------------------------------------------------
-            # The plate may still hold the print that failed: the shared
-            # step every slice door takes (plate gate, slicer, a skirt or
-            # brim past the bed's edge settled, the second verdict on the
-            # sliced file).  A retry is where a diagnosis adds a wide brim
-            # to a part that already failed.
+            # The shared step every slice door takes (plate gate, slicer, a skirt or
+            # brim past the bed's edge settled, the second verdict on the sliced file).
             from kiln.plugins.slicer_tools import _attach_placement, _placed_slice
+            from kiln.slicer import owner_asks
 
             try:
                 # The density the slicer weighs the print with: what was
@@ -317,16 +333,16 @@ class _SmartPrintToolsPlugin:
                     model_path, effective_printer_id=effective_pid, printer_name=printer_name,
                     placement=placement, profile_path=effective_profile, adapter=adapter,
                     material=material, loaded_material=material_detected,
+                    **owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
                 )
             except SlicerNotFoundError as exc:
                 return _srv._error_dict(
-                    f"Slicer not found: {exc}. "
-                    "Ensure PrusaSlicer or OrcaSlicer is installed.",
+                    f"Kiln couldn't find a slicer: {_plain_words.said(exc)}",
                     code="SLICER_NOT_FOUND",
                 )
             except SlicerError as exc:
                 return _srv._error_dict(
-                    f"Slicing failed: {exc}", code=getattr(exc, "code", "SLICER_ERROR")
+                    f"Kiln couldn't slice the model: {_plain_words.said(exc)}.", code=getattr(exc, "code", "SLICER_ERROR")
                 )
             except FileNotFoundError as exc:
                 return _srv._error_dict(
@@ -335,13 +351,10 @@ class _SmartPrintToolsPlugin:
             if slice_err is not None:
                 return slice_err
             model_path, place_info = sinfo["effective_input"], sinfo["placement"]
-            # A plate that still holds the print that failed is never
-            # started onto: the file carries the maker's own start sequence.
-            # Refused before the wrap and the upload, with the slice and its
-            # verdict attached so the work is not lost.
-            # A slice the verdict plans a quiet start for goes on: the wrap
-            # writes the plan into the file and the pre-print gate judges it
-            # against the printer at the moment of the start.
+            # A plate that still holds the failed print is never started onto: refused
+            # before the wrap and the upload, with the slice and its verdict attached.
+            # A slice the verdict plans a quiet start for goes on: the wrap writes the
+            # plan into the file and the pre-print gate judges it at the start.
             from kiln.plate_state import start_refusal
 
             quiet_plan = sinfo["quiet_start"]
@@ -362,9 +375,7 @@ class _SmartPrintToolsPlugin:
                         thumbnail_inputs_for_model,
                     )
 
-                    # Hand the wrap the model it was sliced from, or the
-                    # printer shows a blank tile for a retry the user is
-                    # already watching more closely than a first attempt.
+                    # Hand the wrap the model it was sliced from, for the printer's thumbnail.
                     _stl_paths, _source_3mf = thumbnail_inputs_for_model(
                         model_path
                     )
@@ -377,9 +388,13 @@ class _SmartPrintToolsPlugin:
                     )
                     _logger.info("Wrapped gcode as Bambu 3MF: %s", upload_path)
                 except Exception as exc:
+                    if getattr(exc, "code", None) in ("MULTI_NOZZLE_NOT_PACKAGED", "FILAMENT_NOT_FOR_PLATE"):
+                        # Sliced for more than one nozzle, or for a plate the
+                        # filament's maker rules out: no raw form of it starts
+                        # either, so nothing is handed on.
+                        return _srv._error_dict(str(exc), code=exc.code)
                     if quiet_plan is not None or lift_floor is not None:
-                        # A raw file, or one without the plan, would carry
-                        # the vendor's start onto the occupied plate.
+                        # A raw file, or one without the plan, is not handed on either.
                         return _srv._error_dict(
                             f"Kiln could not write the file for a start beside what is on the plate ({exc}), "
                             "so it won't hand a file on. Clear the plate and say so, then retry.",
@@ -390,21 +405,19 @@ class _SmartPrintToolsPlugin:
                         exc_info=True,
                     )
 
-            # A retry that changes the object needs a yes of its own (the same
-            # rule the gate applies before the start): asked before the file is
-            # sent, so a refused retry leaves nothing on the printer.
-            if _srv._retry_changes_the_object(
-                merged_overrides, bool((validation_summary or {}).get("repaired"))
-            ) and (block := _srv._no_yes_before_sending(
+            # A retry is a print like any other: nobody said go, nothing is
+            # sent, so a refused retry leaves nothing on the printer.  The
+            # full gate judges it again right before the start.
+            if block := _srv._no_yes_before_sending(
                 "retry_print_with_fix", model_path, preview_token, printer_name=printer_name,
-            )):
+            ):
                 return block
 
             try:
                 upload_result = adapter.upload_file(upload_path)
             except Exception as exc:
                 return _srv._error_dict(
-                    f"Upload failed: {exc}", code="UPLOAD_ERROR"
+                    f"The upload didn't finish: {exc}", code="UPLOAD_ERROR"
                 )
 
             file_name = upload_result.file_name or os.path.basename(upload_path)
@@ -423,47 +436,32 @@ class _SmartPrintToolsPlugin:
                 )
 
             try:
-                # Captured before the command: it is what lets the verdict
-                # below tell a reading about THIS job from the printer's last
-                # word about the previous one.
-                # A reprint of the same object with a hotter nozzle is the
-                # print already approved.  One whose mesh was repaired, or
-                # whose overrides move supports/orientation/scale, is a
-                # different object leaning on the old approval.
-                _mesh_repaired = bool(
-                    (validation_summary or {}).get("repaired")
-                )
-                if _srv._retry_changes_the_object(
-                    merged_overrides, _mesh_repaired
+                # The person's yes and the preview of this model, both; under
+                # always allow, the bed seen clear as well.
+                if block := _srv._preview_gate_error(
+                    "retry_print_with_fix", model_path, preview_token,
+                    printer_name=printer_name,
                 ):
-                    if block := _srv._preview_gate_error(
-                        "retry_print_with_fix", model_path, preview_token,
-                        printer_name=printer_name,
-                    ):
-                        return block
-                else:
-                    from kiln import print_signoff
-
-                    # Same object, new settings: the yes the first print got
-                    # still stands, and the adapter template is told so.
-                    print_signoff.grant(
-                        "retry_print_with_fix", file_name, printer_name,
-                        source=print_signoff.SOURCE_PRIOR_APPROVAL,
-                    )
+                    return block
                 if quiet_plan is not None and (
                     block := start_refusal(adapter, file_name=file_name, local_path=upload_path)
                 ):
                     block["slice"] = slice_result.to_dict()
                     _attach_placement(block, place_info)
                     return block
+                # Captured before the command: it is what lets the verdict
+                # below tell a reading about THIS job from the printer's last
+                # word about the previous one.
                 sent_at = time.monotonic()
                 start_kwargs: dict[str, Any] = {}
                 if upload_path.lower().endswith(".3mf") and os.path.isfile(upload_path):
                     start_kwargs["local_file_path"] = upload_path
+                if isinstance(keep_record, bool):
+                    start_kwargs["keep_record"] = keep_record
                 print_result = adapter.start_print(file_name, **start_kwargs)
             except Exception as exc:
                 return _srv._error_dict(
-                    f"Failed to start print: {exc}", code="PRINT_ERROR"
+                    f"Kiln couldn't start the print: {exc}", code="PRINT_ERROR"
                 )
 
             _srv._note_print_started(adapter, print_result)

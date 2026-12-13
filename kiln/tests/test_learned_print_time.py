@@ -1,10 +1,9 @@
 """How long prints really take on a printer, learned from its own prints.
 
 Every print Kiln starts carries the slicer's time for its file from the
-START (the one event Kiln always sees), and how long it really printed from
-an ending Kiln can vouch for.  A printer's pace is the middle of the last
-twenty real-over-slicer readings, and every door that states a print time
-says it through :mod:`kiln.learned_print_time`.
+START, and how long it really printed from an ending Kiln can vouch for.
+A printer's pace is learned from its own past prints, and every door that
+states a print time says it through :mod:`kiln.learned_print_time`.
 
 Pinned here, through the real adapter template, the real lifecycle and the
 real database:
@@ -13,7 +12,7 @@ real database:
 * a watched ending writes the real length; a late reading a stopwatch kept
   counting writes nothing (the rule the hours counter already keeps);
 * only finished prints teach: cancelled, failed, unknown and wild readings
-  are left out, and fewer than three prints are said as the slicer's time;
+  are left out, and too few prints are said as the slicer's time;
 * the doors: an estimate of a file, the live status, the repaired progress
   tool, and the copies plan's times sent to Kiln's servers.
 """
@@ -278,6 +277,15 @@ def test_fewer_than_three_prints_are_said_as_the_slicers_time(kiln_env):
     assert "slicer's estimate" in said["said"] and "(2 so far)" in said["said"]
 
 
+def test_an_uncorrected_time_says_what_it_covers(kiln_env):
+    said = lpt.learned_time(3600, "voron")["said"]
+    assert said == (
+        "About 1h 0m by the slicer's estimate. Print time, from the first layer. Warm-up before it "
+        "(heating, homing, levelling if on) is extra. Kiln corrects it from your own prints on voron "
+        "once it has timed 3 (none yet)."
+    )
+
+
 def test_three_prints_correct_the_slicer_and_say_from_how_many(kiln_env):
     _seed("voron", [(3600, 3960, "success")] * 3)
 
@@ -368,7 +376,7 @@ def test_the_status_door_says_when_the_print_should_really_end(kiln_env):
 
 
 def test_the_progress_tool_answers_and_says_the_learned_finish(kiln_env, estimate_tools, monkeypatch):
-    """It called a function that never existed, so it failed for everyone."""
+    """The progress tool answers and says the learned finish."""
     import kiln.server as _srv
 
     _seed("voron", [(3600, 4320, "success")] * 3)
@@ -423,12 +431,9 @@ def test_the_copies_plan_says_where_its_times_came_from():
 
 
 def test_every_reprint_of_a_file_is_settled_with_its_own_length(kiln_env):
-    """A printer names a job by its file, so the second print of
-    ``bracket.gcode`` ended under the label the first print's row already
-    held.  The hook's in-memory mark refused it as a replay, and the store
-    refused it as already recorded: every reprint stayed pending and was lost,
-    and with it the print's length.  Nothing caught it because every test
-    printed a file once.  Reprints are what a pace is mostly made of."""
+    """A printer names a job by its file, so a second print of
+    ``bracket.gcode`` ends under the same label; each print still records
+    its own row and its own length."""
     adapter = _Adapter()
     path = _gcode(kiln_env, seconds=3600)
     for real in (4000, 4100, 4200):
@@ -461,12 +466,9 @@ def test_a_print_open_from_before_an_ending_is_not_settled_by_it(kiln_env):
 
 
 def test_an_ending_the_printer_did_not_call_a_finish_teaches_no_length(kiln_env):
-    """Asked mid-lap: does it learn only from prints that ended because the
-    part was done?  The outcome word said yes, but on firmware that goes from
-    printing straight to idle with no finish word, a success is a guess, and a
-    cancel from the printer's own screen reads the same.  A print stopped at
-    60% kept a length 0.6 of its estimate, inside the outlier range.  Now a
-    length is learned only from an ending the printer itself called a finish."""
+    """A length is learned only from an ending the printer itself called a
+    finish; going straight from printing to idle, or a cancel from the
+    printer's screen, teaches nothing."""
     adapter = _Adapter()
     adapter.start_print(_gcode(kiln_env, seconds=3600))
     adapter.get_state()

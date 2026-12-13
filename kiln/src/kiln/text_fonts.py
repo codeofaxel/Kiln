@@ -27,6 +27,7 @@ from dataclasses import dataclass
 
 __all__ = [
     "DEFAULT_TEXT_FONT",
+    "NARROW_TEXT_FONT",
     "TEXT_FONTS",
     "TextFont",
     "UnknownTextFontError",
@@ -68,6 +69,9 @@ class TextFont:
         """The font as a caller sees it: no engine detail."""
         return {"id": self.id, "label": self.label, "note": self.note}
 
+
+#: The narrow font: the same words stand taller in the same width.
+NARROW_TEXT_FONT = "oswald"
 
 #: The font a word is carved in when the caller names none.
 DEFAULT_TEXT_FONT = "sans"
@@ -116,7 +120,7 @@ TEXT_FONTS: tuple[TextFont, ...] = (
     TextFont(
         id="saira-stencil",
         label="Saira Stencil",
-        note="Stencil letters with bridges, so a cut-through word keeps its centres.",
+        note="Stencil letters with bridges, so a cut-through word keeps its centers.",
         spec="Saira Stencil One:style=Regular",
         ink_mm2=218.1,
         ink_width_mm=42.1,

@@ -46,13 +46,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from kiln import plain_words as _plain_words
+from kiln.api_device import client_headers
 from kiln.cli_command import kiln_command
+from kiln.served_makes import MAX_MODEL_BYTES
 
 logger = logging.getLogger(__name__)
 
 _TWIN_DIR = Path("~/.kiln/monitor_twin").expanduser()
 _SLICES_FILE = _TWIN_DIR / "slices.json"
 _ACTIVE_FILE = _TWIN_DIR / "active.json"
+#: Kiln's record of the copies it finished for a printer's screen: each the
+#: SHA-256 of the file finished and of the copy made from it.
+_FINISHED_FILE = _TWIN_DIR / "finished.json"
+_MAX_FINISHED_ENTRIES = 256
+_FULL_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 #: Recent-slice ledger depth.  Every G-code or wrap path belongs to the newest
 #: row that wrote it, so re-slicing a model to the same path adds no rows (see
@@ -67,9 +75,10 @@ _MAX_SLICE_ENTRIES = 8
 #: retained above the server's cap can only ever be uploaded and refused,
 #: which spends the user's uplink to earn a 413.  G-code compresses ~10x,
 #: so 512 MB raw is the honest twin of the 48 MB compressed cap; the mesh
-#: is uploaded as-is, so its ceiling is the server's own, to the byte.
+#: is uploaded as-is, so its ceiling is the largest model Kiln's servers
+#: keep, read from the one place this computer states it.
 _MAX_GCODE_BYTES = 512 * 1024 * 1024
-_MAX_MESH_BYTES = 64 * 1024 * 1024
+_MAX_MESH_BYTES = MAX_MODEL_BYTES
 
 #: Upload ceiling for the compressed toolpath — mirrors the server's cap.
 _MAX_GCODE_GZ_UPLOAD = 48 * 1024 * 1024
@@ -200,6 +209,41 @@ def note_wrapped(gcode_path: str, wrapped_path: str) -> None:
         _lineage_wrapped(gcode_path, wrapped_path)
     except Exception:  # noqa: BLE001 — bookkeeping never blocks a wrap
         logger.debug("wrap lineage note failed", exc_info=True)
+
+
+def note_finished(source_sha256: str, copy_sha256: str) -> None:
+    """Record that Kiln finished the file whose bytes have *source_sha256*
+    into a copy whose bytes have *copy_sha256*: comment lines for the
+    printer's screen added, every other line unchanged.  Both are whole
+    SHA-256 fingerprints; anything else is not recorded.  Never raises."""
+    source, made = str(source_sha256 or "").lower(), str(copy_sha256 or "").lower()
+    if not (_FULL_SHA256.fullmatch(source) and _FULL_SHA256.fullmatch(made)):
+        return
+    try:
+        entries = _read_json(_FINISHED_FILE, [])
+        entries = [e for e in entries if isinstance(e, dict) and (e.get("source"), e.get("copy")) != (source, made)]
+        entries.append({"source": source, "copy": made, "at": _now_iso()})
+        _write_json(_FINISHED_FILE, entries[-_MAX_FINISHED_ENTRIES:])
+    except Exception:  # noqa: BLE001 — bookkeeping never blocks a print file
+        logger.debug("monitor_twin.note_finished failed", exc_info=True)
+
+
+def finished_from(copy_sha256: str) -> list[str]:
+    """The whole SHA-256 of each file Kiln recorded finishing into the copy
+    whose bytes have *copy_sha256* (:func:`note_finished`), newest first.
+    Only a whole fingerprint matches.  Never raises."""
+    made = str(copy_sha256 or "").lower()
+    if not _FULL_SHA256.fullmatch(made):
+        return []
+    try:
+        entries = _read_json(_FINISHED_FILE, [])
+        return [
+            str(e["source"]) for e in reversed(entries if isinstance(entries, list) else [])
+            if isinstance(e, dict) and e.get("copy") == made and _FULL_SHA256.fullmatch(str(e.get("source") or ""))
+        ]
+    except Exception:  # noqa: BLE001 — an unread record names nothing
+        logger.debug("monitor_twin.finished_from failed", exc_info=True)
+        return []
 
 
 def sliced_entry_for(file_name: str) -> dict[str, Any] | None:
@@ -348,7 +392,14 @@ def _written_after(path: str, since: float | None) -> bool:
 
 
 def note_print_started(
-    printer_name: str, file_name: str, *, machine: str = "", sent_sha256: str | None = None,
+    printer_name: str,
+    file_name: str,
+    *,
+    machine: str = "",
+    sent_sha256: str | None = None,
+    continues: tuple[str, str] | None = None,
+    printer_model: str | None = None,
+    kept: str | None = None,
 ) -> None:
     """A print just started: join the printer-side name to the sliced pair
     and retain copies of the toolpath (+ mesh) for the Monitor's twin.
@@ -367,21 +418,44 @@ def note_print_started(
     wrap when the wrap is not older than the slice) is, byte for byte, what
     Kiln sent under that name (*sent_sha256*); otherwise the job is not
     known to be that slice, and nothing can be resumed from it.
+
+    *continues* is given when the file being started is one Kiln made to
+    carry on the print already on this printer: ``(path of that file on this
+    machine, SHA-256 of the print's file it was made from)``.  When the
+    record held for this printer is of that very print, its toolpath is kept
+    beside the new one as ``original`` and its model stays, so the Monitor
+    can show the whole print.  A print carried on a second time keeps no
+    original: the record holds the file being printed alone.
+
+    The record also keeps the printer's model as it is at the start
+    (``printer_model``: the one the caller passes, else the one the
+    printer's setup states; ``None`` when neither says), so
+    "which kind of printer is this print on" is answered by the record
+    itself after the printer is renamed, set up again or removed.  A print
+    carried on keeps the model its record already held.
+
+    *kept* is ``"none"`` for a print the person asked not to keep
+    (:mod:`kiln.print_keeping`): the record is the running print's safety
+    record and is deleted when the print ends (:func:`forget_print`).
     """
     try:
         base = os.path.basename(str(file_name or ""))
         match = sliced_entry_for(file_name)
 
         slug = _slug(printer_name)
+        carried = _carry_original(slug, continues)
         record: dict[str, Any] = {
             "file_name": base,
             "printer_name": printer_name or "default",
             "machine": str(machine or ""),
+            "printer_model": _model_at_start(printer_name, slug, continues, printer_model),
             "started_at": _now_iso(),
             "gcode": None,
             "gcode_sha256": None,
             "mesh": None,
         }
+        if kept:
+            record["kept"] = str(kept)
 
         if match is not None:
             src_gcode = str(match.get("output") or "")
@@ -413,6 +487,24 @@ def note_print_started(
                 shutil.copy2(src_mesh, dst_mesh)
                 record["mesh"] = str(dst_mesh)
 
+        if carried is not None and continues is not None:
+            made = str(continues[0] or "")
+            if (
+                record["gcode"] is None
+                and made.lower().endswith((".gcode", ".gco", ".g"))
+                and os.path.isfile(made)
+                and os.path.getsize(made) <= _MAX_GCODE_BYTES
+            ):
+                dst_gcode = _TWIN_DIR / f"{slug}-current.gcode"
+                shutil.copy2(made, dst_gcode)
+                record["gcode"] = str(dst_gcode)
+            if record["gcode"] is not None:
+                record["original"] = carried["original"]
+                if record["mesh"] is None:
+                    record["mesh"] = carried["mesh"]
+        if not record.get("original"):
+            (_TWIN_DIR / f"{slug}-original.gcode").unlink(missing_ok=True)
+
         active = _read_json(_ACTIVE_FILE, {})
         if not isinstance(active, dict):
             active = {}
@@ -420,6 +512,53 @@ def note_print_started(
         _write_json(_ACTIVE_FILE, active)
     except Exception:  # noqa: BLE001 — retention never blocks a print
         logger.debug("monitor_twin.note_print_started failed", exc_info=True)
+
+
+def _model_at_start(
+    printer_name: str, slug: str, continues: tuple[str, str] | None, stated: str | None = None,
+) -> str | None:
+    """The model of *printer_name* for a print starting now.  A print that
+    carries on the one already held for this printer keeps that record's
+    model; otherwise it is the model the caller *stated*, else the one the
+    printer's setup states."""
+    if continues and continues[1]:
+        active = _read_json(_ACTIVE_FILE, {})
+        held = active.get(slug) if isinstance(active, dict) else None
+        kept = str(held.get("printer_model") or "").strip() if isinstance(held, dict) else ""
+        if kept:
+            return kept
+    if str(stated or "").strip():
+        return str(stated).strip()
+    try:
+        from kiln.printer_model_resolver import resolve_printer_model_for
+
+        named = None if (printer_name or "default") == "default" else printer_name
+        return str(resolve_printer_model_for(named) or "").strip() or None
+    except Exception:  # noqa: BLE001 — an unreadable setup states no model
+        return None
+
+
+def _carry_original(slug: str, continues: tuple[str, str] | None) -> dict[str, Any] | None:
+    """Set aside the toolpath of the print the record for *slug* holds, when
+    *continues* says the file being started carries that very print on.
+
+    Returns ``{"original": path, "mesh": path or None}``, or ``None`` when
+    there is nothing to carry: no such claim, no record, a record of another
+    print, or a record that is itself a print carried on.
+    """
+    if not continues or not continues[1]:
+        return None
+    active = _read_json(_ACTIVE_FILE, {})
+    held = active.get(slug) if isinstance(active, dict) else None
+    if not isinstance(held, dict) or held.get("original"):
+        return None
+    kept = str(held.get("gcode") or "")
+    if not kept or not os.path.isfile(kept) or _sha256(kept) != continues[1]:
+        return None
+    original = _TWIN_DIR / f"{slug}-original.gcode"
+    shutil.copy2(kept, original)
+    mesh = str(held.get("mesh") or "")
+    return {"original": str(original), "mesh": mesh if mesh and os.path.isfile(mesh) else None}
 
 
 # ---------------------------------------------------------------------------
@@ -511,7 +650,7 @@ def rename_printer(old_name: str, new_name: str) -> bool:
     record = active.pop(old_slug)
     if isinstance(record, dict):
         record["printer_name"] = new_name
-        for key in ("gcode", "mesh"):
+        for key in ("gcode", "mesh", "original"):
             path = record.get(key)
             if isinstance(path, str) and path and os.path.isfile(path):
                 target = _TWIN_DIR / os.path.basename(path).replace(f"{old_slug}-", f"{new_slug}-", 1)
@@ -520,6 +659,53 @@ def rename_printer(old_name: str, new_name: str) -> bool:
     active[new_slug] = record
     _write_json(_ACTIVE_FILE, active)
     return True
+
+
+def forget_print(printer_name: str) -> bool:
+    """Delete the start record held for *printer_name*, the toolpath, model
+    and original kept beside it, and every slice-ledger row that names one
+    of the print's files.  ``True`` when a record was deleted.  Never raises.
+
+    For a print the person asked not to keep, once it ends: nothing of it
+    stays on this computer (:func:`kiln.print_keeping.print_ended`).
+    """
+    try:
+        slug = _slug(printer_name)
+        active = _read_json(_ACTIVE_FILE, {})
+        if not isinstance(active, dict) or slug not in active:
+            return False
+        record = active.pop(slug)
+        _write_json(_ACTIVE_FILE, active)
+        names: set[str] = set()
+        if isinstance(record, dict):
+            if record.get("file_name"):
+                names.add(os.path.basename(str(record["file_name"])))
+            from kiln.print_keeping import remove_kilns_own
+
+            for key in ("gcode", "mesh", "original"):
+                # Only Kiln's own copies beside the record, never a file elsewhere.
+                remove_kilns_own(record.get(key), (str(_TWIN_DIR),))
+        for old in _TWIN_DIR.glob(f"{slug}-*"):
+            old.unlink(missing_ok=True)
+        entries = _read_json(_SLICES_FILE, [])
+        if isinstance(entries, list) and names:
+            def _names(entry: dict[str, Any]) -> set[str]:
+                return {
+                    os.path.basename(str(entry.get(k)))
+                    for k in ("output", "wrapped")
+                    if entry.get(k)
+                }
+
+            kept_entries = [
+                e for e in entries
+                if not (isinstance(e, dict) and _names(e) & names)
+            ]
+            if len(kept_entries) != len(entries):
+                _write_json(_SLICES_FILE, kept_entries)
+        return True
+    except Exception:  # noqa: BLE001 -- a cleanup never raises into a status read
+        logger.debug("monitor_twin.forget_print failed", exc_info=True)
+        return False
 
 
 def active_twin(printer_name: str | None = None) -> dict[str, Any] | None:
@@ -585,6 +771,15 @@ def publish(printer_name: str | None = None) -> dict[str, Any]:
     nothing here runs ambiently.
     """
     rec = active_twin(printer_name)
+    if rec is not None:
+        from kiln import print_keeping
+
+        if not print_keeping.may_leave(printer_name=rec.get("printer_name"), file_name=rec.get("file_name")):
+            return {
+                "success": False,
+                "code": "PRINT_NOT_SENT",
+                "message": "This print is not kept in your Kiln account, so its toolpath stays on this computer.",
+            }
     if rec is None:
         return {
             "success": False,
@@ -654,6 +849,21 @@ def publish(printer_name: str | None = None) -> dict[str, Any]:
                 "",
             ),
         ]
+        original_path = rec.get("original")
+        if original_path and os.path.isfile(str(original_path)):
+            # The print this one carries on, when it fits: without it the
+            # Monitor shows the file being printed alone.
+            whole = io.BytesIO()
+            with (
+                open(str(original_path), "rb") as src,
+                gzip.GzipFile(fileobj=whole, mode="wb", compresslevel=6) as zf,
+            ):
+                while chunk := src.read(_GZIP_CHUNK):
+                    zf.write(chunk)
+                    if whole.tell() + len(gz) > _MAX_GCODE_GZ_UPLOAD:
+                        break
+            if whole.tell() + len(gz) <= _MAX_GCODE_GZ_UPLOAD:
+                fields.append(("original_gcode", "original.gcode.gz", whole.getvalue(), "application/gzip"))
         mesh_path = rec.get("mesh")
         if mesh_path and os.path.isfile(str(mesh_path)):
             mesh_name = os.path.basename(str(mesh_path))
@@ -669,10 +879,10 @@ def publish(printer_name: str | None = None) -> dict[str, Any]:
         request = urllib.request.Request(
             f"{_default_api_url()}/api/print-twin",
             data=body,
-            headers={
+            headers=client_headers({
                 "Authorization": f"Bearer {bearer.token}",
                 "Content-Type": content_type,
-            },
+            }),
             method="POST",
         )
         with urllib.request.urlopen(request, timeout=120) as resp:  # noqa: S310
@@ -682,20 +892,24 @@ def publish(printer_name: str | None = None) -> dict[str, Any]:
         return {
             "success": False,
             "code": "PUBLISH_FAILED",
-            "message": f"Couldn't publish the print twin: {exc}",
+            "message": f"Kiln couldn't publish the print twin: {_plain_words.said(exc)}.",
+            **_plain_words.detail_field(exc),
         }
 
     if answer.get("status") != "success":
+        from kiln.served_answer import read_refusal
+
         return {
             "success": False,
             "code": str(answer.get("code") or "PUBLISH_FAILED"),
-            "message": str(answer.get("error") or "The server refused the twin."),
+            "message": read_refusal(answer).words("The server refused the twin."),
         }
     return {
         "success": True,
         "artifact_token": answer.get("artifact_token"),
         "stl_url": answer.get("stl_url"),
         "gcode_url": answer.get("gcode_url"),
+        "original_gcode_url": answer.get("original_gcode_url"),
         "format": answer.get("format"),
         "expires_in": answer.get("expires_in"),
         "file_name": rec.get("file_name"),

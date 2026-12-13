@@ -95,7 +95,7 @@ class TestGenerationToolsPlugin:
         monkeypatch.setattr("kiln.original_design.generate_original_design", fake_generate)
 
         # A synthetic printer the session holds (a 256 mm cube): a real
-        # printer's bed is its catalogue record, which public CI does not hold.
+        # printer's bed is its catalog record, which public CI does not hold.
         result = registered_tools["generate_model_with_provider"](
             "phone stand with cable slot",
             provider="auto",

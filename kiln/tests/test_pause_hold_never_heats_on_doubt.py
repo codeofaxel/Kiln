@@ -1,27 +1,14 @@
 """The pause hold keeps the bed warm, never leaves a nozzle sitting hot, and
 heats nothing it has any reason to doubt.
 
-While a print is paused Kiln holds its temperatures (``server.
-_PauseKeepAlive``).  A hold that re-sets BOTH heaters every two minutes,
-for as long as the printer says PAUSED, answering to nothing else, has two
-families of fault.
+While a print is paused Kiln holds the bed only (``server._PauseKeepAlive``);
+the nozzle is left where the printer put it, or switched off when the
+printer would keep it hot.  Any stop path ends the hold, a failed state
+read heats nothing, and a heater a person switched off stays off.  A resume
+heats the nozzle back and waits on the reading before it pushes plastic.
 
-Doubt heated.  No stop path ended the hold, and it sent its targets straight
-to the adapter, past the latch ``set_temperature`` honours, so a printer that
-still read PAUSED after an emergency stop had both heaters switched back on
-within two minutes.  A state read that failed logged "continuing" and heated
-anyway.  And a heater a person switched off during the pause came back at
-the next round.
-
-The nozzle sat hot.  A hot nozzle over a part nobody is watching is the risk
-in a pause, and the hold fought the printers that lower it themselves (an A1
-sets about 90 °C at once) and kept it at full heat on the ones that do not.
-Now the bed alone is held; the nozzle is left where the printer put it, or
-switched off when the printer would keep it hot; and a resume heats it back
-and waits on the reading, so it never pushes plastic through a cold nozzle.
-
-The A tests fail at 9a887870 (public main before this change); the B tests
-fail at 1afcc9f4 (the doubt fixes alone).
+The A tests cover doubt; the B tests cover the nozzle during a pause and
+the resume.
 """
 
 from __future__ import annotations
@@ -83,10 +70,9 @@ class _Printer(PrinterAdapter):
     A real adapter subclass, so a resume runs the template the reheat lives
     in.  Setting a target changes what the next reading reports.  While
     *heats*, each reading moves the nozzle a few degrees toward its target.
-    *standby* is the nozzle target its own firmware sets on pause (an A1's
-    is about 90 °C), or ``None`` for a printer that keeps it hot.  Its
-    emergency stop leaves it reading PAUSED: the shape of a stop the printer
-    did not confirm.
+    *standby* is the nozzle target its own firmware sets on pause, or ``None``
+    for a printer that keeps it hot.  Its emergency stop leaves it reading
+    PAUSED: the shape of a stop the printer did not confirm.
     """
 
     def __init__(self, host: str, *, standby: float | None = None, can_set_temp: bool = True) -> None:
@@ -245,7 +231,7 @@ def test_an_emergency_stop_ends_the_hold_before_the_stop_goes_out():
 
 
 def test_an_emergency_stop_on_one_machine_leaves_the_other_held():
-    """The guard against over-reach: passes before and after the change."""
+    """The guard against over-reach: a stop on one machine leaves the other's hold alone."""
     garage, workshop = _bench()
     _pause(garage, "garage")
     _pause(workshop, "workshop")
@@ -352,9 +338,9 @@ def test_a_bed_target_changed_outside_kiln_is_followed():
 
 
 def test_kiln_temp_refuses_to_heat_an_emergency_stopped_machine():
-    """The CLI set heaters straight on the adapter and never asked the latch
-    ``set_temperature`` asks, so ``kiln temp --tool 200`` heated a stopped
-    machine.  Turning a heater off stays allowed."""
+    """``kiln temp`` asks the emergency latch before it heats, so a stopped
+    machine is not heated.  Turning a heater off stays allowed.
+    """
     from kiln.cli.main import cli
 
     adapter = MagicMock()
@@ -414,8 +400,9 @@ def test_a_printer_that_keeps_its_nozzle_hot_has_it_switched_off():
 
 
 def test_a_printer_that_lowers_its_own_nozzle_is_left_alone():
-    """An A1 sets about 90 °C the moment it pauses.  That is the maker's
-    call, and the hold must not fight it straight back to print heat."""
+    """A printer that lowers its own nozzle on pause has made the maker's call,
+    and the hold must not fight it straight back to print heat.
+    """
     _garage, workshop = _bench(standby=90.0)
     _pause(workshop, "workshop")
     _age_the_pause(workshop)
@@ -454,8 +441,7 @@ def test_a_nozzle_target_a_person_sets_during_the_pause_is_theirs():
 
 
 def test_the_health_monitor_auto_pause_holds_the_bed_and_leaves_a_runout_nozzle():
-    """The health monitor paused straight on the adapter, so its pauses got
-    no hold at all.  A runout is filament work, so its nozzle is left."""
+    """The health monitor's pauses get the hold.  A runout is filament work, so its nozzle is left."""
     from kiln.print_health_monitor import PrintHealthMonitor
 
     _garage, workshop = _bench()
@@ -625,9 +611,9 @@ def test_a_nozzle_heated_ahead_for_a_resume_that_never_comes_is_switched_off_aga
 
 
 def test_a_bed_held_past_the_limit_is_left_to_the_printer_and_resume_still_reheats():
-    """A pause still going after an hour was forgotten: the hold stops
-    sending the bed (it never switches it off), and the resume still heats
-    the nozzle back first."""
+    """Past the hold's time limit the hold stops sending the bed (it never
+    switches it off), and the resume still heats the nozzle back first.
+    """
     _garage, workshop = _bench()
     _pause(workshop, "workshop")
     hold = server._pause_keepalive
@@ -666,9 +652,9 @@ def test_no_nozzle_is_heated_ahead_once_its_hold_has_ended():
 
 
 def test_a_fault_auto_pause_holds_no_heat():
-    """A health-monitor pause on a thermal fault (or any fault but a runout or
-    a clog) must not keep a heater on.  Before the auto-pause went through the
-    shared engine it held nothing; the engine's hold is not for faults."""
+    """A health-monitor pause on a thermal fault (or any fault but a runout or a
+    clog) must not keep a heater on.
+    """
     from kiln.print_health_monitor import PrintHealthMonitor
 
     _garage, workshop = _bench()

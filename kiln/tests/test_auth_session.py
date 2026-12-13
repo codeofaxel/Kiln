@@ -317,7 +317,7 @@ class TestStoredSessionState:
 class TestRefreshLockIsExclusive:
     """The lock itself — that two holders cannot overlap.
 
-    Distinct from the re-read behaviour below: this proves mutual
+    Distinct from the re-read behavior below: this proves mutual
     exclusion, which matters because Supabase invalidates a refresh
     token on use, so two concurrent exchanges would kill each other.
     """
@@ -548,7 +548,7 @@ class TestVerifyWithTheServer:
         result = resolve_session_bearer(verify=True)
         assert result == SessionBearer(token=data["access_token"], state="degraded")
 
-    def test_a_rival_that_verified_first_is_honoured_not_repeated(
+    def test_a_rival_that_verified_first_is_honored_not_repeated(
         self, auth_home, monkeypatch
     ):
         """Two bridges (or a bridge and ``kiln bridge status``) asked at

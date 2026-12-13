@@ -15,7 +15,9 @@ import requests
 from requests.exceptions import ConnectionError as ReqConnectionError
 from requests.exceptions import RequestException, Timeout
 
+from kiln import plain_words as _plain_words
 from kiln.printer_backends import REQUEST_OFFERS, backend_for
+from kiln.printers import read_back
 from kiln.printers.base import (
     DEFAULT_LOAD_LENGTH_MM,
     DEFAULT_PURGE_LENGTH_MM,
@@ -35,6 +37,8 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    may_send_again,
+    not_sent_again,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.safe_motion import build_firmware_resume_positioning
@@ -73,6 +77,17 @@ def _safe_get(data: Any, *keys: str, default: Any = None) -> Any:
     return current
 
 
+def _octoprint_words(response: Any) -> str:
+    """OctoPrint's own reason for refusing a request (``{"error": ...}``), as a
+    sentence, or ``""`` when the reply carries none."""
+    try:
+        message = _safe_get(response.json(), "error", default="")
+    except ValueError:
+        return ""
+    message = message.strip()[:300] if isinstance(message, str) else ""
+    return message if not message or message.endswith((".", "!", "?")) else message + "."
+
+
 def _map_flags_to_status(flags: dict[str, Any]) -> PrinterStatus:
     """Translate OctoPrint state-flag booleans to a :class:`PrinterStatus`."""
     if flags.get("cancelling"):
@@ -101,6 +116,33 @@ def _flatten_files(entries: list[dict[str, Any]], prefix: str = "") -> list[dict
         else:
             flat.append(entry)
     return flat
+
+
+#: The storage every by-name call here addresses: OctoPrint's own uploads
+#: folder.  Kiln never selects a file on the printer's SD card through this
+#: adapter, and OctoPrint serves no downloads from one.
+_UPLOADS = "local"
+
+#: Bytes asked for per read while a file downloads.
+_DOWNLOAD_CHUNK_BYTES = 64 * 1024
+
+
+def _uploads_name(file_name: str) -> str:
+    """*file_name* as the one URL segment every by-name call sends: a
+    leading slash dropped (storage reads ``/a.gcode`` as ``a.gcode``, and
+    the download route would look outside the uploads folder), and folder
+    separators escaped with the rest, which OctoPrint decodes back."""
+    return quote(str(file_name).lstrip("/"), safe="")
+
+
+def _file_api_path(file_name: str) -> str:
+    """The API resource of *file_name* in the uploads folder."""
+    return f"/api/files/{_UPLOADS}/{_uploads_name(file_name)}"
+
+
+def _file_download_path(file_name: str) -> str:
+    """Where OctoPrint serves the bytes of *file_name* in the uploads folder."""
+    return f"/downloads/files/{_UPLOADS}/{_uploads_name(file_name)}"
 
 
 # ---------------------------------------------------------------------------
@@ -489,6 +531,7 @@ class OctoPrintAdapter(PrinterAdapter):
         last_exc: Exception | None = None
 
         for attempt in range(self._retries):
+            cause: Exception | None = None
             try:
                 response = self._session.request(
                     method,
@@ -510,50 +553,56 @@ class OctoPrintAdapter(PrinterAdapter):
                         body += " (truncated)"
                     sc = response.status_code
                     if sc in (401, 403):
-                        hint = (
-                            " OctoPrint refused the API key: it is missing, wrong, or its user lacks "
+                        said = (
+                            "OctoPrint refused the API key: it is missing, wrong, or its user lacks "
                             f"permission for this. Make a new one {_KEY_WHERE}"
                             + (f"; {_KEY_OFFER}." if _KEY_OFFER else ".")
                         )
                     elif sc == 404:
-                        hint = " Resource not found — the file or endpoint may not exist. Verify with `list_files()`."
+                        said = "OctoPrint doesn't have what Kiln asked for; the file may not be there. Check with `printer_files`."
                     elif sc == 409:
-                        hint = " Conflict — printer may be busy with another operation. Check `get_state()` first."
+                        said = "OctoPrint says the printer can't do that right now: " + (
+                            _octoprint_words(response)
+                            or "it may not be connected to OctoPrint, or it may be busy printing."
+                        ) + " Check `printer_status`, then try again."
+                    elif octoprint_said := _octoprint_words(response):
+                        said = (f"OctoPrint ran into a problem of its own: {octoprint_said}" if sc >= 500
+                                else f"OctoPrint refused it: {octoprint_said}")
                     else:
-                        hint = " Retry with `get_state()` to check printer status."
-                    raise PrinterError(
-                        f"OctoPrint returned HTTP {sc} for {method} {path}: {body}.{hint}",
-                    )
+                        said = "OctoPrint didn't complete the request. Check `printer_status`, then try again."
+                    raise PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}")
 
                 # Retryable HTTP status -- fall through to backoff.
                 last_exc = PrinterError(
-                    f"OctoPrint returned HTTP {response.status_code} "
-                    f"for {method} {path} "
-                    f"(attempt {attempt + 1}/{self._retries}). "
-                    f"OctoPrint backend may be unavailable — check that the service is running. "
-                    f"Retry with `get_state()`."
+                    "OctoPrint isn't answering right now. Check that it's running, then try again.",
+                    detail=f"HTTP {response.status_code} on {method} {path} (try {attempt + 1} of {self._retries})",
                 )
 
             except Timeout as exc:
+                cause = exc
                 last_exc = PrinterError(
-                    f"{method} {path} timed out after {self._timeout}s. "
-                    f"Printer may be offline or overloaded. "
-                    f"(attempt {attempt + 1}/{self._retries})",
+                    f"The printer took longer than {self._timeout:g}s to answer. It may be off or busy.",
                     cause=exc,
+                    detail=f"{method} {path} (try {attempt + 1} of {self._retries})",
                 )
             except ReqConnectionError as exc:
+                cause = exc
                 last_exc = PrinterError(
-                    f"Could not connect to OctoPrint at {self._host} (attempt {attempt + 1}/{self._retries})",
+                    f"Kiln couldn't reach OctoPrint at {self._host}.",
                     cause=exc,
+                    detail=f"try {attempt + 1} of {self._retries}",
                 )
             except RequestException as exc:
                 # Non-transient request errors -- raise immediately.
                 raise PrinterError(
-                    f"Request error for {method} {path}: {exc}. "
-                    f"Cannot reach OctoPrint at {self._host}. Check network and that OctoPrint is running. "
-                    f"Retry with `get_state()`.",
+                    f"Kiln couldn't reach OctoPrint at {self._host}: {_plain_words.said(exc)}. "
+                    "Check the network, and that OctoPrint is running.",
                     cause=exc,
+                    detail=f"{method} {path}",
                 ) from exc
+
+            if not may_send_again(method, cause):
+                raise not_sent_again(last_exc) from cause
 
             # Exponential backoff: 1 s, 2 s, 4 s, ...
             if attempt < self._retries - 1:
@@ -579,8 +628,9 @@ class OctoPrintAdapter(PrinterAdapter):
             return response.json()  # type: ignore[no-any-return]
         except ValueError as exc:
             raise PrinterError(
-                f"Invalid JSON in response from GET {path}",
+                "The printer sent back a reply Kiln couldn't read.",
                 cause=exc,
+                detail=f"invalid JSON from GET {path}",
             ) from exc
 
     def _post(
@@ -775,7 +825,7 @@ class OctoPrintAdapter(PrinterAdapter):
     def list_files(self) -> list[PrinterFile]:
         """Return a list of files stored on OctoPrint's local storage."""
         payload = self._get_json(
-            "/api/files/local",
+            f"/api/files/{_UPLOADS}",
             params={"recursive": "true"},
         )
 
@@ -815,7 +865,7 @@ class OctoPrintAdapter(PrinterAdapter):
                     "file": (filename, fh, "application/octet-stream"),
                 }
                 response = self._post(
-                    "/api/files/local",
+                    f"/api/files/{_UPLOADS}",
                     files=files_payload,
                 )
         except PermissionError as exc:
@@ -845,7 +895,7 @@ class OctoPrintAdapter(PrinterAdapter):
     def _start_print_impl(self, file_name: str, **_kwargs: Any) -> PrintResult:
         """Begin printing a file that already exists on OctoPrint."""
         self._post(
-            f"/api/files/local/{quote(file_name, safe='')}",
+            _file_api_path(file_name),
             json={"command": "select", "print": True},
         )
         return PrintResult(
@@ -861,11 +911,11 @@ class OctoPrintAdapter(PrinterAdapter):
     def skip_objects(self, object_ids: list[int]) -> CommandVerdict:
         """Abandon objects on a live multi-object print via ``M486``."""
         if not object_ids:
-            raise PrinterError("skip_objects requires at least one object id.")
+            raise PrinterError("`skip_objects` requires at least one object id.")
         try:
             ids = [int(x) for x in object_ids]
         except (TypeError, ValueError) as exc:
-            raise PrinterError(f"skip_objects: object ids must be integers ({exc}).") from exc
+            raise PrinterError("The objects to skip must be given as whole-number ids.") from exc
         self._post("/api/printer/command", json={"commands": [f"M486 P{i}" for i in ids]})
         return self._http_accepted(f"Skip object(s) {', '.join(str(i) for i in ids)}")
 
@@ -909,15 +959,15 @@ class OctoPrintAdapter(PrinterAdapter):
         """Send Marlin M413 power-loss recovery positioning G-code."""
         # -- parameter validation ------------------------------------------
         if z_height_mm <= 0:
-            raise PrinterError(f"z_height_mm must be > 0, got {z_height_mm}.")
+            raise PrinterError(f"`z_height_mm` must be above 0, not {z_height_mm}.")
         if hotend_temp_c <= 0:
             raise PrinterError(f"Hotend temperature must be > 0°C, got {hotend_temp_c}°C.")
         self._validate_temp(hotend_temp_c, 300.0, "Hotend")
         self._validate_temp(bed_temp_c, 130.0, "Bed")
         if prime_length_mm < 0:
-            raise PrinterError(f"prime_length_mm must be >= 0, got {prime_length_mm}.")
+            raise PrinterError(f"`prime_length_mm` must be 0 or more, not {prime_length_mm}.")
         if z_clearance_mm <= 0 or z_clearance_mm > 10:
-            raise PrinterError(f"z_clearance_mm must be > 0 and <= 10, got {z_clearance_mm}.")
+            raise PrinterError(f"`z_clearance_mm` must be above 0 and at most 10, not {z_clearance_mm}.")
 
         fan_pwm = int(fan_speed_pct * 2.55)
         commands = build_firmware_resume_positioning(
@@ -938,7 +988,7 @@ class OctoPrintAdapter(PrinterAdapter):
             message=(
                 f"Firmware resume positioning complete for {fence(file_name)}{layer_info}. "
                 f"Z={z_height_mm}mm, hotend={hotend_temp_c}°C, bed={bed_temp_c}°C. "
-                f"Printer is positioned and ready — start the resume file via start_print."
+                f"Printer is positioned and ready — start the resume file via `start_print`."
             ),
         )
 
@@ -975,7 +1025,7 @@ class OctoPrintAdapter(PrinterAdapter):
             success=True,
             message=(
                 "Asked OctoPrint to reconnect to the printer. Re-read "
-                "printer_status to confirm it came back ready."
+                "`printer_status` to confirm it came back ready."
             ),
         )
 
@@ -1051,20 +1101,24 @@ class OctoPrintAdapter(PrinterAdapter):
                 success=False,
                 message=(
                     f"Calibration option(s) {', '.join(repr(o) for o in unsupported)} "
-                    "not supported on OctoPrint. Only bed_leveling is available."
+                    "not supported on OctoPrint. Only `bed_leveling` is available."
                 ),
             )
 
-        self._post(
-            "/api/printer/command",
-            json={"commands": ["G28", "G29"]},
-        )
-        return PrintResult(
-            success=True,
-            message=(
-                "Bed leveling started (G28 + G29 sent). "
-                "The printer will home and probe the bed."
-            ),
+        from kiln.level_bed import level_bed
+
+        outcome = level_bed(self, home_first=True)
+        return PrintResult(success=outcome.leveled, message=outcome.message, verdict=outcome.verdict)
+
+    def ask_printer(self, command: str) -> str | None:
+        """The printer's reply to one command, or ``None`` when it cannot be read."""
+        from kiln.printers.octoprint_terminal import ask_printer
+
+        return ask_printer(
+            host=self._host,
+            post=self._post,
+            command=command,
+            verify_ssl=bool(self._session.verify),
         )
 
     # ------------------------------------------------------------------
@@ -1073,8 +1127,86 @@ class OctoPrintAdapter(PrinterAdapter):
 
     def delete_file(self, file_path: str) -> bool:
         """Delete a G-code file from OctoPrint's local storage."""
-        self._request("DELETE", f"/api/files/local/{quote(file_path, safe='')}")
+        self._request("DELETE", _file_api_path(file_path))
         return True
+
+    # ------------------------------------------------------------------
+    # PrinterAdapter -- reading a file back
+    # ------------------------------------------------------------------
+
+    def _uploads_get(self, path: str, file_name: str, *, stream: bool = False) -> requests.Response:
+        """GET *path* about *file_name* through this adapter's session (its
+        API key header, TLS setting and proxies) within its time limit.
+        Anything but a successful answer raises :func:`read_back.read_failed`."""
+        try:
+            response = self._session.get(self._url(path), stream=stream, timeout=self._timeout)
+        except Timeout as exc:
+            raise read_back.read_failed(file_name, f"OctoPrint did not answer within {self._timeout:g}s") from exc
+        except RequestException as exc:
+            raise read_back.read_failed(file_name, "Kiln could not reach OctoPrint") from exc
+        if response.ok:
+            return response
+        status = response.status_code
+        response.close()
+        if status in (401, 403):
+            why = "OctoPrint refused the API key, or the key's user may not download files"
+        elif status == 404:
+            why = "OctoPrint has no file by that name"
+        else:
+            why = "OctoPrint did not send it"
+        raise read_back.read_failed(file_name, PrinterError(why, detail=f"HTTP {status} on GET {path}"))
+
+    def _file_entry(self, file_name: str) -> dict[str, Any]:
+        """OctoPrint's record of *file_name* in its uploads folder."""
+        response = self._uploads_get(_file_api_path(file_name), file_name)
+        try:
+            entry = response.json()
+        except ValueError as exc:
+            raise read_back.read_failed(file_name, "OctoPrint's answer about it could not be read") from exc
+        if not isinstance(entry, dict):
+            raise read_back.read_failed(file_name, "OctoPrint's answer about it could not be read")
+        return entry
+
+    def read_print_file(self, file_name: str) -> bytes | None:
+        """The bytes of *file_name* in OctoPrint's uploads folder, the file
+        ``start_print`` selects under that name; ``None`` when OctoPrint's
+        record of it has no download link (a storage it cannot read from).
+        The address is built from this adapter's own host, never the reply,
+        so the API key only goes where every other call sends it."""
+        entry = self._file_entry(file_name)
+        if entry.get("type") == "folder":
+            raise read_back.read_failed(file_name, "OctoPrint holds a folder under that name, not a print file")
+        if not _safe_get(entry, "refs", "download"):
+            return None
+        cap = read_back.READ_BACK_CAP_BYTES
+        response = self._uploads_get(_file_download_path(file_name), file_name, stream=True)
+        try:
+            declared = str(response.headers.get("Content-Length") or "")
+            if declared.isdigit() and int(declared) > cap:
+                raise read_back.too_big(file_name, cap)
+            return read_back.collect_capped(
+                response.iter_content(chunk_size=_DOWNLOAD_CHUNK_BYTES), file_name, cap,
+            )
+        except RequestException as exc:
+            raise read_back.read_failed(file_name, "the download from OctoPrint broke off") from exc
+        finally:
+            response.close()
+
+    def print_file_identity(self, file_name: str) -> tuple[int | None, int | None] | None:
+        """``(size in bytes, Unix time stamp)`` from OctoPrint's record of
+        *file_name* in its uploads folder, without sending the file; ``None``
+        when the record gives neither or OctoPrint does not answer."""
+        try:
+            entry = self._file_entry(file_name)
+        except PrinterError:
+            return None
+        if entry.get("type") == "folder":
+            return None
+        size = entry.get("size")
+        if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+            size = None
+        stamp = read_back.unix_time(entry.get("date"))
+        return None if size is None and stamp is None else (size, stamp)
 
     # ------------------------------------------------------------------
     # PrinterAdapter -- webcam snapshot
@@ -1104,18 +1236,17 @@ class OctoPrintAdapter(PrinterAdapter):
             ) from exc
         except ReqConnectionError as exc:
             raise PrinterError(
-                "Webcam snapshot failed: could not connect. Check that the "
-                "webcam is configured in OctoPrint and the printer is online."
+                "Kiln couldn't get a picture from the webcam: it couldn't connect. Check that the "
+                "webcam is set up in OctoPrint and the printer is online."
             ) from exc
         except RequestException as exc:
             raise PrinterError(
-                f"Webcam snapshot failed: {exc}. "
-                "Check webcam configuration in OctoPrint. Retry with `get_snapshot()`.",
+                f"Kiln couldn't get a picture from the webcam: {_plain_words.said(exc)}. "
+                "Check the webcam's setup in OctoPrint.",
             ) from exc
         except Exception as exc:
             raise PrinterError(
-                f"Webcam snapshot failed unexpectedly: {exc}. "
-                "Retry with `get_snapshot()`.",
+                f"Kiln couldn't get a picture from the webcam: {_plain_words.said(exc)}.",
             ) from exc
 
     # ------------------------------------------------------------------
@@ -1235,12 +1366,12 @@ class OctoPrintAdapter(PrinterAdapter):
         try:
             state = self.get_state()
             if state.effective_state == PrinterStatus.PRINTING:
-                raise PrinterError("Cannot update firmware while printing. Wait for the current print to finish.")
+                raise PrinterError("Kiln can't update the firmware while printing. Wait for the current print to finish.")
         except PrinterError:
             raise
         except Exception as exc:
             raise PrinterError(
-                f"Cannot verify printer is idle before firmware update: {exc}. Aborting for safety.",
+                f"Kiln can't verify the printer is idle before firmware update: {_plain_words.said(exc)}. Aborting for safety.",
                 cause=exc,
             ) from exc
 
@@ -1269,7 +1400,7 @@ class OctoPrintAdapter(PrinterAdapter):
             raise
         except Exception as exc:
             raise PrinterError(
-                f"Firmware update failed: {exc}. "
+                f"The firmware update didn't finish: {_plain_words.said(exc)}. "
                 "Check OctoPrint logs for details. Retry with `update_machine_firmware`.",
                 cause=exc,
             ) from exc

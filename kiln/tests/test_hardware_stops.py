@@ -177,8 +177,9 @@ class TestDuringThePrint:
         assert again["stage"] == "coming_up" and again["new"] is False
 
     def test_a_status_read_shows_a_moment_without_using_it_up(self, machine):
-        """Found in a dress rehearsal: a status poll took the warning, and the
-        wait the person was relying on never passed it on."""
+        """A status poll does not use up the warning; the wait the person relies
+        on still passes it on.
+        """
         assert _at(machine, PrinterStatus.PRINTING, 25)["new"] is True  # a status read
         assert _at(machine, PrinterStatus.PRINTING, 25)["new"] is True  # and another
         assert _at(machine, PrinterStatus.PRINTING, 26, announce="chat")["new"] is True  # the wait hands it over

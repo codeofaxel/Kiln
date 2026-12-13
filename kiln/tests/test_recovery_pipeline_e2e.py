@@ -6,26 +6,20 @@ coordinator) runs to recover from a real print failure:
     telemetry -> detect_failure -> plan_recovery -> start_recovery
     -> record_monitoring_check x N -> complete_recovery
 
-This test exists specifically because every individual stage has its
-own unit tests, but no test verifies the chain works end-to-end with
-realistic state transitions.  The audit at /tmp/patent_bundle_audit_2026_04_26.md
-identified the absence of this test as the reason the
-``session.failure_report`` typo could ship — the typo lived in the
-hand-off between stages, where unit tests don't reach.
+Each stage has its own unit tests; this test pins the hand-offs between
+stages, with realistic state transitions.
 
 Coverage:
 
   * Critical-severity failure (thermal_runaway) requires 5 monitoring
-    checks per patent claim 78.  ``complete_recovery`` raises
+    checks.  ``complete_recovery`` raises
     :class:`MonitoringThresholdNotMet` when called early.
   * High-severity failure (layer_shift) requires 3 monitoring checks.
   * The pro-outcome side path is exercised end-to-end with kiln-pro
-    mocked — the bug fix at recovery_tools.py:920 means the kiln-pro
-    record_outcome IS actually called.
+    mocked: the kiln-pro record_outcome is called.
   * Vocabulary normalization: the failure_type string from the
-    detector resolves to a canonical mode via failure_vocabulary —
-    catches the bug class where two engines spell the same failure
-    differently.
+    detector resolves to a canonical mode via failure_vocabulary, so two
+    engines' spellings of one failure agree.
 """
 
 from __future__ import annotations
@@ -121,10 +115,10 @@ class TestPipelineE2ECritical:
         # Stage 3: start session -> EXECUTING (no confirmation needed)
         session = engine.start_recovery(plan, failure)
         assert session.status == RecoveryStatus.EXECUTING
-        # Patent claim 78: critical failures need 5 checks, not 3.
+        # Critical failures need 5 checks.
         assert session.monitoring_required == _CRITICAL_MONITORING_CHECKS
 
-        # Stage 4a: try to complete BEFORE meeting threshold -> claim 79
+        # Stage 4a: completing BEFORE meeting the threshold is refused
         with pytest.raises(MonitoringThresholdNotMet) as excinfo:
             engine.complete_recovery(session.session_id, success=True)
         assert excinfo.value.deficit == _CRITICAL_MONITORING_CHECKS
@@ -219,18 +213,15 @@ class TestPipelineE2EHigh:
 
 
 # ===================================================================
-# Pro-outcome side path — closes the loop opened by the typo bug
+# Pro-outcome side path
 # ===================================================================
 
 
 class TestPipelineE2EProOutcome:
     """The recovery pipeline records outcomes to kiln-pro when installed.
 
-    This is the regression test the audit recommended — the kiln-pro
-    outcome side path was silently broken by the
-    ``session.failure_report`` typo, and no test exercised the chain
-    end-to-end.  Now we walk the full pipeline AND verify the outcome
-    actually lands in kiln-pro's store.
+    Walks the full pipeline through the MCP tools and verifies the outcome
+    lands in kiln-pro's store when kiln-pro is installed.
     """
 
     def test_outcome_recorded_via_complete_print_recovery_tool(self):
@@ -315,9 +306,7 @@ class TestPipelineE2EProOutcome:
 
         # The pipeline reached the end successfully.
         assert complete_result["success"] is True
-        # AND the kiln-pro outcome was actually recorded.  Without the
-        # session.failure_report -> session.failure fix, this would
-        # be empty (record_outcome silently never called).
+        # AND the kiln-pro outcome was recorded.
         assert recorded, (
             "kiln-pro record_outcome was not invoked end-to-end — the "
             "pipeline broke between stages.  This regression caught "

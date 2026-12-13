@@ -1,8 +1,7 @@
 """Tests for the print-outcome lifecycle: open at start, resolve honestly.
 
-The rule everything hangs on: an unresolved print is a KNOWN UNKNOWN,
-and known unknowns are safe.  A guessed success is a silent lie that
-trains the model.  These tests pin the four layers:
+An unresolved print is a KNOWN UNKNOWN, never a guessed success.  These
+tests pin the four layers:
 
 1. the outcome row is opened at print START (``pending``) — the record
    never depends on a process watching the ending;
@@ -194,10 +193,8 @@ class TestLiveResolution:
         )
 
     def test_cancelled_outcome_is_recorded_not_dropped(self, tmp_kiln_env):
-        """Regression: the hook fires outcome='cancelled' on a
-        cancel-intent idle transition, but the old vocabulary rejected
-        'cancelled' as a VALIDATION_ERROR — every auto-recorded cancel
-        was silently dropped."""
+        """The hook records outcome='cancelled' on a cancel-intent idle
+        transition, and 'cancelled' is accepted as a valid outcome."""
         from kiln.persistence import get_db
 
         hook.open_pending_outcome("bambu-a1", "knife.3mf")
@@ -340,7 +337,7 @@ class TestReconnectReconciliation:
             print_error_code=0x07_00_02_00,
             current_job_label="vase",
         )
-        # A run-out spool is kept with its cause and judged nowhere.
+        # A run-out spool is recorded with its cause.
         assert get_db().list_print_outcomes(printer_name="bambu-a1") == []
         row = get_db().list_print_outcomes(printer_name="bambu-a1", include_all=True)[0]
         assert row["outcome"] == "failed"
@@ -494,8 +491,7 @@ class TestAdapterGenericWiring:
         adapter._status = PrinterStatus.ERROR
         adapter.get_state()
 
-        # Recorded as the printer said it; a printer's own stop with no cause
-        # is judged about the printer only, so read the whole history.
+        # Recorded as the printer said it; read the whole history.
         rows = get_db().list_print_outcomes(printer_name="poll-printer", include_all=True)
         assert len(rows) == 1 and rows[0]["outcome"] == "failed"
 
@@ -717,7 +713,7 @@ class TestUnresolvedExcludedFromLearning:
             "material_type": "PLA", "file_hash": "h1",
             "settings": {"temp_tool": 210},
         })
-        # A bad print (a defect named): counted about the print and the printer.
+        # A bad print with a named defect.
         db.save_print_outcome({
             "job_id": "f1", "printer_name": "p", "outcome": "failed",
             "material_type": "PLA", "file_hash": "h1", "failure_mode": "warping",
@@ -814,12 +810,8 @@ class TestMigration:
 # ---------------------------------------------------------------------------
 # Layer 5 — the material dimension of the row.
 #
-# The lifecycle's primary capture path (the terminal-state hook) knows the
-# printer, the job and the file, and nothing else — so every auto-recorded
-# row saved material_type=None, and per-material success rates, dna_autofill
-# and the community payload all skipped or defaulted the prints they were
-# built to learn from.  Backfill obeys the same rule as everything else here:
-# an honest source or an honest absence, never a guess.
+# The terminal-state hook knows the printer, the job and the file; material
+# is filled in from an honest source or left absent, never guessed.
 # ---------------------------------------------------------------------------
 
 
@@ -929,9 +921,8 @@ class TestMaterialCapture:
     def test_unreported_slot_with_one_loaded_material_is_still_honest(
         self, tmp_kiln_env, monkeypatch
     ):
-        """A1/AMS Lite firmware can report tray_now=255 with trays loaded.
-        When every loaded tray holds the same material, that material ran the
-        print whichever slot fed it."""
+        """When the printer reports no active slot but every loaded tray holds
+        the same material, that material is recorded."""
         import kiln.server as srv
 
         monkeypatch.setattr(

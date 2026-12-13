@@ -43,7 +43,7 @@ def _l_bracket():
     return _union(_box((0, 0, 0), (40, 60, 5)), _box((0, 0, 0), (5, 60, 40)))
 
 
-#: Round pegs, 6 mm across, at these centres on a 100 x 100 x 3 plate.
+#: Round pegs, 6 mm across, at these centers on a 100 x 100 x 3 plate.
 PEGS = [(x, y) for x in (15, 45, 75) for y in (20, 80)]
 
 
@@ -167,21 +167,20 @@ def test_a_real_export_is_read_for_its_inside_corners_alone(tmp_path):
     assert enclosure[0]["region_size_mm"][:2] == pytest.approx([85.2, 59.2], abs=0.1)
 
 
-@pytest.mark.parametrize("case", ["kilometre_edge", "nan_vertex", "inf_vertex"])
+@pytest.mark.parametrize("case", ["kilometer_edge", "nan_vertex", "inf_vertex"])
 def test_a_hostile_file_is_read_with_bounded_work_and_never_raises(case):
-    """Files people upload reach this check on Kiln's servers.  An edge
-    kilometres long once made it lay a point every 1.25 mm along it (a 2 km
-    edge cost 311 MB; the cost had no ceiling), and one face with no position
-    turned every corner of the part inside out."""
+    """Files people upload reach this check on Kiln's servers, so its cost
+    stays bounded however long an edge is, and a face with no position does
+    not turn the part's corners inside out."""
     import time
     import tracemalloc
 
     from kiln.design_reasoning import _find_sharp_corners
 
-    length = 2_000_000.0 if case == "kilometre_edge" else 60.0
+    length = 2_000_000.0 if case == "kilometer_edge" else 60.0
     bracket = _union(_box((0, 0, 0), (40, length, 5)), _box((0, 0, 0), (5, length, 40)))
     triangles = [tuple(map(tuple, t)) for t in bracket.triangles.tolist()]
-    if case != "kilometre_edge":
+    if case != "kilometer_edge":
         nowhere = float("nan") if case == "nan_vertex" else float("inf")
         triangles.append(((0.0, 0.0, 0.0), (nowhere, 0.0, 0.0), (0.0, 1.0, 0.0)))
 

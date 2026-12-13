@@ -38,6 +38,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from kiln import plain_words as _plain_words
 from kiln.print_signoff import grant_from_record
 from kiln.print_start_verdict import resolve_print_start
 from kiln.printers.base import PrinterEngagementError
@@ -208,7 +209,7 @@ class PipelineExecution:
         if self.state != PipelineState.PAUSED:
             return self._build_result(
                 success=False,
-                message=f"Cannot resume: state is {self.state.value}",
+                message=f"Kiln can't resume this: it is {self.state.value}.",
             )
         self.state = PipelineState.RUNNING
         self._pause_requested = False
@@ -278,7 +279,7 @@ class PipelineExecution:
                 step_result = PipelineStep(
                     name=step_def.name,
                     success=False,
-                    message=f"Unexpected error: {exc}",
+                    message=_plain_words.sentence(exc),
                 )
 
             self.steps.append(step_result)
@@ -288,7 +289,7 @@ class PipelineExecution:
                 self.state = PipelineState.FAILED
                 return self._build_result(
                     success=False,
-                    message=f"Pipeline failed at {step_def.name}: {step_result.message}",
+                    message=f"The pipeline stopped at {step_def.name}: {step_result.message}",
                 )
 
             # Check auto-pause after completing this step
@@ -360,11 +361,11 @@ def _resolve_pipeline_adapter(printer_name: str | None) -> Any:
     """Resolve the adapter a pipeline step should talk to.
 
     Never reach for the raw ``kiln.server`` registry global here: it stays
-    ``None`` until the server's registry initialiser runs, and a step that
+    ``None`` until the server's registry initializer runs, and a step that
     reads it directly raises, has the exception swallowed into a failed
     "Upload failed" step, and fails every pipeline upload with a registered
     printer.  This is the shared door for the pipelines (the same one
-    ``retry_print_with_fix`` uses): ``_resolve_adapter`` initialises the
+    ``retry_print_with_fix`` uses): ``_resolve_adapter`` initializes the
     registry, handles the default-printer case for a falsy name, and falls
     back to config.yaml.
     """
@@ -387,7 +388,7 @@ def _run_stability_check(model_path: str, ctx: dict[str, Any]) -> PipelineStep:
         return PipelineStep(
             name="stability_check",
             success=True,
-            message="Skipped (not a mesh file)",
+            message="Skipped: not a model file.",
             duration_seconds=time.time() - step_start,
         )
 
@@ -438,10 +439,21 @@ def _loaded_material(adapter: Any, material: str | None) -> str | None:
     return loaded_filament_type(adapter)
 
 
+def _owner_asks(
+    soft_nozzle_confirmed: Any, filament_map: Any, mixed_nozzle_experiment: Any = False, speed_by_height: Any = None,
+) -> dict[str, Any]:
+    """:func:`kiln.slicer.owner_asks`, imported when a pipeline slices."""
+    from kiln.slicer import owner_asks
+
+    return owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height)
+
+
 def _slice_step_data(result: Any) -> dict[str, Any]:
     """What a slice step records: the file, the slicer, the filament it was
-    weighed with, the nozzle it was sliced for and whether it carries
-    supports."""
+    weighed with, the nozzle it was sliced for, whether it carries supports,
+    the colors a multicolor file asked for that the slice prints in fewer
+    filaments (its sentence is in the step's message too), and where each
+    filament's color came from."""
     data: dict[str, Any] = {"output_path": result.output_path, "slicer": result.slicer}
     staged = getattr(result, "stage_mesh_path", None)
     if staged:
@@ -455,7 +467,40 @@ def _slice_step_data(result: Any) -> dict[str, Any]:
     supports = getattr(result, "supports", None)
     if supports is not None:
         data["supports"] = supports.to_dict()
+    soft = getattr(result, "soft_nozzle", None)
+    if isinstance(soft, dict):
+        data["soft_nozzle"] = soft
+    speeds = getattr(result, "speed_by_height", None)
+    if isinstance(speeds, dict):
+        data["speed_by_height"] = speeds
+    flattened = getattr(result, "multicolor_flattened", None)
+    if isinstance(flattened, dict):
+        data["multicolor_flattened"] = flattened
+    sources = getattr(result, "slot_colors", None)
+    if isinstance(sources, list):
+        data["slot_colors"] = sources
     return data
+
+
+def _failed_slice_step(exc: Exception, step_start: float) -> PipelineStep:
+    """The slice step when the slicer raised.  A speed-by-height wish that
+    could not be planned or applied keeps its code and ranges in the data,
+    so a caller can say which wish was refused; nothing is sliced without
+    it."""
+    from kiln.speed_by_height import SpeedByHeightError
+
+    data: dict[str, Any] | None = None
+    if isinstance(exc, SpeedByHeightError):
+        data = {"code": exc.code, "error": str(exc)}
+        if exc.ranges:
+            data["ranges"] = list(exc.ranges)
+    return PipelineStep(
+        name="slice",
+        success=False,
+        message=f"The slicing didn't finish: {_plain_words.said(exc)}.",
+        data=data,
+        duration_seconds=time.time() - step_start,
+    )
 
 
 def _refused_step(name: str, err: dict[str, Any], step_start: float) -> PipelineStep:
@@ -471,6 +516,39 @@ def _refused_step(name: str, err: dict[str, Any], step_start: float) -> Pipeline
         message=str((err.get("error") or {}).get("message") or f"{name} refused"),
         data=data,
         duration_seconds=time.time() - step_start,
+    )
+
+
+def _spool_step(
+    decision: dict[str, Any], step_start: float, *, model_path: str,
+    printer_name: str | None, material: str | None, identity: dict[str, str] | None = None,
+) -> PipelineStep:
+    """The start step for a print the loaded spools cannot supply: the gate's
+    sentence, and its choices carried out by ``run_reslice_and_print`` (a
+    slot) and ``reprint_with_material`` (another plastic, with *identity*)."""
+    from kiln.server import _mapping_of, _spool_calls, _swap_call
+
+    said = list(decision.get("warnings") or [])
+    data: dict[str, Any] = {"ams_plan": decision.get("plan"), "ams_warnings": said}
+    if decision.get("code"):
+        data["code"] = decision.get("code")
+    if decision.get("options"):
+        here = {"model_path": model_path, **({"printer_name": printer_name} if printer_name else {})}
+        data["options"] = _spool_calls(
+            decision["options"],
+            print_from=lambda o: {"tool": "run_reslice_and_print", "arguments": {
+                **here, **({"material": material} if material else {}), "ams_mapping": _mapping_of(o)}},
+            reslice=lambda o, asked: _swap_call(
+                o, asked, file_path=model_path,
+                here={"printer_name": printer_name} if printer_name else None, ids=identity,
+            ),
+        )
+    return PipelineStep(
+        name="start_print",
+        success=False,
+        message=" ".join(said) if decision.get("options") else "Not started: " + " ".join(said),
+        duration_seconds=time.time() - step_start,
+        data=data,
     )
 
 
@@ -579,15 +657,13 @@ def _target_printer_id(printer_id: str | None, printer_name: str | None) -> str 
 
     A pipeline is one job aimed at one machine, so the profile it slices
     with, the bed it is measured against and the firmware limits its
-    G-code is scanned for have to name the same printer.  Callers who
-    aim by ``printer_name`` never passed ``printer_id``, which left the
-    bed-fit and safety steps with nothing to check against — they
-    silently skipped while the slice went ahead.
+    G-code is scanned for have to name the same printer, including when
+    the caller aims by ``printer_name`` alone.
 
     Resolved through the server's one resolver so a pipeline and a
     single-shot tool cannot disagree about what a printer is.  Falls
     back to the caller's own ``printer_id`` if the server module is
-    unavailable (import cycles during partial initialisation).
+    unavailable (import cycles during partial initialization).
     """
     try:
         import kiln.server as _server
@@ -619,7 +695,7 @@ def _safety_check_step(
         return PipelineStep(
             name="safety_check",
             success=True,
-            message="Skipped (no gcode_path)",
+            message="Skipped: no `gcode_path`.",
         )
     step_start = time.time()
     try:
@@ -661,7 +737,7 @@ def _safety_check_step(
         return PipelineStep(
             name="safety_check",
             success=False,
-            message=f"G-code safety validation error: {exc}",
+            message=f"Kiln couldn't safety-check the G-code: {_plain_words.said(exc)}.",
             duration_seconds=time.time() - step_start,
         )
 
@@ -685,8 +761,27 @@ def quick_print(
     skip_validation: bool = False,
     signoff: dict[str, Any] | None = None,
     placement: str | list[float] | None = None,
+    soft_nozzle_confirmed: bool = False,
+    mixed_nozzle_experiment: bool = False,
+    filament_map: list[int] | None = None,
+    keep_record: bool | None = None,
+    speed_by_height: Any = None,
 ) -> PipelineResult:
     """Validate → slice → preflight → upload → start print in one call.
+
+    ``soft_nozzle_confirmed`` is the owner's word to print anyway a slice
+    refused with ``ABRASIVE_ON_SOFT_NOZZLE``; ``filament_map`` is the nozzle
+    each filament prints from on a printer with more than one nozzle;
+    ``mixed_nozzle_experiment`` is the person's yes, for this print, to a
+    slice refused with ``MULTI_NOZZLE_MIXED_SIZES``
+    (:func:`kiln.slicer.slice_file`, all three).
+
+    ``speed_by_height`` is the person's own speeds for height ranges of the
+    part, or ``"kiln"`` for Kiln to choose them for this printer
+    (:func:`kiln.slicer.slice_file`).  The slice step's data carries what
+    each range commands under ``speed_by_height``; a wish that cannot be
+    planned or applied fails the slice step with its ``code``, and nothing
+    is sliced or printed without it.
 
     ``placement`` is where the part goes when the plate still holds the
     last print (``[x, y]`` in mm, a named region, or ``"keep"``); omitted,
@@ -724,6 +819,7 @@ def quick_print(
     # auto-scaled mesh.
     ctx: dict[str, Any] = {
         "signoff": signoff,
+        "keep_record": keep_record if isinstance(keep_record, bool) else None,
         "effective_profile": profile_path,
         "gcode_path": None,
         "adapter": None,
@@ -738,7 +834,7 @@ def quick_print(
             return PipelineStep(
                 name="validate_mesh",
                 success=True,
-                message="Validation skipped (skip_validation=True)",
+                message="Validation skipped (`skip_validation=True`).",
             )
         step, gate = _validate_mesh_step(
             model_path, printer_id=effective_pid or "", label="quick_print",
@@ -759,7 +855,7 @@ def quick_print(
             return PipelineStep(
                 name="resolve_profile",
                 success=True,
-                message="No profile needed",
+                message="No slicer profile needed.",
             )
         step_start = time.time()
         try:
@@ -777,7 +873,7 @@ def quick_print(
             return PipelineStep(
                 name="resolve_profile",
                 success=False,
-                message=f"Profile resolution failed: {exc}",
+                message=f"Kiln couldn't pick a slicer profile: {_plain_words.said(exc)}.",
                 duration_seconds=time.time() - step_start,
             )
 
@@ -815,17 +911,15 @@ def quick_print(
                 slicer_path=slicer_path,
                 material=material,
                 loaded_material=_loaded_material(ctx.get("adapter"), material),
+                **_owner_asks(
+                    soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
+                ),
             )
             ctx["quiet_start"] = (step.data or {}).get("quiet_start")
             ctx["lift_floor_mm"] = (step.data or {}).get("lift_floor_mm")
             return step
         except Exception as exc:
-            return PipelineStep(
-                name="slice",
-                success=False,
-                message=f"Slicing failed: {exc}",
-                duration_seconds=time.time() - step_start,
-            )
+            return _failed_slice_step(exc, step_start)
 
     def _prepare(adapter: Any) -> tuple[str, bool]:
         # Bambu printers take a wrapped 3MF, not raw gcode: uploading the
@@ -872,7 +966,7 @@ def quick_print(
             return PipelineStep(
                 name="upload",
                 success=False,
-                message=f"Upload failed: {exc}",
+                message=f"The upload didn't finish: {_plain_words.said(exc)}.",
                 duration_seconds=time.time() - step_start,
             )
 
@@ -900,7 +994,7 @@ def quick_print(
             return PipelineStep(
                 name="preflight",
                 success=False,
-                message=f"Preflight check failed: {exc}",
+                message=f"The pre-print check didn't finish: {_plain_words.said(exc)}.",
                 duration_seconds=time.time() - step_start,
             )
 
@@ -919,12 +1013,12 @@ def quick_print(
                 return PipelineStep(
                     name="start_print",
                     success=False,
-                    message="Cannot start print (missing adapter or file name)",
+                    message="Kiln can't start the print: it has no printer connection or no file name.",
                     duration_seconds=time.time() - step_start,
                 )
-            # Resolve AMS routing through the shared resolver so the A1
-            # tray_now="255" quirk can't silently route to the external
-            # spool when trays are loaded.  Mirrors slice_and_print + the
+            # Resolve AMS routing through the shared resolver so a misleading
+            # reported tray state can't silently route to the external spool
+            # when trays are loaded.  Mirrors slice_and_print + the
             # start_print MCP tool.  Lazy import avoids a server<->pipelines
             # import cycle (R1).  Non-Bambu adapters return use_ams=False
             # and we leave the kwarg ABSENT so the Bambu adapter's own
@@ -939,18 +1033,14 @@ def quick_print(
                 ams_mapping,
                 adapter,
                 material=material,
-                # The G-code just sliced says which colours it wants, so
-                # each extruder is routed to the tray of that colour.
+                # The G-code just sliced says which colors it wants, so
+                # each extruder is routed to the tray of that color.
                 file_path=ctx.get("gcode_path"),
             )
             ams_warnings = list(ams_decision.get("warnings") or [])
             if ams_decision.get("blocked"):
-                return PipelineStep(
-                    name="start_print",
-                    success=False,
-                    message="Not started: " + " ".join(ams_warnings),
-                    duration_seconds=time.time() - step_start,
-                    data={"ams_plan": ams_decision.get("plan"), "ams_warnings": ams_warnings},
+                return _spool_step(
+                    ams_decision, step_start, model_path=model_path, printer_name=printer_name, material=material,
                 )
             ams_selection = None
             if ams_decision.get("use_ams"):
@@ -977,6 +1067,8 @@ def quick_print(
             grant_from_record(
                 ctx.get("signoff"), tool="pipeline", file_name=remote_name, printer_name=printer_name,
             )
+            if isinstance(ctx.get("keep_record"), bool):
+                start_kwargs["keep_record"] = ctx["keep_record"]
             sent_at = time.monotonic()
             print_result = adapter.start_print(remote_name, **start_kwargs)
             verdict = resolve_print_start(
@@ -1023,7 +1115,7 @@ def quick_print(
             return PipelineStep(
                 name="start_print",
                 success=False,
-                message=f"Failed to start print: {exc}",
+                message=f"Kiln couldn't start the print: {_plain_words.said(exc)}.",
                 duration_seconds=time.time() - step_start,
             )
 
@@ -1073,8 +1165,32 @@ def reslice_and_print(
     copies: int | None = None,
     spacing_mm: float = 10.0,
     still_wanted: Callable[[], str | None] | None = None,
+    soft_nozzle_confirmed: bool = False,
+    mixed_nozzle_experiment: bool = False,
+    filament_map: list[int] | None = None,
+    keep_record: bool | None = None,
+    speed_by_height: Any = None,
+    identity: dict[str, str] | None = None,
+    in_place_of: str | None = None,
 ) -> PipelineResult:
     """Reslice a model with parameter overrides, then upload and print.
+
+    ``identity`` (``version_id`` / ``design_id`` / ``branch_id``) names the
+    kept design the model is, so the print's record lands on that version's
+    history.  ``in_place_of`` is the plastic this print stands in for: kept
+    with *material* on the slice's own record
+    (:func:`kiln.print_lineage.note_material_swap`).
+
+    ``soft_nozzle_confirmed`` is the owner's word to print anyway a slice
+    refused with ``ABRASIVE_ON_SOFT_NOZZLE``; ``filament_map`` is the nozzle
+    each filament prints from on a printer with more than one nozzle;
+    ``mixed_nozzle_experiment`` is the person's yes, for this print, to a
+    slice refused with ``MULTI_NOZZLE_MIXED_SIZES``
+    (:func:`kiln.slicer.slice_file`, all three).
+
+    ``speed_by_height`` is read as in :func:`quick_print`: the person's own
+    ranges, or ``"kiln"``; a refused wish fails the slice step with its
+    ``code`` and prints nothing.
 
     ``still_wanted``, when given, is asked right before the upload and again
     right before the start; a sentence back means the print is no longer
@@ -1125,6 +1241,9 @@ def reslice_and_print(
     # auto-scaled mesh.
     ctx: dict[str, Any] = {
         "signoff": signoff,
+        "keep_record": keep_record if isinstance(keep_record, bool) else None,
+        "identity": {k: v.strip() for k, v in (identity or {}).items()
+                     if k in ("version_id", "design_id", "branch_id") and isinstance(v, str) and v.strip()},
         "effective_profile": profile_path,
         "gcode_path": None,
         "adapter": None,
@@ -1139,7 +1258,7 @@ def reslice_and_print(
             return PipelineStep(
                 name="validate_mesh",
                 success=True,
-                message="Validation skipped (skip_validation=True)",
+                message="Validation skipped (`skip_validation=True`).",
             )
         step, gate = _validate_mesh_step(
             model_path, printer_id=effective_pid or "", label="reslice_and_print",
@@ -1160,7 +1279,7 @@ def reslice_and_print(
             return PipelineStep(
                 name="resolve_profile",
                 success=True,
-                message="No profile needed (no printer_id)",
+                message="No slicer profile needed: no `printer_id`.",
             )
         step_start = time.time()
         try:
@@ -1207,7 +1326,7 @@ def reslice_and_print(
             return PipelineStep(
                 name="resolve_profile",
                 success=False,
-                message=f"Profile resolution failed: {exc}",
+                message=f"Kiln couldn't pick a slicer profile: {_plain_words.said(exc)}.",
                 duration_seconds=time.time() - step_start,
             )
 
@@ -1234,20 +1353,22 @@ def reslice_and_print(
                 extra_args=extra_args,
                 material=material,
                 loaded_material=_loaded_material(adapter, material),
+                **_owner_asks(
+                    soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
+                ),
             )
             ctx["quiet_start"] = (step.data or {}).get("quiet_start")
             ctx["lift_floor_mm"] = (step.data or {}).get("lift_floor_mm")
             # The plate as sliced (a fill's merged copies), for the wrap's
             # preview tiles.
             ctx["stage_mesh_path"] = (step.data or {}).get("stage_mesh_path")
+            if step.success and in_place_of and material and ctx.get("gcode_path"):
+                from kiln.print_lineage import note_material_swap
+
+                note_material_swap(ctx["gcode_path"], {"asked": str(in_place_of), "used": str(material)})
             return step
         except Exception as exc:
-            return PipelineStep(
-                name="slice",
-                success=False,
-                message=f"Slicing failed: {exc}",
-                duration_seconds=time.time() - step_start,
-            )
+            return _failed_slice_step(exc, step_start)
 
     def _prepare(adapter: Any) -> tuple[str, bool]:
         # Bambu printers need gcode wrapped in a 3MF with proprietary
@@ -1318,7 +1439,7 @@ def reslice_and_print(
             # first gated command: said with its code, so a caller that
             # waits rather than retries (the queue) can tell.
             return PipelineStep(
-                name="upload", success=False, message=f"Upload failed: {exc}",
+                name="upload", success=False, message=f"The upload didn't finish: {_plain_words.said(exc)}.",
                 data={"code": str((exc.verdict or {}).get("code") or "")},
                 duration_seconds=time.time() - step_start,
             )
@@ -1326,7 +1447,7 @@ def reslice_and_print(
             return PipelineStep(
                 name="upload",
                 success=False,
-                message=f"Upload failed: {exc}",
+                message=f"The upload didn't finish: {_plain_words.said(exc)}.",
                 duration_seconds=time.time() - step_start,
             )
 
@@ -1354,7 +1475,7 @@ def reslice_and_print(
             return PipelineStep(
                 name="preflight",
                 success=False,
-                message=f"Preflight check failed: {exc}",
+                message=f"The pre-print check didn't finish: {_plain_words.said(exc)}.",
                 duration_seconds=time.time() - step_start,
             )
 
@@ -1380,7 +1501,7 @@ def reslice_and_print(
                 return PipelineStep(
                     name="start_print",
                     success=False,
-                    message="Cannot start print (missing adapter or file name)",
+                    message="Kiln can't start the print: it has no printer connection or no file name.",
                     duration_seconds=time.time() - step_start,
                 )
             # For Bambu 3MF uploads, pass local_file_path so the adapter
@@ -1420,7 +1541,7 @@ def reslice_and_print(
                 # Every 3MF and raw G-code goes through the shared resolver.
                 # A multi-material 3MF deferred to the adapter feeds extruder
                 # N from slot N whatever is loaded there; the resolver reads
-                # the colours the file wants and matches them to the trays.
+                # the colors the file wants and matches them to the trays.
                 # When it cannot read them, the deferral stands.  Lazy import
                 # avoids the server<->pipelines cycle (R1).
                 from kiln.server import _resolve_use_ams
@@ -1431,12 +1552,9 @@ def reslice_and_print(
                 )
                 ams_warnings = list(ams_decision.get("warnings") or [])
                 if ams_decision.get("blocked"):
-                    return PipelineStep(
-                        name="start_print",
-                        success=False,
-                        message="Not started: " + " ".join(ams_warnings),
-                        duration_seconds=time.time() - step_start,
-                        data={"ams_plan": ams_decision.get("plan"), "ams_warnings": ams_warnings},
+                    return _spool_step(
+                        ams_decision, step_start, model_path=model_path, printer_name=printer_name,
+                        material=material, identity=ctx.get("identity"),
                     )
                 if defer_multi_material_3mf and not ams_decision.get("plan"):
                     ams_decision = {"use_ams": False, "warnings": ams_warnings}
@@ -1453,6 +1571,9 @@ def reslice_and_print(
             grant_from_record(
                 ctx.get("signoff"), tool="pipeline", file_name=remote_name, printer_name=printer_name,
             )
+            if isinstance(ctx.get("keep_record"), bool):
+                start_kwargs["keep_record"] = ctx["keep_record"]
+            start_kwargs.update(ctx.get("identity") or {})
             sent_at = time.monotonic()
             try:
                 print_result = adapter.start_print(remote_name, **start_kwargs)
@@ -1460,7 +1581,7 @@ def reslice_and_print(
                 # Another printer's turn on this plan: said with its code, so
                 # a caller that waits rather than retries (the queue) can tell.
                 return PipelineStep(
-                    name="start_print", success=False, message=f"Failed to start print: {exc}",
+                    name="start_print", success=False, message=f"Kiln couldn't start the print: {_plain_words.said(exc)}.",
                     data={"code": str((exc.verdict or {}).get("code") or "")},
                     duration_seconds=time.time() - step_start,
                 )
@@ -1510,7 +1631,7 @@ def reslice_and_print(
             return PipelineStep(
                 name="start_print",
                 success=False,
-                message=f"Failed to start print: {exc}",
+                message=f"Kiln couldn't start the print: {_plain_words.said(exc)}.",
                 duration_seconds=time.time() - step_start,
             )
 
@@ -1612,14 +1733,14 @@ def calibrate(
             PipelineStep(
                 name="connect",
                 success=False,
-                message=f"Connection failed: {exc}",
+                message=f"Kiln couldn't connect to the printer: {_plain_words.said(exc)}.",
                 duration_seconds=time.time() - step_start,
             )
         )
         return PipelineResult(
             pipeline="calibrate",
             success=False,
-            message=f"Pipeline failed at connect: {exc}",
+            message=f"The run stopped while connecting to the printer: {_plain_words.said(exc)}.",
             steps=steps,
             total_duration_seconds=time.time() - start,
         )
@@ -1641,20 +1762,25 @@ def calibrate(
             PipelineStep(
                 name="home",
                 success=False,
-                message=f"Homing failed: {exc}",
+                message=f"Kiln couldn't home the printer: {_plain_words.said(exc)}.",
                 duration_seconds=time.time() - step_start,
             )
         )
 
     # Step 3: Auto bed level
     step_start = time.time()
+    leveled = False
     try:
-        adapter.send_gcode(["G29"])
+        from kiln.level_bed import level_bed
+
+        outcome = level_bed(adapter, printer_id=printer_id)
+        leveled = outcome.leveled
         steps.append(
             PipelineStep(
                 name="bed_level",
-                success=True,
-                message="Auto bed leveling complete (G29)",
+                success=leveled,
+                message=outcome.message,
+                data={"verdict": outcome.verdict, "commands_sent": list(outcome.commands_sent)},
                 duration_seconds=time.time() - step_start,
             )
         )
@@ -1662,11 +1788,12 @@ def calibrate(
         steps.append(
             PipelineStep(
                 name="bed_level",
-                success=True,  # Non-fatal — not all printers support G29.
-                message=f"Auto bed level not available or failed: {exc}",
+                success=False,
+                message=f"Automatic bed leveling isn't available or didn't finish: {_plain_words.said(exc)}.",
                 duration_seconds=time.time() - step_start,
             )
         )
+    level_said = steps[-1].message
 
     # Step 4: Gather calibration guidance
     guidance: dict[str, str] = {}
@@ -1691,15 +1818,19 @@ def calibrate(
                 PipelineStep(
                     name="guidance",
                     success=True,
-                    message=f"No calibration guidance available: {exc}",
+                    message=f"Kiln has no calibration advice for this: {_plain_words.said(exc)}.",
                     duration_seconds=time.time() - step_start,
                 )
             )
 
     return PipelineResult(
         pipeline="calibrate",
-        success=True,
-        message="Calibration sequence complete. Review guidance for next steps.",
+        success=leveled,
+        message=(
+            "Calibration sequence complete. Review guidance for next steps."
+            if leveled
+            else f"Calibration ran, but the bed is not confirmed leveled. {level_said}"
+        ),
         steps=steps,
         total_duration_seconds=time.time() - start,
     )
@@ -1717,6 +1848,9 @@ def benchmark(
     model_path: str | None = None,
     profile_path: str | None = None,
     skip_validation: bool = False,
+    soft_nozzle_confirmed: bool = False,
+    mixed_nozzle_experiment: bool = False,
+    filament_map: list[int] | None = None,
 ) -> PipelineResult:
     """Slice a benchmark model, upload, and report estimated stats.
 
@@ -1742,6 +1876,13 @@ def benchmark(
             Defaults to False — user-supplied benchmark meshes are
             pre-tested for printability before slicing.  Set to True
             for known-good fixed reference models.
+        mixed_nozzle_experiment: The person has said yes, for this print, to a slice refused with
+            ``MULTI_NOZZLE_MIXED_SIZES`` (nozzles of different sizes at once, an experiment). Only
+            on their yes, each time; ``slice_model`` says what follows.
+        soft_nozzle_confirmed: The owner's word to print anyway a slice
+            refused with ``ABRASIVE_ON_SOFT_NOZZLE``; *filament_map* is the
+            nozzle each filament prints from (:func:`kiln.slicer.slice_file`,
+            both).
     """
     start = time.time()
     steps: list[PipelineStep] = []
@@ -1753,13 +1894,13 @@ def benchmark(
             PipelineStep(
                 name="model",
                 success=False,
-                message="No benchmark model path provided. Supply a model_path to benchmark.",
+                message="Give a `model_path` (an STL file) to run the benchmark.",
             )
         )
         return PipelineResult(
             pipeline="benchmark",
             success=False,
-            message="Benchmark requires a model_path. Provide an STL file.",
+            message="Give a `model_path` (an STL file) to run the benchmark.",
             steps=steps,
             total_duration_seconds=time.time() - start,
         )
@@ -1790,7 +1931,7 @@ def benchmark(
             PipelineStep(
                 name="validate_mesh",
                 success=True,
-                message="Validation skipped (skip_validation=True)",
+                message="Validation skipped (`skip_validation=True`).",
             )
         )
 
@@ -1816,7 +1957,7 @@ def benchmark(
                 PipelineStep(
                     name="resolve_profile",
                     success=True,
-                    message=f"Profile resolution failed, using slicer defaults: {exc}",
+                    message=f"Kiln couldn't pick a slicer profile, so it used the slicer's defaults: {_plain_words.said(exc)}.",
                     duration_seconds=time.time() - step_start,
                 )
             )
@@ -1833,6 +1974,7 @@ def benchmark(
             placement="auto",
             profile=effective_profile,
             step_start=step_start,
+            **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
         )
         steps.append(step)
         if not step.success or not gcode_path:
@@ -1848,14 +1990,14 @@ def benchmark(
             PipelineStep(
                 name="slice",
                 success=False,
-                message=f"Slicing failed: {exc}",
+                message=f"The slicing didn't finish: {_plain_words.said(exc)}.",
                 duration_seconds=time.time() - step_start,
             )
         )
         return PipelineResult(
             pipeline="benchmark",
             success=False,
-            message=f"Benchmark failed at slicing: {exc}",
+            message=f"The benchmark stopped at slicing: {_plain_words.said(exc)}.",
             steps=steps,
             total_duration_seconds=time.time() - start,
         )
@@ -1880,14 +2022,14 @@ def benchmark(
             PipelineStep(
                 name="upload",
                 success=False,
-                message=f"Upload failed: {exc}",
+                message=f"The upload didn't finish: {_plain_words.said(exc)}.",
                 duration_seconds=time.time() - step_start,
             )
         )
         return PipelineResult(
             pipeline="benchmark",
             success=False,
-            message=f"Benchmark failed at upload: {exc}",
+            message=f"The benchmark stopped at upload: {_plain_words.said(exc)}.",
             steps=steps,
             total_duration_seconds=time.time() - start,
         )
@@ -1914,7 +2056,7 @@ def benchmark(
                 PipelineStep(
                     name="stats",
                     success=True,
-                    message=f"Stats unavailable: {exc}",
+                    message=f"Kiln couldn't read the printer's stats: {_plain_words.said(exc)}.",
                     duration_seconds=time.time() - step_start,
                 )
             )

@@ -25,6 +25,12 @@ Two halves:
 previewed, the printer sees the slice made from it, and the slice ledger
 in :mod:`kiln.monitor_twin` is what joins the two.  A clearance for
 ``jar.stl`` starts ``jar.gcode`` sliced from it and nothing else.
+
+A copy Kiln makes of a part during a call is part of that lineage too
+(:func:`note_copy`).  A copy that only MOVES the part on the plate is the
+same part, so a yes for the part covers it (:func:`approved_part`); a copy
+that CHANGES it (repaired, rescaled) is a different part, which a yes for
+the original never covers, and the refusal says so (:func:`changed_from`).
 """
 
 from __future__ import annotations
@@ -42,9 +48,12 @@ from kiln.print_consent import (
     SCOPE_FLEET,
     SOURCE_ALWAYS,
     SOURCE_CI_BYPASS,
+    SOURCE_CODE,
     SOURCE_ELICITED,
+    SOURCE_HOSTED_APPROVAL,
     SOURCE_PREVIEW_TOKEN,
     SOURCE_STANDING_OPT_IN,
+    SOURCE_TERMINAL,
 )
 
 logger = logging.getLogger(__name__)
@@ -58,8 +67,15 @@ __all__ = [
     "SOURCE_QUEUED",
     "SOURCE_PRIOR_APPROVAL",
     "SOURCE_RESUME",
+    "COPY_CONVERTED",
+    "COPY_MOVED",
+    "COPY_REPAIRED",
+    "COPY_RESCALED",
     "Clearance",
     "Verdict",
+    "approved_part",
+    "changed_from",
+    "note_copy",
     "grant",
     "grant_from_record",
     "record_for",
@@ -69,18 +85,35 @@ __all__ = [
     "take",
     "require_signoff",
     "signoff_required",
+    "token_rejected_message",
     "token_verdict",
     "adapter_verdict",
+    "PERSON_NOW_SOURCES",
+    "a_person_asked_now",
 ]
 
 #: A job cleared when it entered the queue; the scheduler dispatches on that.
 SOURCE_QUEUED = "queued_job"
-#: A retry of the same object with new print settings leans on the approval
-#: the first print got.
+#: A start that leans on an earlier print's approval.  Nothing in it names
+#: that print or who approved it, so no public door writes it.
 SOURCE_PRIOR_APPROVAL = "prior_approval"
 #: A resume file Kiln made continues a print that already had its yes
 #: (granted only after :func:`verified_resume`).
 SOURCE_RESUME = "resume"
+
+#: The yeses a person gives for one print in the call that starts it.  Every
+#: other source (a queued job, a standing window, always allow, a resume, a
+#: plate derived from another yes, a delegation, the CI bypass) starts a
+#: print nobody is asked about at that moment, and so does any yes a door
+#: stored and granted again later (:func:`grant_from_record`).  A source not
+#: named here counts as nobody asking.
+PERSON_NOW_SOURCES = frozenset({
+    SOURCE_ELICITED,
+    SOURCE_TERMINAL,
+    SOURCE_CODE,
+    SOURCE_HOSTED_APPROVAL,
+    SOURCE_PREVIEW_TOKEN,
+})
 
 CODE_NOT_CONFIRMED = "PREVIEW_NOT_CONFIRMED"
 CODE_TOKEN_INVALID = "PREVIEW_TOKEN_INVALID"
@@ -232,6 +265,14 @@ class Clearance:
     window_id: str = ""
     #: Who said yes, as the consent recorded it (``os_user:…``, an account, or "").
     identity: str = ""
+    #: The bytes the yes was given about, and the bytes the preview showed
+    #: (sha256, or ``""`` when that fact named no bytes).  The start is
+    #: held to both by :mod:`kiln.approved_bytes`.
+    yes_sha256: str = ""
+    preview_sha256: str = ""
+    #: True for a yes a door stored and granted again for a later start
+    #: (:func:`grant_from_record`): given before this start, not for it.
+    from_record: bool = False
 
     def covers_printer(self, printer_name: str | None) -> bool:
         return _scope_covers(self.scope, self.printer_name, printer_name)
@@ -243,7 +284,10 @@ class Clearance:
         if mine == theirs:
             return True
         drawn, source = _sliced_from(file_name)
-        return _norm(drawn) == mine or (source is not None and _norm(source) == mine)
+        if _norm(drawn) == mine or (source is not None and _norm(source) == mine):
+            return True
+        # A slice of a copy that only moved the part is a slice of the part.
+        return drawn is not None and _norm(approved_part(drawn)) == mine
 
 
 def _scope_covers(scope: Any, aimed: str | None, printer_name: str | None) -> bool:
@@ -286,7 +330,125 @@ def _sliced_from(file_name: str) -> tuple[str | None, str | None]:
         return None, None
 
 
+# ---------------------------------------------------------------------------
+# Copies Kiln makes of a part during a call
+# ---------------------------------------------------------------------------
+
+#: The part only moved on the plate: a yes for the part covers the copy.
+COPY_MOVED = "moved"
+#: The mesh was repaired: a different part from the one shown.
+COPY_REPAIRED = "repaired"
+#: The mesh was rescaled: a different part from the one shown.
+COPY_RESCALED = "rescaled"
+#: The part was turned into another file format and nothing else: a yes for
+#: the part covers the copy.
+COPY_CONVERTED = "converted"
+#: Comment lines the printer's screen reads were added and every move is
+#: unchanged: a yes for the file covers the copy.
+COPY_FINISHED = "finished"
+
+_COPY_KINDS = frozenset({COPY_MOVED, COPY_REPAIRED, COPY_RESCALED, COPY_CONVERTED, COPY_FINISHED})
+#: The copies that are still the part the person was shown.
+_SAME_PART = frozenset({COPY_MOVED, COPY_CONVERTED, COPY_FINISHED})
+
+#: How far a chain of copies is followed back (a copy of a copy of ...).
+_MAX_COPY_HOPS = 4
+
+#: ``(copy, part, part_hash, copy_hash, how)`` for each copy this call made,
+#: by real path.  A ContextVar, like the clearance: it lives as long as the
+#: call that made the copies, and a tuple, so no call shares another's.
+_copies: ContextVar[tuple[tuple[str, str, str, str, str], ...]] = ContextVar("kiln_part_copies", default=())
+
+
+def _real(path: str | None) -> str:
+    return os.path.realpath(str(path)) if path else ""
+
+
+def _file_hash(path: str) -> str:
+    from kiln.preview_gate import hash_file
+
+    return hash_file(path)
+
+
+def note_copy(part_path: str, copy_path: str, *, how: str) -> None:
+    """Record that Kiln just made *copy_path* from *part_path*, and how.
+
+    Called by the code that writes the copy, right after it is written.
+    The content of both files is recorded, so the copy is read as the part
+    only while neither has changed since.  Never raises.
+    """
+    try:
+        if how not in _COPY_KINDS or not part_path or not copy_path:
+            return
+        part, copy = _real(part_path), _real(copy_path)
+        if part == copy:
+            return
+        entry = (copy, part, _file_hash(part), _file_hash(copy), how)
+        kept = tuple(e for e in _copies.get() if e[0] != copy)
+        _copies.set((*kept, entry)[-64:])
+    except Exception:  # noqa: BLE001 -- bookkeeping never blocks a copy
+        logger.debug("copy not recorded", exc_info=True)
+
+
+def parts_of(digest: str) -> list[str]:
+    """The hashes of the files a copy this call made, still the same part,
+    was made from, for a copy whose bytes hash to *digest*."""
+    text = str(digest or "").lower()
+    found: list[str] = []
+    for _copy, _part, part_hash, copy_hash, how in _copies.get():
+        n = min(len(text), len(copy_hash))
+        if how in _SAME_PART and n >= 32 and text[:n] == copy_hash.lower()[:n]:
+            found.append(part_hash)
+    return found
+
+
+def _copy_record(path: str) -> tuple[str, str] | None:
+    """``(part, how)`` when *path* is a copy this call made and neither file
+    has changed since, else ``None``."""
+    real = _real(path)
+    for copy, part, part_hash, copy_hash, how in reversed(_copies.get()):
+        if copy != real:
+            continue
+        if _file_hash(copy) != copy_hash or _file_hash(part) != part_hash:
+            return None
+        return part, how
+    return None
+
+
+def approved_part(path: str) -> str:
+    """The file a person's yes and preview name for *path*: the part a copy
+    that only moved or converted it was made from, followed back to the
+    first, else *path* itself.  A copy that changed the part stops the
+    walk.  Never raises."""
+    current = str(path or "")
+    try:
+        for _ in range(_MAX_COPY_HOPS):
+            record = _copy_record(current) if current else None
+            if record is None or record[1] not in _SAME_PART:
+                break
+            current = record[0]
+    except Exception:  # noqa: BLE001 -- unreadable lineage is no lineage
+        logger.debug("copy lineage unreadable", exc_info=True)
+    return current
+
+
+def changed_from(path: str) -> tuple[str, str] | None:
+    """``(part, how)`` when *path* (or the part a moved copy of it is) is a
+    copy this call made that CHANGED *part*: repaired or rescaled.  A yes
+    for *part* does not cover it.  ``None`` otherwise.  Never raises."""
+    try:
+        record = _copy_record(approved_part(path))
+    except Exception:  # noqa: BLE001
+        return None
+    if record is None or record[1] in _SAME_PART:
+        return None
+    return record
+
+
 _current: ContextVar[Clearance | None] = ContextVar("kiln_print_clearance", default=None)
+#: Why the last stored yes was not granted again (:func:`grant_from_record`):
+#: the file it was for and the sentence, so the start step's refusal says why.
+_not_regranted: ContextVar[tuple[str, str] | None] = ContextVar("kiln_not_regranted", default=None)
 
 
 def grant(
@@ -299,11 +461,16 @@ def grant(
     scope: tuple[str, ...] | str | None = None,
     window_id: str = "",
     identity: str = "",
+    yes_sha256: str = "",
+    preview_sha256: str = "",
+    from_record: bool = False,
 ) -> Clearance:
     """Record that this call may start *file_name* on *printer_name*."""
     clearance = Clearance(
         tool=tool, file_name=str(file_name or ""), printer_name=printer_name, source=source, door=door,
         scope=scope, window_id=window_id or "", identity=identity or "",
+        yes_sha256=str(yes_sha256 or ""), preview_sha256=str(preview_sha256 or ""),
+        from_record=bool(from_record),
     )
     _current.set(clearance)
     return clearance
@@ -311,6 +478,17 @@ def grant(
 
 def current() -> Clearance | None:
     return _current.get()
+
+
+def a_person_asked_now(clearance: Clearance | None) -> bool:
+    """Whether *clearance* is a person's yes for this print, given in the
+    call that starts it: a source in :data:`PERSON_NOW_SOURCES`, not granted
+    again from a stored record."""
+    return (
+        clearance is not None
+        and clearance.source in PERSON_NOW_SOURCES
+        and not clearance.from_record
+    )
 
 
 def clear() -> None:
@@ -340,6 +518,8 @@ def record_for(clearance: Clearance | None) -> dict[str, Any] | None:
         "scope": list(clearance.scope) if isinstance(clearance.scope, tuple) else clearance.scope,
         "window_id": clearance.window_id,
         "identity": clearance.identity,
+        "yes_sha256": clearance.yes_sha256,
+        "preview_sha256": clearance.preview_sha256,
     }
 
 
@@ -435,23 +615,24 @@ def record_refusal(record: dict[str, Any] | None, printer_name: str | None) -> s
         if live and always:
             # Nobody is asked when a queued job is sent, so the plate is
             # looked at here as it is at every other door: seen clear in a
-            # fresh frame, or the job does not go.  (A machine with no
-            # camera has nothing to look through; a plate on record as
-            # occupied is refused by the start itself.)
+            # fresh frame (beside a part on record, holding only that
+            # part), or the job does not go.  A machine with no camera has
+            # nothing to look through.
             from kiln.consent_windows import look_at_bed, settle_copy_bed_check
-            from kiln.plate_state import LOOK_BLIND, LOOK_NEEDED
+            from kiln.plate_state import LOOK_NEEDED, unvouched
 
             if window.account_grant and not window.bed_check:
                 # A copy of the account's always allow that has not started
                 # a print yet: what it says about the bed is decided now.
                 settle_copy_bed_check(window.id, printer_name)
             look = look_at_bed(printer_name)
-            if look.verdict in (LOOK_NEEDED, LOOK_BLIND):
+            if look.verdict == LOOK_NEEDED or unvouched(look):
+                seen = f"holding only {look.beside}" if look.beside else "clear"
+                why = f" ({look.why})" if unvouched(look) and look.why else ""
                 return (
                     f"not started on {printer_name}: always allow starts a print only after the bed has "
-                    "been seen clear through the camera, and nobody has looked in the last few minutes"
-                    + (f" ({look.why})" if look.verdict == LOOK_BLIND and look.why else "")
-                    + ". Look at the bed (look_at_plate), then queue it again."
+                    f"been seen {seen} through the camera, and nobody has looked in the last few minutes"
+                    f"{why}. Look at the bed (look_at_plate), then queue it again."
                 )
         if not live and always:
             return (
@@ -478,17 +659,20 @@ def grant_from_record(
     aimed at the file actually being started."""
     if not isinstance(record, dict):
         return None
-    if str(record.get("source") or "") == SOURCE_ALWAYS:
-        # A yes nobody gave in person is asked again at every re-grant,
-        # whichever door stored it (a queue, a pipeline paused and resumed
-        # later): always allow still on for this machine, and the plate
-        # seen clear.  Refused, nothing is granted, and the adapter's own
-        # backstop turns the start away.
-        refusal = record_refusal(record, printer_name)
-        if refusal:
-            logger.warning("stored always-allow clearance not re-granted: %s", refusal)
-            clear()
-            return None
+    # A stored yes is asked again at every re-grant, whichever door stored
+    # it (a queue, a pipeline paused and resumed later): the standing window
+    # it rested on still open, and always allow still on for the machine it
+    # is sent to with the plate seen clear.  Refused, nothing is granted,
+    # and the adapter's own backstop turns the start away, saying why.
+    # Judged for the printer it is about to be sent to; a start that names
+    # none is judged for the printer the yes was given for.
+    refusal = record_refusal(record, printer_name or record.get("printer_name") or None)
+    if refusal:
+        logger.warning("stored clearance not re-granted: %s", refusal)
+        clear()
+        _not_regranted.set((_norm(file_name), refusal))
+        return None
+    _not_regranted.set(None)
     return grant(
         tool, file_name, printer_name,
         source=str(record.get("source") or SOURCE_QUEUED),
@@ -496,6 +680,9 @@ def grant_from_record(
         scope=_scope_from_record(record.get("scope")),
         window_id=str(record.get("window_id") or ""),
         identity=str(record.get("identity") or ""),
+        yes_sha256=str(record.get("yes_sha256") or ""),
+        preview_sha256=str(record.get("preview_sha256") or ""),
+        from_record=True,
     )
 
 
@@ -529,6 +716,8 @@ class Verdict:
     source: str = ""
     door: str = ""
     audit: str = ""
+    #: The bytes the token was issued for (its hash), when it names any.
+    file_hash: str = ""
 
 
 def not_confirmed_message(tool: str) -> str:
@@ -577,6 +766,16 @@ def exemption_verdict(
     return None
 
 
+def token_rejected_message(reason: str | None) -> str:
+    """What a start is told when its preview token does not fit the print."""
+    from kiln.preview_gate import reason_in_words
+
+    return (
+        f"Kiln can't start this print yet: {reason_in_words(reason)}. Show the print again, "
+        "then issue a fresh token with `issue_preview_token`."
+    )
+
+
 def token_verdict(
     tool: str,
     file_name: str,
@@ -598,6 +797,7 @@ def token_verdict(
     if not preview_token:
         return Verdict(ok=False, code=CODE_NOT_CONFIRMED, message=not_confirmed_message(tool))
     door = ""
+    shown = ""
     try:
         from kiln.preview_gate import get_preview_gate
 
@@ -605,16 +805,15 @@ def token_verdict(
             preview_token, file_name, printer_id=printer_id or None,
         )
         if not ok:
-            return Verdict(
-                ok=False,
-                code=CODE_TOKEN_INVALID,
-                message=f"Preview token rejected: {reason}. Re-render the preview and issue a fresh token.",
-            )
+            return Verdict(ok=False, code=CODE_TOKEN_INVALID, message=token_rejected_message(reason))
         door = getattr(token, "door", "") or ""
+        shown = getattr(token, "file_hash", "") or ""
     except Exception as exc:  # noqa: BLE001 — a broken gate must not brick printing
         logger.warning("Preview gate validation failed: %s", exc)
-    grant(tool, file_name, printer_name, source=SOURCE_PREVIEW_TOKEN, door=door)
-    return Verdict(ok=True, source=SOURCE_PREVIEW_TOKEN, door=door, audit="preview_gate_satisfied")
+    grant(tool, file_name, printer_name, source=SOURCE_PREVIEW_TOKEN, door=door, preview_sha256=shown)
+    return Verdict(
+        ok=True, source=SOURCE_PREVIEW_TOKEN, door=door, audit="preview_gate_satisfied", file_hash=shown,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -622,15 +821,21 @@ def token_verdict(
 # ---------------------------------------------------------------------------
 
 
-def adapter_verdict(adapter: Any, file_name: str, kwargs: dict[str, Any] | None = None) -> dict[str, str] | None:
+def adapter_verdict(
+    adapter: Any, file_name: str, kwargs: dict[str, Any] | None = None, *, printed: str | None = None,
+) -> dict[str, str] | None:
     """Called from ``PrinterAdapter.start_print``.  ``None`` to allow.
 
     Refuses only an adapter marked as requiring sign-off, for a file no
     clearance covers, that is not a resume continuation
     (:func:`verified_resume`), when the CI bypass is off.  A clearance
     whose source is a resume covers nothing on its own: only the check
-    does.  Everything unreadable allows: a backstop that could
-    strand a legitimate print over its own bookkeeping is worse than none.
+    does.  A clearance that names the bytes its yes or preview was about
+    also has to cover the bytes this start would print
+    (:func:`kiln.approved_bytes.refusal`; *printed* is the printer's copy
+    the gate read back for this start).  Everything unreadable about the
+    bookkeeping allows, so a legitimate print is never stranded on Kiln's
+    own records.
     """
     try:
         if not signoff_required(adapter):
@@ -639,18 +844,28 @@ def adapter_verdict(adapter: Any, file_name: str, kwargs: dict[str, Any] | None 
             return None
         printer_name = getattr(adapter, "_kiln_registered_name", None) or None
         cleared = take(file_name, printer_name)
-        # A clearance that says "resume" is only ever as good as the check
-        # above, which has just said no: it clears nothing here.
-        if cleared is not None and cleared.source != SOURCE_RESUME:
-            return None
     except Exception:  # noqa: BLE001
         logger.debug("sign-off backstop could not decide; allowing", exc_info=True)
         return None
+    # A clearance that says "resume" is only ever as good as the check
+    # above, which has just said no: it clears nothing here.
+    if cleared is not None and cleared.source != SOURCE_RESUME:
+        try:
+            from kiln.approved_bytes import refusal
+
+            return refusal(adapter, file_name, kwargs, cleared, printed=printed)
+        except Exception:  # noqa: BLE001
+            logger.debug("approved-bytes check could not decide; allowing", exc_info=True)
+            return None
     name = os.path.basename(str(file_name or "")) or "this file"
+    stored = _not_regranted.get()
+    if stored is not None and stored[0] == _norm(file_name):
+        _not_regranted.set(None)
+        return {"reason": f"{name} was {stored[1]}", "code": CODE_NOT_CONFIRMED}
     return {
         "reason": (
             f"{name} was not started: no preview sign-off reached the printer. Every door that "
-            "starts a print clears it first — pass preview_token from issue_preview_token "
+            "starts a print clears it first — pass `preview_token` from `issue_preview_token` "
             "(CLI: --preview-token) so the person sees the stage, the link, or the renders "
             "before the machine moves."
         ),
@@ -660,3 +875,5 @@ def adapter_verdict(adapter: Any, file_name: str, kwargs: dict[str, Any] | None 
 
 def _reset_for_tests() -> None:
     _current.set(None)
+    _not_regranted.set(None)
+    _copies.set(())

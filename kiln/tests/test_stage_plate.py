@@ -13,7 +13,7 @@ that it will not print in one piece.  Two things have to hold or it lies:
 
 And one thing has to hold or the bed is useless: the part has to be ON it.
 Model coordinates put the origin at a corner of the part, the plate is
-centred on the origin, so an uncentred payload draws a correct bed with the
+centered on the origin, so an uncentred payload draws a correct bed with the
 part parked in a quadrant of it.
 """
 
@@ -76,16 +76,16 @@ class TestResolution:
         )
         assert stage_plate.resolve_stage_plate()["source"] == "default"
 
-    def test_an_explicit_printer_id_is_honoured_even_hosted(self, monkeypatch):
+    def test_an_explicit_printer_id_is_honored_even_hosted(self, monkeypatch):
         """The hosted skip is about the SHARED file, not about refusing to
         answer for a printer the caller named."""
         monkeypatch.setenv("KILN_HOSTED_MULTITENANT", "1")
         assert stage_plate.resolve_stage_plate("kilntest_wide")["source"] == "printer"
 
-    def test_a_broken_catalogue_still_yields_a_bed(self, monkeypatch):
+    def test_a_broken_catalog_still_yields_a_bed(self, monkeypatch):
         monkeypatch.setattr(
             "kiln.printers.bed_fit.resolve_build_volume",
-            lambda _pid: (_ for _ in ()).throw(RuntimeError("catalogue on fire")),
+            lambda _pid: (_ for _ in ()).throw(RuntimeError("catalog on fire")),
         )
         assert stage_plate.resolve_stage_plate("kilntest_wide")["source"] == "default"
 
@@ -157,11 +157,11 @@ def _mesh_space_positions(payload):
 
 
 class TestTheModelSitsOnThePlate:
-    """The plate is centred on the origin; a template's coordinates are not.
+    """The plate is centered on the origin; a template's coordinates are not.
     Without this the bed is drawn correctly and the part is parked in a
     corner of it — which reads as a part that will not print."""
 
-    def test_an_off_origin_part_comes_back_centred(self, tmp_path):
+    def test_an_off_origin_part_comes_back_centered(self, tmp_path):
         mesh = _corner_box(tmp_path / "panel.stl")
         bbox = local_stage._payload_for_mesh(mesh)["bbox"]
         assert bbox["min"][0] == pytest.approx(-60.0, abs=1e-3)
@@ -180,7 +180,7 @@ class TestTheModelSitsOnThePlate:
         assert float(z.min()) == pytest.approx(0.0, abs=1e-3)
 
     def test_a_part_below_the_bed_keeps_its_own_z(self, tmp_path):
-        """Not every model rests on z = 0 — some straddle it.  Centring is an
+        """Not every model rests on z = 0 — some straddle it.  Centering is an
         X/Y act; whatever the part claimed about height survives it."""
         trimesh = pytest.importorskip("trimesh")
         box = trimesh.creation.box(extents=(20.0, 20.0, 80.0))
@@ -193,7 +193,7 @@ class TestTheModelSitsOnThePlate:
 
     def test_the_bbox_describes_where_the_vertices_actually_are(self, tmp_path):
         """A payload whose bbox names a different place than its positions is
-        worse than one that never centred anything."""
+        worse than one that never centered anything."""
         mesh = _corner_box(tmp_path / "panel.stl")
         payload = local_stage._payload_for_mesh(mesh)
         x, y, z = _mesh_space_positions(payload)
@@ -203,14 +203,14 @@ class TestTheModelSitsOnThePlate:
             assert float(values.max()) == pytest.approx(bbox["max"][axis], abs=1e-3)
 
     def test_the_part_keeps_its_size(self, tmp_path):
-        """Centring is a translation.  Nothing about how big the part is —
+        """Centering is a translation.  Nothing about how big the part is —
         the number the user reads off the stage — may move."""
         mesh = _corner_box(tmp_path / "panel.stl")
         size = local_stage._payload_for_mesh(mesh)["bbox"]["size"]
         assert size == pytest.approx([120.0, 150.0, 20.0], abs=1e-3)
 
-    def test_an_already_centred_part_is_left_exactly_alone(self, tmp_path):
-        mesh = _real_cube(tmp_path / "cube.stl")  # trimesh boxes are origin-centred
+    def test_an_already_centered_part_is_left_exactly_alone(self, tmp_path):
+        mesh = _real_cube(tmp_path / "cube.stl")  # trimesh boxes are origin-centered
         payload = local_stage._payload_for_mesh(mesh)
         assert payload["bbox"]["min"][:2] == pytest.approx([-10.0, -10.0], abs=1e-3)
         x, y, _z = _mesh_space_positions(payload)
@@ -238,7 +238,7 @@ class TestTheModelSitsOnThePlate:
     def test_unreadable_geometry_degrades_to_uncentred_never_raises(self):
         """Requirement of the whole module: the stage must not be able to
         fail a tool call.  Corrupt positions come back exactly as they went
-        in — off centre, and still drawable."""
+        in — off center, and still drawable."""
         broken = {
             "kind": "kiln.mesh.v1",
             "positions": base64.b64encode(b"\x00" * 5).decode("ascii"),  # not xyz-sized
@@ -278,7 +278,7 @@ class TestEveryDoorGoesThroughThePayloadBuilder:
         # One named exception, scoped to the function: a print already
         # standing on the plate is drawn INSIDE a stage payload's occupancy
         # block, set down where its own G-code printed it.  Standing it on
-        # the plate or centring it would move it off the spot it occupies.
+        # the plate or centering it would move it off the spot it occupies.
         # It is not a payload, so it takes the raw geometry -- here and
         # nowhere else in the module.
         sanctioned = {("stage_plate.py", "_build_occupant")}
@@ -306,7 +306,7 @@ class TestEveryDoorGoesThroughThePayloadBuilder:
 
         assert not offenders, (
             "these modules build a stage payload without the plate or the "
-            f"centring: {offenders}. Call local_stage._payload_for_mesh "
+            f"centering: {offenders}. Call local_stage._payload_for_mesh "
             "instead — it takes the same encoder kwargs."
         )
 
@@ -324,10 +324,10 @@ class TestEveryDoorGoesThroughThePayloadBuilder:
 
 
 class TestAttachStandsThePartOnThePlate:
-    """The stage draws its bed centred on the origin.  A slicer-placed 3MF
-    sits at ITS bed's centre, 128 mm from the origin, and renders at the
+    """The stage draws its bed centered on the origin.  A slicer-placed 3MF
+    sits at ITS bed's center, 128 mm from the origin, and renders at the
     corner of the stage's plate on a hosted view whose door stamps no
-    plate and centres nothing.  Plate and placement arrive from one
+    plate and centers nothing.  Plate and placement arrive from one
     call."""
 
     def _payload(self, lo, hi):
@@ -345,7 +345,7 @@ class TestAttachStandsThePartOnThePlate:
             "bbox": {"min": list(lo), "max": list(hi), "size": [hi[i] - lo[i] for i in range(3)]},
         }
 
-    def test_an_off_origin_part_comes_back_centred_in_x_and_y(self):
+    def test_an_off_origin_part_comes_back_centered_in_x_and_y(self):
         from kiln.stage_plate import attach_stage_plate
 
         p = attach_stage_plate(self._payload([60.75, 96.65, 0.0], [195.25, 159.35, 55.0]))
@@ -367,7 +367,7 @@ class TestAttachStandsThePartOnThePlate:
         # mesh +y is viewer -z
         assert float(xyz[:, 2].min()) == -20.0 and float(xyz[:, 2].max()) == 20.0
 
-    def test_a_centred_part_is_left_byte_identical(self):
+    def test_a_centered_part_is_left_byte_identical(self):
         from kiln.stage_plate import attach_stage_plate
 
         raw = self._payload([-5.0, -5.0, 0.0], [5.0, 5.0, 2.0])
@@ -416,7 +416,7 @@ class TestASliceShowsThePlateAsItWillPrint:
         )
         local_stage._reset_for_tests()
 
-        cube = _real_cube(tmp_path / "cube.stl")          # 20 mm, centred on the origin
+        cube = _real_cube(tmp_path / "cube.stl")          # 20 mm, centered on the origin
         gcode = tmp_path / "cube.gcode"
         lines = ["; generated by OrcaSlicer 2.3.2 on 2026-09-21", "G90", "M83", "G28"]
         for i in range(2):

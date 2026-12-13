@@ -22,6 +22,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kiln import plain_words as _plain_words
+
 _logger = logging.getLogger(__name__)
 
 
@@ -65,6 +67,14 @@ class ValidationPipelineResult:
     # What is worth knowing and is not wrong: pieces that sit on each other,
     # each closed, for one.
     notes: list[str] = field(default_factory=list)
+
+    # The closure of the file this run hands on (kiln.mesh_closure): whether
+    # it is closed and manifold, and the sentences that say so.
+    closure: dict[str, Any] = field(default_factory=dict)
+
+    # What a repair in this run fixed, in the closure reading's words; ``""``
+    # when nothing was repaired.
+    repaired_found: str = ""
 
     # The printability verdict (kiln.printability.verdict): ``ready``,
     # ``prints_with_supports``, ``wont_print`` or ``check``, and its
@@ -117,6 +127,13 @@ def _mesh_fits_volume(
     )
 
 
+def _closure_said(closure: dict[str, Any]) -> str:
+    """The closure block's state and what to do, as one paragraph."""
+    from kiln.mesh_closure import closure_sentence
+
+    return closure_sentence(closure)
+
+
 def _build_summary(result: ValidationPipelineResult) -> str:
     """Generate a human-readable summary paragraph."""
     parts: list[str] = []
@@ -131,13 +148,23 @@ def _build_summary(result: ValidationPipelineResult) -> str:
     if result.verdict_text:
         parts.append(result.verdict_text)
 
-    # Closed surface / repair
-    if result.was_repaired and result.is_manifold:
-        parts.append("The surface had holes, and repair closed them.")
-    elif not result.is_manifold:
-        parts.append("The surface is not closed, and repair could not close it.")
-    else:
+    # The surface, in the closure reading's words (kiln.mesh_closure), said
+    # once: a verdict that already names the state is followed by the fix.
+    closure = _closure_said(result.closure)
+    state = result.closure.get("state") or ""
+    if result.was_repaired and result.is_manifold and result.repaired_found:
+        parts.append(
+            f"Repair fixed {result.repaired_found}: the surface is now closed (watertight)."
+        )
+    elif state and state in result.verdict_text:
+        if result.closure.get("fix"):
+            parts.append(result.closure["fix"])
+    elif closure:
+        parts.append(closure)
+    elif result.is_manifold:
         parts.append("The surface is closed (watertight).")
+    else:
+        parts.append("The surface is not closed.")
     parts.extend(result.notes)
 
     # Build volume
@@ -155,8 +182,9 @@ def _build_summary(result: ValidationPipelineResult) -> str:
 
     if result.errors:
         parts.append(f"Errors: {'; '.join(result.errors)}.")
-    # The stop the verdict names is said once, there.
-    warnings = [w for w in result.warnings if w not in result.verdict_text]
+    # The stop the verdict names is said once, there, and the surface once,
+    # above.
+    warnings = [w for w in result.warnings if w not in result.verdict_text and w not in closure]
     if warnings:
         parts.append(f"Warnings: {'; '.join(warnings)}.")
 
@@ -241,12 +269,15 @@ def run_validation_pipeline(
         validation = validate_mesh(file_path)
 
         is_manifold = validation.is_manifold
+        closure = validation.closure
+        repaired_found = ""
         triangle_count = validation.triangle_count
         bounding_box = validation.bounding_box
         dimensions = _dimensions_from_bbox(bounding_box)
 
         errors.extend(validation.errors)
-        warnings.extend(validation.warnings)
+        # The surface is said once, from the file this run hands on.
+        warnings.extend(w for w in validation.warnings if w != _closure_said(closure))
 
         if not validation.valid and not validation.is_manifold and not auto_repair:
             _logger.warning("Mesh is invalid and auto_repair is disabled.")
@@ -274,12 +305,13 @@ def run_validation_pipeline(
                     {k: v for k, v in repair_stats.items() if k != "path"},
                 )
             except Exception as exc:
-                errors.append(f"Basic repair failed: {exc}")
+                errors.append(f"Basic repair failed: {_plain_words.said(exc)}")
                 _logger.error("Basic repair failed: %s", exc, exc_info=True)
 
             # Re-validate after basic repair
             post_basic = validate_mesh(tmp_repaired)
             is_manifold = post_basic.is_manifold
+            closure = post_basic.closure
             triangle_count = post_basic.triangle_count
             bounding_box = post_basic.bounding_box
             dimensions = _dimensions_from_bbox(bounding_box)
@@ -300,22 +332,23 @@ def run_validation_pipeline(
                         {k: v for k, v in adv_stats.items() if k != "path"},
                     )
                 except Exception as exc:
-                    errors.append(f"Advanced repair failed: {exc}")
+                    errors.append(f"Advanced repair failed: {_plain_words.said(exc)}")
                     _logger.error("Advanced repair failed: %s", exc, exc_info=True)
 
                 # Re-validate after advanced repair
-                post_adv = validate_mesh(tmp_repaired)
+                post_adv = validate_mesh(tmp_repaired, repair_tried=True)
                 is_manifold = post_adv.is_manifold
+                closure = post_adv.closure
                 triangle_count = post_adv.triangle_count
                 bounding_box = post_adv.bounding_box
                 dimensions = _dimensions_from_bbox(bounding_box)
 
             if is_manifold:
                 was_repaired = True
+                repaired_found = validation.closure.get("found", "")
                 working_path = tmp_repaired
                 _logger.info("Repair succeeded — mesh is now manifold.")
             else:
-                warnings.append("Mesh remains non-manifold after repair attempts.")
                 # Still use the repaired copy — degenerate cleanup may help downstream.
                 was_repaired = repair_stats is not None
                 working_path = tmp_repaired
@@ -333,7 +366,7 @@ def run_validation_pipeline(
         from kiln.printability import _placement_faults, _resolve_placement_volume
 
         # Resolve the bed once — an explicit build_volume wins, else the
-        # printer catalogue answers (or answers None for a machine it
+        # printer catalog answers (or answers None for a machine it
         # does not know, which skips the fit check rather than failing).
         resolved_build_volume = _resolve_placement_volume(
             build_volume, printer_id,
@@ -375,10 +408,16 @@ def run_validation_pipeline(
             printability_details = report.to_dict()
             recommendations.extend(report.recommendations)
             from kiln.printability import stops as _stops
-            from kiln.printability import verdict_of as _verdict_of
+            from kiln.printability import verdict_block as _verdict_block
 
             hard_stops = _stops(report)
-            verdict_key, verdict_text = _verdict_of(report)
+            # A surface this run hands on still open or pinched is a fault
+            # the report does not hold: the verdict never calls it ready.
+            block = _verdict_block(
+                report, found=() if is_manifold else (closure.get("state", ""),),
+            )
+            verdict_key = block["printability_verdict"]
+            verdict_text = block["printability_verdict_text"]
             _logger.info(
                 "Printability score: %d/100 (grade %s)", report.score, report.grade,
             )
@@ -388,7 +427,7 @@ def run_validation_pipeline(
             )
             _logger.warning("kiln.printability not importable — skipping analysis")
         except Exception as exc:
-            errors.append(f"Printability analysis failed: {exc}")
+            errors.append(f"Printability analysis failed: {_plain_words.said(exc)}")
             _logger.error("Printability analysis failed: %s", exc, exc_info=True)
 
         # The placement faults, read once from the mesh for the warnings
@@ -443,7 +482,7 @@ def run_validation_pipeline(
                     else:
                         _logger.info("Mesh already fits — no scaling needed.")
                 except Exception as exc:
-                    errors.append(f"Auto-scale failed: {exc}")
+                    errors.append(f"Auto-scale failed: {_plain_words.said(exc)}")
                     fits_build_volume = False
                     _logger.error("Auto-scale failed: %s", exc, exc_info=True)
             else:
@@ -465,18 +504,18 @@ def run_validation_pipeline(
 
         if not is_manifold:
             passed = False
+            # The surface the run hands on, in the closure reading's words.
+            if _closure_said(closure):
+                warnings.append(_closure_said(closure))
 
         # The verdict decides (kiln.printability.passes): a part that prints
         # with supports passes whatever it scores.
         from kiln.printability import passes as _passes
 
+        # A verdict that asks for a check says what is due in its own
+        # sentence, which the summary leads with.
         if not _passes(verdict_key, printability_score, bar=_CHECK_BAR):
             passed = False
-            if verdict_key == "check":
-                warnings.append(
-                    "No single cause is named, and the part is not clear to print "
-                    "as it is: check it before printing.",
-                )
 
         if fits_build_volume is False:
             passed = False
@@ -518,6 +557,8 @@ def run_validation_pipeline(
             warnings=warnings,
             recommendations=recommendations,
             notes=list(validation.notes),
+            closure=dict(closure),
+            repaired_found=repaired_found,
             verdict=verdict_key,
             verdict_text=verdict_text,
             summary="",

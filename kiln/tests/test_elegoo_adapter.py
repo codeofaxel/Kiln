@@ -89,6 +89,48 @@ def adapter_with_ws() -> ElegooAdapter:
     return adapter
 
 
+#: A complete, homed G-code file, as the printer holds it.
+_HOMED_GCODE = (
+    b"M140 S60\nM104 S210\nM190 S60\nM109 S210\nG28\nG90\nG92 E0\n"
+    b"G1 Z0.3 F600\nG1 X50 Y50 F3000\nG1 X60 Y50 E1 F1200\nG1 Z10 F600\nM84\n"
+)
+
+
+class _Download:
+    """The printer's HTTP answer to a download of a file it holds."""
+
+    def __init__(self, body: bytes) -> None:
+        self.status_code = 200
+        self.headers = {"Content-Length": str(len(body))}
+        self._body = body
+
+    def __enter__(self) -> _Download:
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        return None
+
+    def iter_content(self, chunk_size: int = 1) -> Any:
+        yield self._body
+
+
+@pytest.fixture
+def printer_holds_test_gcode(adapter_with_ws: ElegooAdapter) -> Any:
+    """A connected Centauri Carbon holding ``test.gcode`` in onboard
+    storage: its attributes are cached, and its download serves the file
+    the way the printer does, so a start by name reads it back."""
+    adapter_with_ws._last_status["MachineName"] = "Centauri Carbon"
+    asked: list[str] = []
+
+    def _get(url: str, **_kwargs: Any) -> _Download:
+        asked.append(url)
+        assert url == f"http://{HOST}:80/downloadFile/local/test.gcode"
+        return _Download(_HOMED_GCODE)
+
+    with mock.patch("kiln.printers.elegoo.requests.get", side_effect=_get):
+        yield asked
+
+
 # ---------------------------------------------------------------------------
 # Constructor tests
 # ---------------------------------------------------------------------------
@@ -406,11 +448,15 @@ class TestUploadFile:
 class TestPrintControl:
     """Tests for start/pause/resume/cancel/emergency_stop."""
 
-    def test_start_print(self, adapter_with_ws: ElegooAdapter) -> None:
+    def test_start_print(
+        self, adapter_with_ws: ElegooAdapter, printer_holds_test_gcode: list[str],
+    ) -> None:
         with mock.patch.object(adapter_with_ws, "_send_command_checked") as m:
             result = adapter_with_ws.start_print("test.gcode")
         assert result.success is True
         assert "test.gcode" in result.message
+        # The start was checked against the printer's own copy.
+        assert printer_holds_test_gcode
         # Verify the right command was sent.
         call_args = m.call_args
         assert call_args[0][0] == _CMD_START_PRINT
@@ -441,13 +487,17 @@ class TestPrintControl:
         assert result.success is True
         assert "emergency" in result.message.lower()
 
-    def test_start_print_strips_path(self, adapter_with_ws: ElegooAdapter) -> None:
+    def test_start_print_strips_path(
+        self, adapter_with_ws: ElegooAdapter, printer_holds_test_gcode: list[str],
+    ) -> None:
         with mock.patch.object(adapter_with_ws, "_send_command_checked") as m:
             adapter_with_ws.start_print("/local/subdir/test.gcode")
         data = m.call_args[0][1]
         assert data["Filename"] == "test.gcode"
 
-    def test_start_print_error(self, adapter_with_ws: ElegooAdapter) -> None:
+    def test_start_print_error(
+        self, adapter_with_ws: ElegooAdapter, printer_holds_test_gcode: list[str],
+    ) -> None:
         with mock.patch.object(
             adapter_with_ws,
             "_send_command_checked",
@@ -782,7 +832,7 @@ class TestSendCommand:
 
     def test_send_command_raises_on_ws_error(self, adapter_with_ws: ElegooAdapter) -> None:
         adapter_with_ws._ws.send.side_effect = Exception("ws broken")
-        with pytest.raises(PrinterError, match="Failed to send"):
+        with pytest.raises(PrinterError, match="couldn't send the command"):
             adapter_with_ws._send_command(_CMD_STATUS_REQUEST)
 
     def test_send_command_checked_no_response(self, adapter_with_ws: ElegooAdapter) -> None:
@@ -857,13 +907,9 @@ class TestStreamUrl:
     """Tests for get_stream_url and stream_capability.
 
     Elegoo's published protocol (SDCP V3.0.0, command 386) answers an
-    enable request with ``{"Ack": <code>, "VideoUrl": "..."}``; Elegoo's own
-    Centauri Carbon web interface reads the same ``VideoUrl`` and opens
-    ``"http://" + VideoUrl`` unless the printer advertises ``VIDEO_WEBRTC``
-    in its attribute capabilities, in which case it negotiates a WebRTC
-    peer connection instead.  Nothing Elegoo publishes sends ``StreamUrl``,
-    and no Elegoo page names ``:8080/?action=stream`` — that address was a
-    guess, and a guess is never an answer.
+    enable request with ``{"Ack": <code>, "VideoUrl": "..."}``; the adapter
+    reports the stream from ``VideoUrl`` only, never reads ``StreamUrl``, and
+    never offers an address the printer did not give.
     """
 
     @staticmethod
@@ -897,8 +943,7 @@ class TestStreamUrl:
             assert adapter_with_ws.get_stream_url() is None
 
     def test_the_old_key_is_not_read(self, adapter_with_ws: ElegooAdapter) -> None:
-        """Nothing Elegoo publishes sends StreamUrl; reading it would keep a
-        guess alive under a different name."""
+        """A ``StreamUrl`` in the reply is not read."""
         with mock.patch.object(
             adapter_with_ws, "_send_command",
             return_value={"Data": {"StreamUrl": "http://192.168.1.50:8080/stream"}},
@@ -1031,7 +1076,7 @@ class TestGetPrinterInfo:
         assert info.source == "sdcp"
 
     def test_a_carbon_2_lands_on_its_own_row_not_the_carbon_and_not_verbatim(self) -> None:
-        """The catalogue keys the Carbon 2 family ``elegoo_centauri_carbon_2``,
+        """The catalog keys the Carbon 2 family ``elegoo_centauri_carbon_2``,
         with the underscore the digit-collapsing rule would drop; the
         normalizer tries that spelling too, so the machine's own name maps."""
         adapter = _adapter()

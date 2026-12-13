@@ -29,9 +29,8 @@ _logger = logging.getLogger(__name__)
 # Printer speed profiles (from slicer_profiles.json, cached lazily)
 # ---------------------------------------------------------------------------
 
-# Effective print speed is a weighted average of perimeter/infill/first-layer
-# speeds.  Weights reflect typical time distribution for a standard print:
-# ~35% perimeters, ~40% infill, ~15% first layer, ~10% travel/retract.
+# Weights that blend the profile's perimeter, infill, first-layer and travel
+# speeds into one effective speed.
 _SPEED_WEIGHT_PERIMETER = 0.35
 _SPEED_WEIGHT_INFILL = 0.40
 _SPEED_WEIGHT_FIRST_LAYER = 0.15
@@ -43,28 +42,16 @@ _DEFAULT_INFILL_SPEED = 80.0
 _DEFAULT_FIRST_LAYER_SPEED = 25.0
 _DEFAULT_TRAVEL_SPEED = 150.0
 
-# Per-printer tool change times (seconds per swap).
-# Includes unload + load + prime + purge + wipe + park.
-# Sourced from community benchmarks, official firmware release notes,
-# and slicer default flush volumes.  See slicer_profiles.json
-# tool_change field for the authoritative per-printer values.
-#
-# Key data sources:
-# - Bambu AMS: BambuStudio GitHub #5445 (~99s with default 400mm³ flush)
-# - Bambu AMS Lite: Similar mechanism, slightly shorter PTFE path (~90s)
-# - Prusa MMU3: Prusa blog (2025 FW update, ~42s mechanical + purge = ~65s)
-# - Prusa MMU2S: Community benchmarks (~80s average, high failure rate)
-# - Voron ERCF V2: Community builds, Happy Hare firmware (~45s average)
-# - Manual M600: Human-dependent pause, ~90s conservative average
+# Per-printer tool change times (seconds per swap), covering unload, load,
+# prime, purge, wipe and park.  slicer_profiles.json ``tool_change`` holds
+# the per-printer values; these are fallbacks.
 _DEFAULT_TOOL_CHANGE_SECONDS = 90  # fallback if no printer-specific data
 
 # Manual tool change (M600 pause): includes human intervention.
 _MANUAL_TOOL_CHANGE_SECONDS = 90
 
-# Travel overhead multiplier: accounts for non-printing moves, acceleration
-# ramps, retraction, z-hops, and firmware processing.  Empirically tuned
-# against real Bambu A1 prints — a 120x120x15mm coaster takes ~45 min,
-# pure extrusion math gives ~35 min, so 1.3x is the right ballpark.
+# Travel overhead multiplier: non-printing moves, acceleration, retraction,
+# z-hops and firmware processing.
 _TRAVEL_OVERHEAD_MULTIPLIER = 1.30
 
 # ---------------------------------------------------------------------------
@@ -124,10 +111,9 @@ _slicer_profiles_cache: dict[str, dict[str, Any]] | None = None
 
 
 def _load_slicer_profiles() -> dict[str, dict[str, Any]]:
-    """Lazy-load the bundled slicer_profiles.json: a ROSTER plus the generic
-    profile and the ``_multi_material_addons`` table, which is what the
-    add-on readers below want.  A printer's own profile is its
-    catalogue record's, read through :func:`_profile_row`."""
+    """Lazy-load the bundled slicer_profiles.json: a roster plus the generic
+    profile and the ``_multi_material_addons`` table.  A printer's own
+    profile is read through :func:`_profile_row`."""
     global _slicer_profiles_cache  # noqa: PLW0603
     if _slicer_profiles_cache is not None:
         return _slicer_profiles_cache
@@ -145,9 +131,8 @@ def _load_slicer_profiles() -> dict[str, dict[str, Any]]:
 
 def _profile_row(printer_id: str | None) -> dict[str, Any]:
     """The slicer profile row for the EXACT *printer_id* -- bundled, held, or
-    fetched once through the catalogue bridge -- or ``{}``.  One reader for
-    every estimate figure, so the speeds, the layer height and the
-    tool-change record all come off the same row."""
+    fetched once through the catalog bridge -- or ``{}``.  Every estimate
+    figure is read from this row."""
     if not printer_id:
         return {}
     from kiln.slicer_profiles import raw_profile
@@ -218,15 +203,11 @@ def _get_printer_tool_change(
         addon_display_name (str | None): Human-readable add-on name.
         max_colors (int | None): Maximum simultaneous colors supported.
         hardware_unverified (bool): True when Kiln has no hardware-validated
-            active slot-control path for this changer.  DERIVED from the
-            changer, never stored per row: Kiln drives exactly the changers
-            in :data:`kiln.multi_material.KILN_DRIVEN_CHANGERS` (Bambu AMS /
-            AMS Lite), so every other automatic changer is unverified by
-            construction.  A per-row flag had to be remembered, and the ERCF
-            and Prusa MMU rows had not been — they estimated 90-150 minutes
-            of tool changes at ``confidence="high"`` with no caution while
-            the CFS rows warned twice.  A row may still say ``true`` itself;
-            it can never say ``false`` for a changer Kiln does not drive.
+            active slot-control path for this changer: ``True`` for every
+            automatic changer outside
+            :data:`kiln.multi_material.KILN_DRIVEN_CHANGERS`.  A row may
+            still say ``true`` itself; it can never say ``false`` for a
+            changer Kiln does not drive.
         warnings (list[str]): Runtime warnings callers should surface.
     """
     profiles = _load_slicer_profiles()
@@ -332,10 +313,10 @@ def _resolve_addon(
 def _hardware_unverified(changer: str | None, row: dict[str, Any]) -> bool:
     """Whether Kiln lacks a hardware-validated slot-control path for *changer*.
 
-    Derived, not stored: ``True`` for every automatic changer outside
+    ``True`` for every automatic changer outside
     :data:`kiln.multi_material.KILN_DRIVEN_CHANGERS`, and ``False`` for
-    ``none`` (nothing to control).  A row may additionally assert ``true``
-    (the CFS rows do); it cannot clear a changer Kiln has never driven.
+    ``none`` (nothing to control).  A row may additionally assert ``true``;
+    it cannot clear a changer Kiln has never driven.
     """
     from kiln.multi_material import KILN_DRIVEN_CHANGERS
 
@@ -356,12 +337,11 @@ def _get_klipper_printer_ids(profiles: dict[str, Any]) -> set[str]:
         notes = profile.get("notes", "").lower()
         if "klipper" in slicer.lower() or "klipper" in notes:
             klipper_ids.add(pid)
-    # Every catalogue row whose motion block names a Klipper firmware
-    # family, generic row included -- read from the catalogue, so a new
-    # Klipper machine is never left off a hand-kept list.
-    from kiln.motion_facts import KLIPPER_FAMILIES, catalogue_ids_where
+    # Every catalog row whose motion block names a Klipper firmware
+    # family, generic row included.
+    from kiln.motion_facts import KLIPPER_FAMILIES, catalog_ids_where
 
-    klipper_ids.update(catalogue_ids_where(lambda facts: facts.firmware_family in KLIPPER_FAMILIES))
+    klipper_ids.update(catalog_ids_where(lambda facts: facts.firmware_family in KLIPPER_FAMILIES))
     return klipper_ids
 
 
@@ -534,11 +514,76 @@ class PreEstimate:
     confidence: str  # "high", "medium", "low"
     confidence_notes: list[str]
     warnings: list[str] = field(default_factory=list)
+    #: On a printer with more than one nozzle and a filament-to-nozzle map:
+    #: how many of the tool changes move between nozzles, and how many swap
+    #: the filament in a nozzle.  ``None`` otherwise.
+    nozzle_switches: int | None = None
+    filament_swaps: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["filaments"] = [f.to_dict() for f in self.filaments]
+        for key in ("nozzle_switches", "filament_swaps"):
+            if d[key] is None:
+                del d[key]
         return d
+
+
+def _nozzle_timing(
+    printer_id: str | None, fitted_positions: list[dict[str, Any]] | None = None,
+) -> tuple[float, float, int] | None:
+    """``(switch_seconds, filament_change_seconds, positions)`` from the
+    printer's nozzle record, with the nozzles its owner stated fitted on it
+    (:func:`kiln.slicer_profiles.fitted_record`), when a slice uses more
+    than one nozzle and the record states both times; ``None`` otherwise."""
+    if not printer_id:
+        return None
+    from kiln.slicer_profiles import fitted_record, nozzle_positions
+
+    nozzles = fitted_record(_profile_row(printer_id).get("nozzles"), fitted_positions)
+    positions = nozzle_positions(nozzles)
+    if positions < 2:
+        return None
+    try:
+        return float(nozzles["switch_seconds"]), float(nozzles["filament_change_seconds"]), positions
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _changes_by_kind(filament_map: list[int], layers: int) -> tuple[int, int]:
+    """``(nozzle switches, filament swaps)`` for *layers* layers that each
+    print every filament once, in filament order and back again on the next
+    layer, with filament ``i + 1`` on nozzle ``filament_map[i]``.  A nozzle
+    starts holding the first filament mapped to it.
+
+    Counted in closed form, without walking every layer."""
+    layers = max(0, int(layers))
+    one = _walk_layers(filament_map, 1)
+    pair = _walk_layers(filament_map, 2)
+    pairs, odd = divmod(layers, 2)
+    return pairs * pair[0] + odd * one[0], pairs * pair[1] + odd * one[1]
+
+
+def _walk_layers(filament_map: list[int], layers: int) -> tuple[int, int]:
+    """:func:`_changes_by_kind` for one or two layers, walked change by change."""
+    loaded: dict[int, int] = {}
+    for filament, nozzle in enumerate(filament_map):
+        loaded.setdefault(nozzle, filament)
+    current = 0
+    switches = swaps = 0
+    order = list(range(len(filament_map)))
+    for layer in range(layers):
+        for filament in order if layer % 2 == 0 else order[::-1]:
+            if filament == current:
+                continue
+            nozzle = filament_map[filament]
+            if nozzle != filament_map[current]:
+                switches += 1
+            if loaded[nozzle] != filament:
+                swaps += 1
+                loaded[nozzle] = filament
+            current = filament
+    return switches, swaps
 
 
 def estimate_from_dimensions(
@@ -557,6 +602,8 @@ def estimate_from_dimensions(
     tool_changer_addon: str | None = None,
     electricity_rate: float = 0.12,
     printer_wattage: float = 200.0,
+    filament_map: list[int] | None = None,
+    fitted_positions: list[dict[str, Any]] | None = None,
 ) -> PreEstimate:
     """Estimate print time, cost, and material usage from dimensions alone.
 
@@ -595,12 +642,26 @@ def estimate_from_dimensions(
             See :func:`list_addons` for the full catalog.
         electricity_rate: Cost per kWh in USD (default 0.12).
         printer_wattage: Printer power draw in watts (default 200).
+        filament_map: On a printer with more than one nozzle, the nozzle
+            (1 for the first) each material prints from, in material order.
+            A move between nozzles is charged at the printer record's switch
+            time and a filament swap in one nozzle at its filament-change
+            time, and the result counts each.  Left out on such a printer,
+            every change is charged at the record's tool-change time and the
+            confidence notes say the slice decides the split.
+        fitted_positions: The nozzle positions the printer's owner stated
+            (:func:`kiln.assumed_nozzle.recorded_positions`).  The estimate
+            counts the nozzles a slice for them uses
+            (:func:`kiln.slicer_profiles.nozzle_positions`); ``None`` counts
+            the printer record's own.
 
     Returns:
         :class:`PreEstimate` with full breakdown.
 
     Raises:
-        ValueError: If dimensions are non-positive or fractions invalid.
+        ValueError: If dimensions are non-positive, fractions invalid, or
+            the filament-to-nozzle map does not fit the materials or the
+            printer.
     """
     # --- Validate inputs ---
     if width_mm <= 0 or depth_mm <= 0 or height_mm <= 0:
@@ -613,6 +674,26 @@ def estimate_from_dimensions(
         materials = ["PLA"]
 
     num_materials = len(materials)
+    if layer_height_mm:
+        from kiln.slicer_profiles import _layer_window_mm
+
+        low, high = _layer_window_mm(nozzle_mm)
+        if not low <= layer_height_mm <= high:
+            raise ValueError(
+                f"A {nozzle_mm:g} mm nozzle lays layers from {low:g} to {high:g} mm, so a "
+                f"{layer_height_mm:g} mm layer height cannot be estimated. Give one in that range, "
+                "or leave it out for the printer's own."
+            )
+    timing = None if tool_changer_addon else _nozzle_timing(printer_id, fitted_positions)
+    if filament_map:
+        from kiln.slicer import NozzleMapError, checked_filament_map
+
+        try:
+            filament_map = checked_filament_map(
+                filament_map, filaments=num_materials, positions=timing[2] if timing else 1,
+            )
+        except NozzleMapError as exc:
+            raise ValueError(str(exc)) from exc
 
     # Default fractions: body gets 85%, rest split equally
     if material_fractions is None:
@@ -662,22 +743,17 @@ def estimate_from_dimensions(
         confidence_notes.append("No printer specified — using generic speed/infill defaults.")
 
     # --- Geometry: bounding box → volume estimate ---
-    # Treat the part as a solid box, then compute shell + infill.
-    # This is an approximation — real parts have varying cross-sections.
-    # For most parametric products (trays, boxes, stands), the bounding
-    # box is a good proxy.  For organic/sculpted models, it overestimates.
+    # Part volume is estimated as a fraction of the bounding box, then split
+    # into shell and infill.
     bbox_volume_mm3 = width_mm * depth_mm * height_mm
 
-    # For most FDM prints, the actual part volume is ~40-70% of the
-    # bounding box (hollowed parts like trays, boxes with walls).
-    # Use 0.55 as a middle ground.  Solid objects (nameplates, brackets)
-    # are closer to 0.30 (mostly shell).
+    # The fraction depends on the part's proportions.
     fill_ratio = 0.55
     if height_mm <= 5.0:
-        # Very thin/flat objects (nameplates, magnets) are mostly solid
+        # Very thin objects
         fill_ratio = 0.85
     elif height_mm < width_mm * 0.3 and height_mm < depth_mm * 0.3:
-        # Flat objects (trays, coasters, plaques)
+        # Flat objects
         fill_ratio = 0.70
 
     estimated_part_volume_mm3 = bbox_volume_mm3 * fill_ratio
@@ -758,30 +834,29 @@ def estimate_from_dimensions(
     # --- Tool change overhead ---
     tool_changes = 0
     tool_change_time_s = 0
+    nozzle_switches: int | None = None
+    filament_swaps: int | None = None
     tool_change_type = "none"
     addon_id: str | None = None
     addon_display: str | None = None
     max_colors: int | None = None
 
     if num_materials > 1:
-        # Estimate tool changes: happens every time the extruder switches.
-        # For multi-color, it's roughly proportional to the number of layers
-        # that have multiple materials.  Estimate: number of layers × fraction
-        # of layers with tool changes × (num_materials - 1) changes per layer.
+        # Tool changes: layers that carry more than one material, times
+        # (num_materials - 1) changes per layer.
         total_layers = int(height_mm / effective_layer_height) if effective_layer_height > 0 else 1
 
-        # Heuristic: for surface-only decoration (accent on top face),
-        # tool changes happen only on the top ~5 layers.
-        # For full-body multi-color, tool changes happen on ~60% of layers.
+        # The share of layers with tool changes depends on how small the smallest
+        # material's fraction is.
         min_frac = min(material_fractions)
         if min_frac < 0.10:
-            # Surface detail: only top/bottom layers get tool swaps
+            # Surface detail
             multicolor_layers = max(1, int(total_layers * 0.05))
         elif min_frac < 0.30:
-            # Accent color: ~30% of layers
+            # Accent color
             multicolor_layers = max(1, int(total_layers * 0.30))
         else:
-            # Roughly even split: ~60% of layers
+            # Even split
             multicolor_layers = max(1, int(total_layers * 0.60))
 
         tool_changes = multicolor_layers * (num_materials - 1)
@@ -796,15 +871,25 @@ def estimate_from_dimensions(
         max_colors = tc_info.get("max_colors")
         warnings.extend(str(warning) for warning in tc_info.get("warnings", []))
 
-        if tc_info["has_auto_tool_change"]:
+        if tc_info["has_auto_tool_change"] and timing and filament_map:
+            nozzle_switches, filament_swaps = _changes_by_kind(filament_map, multicolor_layers)
+            tool_changes = nozzle_switches + filament_swaps
+            tool_change_time_s = round(nozzle_switches * timing[0] + filament_swaps * timing[1])
+        elif tc_info["has_auto_tool_change"]:
             tool_change_time_s = tool_changes * tc_seconds
+            if timing:
+                confidence_notes.append(
+                    "This printer has more than one nozzle: which tool changes move between nozzles "
+                    "and which swap a nozzle's filament is decided when the part is sliced, so every "
+                    "change is counted at the full tool-change time. Give a filament-to-nozzle map, "
+                    "or slice the part, for the time it takes."
+                )
+        if tc_info["has_auto_tool_change"]:
             if tc_info.get("hardware_unverified") and not any(
                 "unverified" in str(w).lower() for w in tc_info.get("warnings", [])
             ):
-                # The row's own warning, when it has one, is the wording; this
-                # generic line covers the changers whose rows carry none.  It
-                # names THEIR changer — the previous text told a Voron owner
-                # to "verify CFS slot mapping".
+                # The row's own warning, when it has one, is the wording; this generic line
+                # names the printer's own changer for rows that carry none.
                 from kiln.multi_material import changer_label
 
                 warnings.append(
@@ -889,6 +974,8 @@ def estimate_from_dimensions(
         confidence=confidence,
         confidence_notes=confidence_notes,
         warnings=warnings,
+        nozzle_switches=nozzle_switches,
+        filament_swaps=filament_swaps,
     )
 
 
@@ -907,6 +994,8 @@ def estimate_from_template(
     tool_changer_addon: str | None = None,
     electricity_rate: float = 0.12,
     printer_wattage: float = 200.0,
+    filament_map: list[int] | None = None,
+    fitted_positions: list[dict[str, Any]] | None = None,
 ) -> PreEstimate:
     """Estimate from a named design template.
 
@@ -929,6 +1018,9 @@ def estimate_from_template(
         tool_changer_addon: Optional multi-material add-on ID.
         electricity_rate: USD per kWh.
         printer_wattage: Printer watts.
+        filament_map: Filament-to-nozzle map (:func:`estimate_from_dimensions`).
+        fitted_positions: The owner's stated nozzle positions
+            (:func:`estimate_from_dimensions`).
 
     Returns:
         :class:`PreEstimate` with full breakdown.
@@ -950,6 +1042,8 @@ def estimate_from_template(
         tool_changer_addon=tool_changer_addon,
         electricity_rate=electricity_rate,
         printer_wattage=printer_wattage,
+        filament_map=filament_map,
+        fitted_positions=fitted_positions,
     )
 
 

@@ -44,6 +44,10 @@ generator resolves every served tool to a kind at ship time and refuses
 to generate one it cannot place; the bundled manifest carries the kind,
 and this side derives it the same way when a bundle predates the block.
 
+**A door with a basic answer of its own** asks through :func:`ask_briefly`:
+a short wait, and after Kiln's servers leave an ask unanswered, every such
+door answers basic at once for a while instead of waiting again.
+
 **Every door to Kiln's servers** in this package is on :data:`HOSTED_DOORS`
 with how it words a miss; a test pins the roster against the source, so a
 new door cannot ship without deciding what an offline person is told.
@@ -55,9 +59,12 @@ import errno
 import http.client
 import json
 import logging
+import math
 import re
 import socket
 import ssl
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -80,6 +87,14 @@ _FIX = {
     "refused": "",  # the server's own words carry the fix
 }
 
+#: The servers' version floor (HTTP 426): their words name the Kiln it needs,
+#: and the fix is this install's own, so the sentence says it.  The servers
+#: name the floor with either code; both read the same.
+UPDATE_REQUIRED_CODE = "UPDATE_REQUIRED"
+UPGRADE_REQUIRED_CODE = "UPGRADE_REQUIRED"
+VERSION_FLOOR_CODES = (UPDATE_REQUIRED_CODE, UPGRADE_REQUIRED_CODE)
+_UPDATE_FIX = "update Kiln"
+
 #: The one ``signed_out`` that is not a stranger: this install HAD a
 #: sign-in and can no longer renew it.  Same cause, and the same fix in
 #: substance, but the person is told the truth of it -- the session ran
@@ -87,6 +102,46 @@ _FIX = {
 #: code alone.
 SESSION_EXPIRED_CODE = "KILN_SESSION_EXPIRED"
 _SESSION_EXPIRED = ("your Kiln session has expired", "sign back in")
+
+#: Plan walls from Kiln's servers: the plan is in the answer's
+#: ``required_tier``, or in the code itself.
+_PLAN_WALL_CODES = {
+    "TIER_REQUIRED": "", "PRO_REQUIRED": "pro", "BUSINESS_REQUIRED": "business",
+    "ENTERPRISE_REQUIRED": "enterprise",
+}
+_PAID_PLANS = ("pro", "business", "enterprise")
+#: The code a plan wall reads as for a caller this computer counts as
+#: holding that plan: the servers and this computer's record disagree, so
+#: the wall's own words (a pitch for a plan the person holds) are not said.
+PLAN_NOT_COUNTED_CODE = "PLAN_NOT_COUNTED"
+
+
+def plan_record_fix(plan: str) -> str:
+    """What fixes a *plan* wall the servers raised while this computer's
+    record of the sign-in holds that plan."""
+    return (
+        f"Kiln's servers do not count this computer's sign-in as Kiln {plan.strip().title()}; "
+        "signing in again brings this computer's record of the plan up to date"
+    )
+
+
+def _plan_held_here(answer: dict[str, Any], code: str) -> str:
+    """The plan a wall in *answer* stands in front of, when this computer
+    counts the caller as holding it; ``""`` otherwise (and for any answer
+    that is not a plan wall, or names no plan)."""
+    if code not in _PLAN_WALL_CODES:
+        return ""
+    plan = str(answer.get("required_tier") or _PLAN_WALL_CODES[code]).strip().lower()
+    if plan not in _PAID_PLANS:
+        return ""
+    try:
+        from kiln.licensing import LicenseTier, check_tier
+
+        held, _why = check_tier(LicenseTier(plan))
+    except Exception:  # noqa: BLE001 -- an unreadable plan is not held
+        return ""
+    return plan if held else ""
+
 
 #: Wire codes that mean "no sign-in the servers accept" -- this install's
 #: own wall, an expired session, and the servers' own answer to a bearer
@@ -125,6 +180,9 @@ class Miss:
     cause: str
     code: str = ""
     detail: str = ""
+    #: Seconds until Kiln asks again on its own, for a miss said again from
+    #: an earlier ask instead of asked now; 0 when it was asked now.
+    retry_after_s: float = 0.0
 
     def __post_init__(self) -> None:
         if self.cause not in CAUSES:
@@ -231,6 +289,163 @@ def story_for_tool(name: str, kind: str | None = None, category: str | None = No
 
 
 # ---------------------------------------------------------------------------
+# reading a refusal: the words a person is shown, and the code
+# ---------------------------------------------------------------------------
+
+#: Where an answer keeps its code word once ``error`` holds the sentence.
+ERROR_WORD_KEY = "error_word"
+
+#: A code word: runs of letters and digits joined by underscores, no longer
+#: than a code is.  An ``error`` that is one is a code, never words.
+_CODE_WORD = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*")
+_CODE_WORD_LIMIT = 64
+
+_SIGN_IN_AGAIN = "Kiln's servers didn't accept this computer's sign-in. Sign in to Kiln again, then try again."
+_SIGN_IN_UNCONFIRMED = (
+    "Kiln couldn't confirm your sign-in just now. That's on Kiln's side, so try again in a moment."
+)
+_UPDATE_NEEDED = (
+    "This Kiln needs an update to continue. Ask your AI app to update Kiln, "
+    "which takes a few seconds and one quick restart."
+)
+
+#: Words for a refusal that carries no sentence of its own, by its code word
+#: (looked up in lower case).
+WORDS_FOR_CODE: dict[str, str] = {
+    "invalid_bearer": _SIGN_IN_AGAIN,
+    "unauthorized": _SIGN_IN_AGAIN,
+    "mfa_required": (
+        "This needs your two-factor code. Sign in to Kiln again and enter the "
+        "code when it asks, then try again."
+    ),
+    "reauth_required": "Your Kiln sign-in was idle for too long. Sign in again to keep going.",
+    "session_expired": "Your Kiln sign-in has ended. Sign in again to keep going.",
+    "session_check_unavailable": _SIGN_IN_UNCONFIRMED,
+    "sign_in_unavailable": _SIGN_IN_UNCONFIRMED,
+    "auth_upstream_unavailable": _SIGN_IN_UNCONFIRMED,
+    "plan_unavailable": (
+        "Kiln couldn't confirm your plan just now. That's on Kiln's side, so try again in a moment."
+    ),
+    "terms_required": (
+        "Before Kiln can help, please agree to Kiln's Terms of Use: sign in to "
+        "your Kiln account on the web and accept them there."
+    ),
+    "update_required": _UPDATE_NEEDED,
+    "upgrade_required": _UPDATE_NEEDED,
+}
+
+#: Said for a refusal with no words of its own and no code Kiln has words for.
+NO_REASON_GIVEN = (
+    "Kiln's servers couldn't do this and didn't say why. Try again in a moment, "
+    "and if it happens again, ask your AI app to update Kiln."
+)
+
+
+def code_word(value: Any) -> str:
+    """*value* when it is a code word (``"mfa_required"``), else ``""``."""
+    if isinstance(value, str) and len(value) <= _CODE_WORD_LIMIT and _CODE_WORD.fullmatch(value):
+        return value
+    return ""
+
+
+def _sentence(value: Any) -> str:
+    """*value* stripped when it is words for a person (text with a space in
+    it), else ``""``."""
+    if isinstance(value, str) and any(ch.isspace() for ch in value.strip()):
+        return value.strip()
+    return ""
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """What an answer from Kiln's servers says when it says no, read one way.
+
+    ``code`` is the refusal's code word, ``""`` when it names none.  ``said``
+    is the answer's own sentence, ``""`` when it has none.  ``given`` is
+    whether the answer carried an error at all.  A door that acts on a
+    refusal compares ``code``; a door that shows one shows :meth:`words`.
+    Neither reads ``error``, which may hold either.
+    """
+
+    code: str = ""
+    said: str = ""
+    given: bool = False
+    #: Every code the answer names, in the order :attr:`code` was chosen.
+    codes: tuple[str, ...] = ()
+
+    def words(self, default: str = "") -> str:
+        """The sentence a person is shown: :attr:`said`, else Kiln's words
+        for the first code it has words for (:data:`WORDS_FOR_CODE`), else
+        *default* (the door's own sentence), else :data:`NO_REASON_GIVEN`."""
+        known = next((WORDS_FOR_CODE[c.lower()] for c in self.codes if c.lower() in WORDS_FOR_CODE), "")
+        return self.said or known or str(default or "").strip() or NO_REASON_GIVEN
+
+
+def read_refusal(answer: Any) -> Refusal:
+    """The :class:`Refusal` in *answer*, the one reader of what Kiln's
+    servers said no with.
+
+    The code is read from ``code``, then :data:`ERROR_WORD_KEY`, then an
+    ``error`` object's ``code``, then ``error`` itself when it is a code word
+    (and the same inside a ``detail`` object).  Its own words are the first
+    sentence among ``error``, an ``error`` object's ``message``, an upgrade
+    block's ``headline``, ``message`` and ``detail``.  Anything that is not
+    an answer reads as no refusal.
+    """
+    if not isinstance(answer, dict):
+        return Refusal()
+    error = answer.get("error")
+    inner = error if isinstance(error, dict) else {}
+    detail = answer.get("detail")
+    nested = detail if isinstance(detail, dict) else {}
+    upgrade = answer.get("upgrade") if isinstance(answer.get("upgrade"), dict) else {}
+    codes = [
+        str(answer.get("code") or "").strip(),
+        str(answer.get(ERROR_WORD_KEY) or "").strip(),
+        str(inner.get("code") or "").strip(),
+        code_word(error),
+        str(nested.get("code") or "").strip(),
+        code_word(nested.get("error")),
+    ]
+    codes = [c for c in codes if c]
+    said = next(
+        (s for s in (
+            _sentence(error), _sentence(inner.get("message")), _sentence(inner.get("error")),
+            _sentence(upgrade.get("headline")), _sentence(answer.get("message")), _sentence(detail),
+            _sentence(nested.get("message")), _sentence(nested.get("error")),
+        ) if s),
+        "",
+    )
+    return Refusal(
+        code=codes[0] if codes else "",
+        said=said,
+        given=bool(error) or bool(answer.get(ERROR_WORD_KEY)),
+        codes=tuple(codes),
+    )
+
+
+def in_words(answer: Any, *, default: str = "") -> Any:
+    """*answer* as a person may be shown it.
+
+    A refusal whose ``error`` is a code word gets its sentence there
+    (:func:`read_refusal`, else *default*, else :data:`NO_REASON_GIVEN`),
+    and the word is kept under :data:`ERROR_WORD_KEY` unless ``code``
+    already says it, so a door that acts on it still reads it through
+    :func:`read_refusal`.  Every other answer comes back as it is.  A copy,
+    never a change to *answer*.
+    """
+    if not isinstance(answer, dict) or answer.get("success") is True:
+        return answer
+    word = code_word(answer.get("error"))
+    if not word:
+        return answer
+    out = {**answer, "error": read_refusal(answer).words(default)}
+    if str(answer.get("code") or "").strip().lower() != word.lower():
+        out.setdefault(ERROR_WORD_KEY, word)
+    return out
+
+
+# ---------------------------------------------------------------------------
 # deciding why
 # ---------------------------------------------------------------------------
 
@@ -261,26 +476,35 @@ def classify_answer(answer: Any) -> Miss | None:
     ``{"status": "error", "code", "error"}``, ``{"success": False, "error":
     {"code", "message"}}``, FastAPI's bare ``{"detail": ...}``, and a
     ``why`` already decided upstream.  An error with no code is not a
-    ruling; neither is one the server marked ``retryable``.
+    ruling; neither is one the server marked ``retryable``.  A plan wall
+    for a plan this computer counts the caller as holding is refused as
+    :data:`PLAN_NOT_COUNTED_CODE` with :func:`plan_record_fix`, never the
+    wall's own words, whichever door asked.
     """
     if not isinstance(answer, dict):
         return Miss("unanswered", detail="not an answer")
     error = answer.get("error")
     code = str(answer.get("code") or "")
-    text = ""
     if isinstance(error, dict):
         code = code or str(error.get("code") or "")
-        text = str(error.get("message") or error.get("error") or "")
-    elif error:
-        text = str(error)
-    if not text:
-        text = str(answer.get("message") or answer.get("detail") or "")
     bare_detail = "detail" in answer and not any(k in answer for k in ("status", "success", "error", "code", "plan"))
     is_error = answer.get("status") == "error" or answer.get("success") is False or bool(error) or bare_detail
     if not is_error:
         return None
-    text = text.strip()[:_DETAIL_LIMIT]
     why = answer.get("why")
+    if why in CAUSES and "why_detail" in answer:
+        # An envelope that already decided why carries the server's own words
+        # in ``why_detail``; its ``error`` is that envelope's whole sentence,
+        # which would read as a second sentence inside the door's own.
+        raw = answer.get("why_detail")
+        text = _in_words(str(raw).strip()[:_DETAIL_LIMIT] if isinstance(raw, str) else "", answer)
+    else:
+        text = read_refusal(answer).said[:_DETAIL_LIMIT]
+    held = _plan_held_here(answer, code)
+    if held:
+        # A wall for a plan this computer counts the caller as holding, in
+        # whatever words: never the wall's own, which offer that plan.
+        return Miss("refused", PLAN_NOT_COUNTED_CODE, plan_record_fix(held))
     if why in CAUSES:
         return Miss(why, code, text)
     if code in SIGNED_OUT_CODES:
@@ -290,6 +514,36 @@ def classify_answer(answer: Any) -> Miss | None:
     if not code or code in UNANSWERED_CODES or answer.get("retryable") is True:
         return Miss("unanswered", code, text)
     return Miss("refused", code, text)
+
+
+def held_plan_wall(answer: Any) -> Miss | None:
+    """The miss a plan wall in *answer* reads as when this computer counts
+    the caller as holding that plan (:func:`classify_answer`'s own reading),
+    else ``None``.  For a door that hands the servers' refusal on as they
+    wrote it: a wall is never handed to someone who holds its plan."""
+    if not isinstance(answer, dict):
+        return None
+    miss = classify_answer(answer)
+    return miss if miss is not None and miss.code == PLAN_NOT_COUNTED_CODE else None
+
+
+def _in_words(text: str, answer: dict[str, Any]) -> str:
+    """*text* when it is words for a person; otherwise the sentence the
+    servers put elsewhere in *answer* (an upgrade block's headline, then its
+    ``message``, then its ``detail``), or nothing.  A refusal's ``error`` can
+    be a bare code word ("update_required"), which would otherwise end the
+    door's own sentence as if it were one."""
+    if not text or any(ch.isspace() for ch in text):
+        return text
+    upgrade = answer.get("upgrade")
+    for said in (
+        upgrade.get("headline") if isinstance(upgrade, dict) else None,
+        answer.get("message"),
+        answer.get("detail"),
+    ):
+        if _sentence(said):
+            return _sentence(said)[:_DETAIL_LIMIT]
+    return ""
 
 
 def classify_transport_error(exc: BaseException, *, host: str | None = None, probe: bool = True) -> Miss:
@@ -390,7 +644,7 @@ def sentence(
     cause, fix = _cause_and_fix(miss, feature)
     if miss.cause == "refused" and not miss.detail:
         cause += " and gave no reason"
-        fix = "wait a minute"
+        fix = fix or "wait a minute"
     out = f"{_cap(on_the_line).rstrip('. ')}. Kiln can't {cannot.strip()} right now because {cause}, so it {wont.strip().rstrip('.')}."
     if miss.cause == "refused" and miss.detail:
         out += f" {_sentence_of(miss.detail)}"
@@ -401,10 +655,39 @@ def sentence(
 
 
 def _cause_and_fix(miss: Miss, feature: str) -> tuple[str, str]:
-    """What *miss* reads as, and what fixes it."""
+    """What *miss* reads as, and what fixes it.  A no-answer said again
+    from an earlier ask says so, and the wait is the real one."""
     if miss.cause == "signed_out" and miss.code == SESSION_EXPIRED_CODE:
         return _SESSION_EXPIRED
-    return _CAUSE_CLAUSE[miss.cause].format(feature=feature), _FIX[miss.cause]
+    cause, fix = _CAUSE_CLAUSE[miss.cause].format(feature=feature), _FIX[miss.cause]
+    if miss.cause == "refused" and miss.code in VERSION_FLOOR_CODES:
+        fix = _UPDATE_FIX
+    if miss.cause == "unanswered" and miss.retry_after_s > 0:
+        cause += " when last asked"
+        fix = f"wait about {_minutes(miss.retry_after_s)}"
+    return cause, fix
+
+
+def _minutes(seconds: float) -> str:
+    """*seconds* as whole minutes, rounded up, never fewer than one."""
+    whole = max(1, math.ceil(seconds / 60))
+    return f"{whole} minute" if whole == 1 else f"{whole} minutes"
+
+
+#: Said after the fix to someone this install has never signed in for.
+FREE_ACCOUNT_NOTE = " (a free account is enough)"
+#: Signed-out codes from someone who already has an account: a session that
+#: ran out, and a sign-in Kiln's servers would not take.
+_HAS_AN_ACCOUNT = frozenset({SESSION_EXPIRED_CODE, "KILN_AUTH_REJECTED"})
+
+
+def free_account_note(miss: Miss | None) -> str:
+    """:data:`FREE_ACCOUNT_NOTE` when *miss* is someone who never signed in,
+    to end a free answer's *then* with; ``""`` for every other miss,
+    including an account whose session ran out or was not taken."""
+    if isinstance(miss, Miss) and miss.cause == "signed_out" and miss.code not in _HAS_AN_ACCOUNT:
+        return FREE_ACCOUNT_NOTE
+    return ""
 
 
 def clause(miss: Miss, *, feature: str, cannot: str, then: str = "try again") -> str:
@@ -414,18 +697,79 @@ def clause(miss: Miss, *, feature: str, cannot: str, then: str = "try again") ->
     cause, fix = _cause_and_fix(miss, feature)
     if miss.cause == "refused":
         cause = f"{cause}: {miss.detail.rstrip('. ')}" if miss.detail else f"{cause} and gave no reason"
-        fix = "" if miss.detail else "wait a minute"
+        if miss.code not in VERSION_FLOOR_CODES:
+            fix = "" if miss.detail else "wait a minute"
     out = f"Kiln can't {cannot.strip()} right now ({cause})"
     if fix:
         out += f"; {fix} and {then.strip().rstrip('.')}"
     return out
 
 
-def fields(miss: Miss | None) -> dict[str, str]:
-    """The machine-readable twin of the sentence, to splat beside it."""
+def fields(miss: Miss | None) -> dict[str, Any]:
+    """The machine-readable twin of the sentence, to splat beside it, with
+    ``retry_after_s`` (whole seconds) for a no-answer said again."""
     if miss is None:
         return {}
-    return {"why": miss.cause, "why_code": miss.code, "why_detail": miss.detail}
+    out = {"why": miss.cause, "why_code": miss.code, "why_detail": miss.detail}
+    if miss.retry_after_s > 0:
+        out["retry_after_s"] = math.ceil(miss.retry_after_s)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# asking briefly, for a door with a basic answer of its own
+# ---------------------------------------------------------------------------
+
+#: How long an ask waits, at most, when the door asking has a basic answer of
+#: its own to give instead.
+CONSULT_TIMEOUT_S: float = 4.0
+#: After Kiln's servers leave such an ask unanswered, how long every such ask
+#: leaves them alone and gives its basic answer at once.
+SERVICE_BACKOFF_S: float = 300.0
+
+_service_down_until: float = 0.0
+_service_down_miss: Miss | None = None
+
+
+def ask_briefly(ask: Callable[[float], Any], *, host: str | None = None) -> tuple[Any, Miss | None]:
+    """Ask Kiln's servers once, for a door that has a basic answer of its own.
+
+    *ask* makes the request, waiting at most the seconds it is handed
+    (:data:`CONSULT_TIMEOUT_S`), and returns what came back.  The result is
+    ``(what came back, None)`` when the servers gave any answer at all (an
+    answer, a refusal, a sign-in wall: the door reads it), or ``(None,
+    miss)`` when none came: this computer offline, or the servers silent.
+
+    Once the servers leave an ask unanswered, every ask made through here
+    gets that miss at once for :data:`SERVICE_BACKOFF_S`, said with the time
+    left before Kiln asks again (:attr:`Miss.retry_after_s`): a hung server
+    costs one short wait, not one per door.  An offline computer, a sign-in
+    and a refusal are asked again at once, since each answers at once and
+    the change that fixes it is the person's.  *host* is where the request
+    went, to tell offline from silent.  Never raises.
+    """
+    wait = _service_down_until - time.monotonic()
+    if wait > 0:
+        last = _service_down_miss or Miss("unanswered", code="SERVER_UNREACHABLE")
+        return None, Miss(last.cause, last.code, last.detail, retry_after_s=wait)
+    try:
+        answer = ask(CONSULT_TIMEOUT_S)
+    except Exception as exc:  # noqa: BLE001 -- the network is a miss, never a traceback
+        logger.debug("served ask failed", exc_info=True)
+        return None, _no_answer(classify_transport_error(exc, host=host))
+    if isinstance(answer, dict) and answer.get("code") == "SERVER_UNREACHABLE":
+        return None, _no_answer(classify_answer(answer) or Miss("unanswered", code="SERVER_UNREACHABLE"))
+    return answer, None
+
+
+def _no_answer(miss: Miss) -> Miss:
+    """*miss*, after leaving Kiln's servers alone for a while when it is
+    their silence (:func:`ask_briefly`)."""
+    global _service_down_until, _service_down_miss
+    if miss.cause == "unanswered":
+        _service_down_until = time.monotonic() + SERVICE_BACKOFF_S
+        _service_down_miss = miss
+    return miss
 
 
 # ---------------------------------------------------------------------------
@@ -449,23 +793,36 @@ def envelope_for_transport(
     }
 
 
+#: How Kiln's servers start the 404 for a tool they do not have.
+_UNKNOWN_TOOL = "Unknown tool:"
+#: What a miss carries for such a tool, in place of the servers' words.
+_NOT_SERVED_HERE_DETAIL = "these servers do not have that answer yet"
+
+
 def envelope_for_http(tool_name: str, status: int, body: Any, *, kind: str | None = None) -> dict[str, Any]:
     """The envelope for an HTTP error answer.
 
     A body that already is an error envelope (a code and a sentence of the
-    server's own) comes back untouched: the server built it for this call
-    and this side has no better words.  FastAPI's bare ``{"detail": ...}``
-    -- which used to come back as-is, with no field that marked it an
-    error -- and a body that is not JSON at all are worded here.
+    server's own) comes back as the server built it, except that an
+    ``error`` holding a code word gets the person's sentence there and the
+    word is kept (:func:`in_words`; with no words of its own, the door's
+    sentence for the miss).  FastAPI's bare ``{"detail": ...}`` and a body
+    that is not JSON at all are worded here.  A 404 for a tool the servers
+    do not have is no answer, never a ruling, and its words (the tool's
+    name) are not repeated.
     """
     if isinstance(body, dict) and any(k in body for k in ("status", "success", "error", "code")):
-        return body
+        return tool_answer_in_words(tool_name, body, kind=kind)
     detail = ""
     if isinstance(body, dict):
         raw = body.get("detail")
         detail = raw if isinstance(raw, str) else (json.dumps(raw) if raw is not None else "")
     if status == 401:
         miss = Miss("signed_out", "KILN_AUTH_REJECTED", detail)
+    elif status == 404 and detail.startswith(_UNKNOWN_TOOL):
+        # The servers do not have this tool (yet): nobody ruled on the ask,
+        # and the tool's name is not words for a person.
+        miss = Miss("unanswered", "NOT_SERVED_HERE", _NOT_SERVED_HERE_DETAIL)
     elif status >= 500:
         miss = Miss("unanswered", "KILN_API_HTTP_ERROR", detail)
     elif status == 429:
@@ -487,6 +844,16 @@ def envelope_for_http(tool_name: str, status: int, body: Any, *, kind: str | Non
 
         out.update(signin_hint_fields())
     return out
+
+
+def tool_answer_in_words(tool_name: str, answer: Any, *, kind: str | None = None) -> Any:
+    """A served tool's *answer* as a person may be shown it (:func:`in_words`):
+    a refusal whose ``error`` is a code word and that has no words of its own
+    gets the tool's sentence for its miss.  Every other answer as it is."""
+    if not isinstance(answer, dict) or answer.get("success") is True or not code_word(answer.get("error")):
+        return answer
+    miss = classify_answer(answer) or Miss("refused")
+    return in_words(answer, default=_tool_sentence(tool_name, miss, kind))
 
 
 def _tool_sentence(tool_name: str, miss: Miss, kind: str | None = None) -> str:
@@ -512,13 +879,20 @@ HOSTED_DOORS: dict[str, tuple[str, str]] = {
     "kiln.server": ("served_answer", "the paid-tool manifest stubs and the served door every bridge uses"),
     "kiln.served_public": ("served_answer", "public design and analysis tools a signed-in install runs on Kiln's servers; a miss runs the tool here and says why once per cause"),
     "kiln._pro_motion_bridge": ("served_answer", "head-motion plans; a miss is worded by the Bambu doors"),
+    "kiln.printers.motion_walk": ("own_vocabulary", "owner-walked home and park, one step per ask; a refusal or a miss is said in the walk's own words and nothing is sent"),
     "kiln._pro_cutter_bridge": ("served_answer", "blade status for the pre-flight; cut reports are fire-and-forget"),
     "kiln._pro_nozzle_bridge": ("served_answer", "the pre-print nozzle-life verdict for the pre-flight, a start and a slice; the nozzle on record, for the pre-flight's comparison and for the size a check or a slice runs with"),
     "kiln._pro_placement_bridge": ("served_answer", "the plate-clearance verdict for slicing beside a part left on the plate"),
+    "kiln._pro_adaptive_bridge": ("served_answer", "Kiln's adaptive slicing settings tuned to one material, the layer plan built from them and the list of materials it tunes, free at every plan, asked per call and kept nowhere; a miss plans with generic settings worked out from the nozzle size, marks the answer basic and says why in one line, never as tuned"),
+    "kiln._pro_speed_plan_bridge": ("served_answer", "the speeds Kiln chooses by height for a slice asked with them, or for a running print asked with them; a miss slices nothing, or starts no schedule, and says which of the four it was, and the person's own ranges and schedules never come here"),
     "kiln._pro_cost_bridge": ("served_answer", "cost intelligence for a print file's estimate; the estimate itself is the floor"),
     "kiln._pro_melt_bridge": ("served_answer", "a printer's own melt rates for a slice; the material's cautious figure is the floor"),
     "kiln._pro_material_rules_bridge": ("served_answer", "whether a material meets the rules a part must meet; a miss judges no requirement met"),
+    "kiln._pro_environment_bridge": ("served_answer", "whether one material suits where a part will live, free on every plan for a signed-in account and kept nowhere; a miss gives no verdict and the door says the part is unchecked for that environment, never that it is recommended"),
+    "kiln._pro_file_weight_bridge": ("served_answer", "the filament weight of a G-code file from another slicer, free with an account; a miss leaves the weight out, sends the file anyway and says why in one line"),
+    "kiln._pro_substitution_bridge": ("served_answer", "which filaments can stand in for one material, ranked with their trade-offs, free on every plan for a signed-in account and kept nowhere; a miss lists the same family from the bundled catalog, unranked and with no score, trade-off or price, names no best, and says why in one line"),
     "kiln._pro_fault_bridge": ("served_answer", "what one printer fault code means and how to clear it; a miss keeps the code's family line and says why once"),
+    "kiln._pro_leveling_bridge": ("served_answer", "the next step of a bed leveling and its verdict, free on every plan for a signed-in account and kept nowhere; a miss sends the one plain leveling command, answers unconfirmed and says why, never leveled"),
     "kiln._pro_ams_bridge": ("served_answer", "the check an AMS dryer START passes before it is sent; a miss sends nothing, and a stop never needs it"),
     "kiln.start_narrative": ("served_answer", "what one Bambu model's print start looks like; a miss keeps the generic line and says why instead of pointing at a sign-in the install already has"),
     "kiln._pro_guide_bridge": ("served_answer", "one step of the maker's repair guide; a miss points at the maker's own pages and never claims the maker has no guide"),
@@ -527,18 +901,23 @@ HOSTED_DOORS: dict[str, tuple[str, str]] = {
     "kiln.plugins.fleet_tools": ("served_answer", "fleet routing, and the plate room beside printer suggestions, on an install without the router; a miss routes nothing and leaves room unknown, said once"),
     "kiln._pro_fleet_fill_bridge": ("served_answer", "copies of one part across the printers (Kiln Business), worked out from the plates the install reads and kept nowhere; a miss plans and queues nothing and points at one printer's copies"),
     "kiln._pro_camera_bridge": ("served_answer", "whether a printer model ships with a camera, for always allow; a miss asks the person instead"),
-    "kiln._pro_catalogue_bridge": ("served_answer", "one printer's catalogue record (limits, variants, spec sheet) at setup, kept on this computer; a miss is the record last kept, else the generic floor, said once at setup"),
+    "kiln._pro_catalog_bridge": ("served_answer", "one printer's catalog record (limits, variants, spec sheet) at setup, kept on this computer; a miss is the record last kept, else the generic floor, said once at setup"),
     "kiln._pro_decoration_bridge": ("served_answer", "a saved decoration's memory (what printed well, versions, rollback), worked out on Kiln's servers and written into the decoration's own folder; a miss changes nothing on disk, and applying uses the standard settings"),
-    "kiln._pro_material_bridge": ("served_answer", "one material's catalogue record (a family's brand figures) the first time a door asks, kept on this computer; a miss is the record last kept, else the family's own range for a brand, each door saying why"),
+    "kiln._pro_material_bridge": ("served_answer", "one material's catalog record (a family's brand figures) the first time a door asks, kept on this computer; a miss is the record last kept, else the family's own range for a brand, each door saying why"),
     "kiln._pro_fleet_materials_bridge": ("served_answer", "a material answer across several machines (Kiln Business), from the rows the install sends and kept nowhere; a miss gives no cross-machine answer and says why, and one machine's own answer is never asked for"),
-    "kiln._pro_print_fix_bridge": ("served_answer", "Kiln Pro's filament for a print refused because the printer cannot melt the one chosen: the closest ones it can melt, checked against the part's saved goal, asked only when the signed-in plan includes Kiln Pro and kept nowhere; a miss says why once and the refusal stands with the filaments the printer runs, never a filament Kiln did not check"),
-    "kiln._pro_material_pick_bridge": ("served_answer", "Kiln Pro's material pick for one part, asked only when the signed-in plan includes it and kept nowhere; a miss answers with the safety floor and its warnings"),
-    "kiln._pro_orientation_bridge": ("served_answer", "Kiln Pro's order of one part's print poses, asked once per part only when the signed-in plan includes it and kept nowhere; a miss ranks by bed contact"),
+    "kiln._pro_print_fix_bridge": ("served_answer", "Kiln Pro's filament for a print refused because the printer cannot melt the one chosen: the closest ones it can melt, checked against the part's saved goal, asked only when the signed-in plan includes Kiln Pro and kept nowhere; a miss says why once and the refusal stands with the filaments the printer runs, never a filament Kiln did not check. The same door says whether a loaded filament suits the part's saved goal when the one a print needs is not loaded, asked at every signed-in plan for a filament that would be unsafe for the part; a miss is said beside the offer, which keeps its hedge"),
+    "kiln._pro_material_pick_bridge": ("served_answer", "Kiln's material pick for one part on every signed-in plan (Kiln Pro's own pick when the plan includes it), kept nowhere; a miss picks nothing: it lists the plastics the printer can melt with the part's cautions and says why"),
+    "kiln._pro_routing_bridge": ("served_answer", "the material pick for an intent and the material list behind it, free at every plan and kept nowhere; a miss picks nothing, lists the plastics the printer can melt (or each material's name and category) with the food and skin cautions, and says why once"),
+    "kiln._pro_material_pairing_bridge": ("served_answer", "whether two materials share one dual-extrusion print, and the multi-material check a compose makes; a miss answers from the nozzle temperature ranges alone, marked basic, never says a pair is compatible, still refuses the pairs that must never share a print and purges conservatively"),
+    "kiln._pro_finishing_bridge": ("served_answer", "how to finish, paint and strengthen a print in one plastic, and that plastic's strengthening tips for the print diagnostic, free on every plan for a signed-in account and kept nowhere; every technique named carries its safety note, and a miss still names each finish of the plastic with its safety note from the bundled cautions table (one general step with its note for a plastic not listed), marked basic, gives the diagnostic no tip and says why in one line, never a tool, paint or strength figure"),
+    "kiln._pro_material_limits_bridge": ("served_answer", "one plastic's design limits (how steep a face may lean, how far a bridge may span, how thin a wall and a pin may go) for every design check, the printability check and a slice's support threshold, free at every plan, asked per plastic and scenario and kept for the process; a miss checks against the general figures, marks them general, says why once per cause and never calls them the plastic's own. Also what Kiln's own slice keeps at a nozzle (the thinnest wall and pin), for the printability check's stop on a feature the slice leaves out, asked per nozzle with no plastic named; a miss stops nothing, warns from the general minimum wall about the thin walls and pins the slice may leave out, and says in one line why and how to get Kiln's exact check"),
+    "kiln._pro_printability_bridge": ("served_answer", "Kiln Pro's printability check of one part, asked through the served analyze_printability door only when the signed-in plan includes it, kept per file for the process; a miss keeps the check made on this computer, every report carries why, and the verdict says it in words once a session"),
+    "kiln._pro_orientation_bridge": ("served_answer", "Kiln Pro's order of one part's print poses, asked once per part only when the signed-in plan includes it and kept nowhere; a miss ranks by bed contact; auto_orient_model names the cause on every miss and says why in words once a session, and the stability check and the design audit, which rank poses too, take the floor quietly"),
     "kiln._pro_decorate_bridge": ("served_answer", "what Kiln's servers add to a decoration: a depth raised to one that shows (everyone), a recess under a bottom-face decoration (Kiln Pro, asked only when the signed-in plan includes it) and a QR code for a part (Kiln Pro); a miss carves here as always and says why once, and a QR code writes nothing and says which of the four it was"),
     "kiln._pro_arrival_pose_bridge": ("served_answer", "which way up a model that just arrived stands, free at every tier, asked once per arrival and kept nowhere; a miss shows the part exactly as it arrived and says why"),
     "kiln._pro_recovery_bridge": ("served_answer", "Kiln Pro's plan for one failed print (session plan with its G-code, or fix plan), asked only when the signed-in plan includes it and kept nowhere; a miss answers with the safe floor and says why once"),
     "kiln._pro_load_bridge": ("served_answer", "what one part can carry, asked per part and kept nowhere; a miss gives no figure and the door says the part is unchecked, never that it holds"),
-    "kiln._pro_assembly_bridge": ("served_answer", "an assembly's moving joints posed through their ranges (every plan, all of a validation's joints in one request), which of a composed assembly's parts print as one piece (every plan, in that same request; a miss leaves the pieces unsaid, says why once in the compose reply, and the 3D stage shows the file the way it shows any other) and Kiln Pro's answers for its joints (the glue for a glued joint, the hole a machine screw threads into, the gap for parts that move; only when the signed-in plan includes Kiln Pro), each asked once per validation; a miss leaves the joints unswept and checked against the standard rules only and says why once, never that they pass, and a paying caller is never pitched the plan they hold"),
+    "kiln._pro_assembly_bridge": ("served_answer", "an assembly's moving joints posed through their ranges (every plan, all of a validation's joints in one request), which of a composed assembly's parts print as one piece (every plan, in that same request; a miss leaves the pieces unsaid, says why once in the compose reply, and the 3D stage shows the file the way it shows any other) and Kiln Pro's answers for its joints (the glue for a glued joint, the hole a machine screw threads into, the gap for parts that move; only when the signed-in plan includes Kiln Pro), each asked once per validation; a miss leaves the joints unswept and checked against the standard rules only, says why once and that each moving joint's gap was not checked, never that they pass, and a paying caller is never pitched the plan they hold"),
     "kiln._pro_mechanism_bridge": ("served_answer", "a mechanism declared on an assembly record played through one cycle at compose (every plan, once per compose): each part's pose at each driver pose, each slide's stroke, and whether any two parts meet, kept beside the composed file; a miss shows the parts as modelled, says nothing about where they meet and says why once, never that they are clear"),
     "kiln._pro_relief_bridge": ("served_answer", "the sculpted relief for a photo pressed into a part, free at every tier; a miss carves the basic relief here and the decoration's reply says so once"),
     "kiln._pro_simplify_bridge": ("served_answer", "a mesh simplified on Kiln's servers, free on every plan, on an install with no simplifier of its own: the file goes up and the simplified file comes back; a miss writes nothing, leaves the file as it was and says which cause it was, never that the mesh was simplified"),
@@ -546,6 +925,7 @@ HOSTED_DOORS: dict[str, tuple[str, str]] = {
     "kiln._pro_goal_bridge": ("served_answer", "a model made on this computer joining the goal it names, in the person's Kiln account: the model goes up, the goal records it with where it came from and compares it with the goal's pictures; a miss says the make stands, was not added to the goal and was not compared, never joined or matching; a model from outside Kiln that names no goal opens one there the same way (the goal is kept, never the model), an install never signed in is told in one line what signing in keeps, and a miss says the model is here and was not recorded; a model Kiln made here that names no goal opens one from the tool that made it, its fingerprint and the call's naming words, cleaned and capped, never the model or its source: a miss leaves the make as it was and says once per session what was not done, never that no safety note applies"),
     "kiln._pro_goal_material_bridge": ("served_answer", "the filament a saved goal's part printed in, told to the goal in the person's account as the print starts, free at every tier; a door that named the goal says a miss once in its reply and the print runs as started, a start no door waits on records nothing on a miss"),
     "kiln._pro_order_bridge": ("served_answer", "ordering a print from a print service on an install with no order service of its own (materials, a quote, placing, tracking and cancelling an order, the order history), kind action: a quote not given is no quote and an order not placed is said so, never read as placed; the servers' own refusal rides whole with its details"),
+    "kiln._pro_limits_bridge": ("served_answer", "one step of the printer session's second lesson (a test print made, its sliced files read, the person's readings kept, what is on record said back), free with an account and kept in it; a miss keeps nothing, says which of the four it was once in the session's own words, and the session stays where it was so the same step can be asked again"),
     "kiln._pro_printer_checkin_bridge": ("infrastructure", "one question about a printer, asked for after a print ends on it and never by the person; a miss of any cause (offline, signed out, no answer, refused) asks nothing and says nothing, keeps what was kept, and the next ending asks again"),
     "kiln.history_courier": ("served_answer", "design history pushed to, pulled from and cloned out of the person's account; a miss moves nothing and the history on this computer is untouched"),
     "kiln.stage_link": ("served_answer", "browser stage links; the four served causes word through here, the local stage is the floor"),
@@ -561,6 +941,7 @@ HOSTED_DOORS: dict[str, tuple[str, str]] = {
     "kiln.cli.spend_caps_commands": ("own_vocabulary", "spend caps CLI: a terminal door with its own errors"),
     "kiln.plugins.tier_diagnostic_tools": ("infrastructure", "names the host in prose only; reads local state"),
     "kiln.runtime_env": ("infrastructure", "names the host in prose only"),
+    "kiln.cli.app_wiring": ("infrastructure", "names the connector addresses the installer writes into an AI app's settings; it asks the servers nothing"),
     "kiln.errors": ("infrastructure", "names the host in prose only"),
     "kiln.api_device": ("infrastructure", "device headers for the served door; sends nothing itself"),
 }
@@ -589,21 +970,35 @@ def _sentence_of(text: str) -> str:
 
 __all__ = [
     "CAUSES",
+    "CONSULT_TIMEOUT_S",
+    "ERROR_WORD_KEY",
+    "FREE_ACCOUNT_NOTE",
     "HOSTED_DOORS",
     "KINDS",
     "LOCAL_FAULT_CODE",
     "Miss",
+    "NO_REASON_GIVEN",
+    "Refusal",
     "SESSION_EXPIRED_CODE",
     "SIGNED_OUT_CODES",
+    "SERVICE_BACKOFF_S",
     "UNANSWERED_CODES",
+    "VERSION_FLOOR_CODES",
+    "WORDS_FOR_CODE",
+    "ask_briefly",
     "classify_answer",
     "classify_transport_error",
     "clause",
+    "code_word",
     "envelope_for_http",
     "envelope_for_transport",
     "fields",
+    "free_account_note",
+    "in_words",
     "kind_of_tool",
     "local_fault",
+    "read_refusal",
     "sentence",
     "story_for_tool",
+    "tool_answer_in_words",
 ]

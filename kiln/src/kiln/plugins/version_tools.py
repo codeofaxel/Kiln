@@ -19,6 +19,7 @@ import logging
 from contextlib import ExitStack
 from typing import Any
 
+from kiln import plain_words as _plain_words
 from kiln.errors import HostedUnavailableError
 from kiln.tool_annotations import creates, destructive, read_only
 from kiln.version_numbers import numbers_lock
@@ -117,23 +118,32 @@ def _versioned_recipe_path(design_dir: str, version: int) -> str:
     return os.path.join(design_dir, f".kiln_recipe.v{version}.json")
 
 
-def _after_save_here(design_id: str, missing: ImportError) -> dict:
-    """What a version saved on an install without kiln-pro adds to its answer.
+def _after_save_here(result: dict, design_id: str, read: Any, missing: ImportError) -> None:
+    """What a version saved on an install without kiln-pro adds to *result*.
 
-    This computer's history records the version and, when the person turned
+    A version saved from its model file (*read*: its recipe, when the door
+    reads the file it was handed) first joins its goal in the person's Kiln
+    account (:func:`kiln._pro_goal_bridge.join_saved`), so what comes back
+    beside the kept copy is there before anything is pushed.  Then this
+    computer's history records the version and, when the person turned
     automatic saving on in their Kiln account, saves it there too
     (:func:`kiln.history_courier.after_local_save`).  *missing* is the
     ImportError the save's kiln-pro step raised: only one saying kiln-pro
     itself is not installed counts.  kiln-pro records and saves its own
-    versions, so an ImportError from inside its step adds nothing here.
+    versions and reads their files itself, so an ImportError from inside its
+    step adds nothing here and nothing is sent.
     """
     import sys
 
     if (missing.name or "").split(".")[0] != "kiln_pro" or sys.modules.get("kiln_pro") is not None:
-        return {}
+        return
+    if read is not None:
+        from kiln._pro_goal_bridge import join_saved
+
+        join_saved(result, read.brief_id or "", read.stl_path or "")
     from kiln.history_courier import after_local_save
 
-    return after_local_save(design_id)
+    result.update(after_local_save(design_id))
 
 
 #: Said when a version was kept on this computer but its history record did
@@ -163,9 +173,10 @@ def _file_version_here(
 
     With kiln-pro on this computer: its provenance when *enrich* is given,
     then the design's branch record (:func:`_register_on_branch`).  Without
-    it: this computer's history, and the person's account when they turned
-    automatic saving on (:func:`_after_save_here`).  Every door in this
-    module that saves a version files it here.
+    it: the version's goal in the person's Kiln account when *enrich* is
+    given, then this computer's history, and the person's account when they
+    turned automatic saving on (:func:`_after_save_here`).  Every door in
+    this module that saves a version files it here.
     """
     try:
         from kiln_pro.bridge import pro_features
@@ -184,7 +195,7 @@ def _file_version_here(
                 result["warnings"] = [*(result.get("warnings") or []), *registration["warnings"]]
     except ImportError as missing:
         saving.close()
-        result.update(_after_save_here(design_id, missing))
+        _after_save_here(result, design_id, recipe if enrich is not None else None, missing)
 
 
 def _register_on_branch(
@@ -285,6 +296,7 @@ class _VersionToolsPlugin:
             parent_version_id: str = "",
             goal_id: str = "",
             intent_hash: str = "",
+            gcode_path: str = "",
         ) -> dict:
             """Save a new version of a parametric design.
 
@@ -323,11 +335,30 @@ class _VersionToolsPlugin:
                 intent_hash: Optional content hash of the brief's derived
                     intent payload, paired with ``goal_id``.  Same
                     inheritance fall-back as ``goal_id``.
+                gcode_path: Optional sliced file of this version (G-code, or
+                    a 3MF carrying a sliced plate).  The slicer's own time
+                    estimate in it is kept on the version, and the reply's
+                    ``print_time`` says it ("About 3h 1m, the slicer's
+                    estimate.").  A file stating no time keeps nothing.  A
+                    ``slicer_estimate`` in ``provenance`` is never kept: the
+                    estimate is read from the file.  The person's own speed
+                    ranges the file was sliced with (``speed_by_height``) are
+                    kept the same way, from Kiln's record of that slice on
+                    this computer, and the reply's ``sliced_speeds`` says
+                    them; a ``speed_by_height`` in ``provenance`` is never
+                    kept.
 
             Returns:
                 The saved version record including version number, diff, and
                 parent information.  Pro users also get provenance,
                 mesh_fingerprint, and mesh_diff with regression warnings.
+                A version saved with ``stl_path`` and a goal (named here or
+                inherited) joins that goal in the person's Kiln account:
+                ``saved_goal`` says whether it did, with the goal's
+                ``safety_notes`` when it holds any, and for a model with
+                separate parts ``motion`` says whether a stage plays it.  A
+                version that could not join says why in ``saved_goal``; it
+                is saved here either way.
             """
             import kiln.server as _srv
             if err := _srv._check_auth("cache"):
@@ -336,6 +367,18 @@ class _VersionToolsPlugin:
             import difflib
 
             from kiln.curve_resolution import apply_rule
+            from kiln.slicer_estimate import RECORD_KEY, estimate_sentence, keep_estimate
+            from kiln.speed_by_height import RECORD_KEY as SPEED_BY_HEIGHT_KEY
+            from kiln.speed_by_height import keep_wish, wish_sentence
+
+            # The slicer's estimate is read from the version's own sliced
+            # file, and the speed ranges that file was sliced with from
+            # Kiln's record of the slice: neither is taken from a caller's
+            # provenance.
+            if isinstance(provenance, dict):
+                provenance = {
+                    k: v for k, v in provenance.items() if k not in (RECORD_KEY, SPEED_BY_HEIGHT_KEY)
+                } or None
 
             # Keep the source the part was compiled from: Kiln's engine
             # wrote its curve rule into it, so the kept copy carries it too
@@ -430,6 +473,9 @@ class _VersionToolsPlugin:
                     recipe.brief_id = goal_id or parent.brief_id
                     recipe.intent_hash = intent_hash or parent.intent_hash
 
+                recipe.provenance = keep_wish(
+                    keep_estimate(recipe.provenance, gcode_path or None), gcode_path or None,
+                )
                 taken = recipe.version
                 saved_path = save_recipe(recipe, design_directory)
                 if diff_text and recipe.version != taken:
@@ -456,6 +502,10 @@ class _VersionToolsPlugin:
                         "intent_hash": recipe.intent_hash,
                     },
                 }
+                if (print_time := estimate_sentence(recipe.provenance)) is not None:
+                    result["version"]["print_time"] = print_time
+                if (sliced_speeds := wish_sentence(recipe.provenance)) is not None:
+                    result["version"]["sliced_speeds"] = sliced_speeds
                 if left_out:
                     # Stated names this version's source does not set: they
                     # describe another source, so they are not recorded.
@@ -488,10 +538,10 @@ class _VersionToolsPlugin:
                 except ImportError:
                     return result
             except HostedUnavailableError as exc:
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.exception("save_design_version failed")
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             finally:
                 saving.close()
 
@@ -530,10 +580,10 @@ class _VersionToolsPlugin:
                     filters={"design_id": design_id, "limit": limit},
                 )
             except HostedUnavailableError as exc:
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.exception("list_design_versions failed")
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Diff design versions"))
         def diff_design_versions(version_id_a: str, version_id_b: str) -> dict:
@@ -549,9 +599,14 @@ class _VersionToolsPlugin:
                 version_id_b: The "to" version in ``design_id:N`` format.
 
             Returns:
-                A unified diff string showing changes from version A to B.
+                A unified diff string showing changes from version A to B,
+                and ``print_time_change`` when both versions keep the
+                slicer's estimate ("At the sliced speed, the slicer's estimate
+                went from about 2h 50m to about 3h 1m, 11m longer.").
             """
             import difflib
+
+            from kiln.slicer_estimate import estimate_change
 
             try:
                 design_id_a, ver_a = _parse_version_ref(version_id_a)
@@ -574,14 +629,17 @@ class _VersionToolsPlugin:
                         tofile=version_id_b,
                     )
                 )
-                return {"ok": True, "diff": "".join(diff_lines)}
+                result = {"ok": True, "diff": "".join(diff_lines)}
+                if (change := estimate_change(recipe_a.provenance, recipe_b.provenance)) is not None:
+                    result["print_time_change"] = change
+                return result
             except HostedUnavailableError as exc:
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except ValueError as exc:
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.exception("diff_design_versions failed")
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=destructive("Roll back a design"))
         def rollback_design_version(design_id: str, to_version_id: str) -> dict:
@@ -597,7 +655,13 @@ class _VersionToolsPlugin:
                     ``design_id:N`` ref to restore.
 
             Returns:
-                The newly created rollback version record.
+                The newly created rollback version record.  A target version
+                whose model is kept on the computer it was made on (it came
+                from the person's Kiln account without it), with no source
+                here to make it from, is refused with
+                ``MODEL_KEPT_ELSEWHERE`` and nothing changes; one with its
+                source is restored, and ``model_kept_elsewhere`` says where
+                its model is.
             """
             import kiln.server as _srv
             if err := _srv._check_auth("cache"):
@@ -613,6 +677,7 @@ class _VersionToolsPlugin:
                 part_facts,
                 save_recipe,
             )
+            from kiln.history_vault import model_kept_elsewhere
 
             saving = ExitStack()
             try:
@@ -637,6 +702,21 @@ class _VersionToolsPlugin:
                             f"Version {target_ver} of {design_id} is one piece of a split of it, "
                             f"not a version of the whole part, so {design_id} was not rolled back "
                             "to it and nothing changed. Roll back to a version of the whole part."
+                        ),
+                        "design_id": design_id,
+                        "changed": False,
+                    }
+
+                # A version whose model stayed on the computer that made it
+                # has nothing here to restore unless its source makes it.
+                elsewhere = model_kept_elsewhere(target_path)
+                if elsewhere is not None and not target_recipe.source_scad and not target_recipe.parts:
+                    return {
+                        "ok": False,
+                        "code": "MODEL_KEPT_ELSEWHERE",
+                        "error": (
+                            f"{elsewhere} There is nothing on this computer to roll back to, "
+                            f"so {design_id} was not rolled back and nothing changed."
                         ),
                         "design_id": design_id,
                         "changed": False,
@@ -689,6 +769,8 @@ class _VersionToolsPlugin:
                         "stl_path": new_recipe.stl_path,
                     },
                 }
+                if elsewhere is not None:
+                    result["version"]["model_kept_elsewhere"] = elsewhere
                 # A rollback is a new version: it is filed the way a save
                 # is, under the number on its recipe.
                 _file_version_here(result, design_id, new_recipe, new_recipe.source_scad, saving)
@@ -706,12 +788,12 @@ class _VersionToolsPlugin:
                 except ImportError:
                     return result
             except HostedUnavailableError as exc:
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except ValueError as exc:
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.exception("rollback_design_version failed")
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             finally:
                 saving.close()
 
@@ -729,15 +811,25 @@ class _VersionToolsPlugin:
 
             Returns:
                 The version record including source_scad, prompt,
-                parameters, notes, and parent_version.
+                parameters, notes, and parent_version, and ``print_time``
+                when the version keeps the slicer's estimate ("About 3h 1m
+                at the sliced speed, the slicer's estimate.").  ``sliced_speeds``
+                when it keeps the person's own speed ranges its file was
+                sliced with.  ``model_kept_elsewhere`` when the version
+                came from the person's Kiln account without its model (too
+                large for the account): its model is kept on the computer it
+                was made on, and the sentence says so, to tell as written.
                 Returns an error if the version does not exist.
             """
+            from kiln.history_vault import model_kept_elsewhere
+            from kiln.slicer_estimate import estimate_sentence
+            from kiln.speed_by_height import wish_sentence
 
             try:
                 design_id, ver = _parse_version_ref(version_id)
                 design_directory = _design_dir(design_id)
                 recipe, path = _load_versioned_recipe(design_directory, ver)
-                return {
+                result = {
                     "ok": True,
                     "version": {
                         "design_id": design_id,
@@ -754,13 +846,20 @@ class _VersionToolsPlugin:
                         "provenance": recipe.provenance,
                     },
                 }
+                if (print_time := estimate_sentence(recipe.provenance)) is not None:
+                    result["version"]["print_time"] = print_time
+                if (sliced_speeds := wish_sentence(recipe.provenance)) is not None:
+                    result["version"]["sliced_speeds"] = sliced_speeds
+                if (elsewhere := model_kept_elsewhere(path)) is not None:
+                    result["version"]["model_kept_elsewhere"] = elsewhere
+                return result
             except HostedUnavailableError as exc:
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except ValueError as exc:
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.exception("get_design_version failed")
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=read_only("Search design versions"))
         def search_design_versions(query: str, limit: int = 10) -> dict:
@@ -862,10 +961,10 @@ class _VersionToolsPlugin:
                     filters={"query": query, "limit": limit},
                 )
             except HostedUnavailableError as exc:
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.exception("search_design_versions failed")
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
 
         @mcp.tool(annotations=destructive("Keep a design on this computer"))
         def lock_design(design_id: str, locked: bool = True) -> dict:
@@ -901,12 +1000,23 @@ class _VersionToolsPlugin:
                     return {"ok": False, **answer}
                 return answer
             except HostedUnavailableError as exc:
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except ValueError as exc:
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
             except Exception as exc:
                 _logger.exception("lock_design failed")
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
+
+
+def _version_number(text: str) -> int:
+    """The version number in ``"3"`` or ``"v3"``.
+
+    :raises ValueError: If *text* is neither.
+    """
+    cleaned = text.strip()
+    if cleaned[:1] in ("v", "V"):
+        cleaned = cleaned[1:]
+    return int(cleaned)
 
 
 def _parse_version_ref(
@@ -915,7 +1025,8 @@ def _parse_version_ref(
     """Parse a version reference into ``(design_id, version_number)``.
 
     Accepts ``"design_id:N"`` or a plain integer string when
-    *default_design_id* is provided.
+    *default_design_id* is provided.  ``N`` may be written ``vN``, the
+    way replies label a version.
 
     :raises ValueError: If the reference cannot be parsed.
     """
@@ -923,13 +1034,13 @@ def _parse_version_ref(
         parts = ref.split(":", 1)
         design_id = parts[0].strip()
         try:
-            version = int(parts[1].strip())
+            version = _version_number(parts[1])
         except ValueError as exc:
             raise ValueError(f"Invalid version number in ref '{ref}'") from exc
         return design_id, version
     if default_design_id is not None:
         try:
-            return default_design_id, int(ref.strip())
+            return default_design_id, _version_number(ref)
         except ValueError as exc:
             raise ValueError(
                 f"Cannot parse version number from '{ref}'. "

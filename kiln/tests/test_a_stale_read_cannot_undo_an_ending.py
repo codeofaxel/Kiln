@@ -1,21 +1,10 @@
 """A status read that was already in flight cannot undo the ending it missed.
 
 Two doors write the outcome ledger's previous-state table from different
-threads: a Bambu's push callback files each frame as it lands, and every
-``get_state()`` -- the print watchdog, the monitors, the status tools --
-files what it read.  A read that began just before the printer's idle frame
-could be filed just after it, still saying "printing".  Taken as the latest
-word, that stale reading looked like a new print starting on the machine:
-
-* it cleared the cancel the ending was about to be classified by, so a print
-  the user cancelled was recorded a success; and
-* it re-armed the table, so the next ordinary read found the same ending
-  again, announced it a second time and recorded a second success under the
-  polled door's job name.
-
-Measured with a real Bambu adapter before the fix: two rows, both "success",
-for one cancelled print.  Each reading now carries the time it was taken, and
-one older than what the table holds changes nothing.
+threads: a push callback files each frame as it lands, and every
+``get_state()`` files what it read.  Each reading carries the time it was
+taken, and one older than what the table holds changes nothing, so one
+cancelled print is recorded once, as cancelled.
 """
 
 from __future__ import annotations
@@ -94,8 +83,7 @@ def test_a_read_filed_after_the_ending_leaves_the_cancel_and_the_ending_alone(
 
     monkeypatch.setattr(pm, "note_status_read", note_status_read)
 
-    # The ending is held between being filed and being classified, which is
-    # where the stale read used to land.
+    # The ending is held between being filed and being classified.
     def hold_the_ending(name: str) -> None:
         endings.append(name)
         if threading.current_thread() is main:

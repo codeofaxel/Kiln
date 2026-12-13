@@ -49,15 +49,30 @@ import time
 from pathlib import Path
 from typing import Any
 
+from kiln import plain_words as _plain_words
+from kiln.api_device import client_headers
+from kiln.served_answer import read_refusal
+
 logger = logging.getLogger(__name__)
 
-#: Refuse to move a model larger than this in either direction (the same
-#: ceiling the servers apply to an upload).
-MAX_MODEL_BYTES = 64 * 1024 * 1024
+#: The largest model Kiln's servers keep, so the largest one moved in either
+#: direction: a model past it is said here, never sent up to be refused.
+#: Every door on this computer that sends a model to them reads this one
+#: number.  Kiln's servers state it only in answer to a history push (the
+#: account's model limit), so this is a copy of their number, kept equal to it.
+MAX_MODEL_BYTES = 50 * 1024 * 1024
 #: The image door's ceiling.
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 _SENDABLE_MODEL_TYPES = frozenset({".stl", ".3mf", ".obj"})
+#: Tools whose answer reads only a model's triangles, so a large STL or OBJ
+#: may travel to them packed as a 3MF: the same triangles in a fraction of
+#: the bytes.  The file on this computer is never changed.
+_TRAVELS_PACKED = frozenset({"simplify_mesh_model"})
+#: Packing is tried past this size: the courier's own choice of when it pays
+#: for itself, not a limit of the servers'.
+_PACK_PAST_BYTES = 16 * 1024 * 1024
+_PACKABLE = frozenset({".stl", ".obj"})
 _SENDABLE_IMAGE_TYPES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".svg"})
 _KIND_SUFFIX = {"stl": ".stl", "3mf": ".3mf", "obj": ".obj", "step": ".step"}
 
@@ -163,6 +178,48 @@ def _known(token: str) -> dict | None:
     return entry if isinstance(entry, dict) else None
 
 
+def _packed_for_the_trip(tool: str, local: Path) -> Path | None:
+    """*local* packed as a 3MF, when *tool* takes one and the 3MF is smaller;
+    else ``None`` and the file travels as it is.
+
+    The packed copy is written into a folder made for this one trip, which
+    only this user can read, so it never lands on a file already there.  The
+    caller removes it with :func:`_unpack_after_the_trip`.
+    """
+    if tool not in _TRAVELS_PACKED or local.suffix.lower() not in _PACKABLE:
+        return None
+    folder: str | None = None
+    try:
+        if local.stat().st_size <= _PACK_PAST_BYTES:
+            return None
+        import tempfile
+
+        from kiln.generation.validation import export_3mf
+        from kiln.output_paths import kiln_temp_dir
+
+        folder = tempfile.mkdtemp(prefix="kiln-packed-", dir=kiln_temp_dir())
+        packed = Path(folder) / f"{local.stem}.3mf"
+        export_3mf(str(local), output_path=str(packed))
+        if packed.stat().st_size < local.stat().st_size:
+            return packed
+    except Exception:  # noqa: BLE001 - a file that will not pack travels as it is
+        pass
+    if folder is not None:
+        import shutil
+
+        shutil.rmtree(folder, ignore_errors=True)
+    return None
+
+
+def _unpack_after_the_trip(packed: Path | None) -> None:
+    """Remove a packed copy and the folder made for it."""
+    if packed is None:
+        return
+    import shutil
+
+    shutil.rmtree(packed.parent, ignore_errors=True)
+
+
 def token_for_path(path: str) -> str | None:
     """The make a file on this computer is the kept copy (or the look) of."""
     try:
@@ -257,7 +314,7 @@ def lay_notes_beside(
     try:
         resp = httpx.get(
             f"{(api or _api_base()).rstrip('/')}/api/artifact/{token}/notes",
-            headers={"Authorization": f"Bearer {bearer}"},
+            headers=client_headers({"Authorization": f"Bearer {bearer}"}),
             timeout=_NOTES_FETCH_TIMEOUT_S,
         )
         notes = resp.json().get("notes") if resp.status_code == 200 else None
@@ -301,7 +358,7 @@ def _fetch_look(token: str, kind: str) -> str | None:
     try:
         resp = httpx.get(
             f"{_api_base()}/api/artifact/{token}",
-            headers={"Authorization": f"Bearer {bearer}"},
+            headers=client_headers({"Authorization": f"Bearer {bearer}"}),
             timeout=_FETCH_TIMEOUT_S,
         )
     except Exception:  # noqa: BLE001 — a look is furniture, never a failed make
@@ -398,7 +455,7 @@ def _bring_documents(answer: dict) -> None:
         try:
             resp = httpx.get(
                 f"{_api_base()}/api/artifact/{token}",
-                headers={"Authorization": f"Bearer {bearer}"},
+                headers=client_headers({"Authorization": f"Bearer {bearer}"}),
                 timeout=_FETCH_TIMEOUT_S,
             )
             if resp.status_code != 200 or not resp.content:
@@ -518,7 +575,7 @@ def _bring_files(answer: dict, trip: dict | None) -> None:
         try:
             resp = httpx.get(
                 f"{_api_base()}/api/artifact/{token}",
-                headers={"Authorization": f"Bearer {bearer}"},
+                headers=client_headers({"Authorization": f"Bearer {bearer}"}),
                 timeout=_FILE_FETCH_TIMEOUT_S,
             )
             if resp.status_code != 200 or not resp.content:
@@ -659,6 +716,29 @@ def _without_server_files(answer: dict) -> dict:
     return answer
 
 
+def _told_about_the_file_given(answer: dict[str, Any], file_path: str) -> dict[str, Any]:
+    """*answer* told about the file the person gave, not the packed copy that
+    travelled (:func:`_packed_for_the_trip`): the size before is their own
+    file's, and a note about formats names it."""
+    name = os.path.basename(file_path)
+    try:
+        was = os.path.getsize(file_path)
+    except OSError:
+        return answer
+    out = dict(answer)
+    summary = out.get("summary")
+    if isinstance(summary, str) and " and the slimmer copy is " in summary:
+        rest = summary.split(" and the slimmer copy is ", 1)[1]
+        out["summary"] = f"{name} was {was / (1024 * 1024):.1f} MB and the slimmer copy is {rest}"
+        out["size_before_bytes"] = was
+    if out.get("format_note"):
+        if name.lower().endswith(".stl"):
+            out.pop("format_note")  # an STL in, an STL out: nothing to say
+        else:
+            out["format_note"] = f"Read {name} and wrote a binary STL, which carries no colors or materials."
+    return out
+
+
 def arrive(
     tool: str,
     answer: Any,
@@ -688,6 +768,8 @@ def arrive(
             return answer
         if answer.get("success") is False or answer.get("status") == "error":
             return answer
+        if trip and trip.get("packed_from"):
+            answer = _told_about_the_file_given(answer, trip["packed_from"][0])
         # Documents first: once saved here their paths are real, and the
         # sweep for server-only paths below leaves them alone.
         _bring_documents(answer)
@@ -790,9 +872,9 @@ def keep(artifact_token: str) -> dict[str, Any]:
             "code": "INVALID_INPUT",
             "tool": tool,
             "error": (
-                "keep_design takes the artifact_token of a make from Kiln's "
+                "`keep_design` takes the `artifact_token` of a make from Kiln's "
                 "servers (it is in that make's answer, under "
-                "made_on_kiln_servers)."
+                "`made_on_kiln_servers`)."
             ),
         }
     known = _known(token) or {}
@@ -810,7 +892,7 @@ def keep(artifact_token: str) -> dict[str, Any]:
     try:
         resp = httpx.post(
             f"{_api_base()}/api/artifact/{token}/keep",
-            headers={"Authorization": f"Bearer {bearer}"},
+            headers=client_headers({"Authorization": f"Bearer {bearer}"}),
             timeout=_UPLOAD_TIMEOUT_S,
         )
     except Exception as exc:  # noqa: BLE001
@@ -852,9 +934,10 @@ def keep(artifact_token: str) -> dict[str, Any]:
             "tool": tool,
             "error": (
                 f"The make was kept, but the file could not be saved to {folder}: "
-                f"{exc}. Fix that and call keep_design again; a make is only "
+                f"{_plain_words.said(exc)}. Fix that and call `keep_design` again; a make is only "
                 "charged once."
             ),
+            **_plain_words.detail_field(exc),
         }
     lay_notes_beside(token, path, bearer=bearer)
     _remember(token, kept=str(path), kind=kind)
@@ -936,11 +1019,33 @@ def _upload_miss(on_miss: Any, *, exc: BaseException | None = None, status: int 
         on_miss(Miss("refused", "KILN_API_HTTP_ERROR"))
 
 
+def _picture_refusal(tool: str, refused: Any) -> dict[str, Any]:
+    """The answer for a picture that was not sent because its hidden details
+    could not be removed (:class:`kiln.photo_privacy.PictureNotCleaned`).
+    Nothing reached Kiln's servers, so it names no served cause."""
+    from kiln.photo_privacy import NOT_CLEANED_CODE, not_cleaned_sentence
+
+    return {
+        "success": False,
+        "status": "error",
+        "code": NOT_CLEANED_CODE,
+        "tool": tool,
+        "error": not_cleaned_sentence(
+            getattr(refused, "name", ""), so="Kiln did not send it to its servers",
+            then="Save it as a JPEG or PNG and try again with that file.",
+        ),
+    }
+
+
 def _upload(
     route: str, path: Path, field_data: dict | None, token_key: str, *, on_miss: Any = None,
 ) -> tuple[str | None, str]:
     """POST one file; ``(token, "")`` or ``(None, sentence)``.  *on_miss*,
-    when given, is called with why there is no token (:func:`_upload_miss`)."""
+    when given, is called with why there is no token (:func:`_upload_miss`).
+
+    A picture goes without the details hidden in its file; one whose
+    details cannot be removed raises :class:`kiln.photo_privacy.PictureNotCleaned`
+    and nothing is sent."""
     import httpx
 
     bearer = _bearer()
@@ -951,11 +1056,16 @@ def _upload(
         if on_miss is not None:
             on_miss(Miss("signed_out", "KILN_ACCOUNT_NOT_PAIRED"))
         return None, signed_out_message()
+    # A picture leaves this computer without the details hidden in its file
+    # (where it was taken, the camera): kiln.photo_privacy.
+    from kiln.photo_privacy import without_hidden_details_file
+
+    sent = without_hidden_details_file(path)
     try:
-        with path.open("rb") as fh:
+        with sent.open("rb") as fh:
             resp = httpx.post(
                 f"{_api_base()}{route}",
-                headers={"Authorization": f"Bearer {bearer}"},
+                headers=client_headers({"Authorization": f"Bearer {bearer}"}),
                 files={"file": (path.name, fh, "application/octet-stream")},
                 data=field_data or None,
                 timeout=_UPLOAD_TIMEOUT_S,
@@ -972,8 +1082,7 @@ def _upload(
     if resp.status_code == 200 and token:
         return token, ""
     _upload_miss(on_miss, status=resp.status_code)
-    said = str((body or {}).get("error") or "").strip()
-    return None, said or f"Kiln's servers did not accept the file (HTTP {resp.status_code})."
+    return None, read_refusal(body).words(f"Kiln's servers did not accept the file (HTTP {resp.status_code}).")
 
 
 def _as_local_file(value: Any, suffixes: frozenset[str]) -> Path | None:
@@ -993,7 +1102,10 @@ def _upload_file(local: Path, *, on_miss: Any = None) -> tuple[str | None, str]:
 
     A G-code goes compressed: it is text, and a long print's is tens of
     megabytes.  The servers decide what the file is from its content.
-    *on_miss*, when given, is called with why there is no token.
+    *on_miss*, when given, is called with why there is no token.  A picture
+    goes without the details hidden in its file; one whose details cannot
+    be removed raises :class:`kiln.photo_privacy.PictureNotCleaned` and
+    nothing is sent.
     """
     import httpx
 
@@ -1005,15 +1117,20 @@ def _upload_file(local: Path, *, on_miss: Any = None) -> tuple[str | None, str]:
         if on_miss is not None:
             on_miss(Miss("signed_out", "KILN_ACCOUNT_NOT_PAIRED"))
         return None, signed_out_message()
+    # A picture leaves this computer without the details hidden in its file
+    # (where it was taken, the camera): kiln.photo_privacy.
+    from kiln.photo_privacy import without_hidden_details_file
+
+    sent = without_hidden_details_file(local)
     try:
-        size = local.stat().st_size
+        size = sent.stat().st_size
         if local.suffix.lower() in _GCODE_TYPES:
             if size > MAX_GCODE_BYTES:
                 return None, (
                     f"{local.name} is over {MAX_GCODE_BYTES // (1024 * 1024)} MB, "
                     "more than Kiln's servers take."
                 )
-            payload: Any = gzip.compress(local.read_bytes(), compresslevel=6)
+            payload: Any = gzip.compress(sent.read_bytes(), compresslevel=6)
             size = len(payload)
         else:
             payload = None
@@ -1023,10 +1140,10 @@ def _upload_file(local: Path, *, on_miss: Any = None) -> tuple[str | None, str]:
                 "to send, more than Kiln's servers take."
             )
         with contextlib.ExitStack() as stack:
-            body = payload if payload is not None else stack.enter_context(local.open("rb"))
+            body = payload if payload is not None else stack.enter_context(sent.open("rb"))
             resp = httpx.post(
                 f"{_api_base()}/api/tool-inputs",
-                headers={"Authorization": f"Bearer {bearer}"},
+                headers=client_headers({"Authorization": f"Bearer {bearer}"}),
                 files={"file": (local.name, body, "application/octet-stream")},
                 timeout=_FILE_UPLOAD_TIMEOUT_S,
             )
@@ -1042,8 +1159,7 @@ def _upload_file(local: Path, *, on_miss: Any = None) -> tuple[str | None, str]:
     if resp.status_code == 200 and token:
         return token, ""
     _upload_miss(on_miss, status=resp.status_code)
-    said = str((answer or {}).get("error") or "").strip()
-    return None, said or f"Kiln's servers did not accept the file (HTTP {resp.status_code})."
+    return None, read_refusal(answer).words(f"Kiln's servers did not accept the file (HTTP {resp.status_code}).")
 
 
 def _names_a_path(text: str) -> bool:
@@ -1059,7 +1175,7 @@ def _names_a_path(text: str) -> bool:
 
 
 def _beside_an_obj(obj: Path) -> list[Path]:
-    """The files an OBJ needs next to it to carry its colours: the material
+    """The files an OBJ needs next to it to carry its colors: the material
     libraries it names, and the pictures those name.  Only plain names in
     the OBJ's own folder; an OBJ with none is sent alone."""
     found: list[Path] = []
@@ -1101,6 +1217,11 @@ class _Sending:
     def __init__(self, tool: str) -> None:
         self.tool = tool
         self.tokens: dict[str, str] = {}
+        #: The name a file travelled under, when it is not its own (a model
+        #: sent packed), so the servers lay it down as what it now is.
+        self.names: dict[str, str] = {}
+        #: The files on this computer that travelled packed.
+        self.packed: list[str] = []
         #: Why the last upload got no token (a ``kiln.served_answer.Miss``).
         self.miss: Any = None
 
@@ -1119,7 +1240,17 @@ class _Sending:
                     "more than one call to Kiln's servers carries.",
                 )
             self.miss = None
-            token, said = _upload_file(local, on_miss=self._missed)
+            # A large STL or OBJ travels packed where the tool reads only
+            # its triangles; the file here is never changed.
+            packed = _packed_for_the_trip(self.tool, local)
+            from kiln.photo_privacy import PictureNotCleaned
+
+            try:
+                token, said = _upload_file(packed or local, on_miss=self._missed)
+            except PictureNotCleaned as refused:
+                return None, _picture_refusal(self.tool, refused)
+            finally:
+                _unpack_after_the_trip(packed)
             if token is None:
                 return None, _not_sent(
                     self.tool, "FILE_NOT_SENT", self.miss,
@@ -1127,7 +1258,10 @@ class _Sending:
                     f"sent there first, which did not work: {said}",
                 )
             self.tokens[key] = token
-        return {"token": token, "name": local.name}, None
+            if packed is not None:
+                self.names[key] = packed.name
+                self.packed.append(str(local))
+        return {"token": token, "name": self.names.get(key, local.name)}, None
 
     def one(self, value: Any) -> tuple[Any, dict[str, Any] | None]:
         """What to send for one value of a file parameter: an entry, or the
@@ -1174,7 +1308,7 @@ class _Sending:
 
 
 def _send_files(
-    tool: str, kwargs: dict[str, Any], files: dict[str, str],
+    tool: str, kwargs: dict[str, Any], files: dict[str, str], trip: dict | None = None,
 ) -> tuple[int, dict[str, Any] | None]:
     """Upload every file the call names in a ``files`` parameter and swap
     the parameter for its token(s).  ``(how many were sent, refusal)``."""
@@ -1217,6 +1351,8 @@ def _send_files(
         tokens[param] = entries if (many or how == "many") else entries[0]
     if tokens:
         kwargs["file_tokens"] = tokens
+    if trip is not None and sending.packed:
+        trip["packed_from"] = list(sending.packed)
     return len(tokens), None
 
 
@@ -1278,7 +1414,7 @@ def _send_text(
             return _refusal(
                 tool, "FILE_NOT_READ",
                 f"{tool} runs on Kiln's servers and needs {local.name} read here first, "
-                f"which did not work: {exc.strerror or exc}.",
+                f"which did not work: {_plain_words.said(exc)}.",
             )
     return None
 
@@ -1306,6 +1442,8 @@ def send_inputs(
     """
     if not inputs:
         return kwargs, None
+    from kiln.photo_privacy import PictureNotCleaned
+
     kwargs = dict(kwargs)
     missed: list[Any] = []
 
@@ -1333,10 +1471,13 @@ def send_inputs(
                             f"{local.name} is over {MAX_MODEL_BYTES // (1024 * 1024)} MB, "
                             "more than Kiln's servers take. Simplify it first.",
                         )
-                    token, said = _upload(
-                        "/api/view/mesh", local, {"source": "1"}, "artifact_token",
-                        on_miss=missed.append,
-                    )
+                    try:
+                        token, said = _upload(
+                            "/api/view/mesh", local, {"source": "1"}, "artifact_token",
+                            on_miss=missed.append,
+                        )
+                    except PictureNotCleaned as refused:
+                        return kwargs, _picture_refusal(tool, refused)
                     if token is None:
                         return kwargs, _not_sent(
                             tool, "MODEL_NOT_SENT", missed[-1] if missed else None,
@@ -1358,9 +1499,12 @@ def send_inputs(
                 f"{local.name} is over {MAX_IMAGE_BYTES // (1024 * 1024)} MB, "
                 "more than Kiln's servers take for an image.",
             )
-        token, said = _upload(
-            "/api/images/upload", local, None, "image_token", on_miss=missed.append,
-        )
+        try:
+            token, said = _upload(
+                "/api/images/upload", local, None, "image_token", on_miss=missed.append,
+            )
+        except PictureNotCleaned as refused:
+            return kwargs, _picture_refusal(tool, refused)
         if token is None:
             return kwargs, _not_sent(
                 tool, "IMAGE_NOT_SENT", missed[-1] if missed else None,
@@ -1372,7 +1516,7 @@ def send_inputs(
 
     files = inputs.get("files")
     if isinstance(files, dict) and files:
-        sent, refusal = _send_files(tool, kwargs, files)
+        sent, refusal = _send_files(tool, kwargs, files, trip)
         if refusal is not None:
             return kwargs, refusal
         if trip is not None and sent:
