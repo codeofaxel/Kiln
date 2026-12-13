@@ -70,6 +70,10 @@ pieces were asked for, one entry per piece in the order of ``pieces``:
 support check's words), or ``{"needs_supports": null, "why_not": ...}``.
 :func:`put_together_said` says it wherever the file is checked.
 
+``laid_out`` (optional, in the note and never in the block): ``true`` when
+the servers read every piece lying on the bed as the file draws it.  Such a
+file is a plate as it prints, and is checked as every other file is.
+
 ``take_apart`` (optional): the pieces in an order they come apart, the first
 one off first, each as ``{"piece": <its place in pieces>, "way_out": [x, y,
 z]}``: the direction it leaves in, a unit vector in the block's frame.  An
@@ -172,6 +176,8 @@ def accepted(answer: Any, part_ids: list[str]) -> dict[str, Any] | None:
         out["take_apart"] = answer["take_apart"]
     if _printing_ok(answer.get("printing"), len(pieces)):
         out["printing"] = answer["printing"]
+    if answer.get("laid_out") is True:
+        out["laid_out"] = True
     return out
 
 
@@ -266,6 +272,8 @@ def record(
             body["take_apart"] = read["take_apart"]
         if read and read.get("printing"):
             body["printing"] = read["printing"]
+        if read and read.get("laid_out") is True:
+            body["laid_out"] = True
         if why_not:
             body["pieces_why_not"] = why_not
         _write(file_path, body)
@@ -295,7 +303,8 @@ def record(
             # How each piece prints on its own, in words: the file shows them
             # put together, where a check of its shape reads one resting on
             # another as one in mid-air.
-            said["printing"] = pieces_printing_said(read["pieces"], read.get("printing"))
+            if read.get("laid_out") is not True:
+                said["printing"] = pieces_printing_said(read["pieces"], read.get("printing"))
             # The record itself, so whoever composed the kit can hand it on
             # (a guide's pictures then come apart as the stage's do).
             block = stage_block(file_path)
@@ -432,11 +441,12 @@ def put_together(file_path: str) -> tuple[list[list[str]], list[dict[str, Any]] 
     """The pieces *file_path* comes apart into, each its parts' names, and how
     each prints on its own (``None`` when that was not read), for a file
     whose own note says it comes apart into two or more pieces; ``None``
-    for every other file.  Never raises."""
+    for every other file, and for one whose note says every piece lies on
+    the bed as drawn (a plate as it prints).  Never raises."""
     try:
         body = _body(file_path)
         block = _block_of(body) if body else None
-        if block is None or len(block["pieces"]) < 2:
+        if block is None or len(block["pieces"]) < 2 or body.get("laid_out") is True:
             return None
         pieces = [list(piece["parts"]) for piece in block["pieces"]]
         printing = body.get("printing")
@@ -481,7 +491,7 @@ def pieces_printing_said(pieces: list[Any], printing: list[dict[str, Any]] | Non
     else:
         verb = "needs" if len(needing) == 1 else "need"
         said = f"{opening}: laid on the plate, {_listed(needing)} {verb} supports"
-        said += "." if not fine else (f"; the other {fine} need none." if fine != 1 else "; the other 1 needs none.")
+        said += "." if not fine else (f"; the other {fine} need none." if fine != 1 else "; the other one needs none.")
     if unread:
         said += f" Kiln couldn't read {_listed(unread)} on {'its' if len(unread) == 1 else 'their'} own."
     return said

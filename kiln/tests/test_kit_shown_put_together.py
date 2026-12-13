@@ -77,7 +77,7 @@ class TestComposeSaysHowEachPiecePrints:
 
         assert reply["assembly"]["printing"] == (
             "It comes apart into 2 pieces, printed one at a time: laid on the plate, the cap (overhangs=11.1%) "
-            "needs supports; the other 1 needs none."
+            "needs supports; the other one needs none."
         )
 
     def test_without_an_answer_how_each_lies_decides(self, tmp_path, servers):
@@ -216,3 +216,31 @@ class TestEveryOtherFileIsCheckedAsItWas:
         _reply, out = _kit(tmp_path, cap_at=(60.0, 0.0, 2.0))
 
         assert "none of them needs supports" in verdict_of(analyze_printability(out))[1]
+
+
+# --- a kit drawn lying on the bed is a plate as it prints ---
+
+
+def test_pieces_drawn_lying_on_the_bed_are_checked_as_every_other_file(servers, tmp_path):
+    """The servers read every piece on the bed as drawn: the file is a plate
+    as it prints, so no check calls it a kit put together."""
+    from kiln import printability
+
+    servers["pieces"] = {**TWO_PIECES, "printing": BOTH_FLAT, "laid_out": True}
+    made, out = _kit(tmp_path, cap_at=(60.0, 0.0, 2.0))
+
+    assert stage.put_together(out) is None
+    assert stage.put_together_said(out) == ""
+    assert "printing" not in made["assembly"]
+    report = printability.analyze_printability(out)
+    assert report.put_together == ""
+    assert "put together" not in printability.verdict(report)[1]
+
+
+def test_only_the_servers_own_yes_makes_a_file_a_plate(servers, tmp_path):
+    """Anything but ``true`` (a server that does not say, a note written by
+    hand) leaves the file read as a kit put together."""
+    servers["pieces"] = {**TWO_PIECES, "printing": BOTH_FLAT, "laid_out": "yes"}
+    _made, out = _kit(tmp_path)
+
+    assert stage.put_together(out) is not None
