@@ -24886,6 +24886,19 @@
             "default": null,
             "title": "Fitted Positions",
             "description": "The positions that hold a nozzle, e.g. ``[1, 2]``; every other position is recorded as empty.  It must include 1.  Omitted, which positions are fitted stays as recorded."
+          },
+          "enclosure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Enclosure",
+            "description": "``fitted``, ``none`` or ``unknown`` (case-insensitive): whether this printer has an enclosure, as the owner says.  ``unknown`` forgets the statement.  Omitted, what is on record stays as it was.  Any other word is refused with ``VALIDATION_ERROR``."
           }
         },
         "required": [
