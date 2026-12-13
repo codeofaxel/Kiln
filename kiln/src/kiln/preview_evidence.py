@@ -328,6 +328,12 @@ def sliced_file_prints_something(file_path: str | os.PathLike[str]) -> bool:
         return False
 
 
+def _drawn_from_lines(path: str | os.PathLike[str]) -> bool:
+    from kiln.stage_link import drawn_from_lines
+
+    return drawn_from_lines(path)
+
+
 def stage_file_for(file_path: str | os.PathLike[str]) -> tuple[str | None, str]:
     """Which file Kiln's stage draws for *file_path*, and what that is, in a
     clause — or ``None`` and why the stage cannot draw it.
@@ -340,7 +346,8 @@ def stage_file_for(file_path: str | os.PathLike[str]) -> tuple[str | None, str]:
       file, are drawn as the mesh this machine sliced them from, while the
       slice ledger still knows it (:func:`design_mesh_for`), never as the
       placeholder.
-    * A raw G-code file with no mesh on record is drawn as itself, from its
+    * A raw G-code file with no mesh on record, and an archive whose model
+      is only a placeholder with none on record, are drawn from their
       printed lines, where this computer's stage can draw those
       (:func:`stage_draws_sliced_files`).
 
@@ -387,10 +394,11 @@ def _resolve_stage_file(file_path: str | os.PathLike[str]) -> tuple[str | None, 
             else f"{os.path.basename(mesh)}, the mesh this machine sliced {name} from"
         )
         return mesh, f"{drawn} ({name} carries {carried})" + _extras_clause(mesh), False
-    if suffix in _GCODE_SUFFIXES and stage_draws_sliced_files():
+    if _drawn_from_lines(path) and stage_draws_sliced_files():
         if not sliced_file_prints_something(path):
             return None, f"{name} lays down no plastic, so there is no print to show", False
-        return path, f"the printed lines of {name}, layer by layer, drawn from the sliced file itself", False
+        drawn_from = "the G-code inside it" if suffix == ".3mf" else "the sliced file itself"
+        return path, f"the printed lines of {name}, layer by layer, drawn from {drawn_from}", False
     return None, (
         f"{name} carries {carried}, and this machine has no record of the mesh it was "
         f"sliced from. {NO_MODEL_REMEDY}"
@@ -564,7 +572,7 @@ def judge(
     # works, in place of a sentence that names a door that cannot open.
     if (
         _staged == os.path.abspath(path)
-        and Path(path).suffix.lower() in _GCODE_SUFFIXES
+        and _drawn_from_lines(path)
         and ev[DOOR_STAGE] is None
         and ev["url_refusal"] is not None
         and not _live_link(ev[DOOR_URL])

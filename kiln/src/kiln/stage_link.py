@@ -69,6 +69,21 @@ _MESH_SUFFIXES = frozenset({".stl", ".3mf", ".obj"})
 #: Sliced print files the stage draws from their own printed lines.
 _SLICED_SUFFIXES = frozenset({".gcode", ".gco", ".bgcode"})
 
+
+def drawn_from_lines(path: str | os.PathLike[str]) -> bool:
+    """Whether the stage draws the print file at *path* from its own printed
+    lines: a G-code file, or a sliced print archive (``.gcode.3mf``) that
+    carries no model of its own (none, or a placeholder).  Never raises."""
+    name = os.fspath(path)
+    suffix = Path(name).suffix.lower()
+    if suffix in _SLICED_SUFFIXES:
+        return True
+    if suffix != ".3mf":
+        return False
+    from kiln.printers.bambu_3mf import carries_placeholder_model
+
+    return carries_placeholder_model(name)
+
 #: The one bearer value the server refused with 401/403 this process.
 #: Compared by VALUE: a fresh sign-in mints a different token and uploads
 #: again; the same stale token skips the upload it already paid for once.

@@ -130,18 +130,52 @@ def _remove_text_copies() -> None:
 atexit.register(_remove_text_copies)
 
 
+def _is_print_archive(path: str) -> bool:
+    """Whether *path* is a sliced print archive (``.gcode.3mf``) rather than G-code."""
+    return path.lower().endswith(".3mf")
+
+
+def _write_plate_gcode(path: str, out: BinaryIO) -> None:
+    """Write the one plate a print archive prints, unpacked a chunk at a time.
+
+    :raises UnreadBinaryGcode: no single plate's G-code (none, or several and
+        which one prints is not known), a member that cannot be unpacked in
+        chunks, or one that unpacks past :data:`MAX_TEXT_BYTES`.
+    """
+    from kiln.gcode_metadata import _MEMBER_CHUNK_BYTES, plate_gcode_member, unpacks_in_chunks
+    from kiln.untrusted_zip import UntrustedZipFile
+
+    with UntrustedZipFile(path) as zf:
+        member = plate_gcode_member(zf, None)
+        if member is None:
+            raise UnreadBinaryGcode("the archive holds no single plate's G-code")
+        info = zf.getinfo(member)
+        if not unpacks_in_chunks(info):
+            raise UnreadBinaryGcode("the plate's G-code is packed in a way Kiln does not unpack")
+        total = 0
+        with zf.open(info) as fh:
+            while chunk := fh.read(_MEMBER_CHUNK_BYTES):
+                total += len(chunk)
+                if total > MAX_TEXT_BYTES:
+                    raise UnreadBinaryGcode("the plate's G-code is larger than Kiln reads")
+                out.write(chunk)
+
+
 def _unpacked_copy(path: str, folder: str) -> str | None:
     """A new text file holding all of *path*'s G-code, or ``None`` when it cannot be read in full."""
-    handle, text_path = tempfile.mkstemp(prefix="kiln-binary-gcode-", suffix=".gcode", dir=folder)
+    handle, text_path = tempfile.mkstemp(prefix="kiln-print-gcode-", suffix=".gcode", dir=folder)
     try:
         with os.fdopen(handle, "wb") as out:
-            write_as_text(path, out)
+            if _is_print_archive(path):
+                _write_plate_gcode(path, out)
+            else:
+                write_as_text(path, out)
     except UnreadBinaryGcode as unread:
-        logger.info("Binary G-code %s was not read: %s", os.path.basename(path), unread)
+        logger.info("Print file %s was not read: %s", os.path.basename(path), unread)
         _remove(text_path)
         return None
     except Exception:  # noqa: BLE001 -- a file that breaks the reader is unread, never judged
-        logger.warning("Binary G-code %s was not read", os.path.basename(path), exc_info=True)
+        logger.warning("Print file %s was not read", os.path.basename(path), exc_info=True)
         _remove(text_path)
         return None
     except BaseException:
@@ -154,12 +188,13 @@ def _unpacked_copy(path: str, folder: str) -> str | None:
 def text_file(path: str | os.PathLike[str]) -> Iterator[str | None]:
     """The G-code text file to read for the print file at *path*.
 
-    *path* itself unless it is named as binary G-code; for binary G-code, a
-    text copy that is there for as long as the block runs, or ``None``
-    when the file cannot be read in full.
+    *path* itself unless it is named as binary G-code or a sliced print
+    archive; for those, a text copy (of the archive's one plate) that is
+    there for as long as the block runs, or ``None`` when the file cannot be
+    read in full.
     """
     given = os.fspath(path)
-    if not is_binary_gcode(given):
+    if not is_binary_gcode(given) and not _is_print_archive(given):
         yield given
         return
     from kiln.output_paths import kiln_temp_dir
