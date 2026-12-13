@@ -27049,11 +27049,11 @@ def _words_of(content: str, content_type: str) -> str | None:
 def _carve_in_own_font(call: dict[str, Any], wire: dict[str, Any]) -> dict:
     """Carve the words of *call* in the person's own font.
 
-    Where Kiln keeps fonts (its servers), the font is lent to the same call
-    made again inside the loan; a refusal (the plan, a font the account does
-    not keep, a letter the font lacks) is said as it is.  Anywhere else the
-    servers run the call whole and the files come back; a miss carves
-    nothing, in any font.
+    Where Kiln keeps fonts (its servers), the call is carved again with the
+    font lent to it; a refusal (the plan, a font the account does not keep,
+    a letter the font lacks) is said as it is.  Anywhere else the servers
+    run the call whole and the files come back; a miss carves nothing, in
+    any font.
     """
     from kiln import _pro_decorate_bridge as servers
 
@@ -27069,11 +27069,10 @@ def _carve_in_own_font(call: dict[str, Any], wire: dict[str, Any]) -> dict:
         if served is not None:
             return served
         return servers.own_font_missed(miss, os.path.basename(str(call["model_path"])))
-    refusal, lend = loan
+    refusal, carve = loan
     if refusal is not None:
         return refusal
-    with lend:
-        return decorate_surface(**call)
+    return carve(call)
 
 
 @mcp.tool(annotations=destructive("Decorate a surface"))

@@ -261,10 +261,11 @@ def sketch_face(model_path: str, face: str) -> dict[str, Any] | None:
 
 
 def own_font_loan(font_id: str, words: str) -> tuple[dict[str, Any] | None, Any] | None:
-    """``(refusal, loan)`` for carving *words* in the person's own font
-    *font_id*: a refusal in words, or a context manager that lends the font
-    to the carve made inside it.  ``None`` on an install where fonts are not
-    kept: there Kiln's servers carve the words."""
+    """``(refusal, carve)`` for carving *words* in the person's own font
+    *font_id*: a refusal in words, or ``carve(call)``, which carves the call
+    as it was made in that font and answers as this tool does.  ``None`` on
+    an install where fonts are not kept: there Kiln's servers carve the
+    words."""
     try:
         from kiln_pro.decoration.own_fonts import loan_for_carve
     except ImportError:
