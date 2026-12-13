@@ -28081,8 +28081,21 @@ def decorate_surface(
                     effective_style = "auto"
 
             if is_inlay and effective_style not in ("stencil", "logo"):
-                _refund_decoration_quota(quota_consumed)
-                return _error_dict(_color_route.INLAY_CONTENT_SENTENCE, code="INVALID_CONTENT")
+                # A photo set flush is drawn in plain colors on Kiln's
+                # servers, and that picture is the one set.
+                drawn = _servers_add.photo_to_set_flush(
+                    content=content, work_dir=work_dir,
+                    size_mm=face_width_mm * scale if face_width_mm > 0 else 0,
+                )
+                if not drawn or not drawn.get("content"):
+                    _refund_decoration_quota(quota_consumed)
+                    return _error_dict(
+                        (drawn or {}).get("error") or _color_route.INLAY_CONTENT_SENTENCE,
+                        code="INVALID_CONTENT",
+                    )
+                content = str(drawn["content"])
+                done.extend(drawn.get("done") or [])
+                effective_style = "stencil"
             if effective_style in ("stencil", "logo"):
                 # Crisp mark path: trace the ink into native polygon()
                 # geometry and carve ONLY the strokes — no tile frame, no

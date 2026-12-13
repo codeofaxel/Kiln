@@ -9,6 +9,7 @@ Kiln Pro); a mark is set flush into the face that sits on the bed, in
 its own color (``mode="inlay"``, on every plan, counted as a decoration);
 and words are carved in a font of the person's own, which their Kiln account
 keeps (Kiln Pro).
+A photo set flush is drawn there in plain colors (:func:`photo_to_set_flush`).
 A drawing (an SVG file) is read there too, on every plan: the call is
 sent whole (:func:`drawing_on_servers`), and a miss carves the drawing as
 this computer reads it.
@@ -64,6 +65,7 @@ __all__ = [
     "on_servers",
     "own_font_loan",
     "own_font_missed",
+    "photo_to_set_flush",
     "plan_includes_recess",
     "printers_colors",
     "qr_missed",
@@ -92,6 +94,17 @@ def finish_carve(carved_path: str, recess: dict[str, Any]) -> dict[str, Any]:
     except ImportError:
         return {"error": "the recess is cut on Kiln's servers"}
     return finish(carved_path, recess)
+
+
+def photo_to_set_flush(**facts: Any) -> dict[str, Any] | None:
+    """The picture a photo is set flush as: ``content`` (a picture file in
+    plain colors) and ``done`` (what to say), or ``error`` in words;
+    ``None`` on an install where that part is not here."""
+    try:
+        from kiln_pro.decoration.one_door import photo_to_set_flush as draw
+    except ImportError:
+        return None
+    return draw(**_taken_by(draw, facts))
 
 
 def drawing(svg_path: str, work_dir: str, **sizes: Any) -> dict[str, Any]:

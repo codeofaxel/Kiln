@@ -563,3 +563,25 @@ class TestTheDrawingsRecordOnAPlainInstall:
         here = prepare_svg_for_emboss(drawing, str(tmp_path), min_physical_width_mm=1.5, target_size_mm=40.0)
         assert bridge.drawing(drawing, str(tmp_path), min_physical_width_mm=1.5, target_size_mm=40.0) == here
         assert bridge.drawing_at_size(here, 20.0, 12.0) is here
+
+
+class TestAPhotoSetFlushIsDrawnOnTheServers:
+    def test_without_the_servers_part_there_is_no_picture_to_set(self, monkeypatch, tmp_path):
+        import sys
+
+        monkeypatch.setitem(sys.modules, bridge.LOCAL_MODULE, None)
+        assert bridge.photo_to_set_flush(content=str(tmp_path / "p.jpg"), work_dir=str(tmp_path), size_mm=40.0) is None
+
+    def test_what_the_servers_part_does_not_take_is_left_out(self, monkeypatch, tmp_path):
+        import sys
+        import types
+
+        seen = {}
+
+        def draw(*, content, work_dir):
+            seen.update(content=content, work_dir=work_dir)
+            return {"content": content, "done": []}
+
+        monkeypatch.setitem(sys.modules, bridge.LOCAL_MODULE, types.SimpleNamespace(photo_to_set_flush=draw))
+        answer = bridge.photo_to_set_flush(content="p.jpg", work_dir=str(tmp_path), size_mm=40.0)
+        assert answer == {"content": "p.jpg", "done": []} and "size_mm" not in seen
