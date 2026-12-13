@@ -803,7 +803,8 @@ def _ams_flags_unsupported_message(adapter: Any) -> str:
         )
     return (
         f"{base}, and {seen}. Drop the flags. If it prints more than one filament by itself, tell Kiln "
-        "once how many with `set_nozzle_state` and `feeds`."
+        "how many once, through your AI assistant (`set_nozzle_state` with `feeds`); every start from the "
+        "command line then goes by it."
     )
 
 

@@ -1812,10 +1812,14 @@ def _filaments_said(count: int) -> str:
     return "one filament" if count == 1 else f"up to {count} filaments"
 
 
-def _held_for_filaments(name: str, needed: int, feeds: Any, status: Any) -> tuple[str, list[str]]:
+def _held_for_filaments(
+    name: str, needed: int, feeds: Any, status: Any, flags_taken: bool = False,
+) -> tuple[str, list[str]]:
     """Why a start was held, in plain words, and what the person can do:
     what the file uses, what this printer prints by itself and who said so,
-    and what Kiln could and could not see of a filament changer."""
+    and what Kiln could and could not see of a filament changer.  Each way on
+    is one the person can take from where they are: *flags_taken* says the
+    command line takes ``--use-ams`` for this printer."""
     from kiln.printer_feeds import FITTED, OWNER
 
     count = feeds.count
@@ -1850,10 +1854,30 @@ def _held_for_filaments(name: str, needed: int, feeds: Any, status: Any) -> tupl
         )
     else:
         more = "If it prints more than that (more heads, or a filament changer Kiln cannot see), tell Kiln how many"
-    tell = f"{more} once with `set_nozzle_state` and `feeds`; every start on it, the queue's too, then goes by it."
-    once = "To start it this once anyway, start it again with `use_ams` set to true."
+    tell = (
+        f"{more} once, through your AI assistant (`set_nozzle_state` with `feeds`); every start on it, the "
+        "queue's and the command line's too, then goes by it."
+    )
+    if flags_taken:
+        once = "To start it this once anyway, start it again with `use_ams` set to true (`--use-ams` at the command line)."
+    else:
+        once = (
+            "To start it this once anyway, have your AI assistant start it again with `use_ams` set to true "
+            "(the command line cannot do this on this printer)."
+        )
     said = f"{name} uses {needed} filaments, {printer}, and {changer}. Kiln did not start it."
     return f"{said} {fewer} {tell} {once}", [fewer, tell, once]
+
+
+def _takes_feed_flags(adapter: Any) -> bool:
+    """Whether the command line takes ``--use-ams`` for *adapter*: it does
+    for a Bambu printer and refuses the flag at any other.  Never raises."""
+    try:
+        from kiln.printers.bambu import BambuAdapter
+
+        return isinstance(adapter, BambuAdapter)
+    except Exception:  # noqa: BLE001 -- not known reads as not taken
+        return False
 
 
 def _no_changer_verdict(
@@ -1882,7 +1906,7 @@ def _no_changer_verdict(
             _HAS_CHANGER.set(False)
             return None
         name = os.path.basename(str(file_name)) or os.path.basename(str(job_path))
-        reason, suggestions = _held_for_filaments(name, needed, feeds, status)
+        reason, suggestions = _held_for_filaments(name, needed, feeds, status, _takes_feed_flags(adapter))
         return {
             "ok": False,
             "blocked": True,

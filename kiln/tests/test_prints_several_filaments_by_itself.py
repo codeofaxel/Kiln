@@ -432,4 +432,48 @@ def test_an_owner_is_asked_whether_their_number_has_changed(tmp_path, records, o
     owner_says["shop-u1"] = 2
     held = _start(tmp_path, _Printer("snapmaker_u1", name="shop-u1"), [0, 1, 2])
     assert held is not None
-    assert "If that has changed, tell Kiln the new number once with `set_nozzle_state` and `feeds`" in held["reason"]
+    assert "If that has changed, tell Kiln the new number once, through your AI assistant" in held["reason"]
+
+
+# ---------------------------------------------------------------------------
+# Each way on is one the person can take from where they are
+# ---------------------------------------------------------------------------
+
+
+def test_the_way_to_tell_kiln_the_number_says_who_can_record_it(tmp_path, records) -> None:
+    """`set_nozzle_state` is a tool an AI assistant calls, so the hold says
+    so: a person who started the print from the command line reads it too."""
+    held = _start(tmp_path, _Printer("bambu_p1s"), [0, 1])
+    assert held is not None
+    assert "through your AI assistant (`set_nozzle_state` with `feeds`)" in held["reason"]
+    assert "the queue's and the command line's too" in held["reason"]
+
+
+def test_the_once_only_way_is_never_a_flag_the_command_line_refuses(tmp_path, records) -> None:
+    """The command line refuses `--use-ams` on a printer that is not a
+    Bambu, so the hold never names that flag there, and says who can."""
+    held = _start(tmp_path, _Printer("snapmaker_u1"), [0, 1, 2, 3, 4])
+    assert held is not None
+    assert "--use-ams" not in held["reason"]
+    assert "have your AI assistant start it again with `use_ams` set to true" in held["reason"]
+    assert "the command line cannot do this on this printer" in held["reason"]
+    assert held["suggestions"][-1] in held["reason"]
+
+
+def test_on_a_bambu_the_once_only_way_names_the_command_line_flag(tmp_path, records) -> None:
+    """Where the command line takes the flag, the hold names it, as the
+    one-color hold names `--no-ams`."""
+    from kiln.printers.bambu import BambuAdapter
+
+    class _Bambu(BambuAdapter):
+        def __init__(self) -> None:  # no connection: only what the check reads
+            self.model = "bambu_p1s"
+
+        name = "test bambu"
+
+        def get_multi_material_status(self) -> MultiMaterialStatus:
+            return none_status("test printer:reported")
+
+    held = _start(tmp_path, _Bambu(), [0, 1])
+    assert held is not None
+    assert "`use_ams` set to true (`--use-ams` at the command line)" in held["reason"]

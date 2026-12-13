@@ -1020,7 +1020,8 @@ class CrealityAdapter(PrinterAdapter):
         if not detected:
             warnings.append(
                 "Kiln found no CFS slots in what this printer reports. If a CFS is fitted, tell Kiln how "
-                "many filaments this printer prints in one job (set_nozzle_state with feeds)."
+                "many filaments this printer prints in one job, through your AI assistant "
+                "(`set_nozzle_state` with `feeds`)."
             )
 
         return {

@@ -1048,6 +1048,8 @@ class TestCli:
         assert result.exit_code == 1
         assert "does not read a filament changer on this kind of printer connection" in result.output
         assert "single feed" not in result.output
+        # The tool it names is one an AI assistant calls, and it says so.
+        assert "through your AI assistant (`set_nozzle_state` with `feeds`)" in result.output
 
     def test_use_ams_at_a_printer_that_prints_several_filaments_by_itself_says_so(self, runner, tmp_path):
         """A four-head printer with no changer is not told it has one feed."""
