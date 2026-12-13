@@ -298,6 +298,26 @@ def _write(file_path: str, body: dict[str, Any]) -> None:
         json.dump(body, fh, indent=2)
 
 
+def mark_motion(file_path: str, mark: str) -> None:
+    """Keep in the note beside *file_path* the mark of what the record that
+    composed it states about motion.  Never raises."""
+    try:
+        body = _body(file_path)
+        if body is not None:
+            body["stated"] = mark
+            _write(file_path, body)
+    except Exception:  # noqa: BLE001 -- the composed file stands without it
+        logger.debug("motion mark not kept for %s", file_path, exc_info=True)
+
+
+def motion_marked(file_path: str) -> str | None:
+    """The mark :func:`mark_motion` kept for *file_path*'s present bytes, or
+    ``None``."""
+    body = _body(file_path)
+    mark = body.get("stated") if body else None
+    return mark if isinstance(mark, str) else None
+
+
 def _body(file_path: str) -> dict[str, Any] | None:
     """The note's body, or ``None``: no note, unreadable, another layout, or
     written for different bytes than the file now holds."""

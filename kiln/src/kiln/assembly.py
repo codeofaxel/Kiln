@@ -1802,6 +1802,9 @@ def compose_assembly(
     with asking():  # the pieces and every joint's sweep travel in one request
         pieces = _record_parts(assembly, result, output_path)
         joints = _record_joints(assembly, result, output_path)
+    from kiln import assembly_stage
+
+    assembly_stage.mark_motion(output_path, _motion_mark(assembly))
     if pieces:
         out["assembly"] = pieces
     if joints:
@@ -1928,13 +1931,22 @@ def _keep_whole_answer(assembly: Assembly, spans: dict[str, tuple[int, int]], ou
     asked_for = mechanism_stage._identity(output_path)
     if asked_for is None:
         return False
+    mark = _motion_mark(assembly)
+
+    def still_this_make() -> bool:
+        """The file holds the same bytes and no later record has been
+        composed into it stating other motion."""
+        from kiln import assembly_stage
+
+        return (mechanism_stage._identity(output_path) == asked_for
+                and assembly_stage.motion_marked(output_path) in (None, mark))
 
     def finish() -> None:
         try:
             block, _why = play(assembly, spans, check="cycle")
             if (isinstance(block, dict) and block.get("playable") and block.get("check") != "frames"
-                    and mechanism_stage._identity(output_path) == asked_for):
-                mechanism_stage.record(output_path, block, stated=_motion_mark(assembly))
+                    and still_this_make()):
+                mechanism_stage.record(output_path, block, stated=mark)
         except Exception:  # noqa: BLE001 -- the note already there stands
             import logging
 

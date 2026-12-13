@@ -180,3 +180,36 @@ class TestANoteWrittenAnyOtherWay:
         compose_assembly(_record(tmp_path, joint="glued"), out)
 
         assert mechanism_stage.block_for(out) is None
+
+
+def test_a_whole_answer_that_arrives_after_the_file_was_made_again_is_not_kept(tmp_path, monkeypatch):
+    """A mechanism's whole answer is asked for in the background.  When it
+    arrives after the same parts were composed again into the same file
+    with the mechanism left out, it is not written beside that file."""
+    import threading
+
+    import kiln._pro_mechanism_bridge as bridge
+
+    release, done = threading.Event(), threading.Event()
+
+    def play(*_a, check=None, **_k):
+        if check == "frames":
+            return {**PLAYS, "check": "frames"}, None
+        release.wait(10)
+        try:
+            return dict(PLAYS), None
+        finally:
+            threading.Timer(0.2, done.set).start()
+
+    monkeypatch.setattr(bridge, "play", play)
+    out = str(tmp_path / "out.stl")
+    compose_assembly(_record(tmp_path, mechanism=True), out)
+    assert mechanism_stage.block_for(out)
+
+    monkeypatch.setattr(bridge, "play", lambda *_a, **_k: (None, "offline"))
+    compose_assembly(_record(tmp_path), out)
+    assert mechanism_stage.block_for(out) is None
+    release.set()
+    assert done.wait(10)
+
+    assert mechanism_stage.block_for(out) is None
