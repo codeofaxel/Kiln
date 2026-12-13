@@ -11052,11 +11052,16 @@ def verdict(report: PrintabilityReport) -> tuple[str, str]:
     ``check``, saying so and how each piece prints on its own: its pieces
     print one at a time, so what the whole file would need is not the answer.
     """
+    found = stops(report)
     if report.put_together:
         # A kit shown put together is printed piece by piece: what the whole
-        # file would need as one print is not the answer.
+        # file would need as one print is not the answer, and its pieces
+        # standing apart are the kit.  Every other stop is still said first.
+        kit_apart = report.pieces.floating if report.pieces is not None else ""
+        found = [stop for stop in found if stop != kit_apart]
+        if found:
+            return "wont_print", f"Won't print as it is: {found[0]} {report.put_together}"
         return "check", f"Check before printing: {report.put_together[0].lower()}{report.put_together[1:]}"
-    found = stops(report)
     if found:
         return "wont_print", f"Won't print as it is: {found[0]}"
     held = footing(report)

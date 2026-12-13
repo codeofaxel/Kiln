@@ -94,6 +94,7 @@ import json
 import logging
 import math
 import os
+import re
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -174,9 +175,26 @@ def accepted(answer: Any, part_ids: list[str]) -> dict[str, Any] | None:
     return out
 
 
+#: What the support check says when a piece needs supports
+#: (:func:`kiln.printability.support_verdict`), clause by clause.  A reason
+#: in any other words is not the check's and is not said: the note is a file
+#: beside the mesh, and its text reaches whoever reads a check of it.
+_WHY_CLAUSE = (
+    r"overhangs=\d+(?:\.\d+)?%|overhangs=\d+ face\(s\)|bridges=\d+(?:\.\d+)?mm|sticks out \d+(?:\.\d+)?mm"
+    r"|starts in mid-air at \d+(?:\.\d+)?mm|\d+ pieces start in mid-air, lowest at \d+(?:\.\d+)?mm"
+)
+_WHY = re.compile(rf"(?:{_WHY_CLAUSE})(?:, (?:{_WHY_CLAUSE}))*")
+#: The longest reason said, and the longest part name a sentence names.
+MAX_WHY = 200
+MAX_NAME_SAID = 60
+#: A part name a sentence may say as it is: words, spaces, dots and dashes.
+_SAYABLE = re.compile(r"[\w .-]+")
+
+
 def _printing_ok(printing: Any, pieces: int) -> bool:
     """One entry per piece, each saying whether it needs supports and why,
-    or why it was not read; anything else is no answer, never a wrong one."""
+    in the support check's own words, or why it was not read; anything else
+    is no answer, never a wrong one."""
     if not (isinstance(printing, list) and len(printing) == pieces):
         return False
     for entry in printing:
@@ -184,7 +202,8 @@ def _printing_ok(printing: Any, pieces: int) -> bool:
             return False
         needs = entry.get("needs_supports")
         if needs is True:
-            if not (isinstance(entry.get("why"), str) and 0 < len(entry["why"]) <= MAX_TEXT):
+            why = entry.get("why")
+            if not (isinstance(why, str) and len(why) <= MAX_WHY and _WHY.fullmatch(why)):
                 return False
         elif needs is None:
             if not (isinstance(entry.get("why_not"), str) and 0 < len(entry["why_not"]) <= MAX_TEXT):
@@ -426,7 +445,11 @@ def put_together(file_path: str) -> tuple[list[list[str]], list[dict[str, Any]] 
         return None
 
 
-def _names(parts: list[str]) -> str:
+def _names(parts: list[str], index: int) -> str:
+    """The piece's parts by name, or ``piece <n>`` when a name is not one a
+    sentence can say as it is (too long, or not words)."""
+    if not all(len(p) <= MAX_NAME_SAID and _SAYABLE.fullmatch(p) for p in parts):
+        return f"piece {index + 1}"
     named = [p.replace("_", " ") for p in parts]
     return named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]
 
@@ -445,8 +468,10 @@ def pieces_printing_said(pieces: list[Any], printing: list[dict[str, Any]] | Non
     opening = f"It comes apart into {n} pieces, printed one at a time"
     if not printing or len(printing) != n:
         return f"It comes apart into {n} pieces, and how each one lies on the plate decides its supports."
-    needing = [f"the {_names(m)} ({e['why']})" for m, e in zip(members, printing) if e.get("needs_supports") is True]
-    unread = [f"the {_names(m)}" for m, e in zip(members, printing) if e.get("needs_supports") is None]
+    needing = [f"the {_names(m, k)} ({e['why']})" for k, (m, e) in enumerate(zip(members, printing))
+               if e.get("needs_supports") is True]
+    unread = [f"the {_names(m, k)}" for k, (m, e) in enumerate(zip(members, printing))
+              if e.get("needs_supports") is None]
     fine = n - len(needing) - len(unread)
     if not needing and not unread:
         said = f"{opening}: laid on the plate, none of them needs supports."
