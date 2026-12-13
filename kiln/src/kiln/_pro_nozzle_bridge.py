@@ -408,12 +408,34 @@ def _feeds_keep_path() -> Path:
     return Path.home() / ".kiln" / "printer_feeds.json"
 
 
+def _keeper() -> str | None:
+    """A one-way code for the account signed in on this computer, or ``None``
+    when nobody is: the kept numbers are one account's."""
+    try:
+        import hashlib
+
+        from kiln.auth_session import signed_in_account_id
+
+        account = signed_in_account_id()
+    except Exception:  # noqa: BLE001 -- no sign-in read, no keeper
+        return None
+    return hashlib.sha256(account.encode("utf-8")).hexdigest()[:16] if account else None
+
+
 def _kept_feeds_all() -> dict[str, Any]:
+    """The numbers kept on this computer, by printer name: the ones the
+    signed-in account's own answers left, or, with nobody signed in, the
+    last account's.  Another account's are never read."""
     try:
         raw = json.loads(_feeds_keep_path().read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001 -- nothing kept, or unreadable: nothing
         return {}
-    return raw if isinstance(raw, dict) else {}
+    if not isinstance(raw, dict) or not isinstance(raw.get("printers"), dict):
+        return {}
+    keeper = _keeper()
+    if keeper is not None and raw.get("account") != keeper:
+        return {}
+    return raw["printers"]
 
 
 def kept_feeds(printer_id: str) -> int | None:
@@ -428,20 +450,22 @@ def kept_feeds(printer_id: str) -> int | None:
 
 
 def _keep_feeds(printer_id: str, count: int | None) -> None:
-    """Keep the servers' answer for *printer_id* on this computer: the number,
-    or nothing when the owner has said none.  Never on Kiln's shared
-    servers, where the person's own record is read in process."""
+    """Keep the servers' answer for *printer_id* on this computer, under the
+    account it was answered to: the number, or nothing when the owner has
+    said none.  Never on Kiln's shared servers, where the person's own
+    record is read in process."""
     from kiln.runtime_env import is_hosted_multitenant
 
     pid = (printer_id or "").strip()
     if not pid or is_hosted_multitenant():
         return
-    kept = _kept_feeds_all()
-    if feeds_count_of(kept.get(pid)) == count:
+    keeper = _keeper()
+    if keeper is None:
+        return
+    kept = dict(_kept_feeds_all())
+    if feeds_count_of(kept.get(pid)) == count and (count is not None or pid not in kept):
         return
     if count is None:
-        if pid not in kept:
-            return
         kept.pop(pid, None)
     else:
         kept[pid] = {"count": count}
@@ -449,7 +473,9 @@ def _keep_feeds(printer_id: str, count: int | None) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(kept, indent=2, sort_keys=True), encoding="utf-8")
+        tmp.write_text(
+            json.dumps({"account": keeper, "printers": kept}, indent=2, sort_keys=True), encoding="utf-8",
+        )
         os.replace(tmp, path)
     except Exception:  # noqa: BLE001 -- not kept costs the number while offline
         logger.debug("owner's filament count not kept", exc_info=True)

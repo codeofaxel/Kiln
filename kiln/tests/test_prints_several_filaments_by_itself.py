@@ -220,6 +220,10 @@ class TestTheOwnersNumberHoldsOffline:
 
         monkeypatch.setattr(server, "_pro_api_call", ask)
         monkeypatch.setattr(_pro_nozzle_bridge, "available", lambda: False)
+        import kiln.auth_session as auth_session
+
+        self.signed_in = "account-a"
+        monkeypatch.setattr(auth_session, "signed_in_account_id", lambda: self.signed_in)
         _pro_nozzle_bridge.forget_recorded_nozzle()
         monkeypatch.setattr(_pro_nozzle_bridge, "_service_down_until", 0.0)
         yield answers
@@ -242,6 +246,25 @@ class TestTheOwnersNumberHoldsOffline:
         served.append({"success": True, "found": True})
         assert _pro_nozzle_bridge.consult_recorded_nozzle("workshop-xl")["feeds"] is None
         assert _pro_nozzle_bridge.kept_feeds("workshop-xl") is None
+
+    def test_another_account_on_this_computer_never_reads_it(self, served) -> None:
+        served.append({"success": True, "found": True, "feeds": {"count": 2}})
+        _pro_nozzle_bridge.consult_recorded_nozzle("workshop-xl")
+
+        self.signed_in = "account-b"
+        assert _pro_nozzle_bridge.kept_feeds("workshop-xl") is None
+        _pro_nozzle_bridge.forget_recorded_nozzle()
+        served.append({"success": True, "found": True, "feeds": {"count": 4}})
+        _pro_nozzle_bridge.consult_recorded_nozzle("garage-u1")
+        self.signed_in = "account-a"
+        assert _pro_nozzle_bridge.kept_feeds("workshop-xl") is None
+        assert _pro_nozzle_bridge.kept_feeds("garage-u1") is None
+
+    def test_signed_out_the_last_accounts_number_still_holds(self, served) -> None:
+        served.append({"success": True, "found": True, "feeds": {"count": 2}})
+        _pro_nozzle_bridge.consult_recorded_nozzle("workshop-xl")
+        self.signed_in = None
+        assert _pro_nozzle_bridge.kept_feeds("workshop-xl") == 2
 
     def test_a_start_is_never_held_on_a_remembered_answer(self, served, records, tmp_path) -> None:
         """An owner who told Kiln the number through another door since this
