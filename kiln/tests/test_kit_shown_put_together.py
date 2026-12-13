@@ -244,3 +244,15 @@ def test_only_the_servers_own_yes_makes_a_file_a_plate(servers, tmp_path):
     _made, out = _kit(tmp_path)
 
     assert stage.put_together(out) is not None
+
+
+def test_the_failure_forecast_of_a_kit_says_what_its_pieces_need(servers, tmp_path):
+    from kiln.generation.validation import predict_print_failures
+
+    _made, out = _kit(tmp_path)
+
+    forecast = predict_print_failures(out)
+
+    assert forecast["put_together"].startswith("This file shows the kit put together.")
+    hanging = [f for f in forecast["failures"] if "overhang" in f["type"] or "bridg" in f["type"]]
+    assert hanging and all(f["detail"].endswith("as this file stands, put together") for f in hanging)

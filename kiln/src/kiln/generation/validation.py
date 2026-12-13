@@ -3568,7 +3568,7 @@ def predict_print_failures(
     else:
         verdict = "likely_success"
 
-    return {
+    out = {
         "verdict": verdict,
         "risk_score": risk_score,
         "failure_count": len(failures),
@@ -3578,6 +3578,17 @@ def predict_print_failures(
         "min_wall_mm": min_wall_mm,
         "min_wall_basis": min_wall_basis,
     }
+    from kiln.printability import _put_together_of
+
+    kit = _put_together_of(file_path)
+    if kit:
+        # A kit shown put together: its pieces print one at a time, so what
+        # hangs or spans in the whole file is said as the whole file's.
+        out["put_together"] = kit
+        for failure in failures:
+            if "overhang" in failure["type"] or "bridg" in failure["type"]:
+                failure["detail"] = f"{failure['detail']}, as this file stands, put together"
+    return out
 
 
 # ---------------------------------------------------------------------------
