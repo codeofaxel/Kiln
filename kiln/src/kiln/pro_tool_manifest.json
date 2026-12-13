@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-12T23:51:50.030391+00:00",
+  "generated": "2026-12-13T07:49:37.629689+00:00",
   "tool_count": 418,
   "categories": {
     "product_generators": {
@@ -23033,7 +23033,8 @@
           "request": {
             "additionalProperties": true,
             "title": "Request",
-            "type": "object"
+            "type": "object",
+            "description": "what was read from the file and the printer, as ``{\"schema\": \"color_swap_request/1\", \"printer\": {\"model\", \"one_feed\", \"connection\", \"loaded_color\"}, \"file\": {\"height_mm\", \"painted\", \"filaments\": [{\"slot\", \"color\", \"pieces\": [{\"object\", \"z_mm\": [low, high], \"box_mm\": [x0, y0, x1, y1]}]}]}, \"layer_height_mm\"}``.  ``one_feed`` is true when the printer holds one spool, false when it changes filament itself, null when not known."
           }
         },
         "required": [
