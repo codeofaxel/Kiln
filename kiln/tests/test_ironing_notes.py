@@ -213,3 +213,14 @@ def test_a_file_that_irons_more_layers_than_one_ask_carries_says_so(tmp_path, mo
     bridge.note_ironing(result)
     assert result.ironing == {"surfaces": "solid", "says": [], "not_read": bridge.TOO_MANY_LAYERS}
     assert not asked
+
+
+def test_a_curved_move_before_the_ironing_still_leaves_the_head_where_it_ended():
+    """The first ironing move is timed from where the head really is, also
+    when the move before it was an arc."""
+    text = (
+        ";LAYER_CHANGE\n;Z:0.2\n;TYPE:External perimeter\nG1 X0 Y0 F6000\nG2 X100 Y100 I50 J50 E5\n"
+        ";TYPE:Ironing\nG1 X100 Y101 F900\nG1 X0 Y101 E0.1\n"
+    )
+    # 1 mm of travel and 100 mm of ironing at 15 mm/s.
+    assert ironing_passes(text) == [(0.2, 6.7, 100.0)]

@@ -15,7 +15,7 @@ IRONING_FEATURE = "ironing"
 #: What OrcaSlicer and Bambu Studio write for a file that does not iron.
 NOT_IRONED = "no ironing"
 
-_MOVE = re.compile(r"^G[01]\b", re.IGNORECASE)
+_MOVE = re.compile(r"^G[0-3]\b", re.IGNORECASE)
 _WORD = axis_word_pattern("XYEF")
 
 __all__ = ["IRONING_FEATURE", "NOT_IRONED", "ironing_passes", "ironing_type_of"]
