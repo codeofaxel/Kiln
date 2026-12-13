@@ -1859,6 +1859,9 @@ def generate_emboss_scad(
 
     # Build the content-specific extrusion block
     if content_type == "svg":
+        from kiln import _pro_decorate_bridge
+
+        content_info = _pro_decorate_bridge.drawing_at_size(content_info, target_w, target_h)
         # Use content bounds if available, otherwise fall back to viewBox
         svg_w = content_info.get("content_width") or content_info.get("width", 100)
         svg_h = content_info.get("content_height") or content_info.get("height", 100)

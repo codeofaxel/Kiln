@@ -509,3 +509,57 @@ class TestWordsInTheirOwnFont:
         got = _decorate(model_path=plate, content="text:ACME", face="wall", font=OWN)
         assert got["error"]["code"] == "OWN_FONT_FLAT_FACE"
         assert "flat face" in got["error"]["message"]
+
+
+_DRAWING = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60">'
+    '<path d="M 10 10 L 90 10 L 90 50 L 10 50 Z" fill="#222222"/></svg>'
+)
+
+
+@pytest.fixture
+def drawing(tmp_path, monkeypatch):
+    """A drawing to carve, on an install where the servers' reading of one
+    is not in the process."""
+    import sys
+
+    monkeypatch.setitem(sys.modules, bridge.LOCAL_MODULE, None)
+    path = tmp_path / "logo.svg"
+    path.write_text(_DRAWING)
+    return str(path)
+
+
+@needs_openscad
+class TestADrawingIsReadOnTheServers:
+    def test_the_servers_run_it_and_their_answer_comes_back(self, plain_install, plate, drawing):
+        theirs = {"success": True, "output_stl": "/x/out.stl"}
+        plain_install["reply"] = (theirs, None)
+        carved = _decorate(model_path=plate, content=drawing, face="top", depth_mm=0.6, mode="deboss")
+        assert carved == theirs
+        assert [a["content"] for a in plain_install["asked"]] == [drawing]
+
+    @pytest.mark.parametrize("cause, word", [("signed_out", "signed"), ("offline", "offline")])
+    def test_a_miss_carves_here_and_says_why_once(self, plain_install, plate, drawing, cause, word):
+        from kiln import served_public
+
+        served_public._reset_for_tests()
+        plain_install["reply"] = (None, Miss(cause))
+        first = _decorate(model_path=plate, content=drawing, face="top", depth_mm=0.6, mode="deboss")
+        again = _decorate(model_path=plate, content=drawing, face="top", depth_mm=0.6, mode="deboss")
+        assert first["success"] is True and again["success"] is True
+        said = [w for w in first["warnings"] if "drawing" in w]
+        assert len(said) == 1 and word in said[0].lower()
+        assert not [w for w in again.get("warnings") or [] if "drawing" in w]
+
+    def test_a_word_is_not_sent(self, plain_install, plate, drawing):
+        carved = _decorate(model_path=plate, content="text:KILN", face="top", depth_mm=0.6, mode="deboss")
+        assert carved["success"] is True and plain_install["asked"] == []
+
+
+class TestTheDrawingsRecordOnAPlainInstall:
+    def test_it_is_this_computers_reading_unchanged(self, drawing, tmp_path):
+        from kiln.image_to_surface import prepare_svg_for_emboss
+
+        here = prepare_svg_for_emboss(drawing, str(tmp_path), min_physical_width_mm=1.5, target_size_mm=40.0)
+        assert bridge.drawing(drawing, str(tmp_path), min_physical_width_mm=1.5, target_size_mm=40.0) == here
+        assert bridge.drawing_at_size(here, 20.0, 12.0) is here

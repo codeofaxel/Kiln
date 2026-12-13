@@ -27541,6 +27541,26 @@ def decorate_surface(
                     code="INVALID_CONTENT",
                 )
 
+        if ctype == "svg" and not is_inlay:
+            # A drawing is read on Kiln's servers.  With kiln-pro in the
+            # process that is this call; anywhere else the servers run it
+            # whole, and a miss carves it here and says why once.
+            served, served_miss = _servers_add.drawing_on_servers(asked)
+            if served is not None:
+                _refund_decoration_quota(quota_consumed)
+                return served
+            if served_miss is not None:
+                from kiln import served_public as _drawing_said
+                from kiln.served_answer import sentence as _drawing_sentence
+
+                if _drawing_said.first_this_session(f"decorate_surface:drawing:{served_miss.cause}"):
+                    warnings.append(_drawing_sentence(
+                        served_miss, feature="servers",
+                        on_the_line="Kiln reads a drawing's thin lines and white parts more closely on its servers",
+                        cannot="read this one there",
+                        wont="carved it as this computer reads it",
+                    ))
+
         # --- Curved-wall path: face="wall" wraps content around the
         # upright round wall of a cup, jar, vase or bowl.  Text wraps letter
         # by letter; an SVG logo or a bi-level raster mark wraps as a radial
@@ -27706,10 +27726,7 @@ def decorate_surface(
                 # the placement (plain band, radius, size), then prepare the
                 # artwork at its final width so SVG stroke floors scale to
                 # printable widths, and wrap.
-                from kiln.image_to_surface import (
-                    prepare_logo_image_for_emboss,
-                    prepare_svg_for_emboss,
-                )
+                from kiln.image_to_surface import prepare_logo_image_for_emboss
 
                 mark_kwargs: dict[str, Any] = {}
                 if absolute_size_mm > 0:
@@ -27718,7 +27735,7 @@ def decorate_surface(
                     mark_kwargs["width_fraction"] = min(0.95, scale)
                 try:
                     if ctype == "svg":
-                        probe = prepare_svg_for_emboss(
+                        probe = _servers_add.drawing(
                             content, work_dir, min_physical_width_mm=1.5, target_size_mm=0,
                         )
                         _pw = float(probe.get("content_width") or probe.get("width") or 0)
@@ -27735,7 +27752,7 @@ def decorate_surface(
                             None,
                             depth_mm=wall_depth,
                             plan=mark_plan,
-                            prepare=lambda w, _c=content, _d=work_dir: prepare_svg_for_emboss(
+                            prepare=lambda w, _c=content, _d=work_dir: _servers_add.drawing(
                                 _c, _d, min_physical_width_mm=1.5, target_size_mm=w,
                             ),
                             output_dir=work_dir,
@@ -28020,12 +28037,10 @@ def decorate_surface(
         if ctype == "svg":
             # An SVG mark is a decoration like a photo or text: it spends the
             # same monthly allowance, at every plan.
-            from kiln.image_to_surface import prepare_svg_for_emboss
-
             # Pass face size so SVG strokes scale to printable widths, never
             # below a minimum physical stroke width.
             target_mm = face_width_mm * scale if face_width_mm > 0 else 0
-            content_info = prepare_svg_for_emboss(
+            content_info = _servers_add.drawing(
                 content,
                 work_dir,
                 min_physical_width_mm=1.5,

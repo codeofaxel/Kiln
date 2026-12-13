@@ -9,6 +9,9 @@ Kiln Pro); a mark is set flush into the face that sits on the bed, in
 its own color (``mode="inlay"``, on every plan, counted as a decoration);
 and words are carved in a font of the person's own, which their Kiln account
 keeps (Kiln Pro).
+A drawing (an SVG file) is read there too, on every plan: the call is
+sent whole (:func:`drawing_on_servers`), and a miss carves the drawing as
+this computer reads it.
 When a call names no style, the servers pick one for the part
 (:func:`style_for`), on every plan, and say which colors the mark prints in
 for how the part will really be printed, from what the person's own printers
@@ -52,6 +55,9 @@ __all__ = [
     "WIRE_TOOL",
     "before_carve",
     "distinct_colors",
+    "drawing",
+    "drawing_at_size",
+    "drawing_on_servers",
     "finish_carve",
     "finish_inlay",
     "inlay_missed",
@@ -86,6 +92,40 @@ def finish_carve(carved_path: str, recess: dict[str, Any]) -> dict[str, Any]:
     except ImportError:
         return {"error": "the recess is cut on Kiln's servers"}
     return finish(carved_path, recess)
+
+
+def drawing(svg_path: str, work_dir: str, **sizes: Any) -> dict[str, Any]:
+    """The record of a drawing to carve: as Kiln's servers read it where
+    that part is here, else as this computer reads it."""
+    from kiln.image_to_surface import prepare_svg_for_emboss
+
+    info = prepare_svg_for_emboss(svg_path, work_dir, **sizes)
+    try:
+        from kiln_pro.decoration.one_door import drawing_read as read
+    except ImportError:
+        return info
+    return read(info, svg_path, **_taken_by(read, sizes))
+
+
+def drawing_at_size(content_info: dict[str, Any], width_mm: float, height_mm: float) -> dict[str, Any]:
+    """*content_info* for the box the drawing is carved into; unchanged
+    where the servers' reading is not here."""
+    try:
+        from kiln_pro.decoration.one_door import drawing_read_at_size as read
+    except ImportError:
+        return content_info
+    return read(content_info, width_mm, height_mm)
+
+
+def drawing_on_servers(arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, Any]:
+    """A call that carves a drawing, run on Kiln's servers: ``(answer,
+    None)``, or ``(None, miss)`` saying why not.  ``(None, None)`` where the
+    servers' reading is in this process, and the call runs here."""
+    try:
+        from kiln_pro.decoration.one_door import drawing_read  # noqa: F401
+    except ImportError:
+        return on_servers(arguments)
+    return None, None
 
 
 def qr_on_part(**asked: Any) -> dict[str, Any] | None:
