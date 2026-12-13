@@ -749,3 +749,17 @@ class TestALinkFollowsTheJointsBesideTheFile:
         assert stage_link.stage_link_for(stl) is not None
 
         assert len(calls) == 1
+
+    def test_a_link_is_not_reused_once_the_pieces_it_carries_have_changed(self, tmp_path, monkeypatch):
+        calls = _wire(monkeypatch)
+        stl = _stl(tmp_path / "part.stl")
+        carried = {"block": b'{"pieces": 2}'}
+        monkeypatch.setattr(stage_link, "_assembly_sidecar", lambda _path: carried["block"])
+        assert stage_link.stage_link_for(stl) is not None
+        assert stage_link.stage_link_for(stl) is not None
+        assert len(calls) == 1
+
+        carried["block"] = b'{"pieces": 1}'
+        assert stage_link.stage_link_for(stl) is not None
+
+        assert len(calls) == 2

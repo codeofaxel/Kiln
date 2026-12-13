@@ -522,6 +522,10 @@ def stage_link_for(
     jointed = _joints_tag(path)
     if jointed:
         cache_key += ":joints:" + jointed
+    # And for the pieces it comes apart into, as the link would carry them.
+    apart = _assembly_sidecar(path)
+    if apart:
+        cache_key += ":assembly:" + hashlib.sha256(apart).hexdigest()[:16]
     if bearer is not None:
         # Filed under who minted it as well, so a link made for another
         # credential is never handed back to a caller that named its own.
