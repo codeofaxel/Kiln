@@ -5,8 +5,10 @@ Kiln's servers (kiln-pro, https://kiln3d.com) add four things to the same
 tool: a depth too shallow to show is raised, for everyone; a decoration on
 the face that sits on the bed is put in a shallow recess (Kiln Pro); a QR
 code is put on the part as one print file in two colors (raised on top:
-Kiln Pro); and a mark is set flush into the face that sits on the bed, in
-its own color (``mode="inlay"``, on every plan, counted as a decoration).
+Kiln Pro); a mark is set flush into the face that sits on the bed, in
+its own color (``mode="inlay"``, on every plan, counted as a decoration);
+and words are carved in a font of the person's own, which their Kiln account
+keeps (Kiln Pro).
 When a call names no style, the servers pick one for the part
 (:func:`style_for`), on every plan, and say which colors the mark prints in
 for how the part will really be printed, from what the person's own printers
@@ -38,10 +40,14 @@ LOCAL_MODULE = "kiln_pro.decoration.one_door"
 NO_QR_CODE = "QR_NOT_MADE"
 #: The code on an answer that says the servers were not reached for an inlay.
 NO_INLAY_CODE = "INLAY_NOT_MADE"
+#: The code on an answer that says the servers were not reached for words in
+#: the person's own font.
+NO_OWN_FONT_CODE = "OWN_FONT_NOT_CARVED"
 
 __all__ = [
     "LOCAL_MODULE",
     "NO_INLAY_CODE",
+    "NO_OWN_FONT_CODE",
     "NO_QR_CODE",
     "WIRE_TOOL",
     "before_carve",
@@ -50,6 +56,8 @@ __all__ = [
     "finish_inlay",
     "inlay_missed",
     "on_servers",
+    "own_font_loan",
+    "own_font_missed",
     "plan_includes_recess",
     "printers_colors",
     "qr_missed",
@@ -252,6 +260,18 @@ def sketch_face(model_path: str, face: str) -> dict[str, Any] | None:
     return resolve(model_path, face)
 
 
+def own_font_loan(font_id: str, words: str) -> tuple[dict[str, Any] | None, Any] | None:
+    """``(refusal, loan)`` for carving *words* in the person's own font
+    *font_id*: a refusal in words, or a context manager that lends the font
+    to the carve made inside it.  ``None`` on an install where fonts are not
+    kept: there Kiln's servers carve the words."""
+    try:
+        from kiln_pro.decoration.own_fonts import loan_for_carve
+    except ImportError:
+        return None
+    return loan_for_carve(font_id, words)
+
+
 def plan_includes_recess() -> bool:
     """Whether this install's signed-in plan includes the bottom recess."""
     try:
@@ -298,6 +318,18 @@ def inlay_missed(miss: Any, model_name: str) -> dict[str, Any]:
         on_the_line="Kiln sets a mark flush into a part, in its own color, on its servers",
         cannot=f"set the mark into {model_name}",
         code=NO_INLAY_CODE,
+    )
+
+
+def own_font_missed(miss: Any, model_name: str) -> dict[str, Any]:
+    """The answer for words in the person's own font the servers did not
+    carve, in words.  Nothing is carved in another font in their place."""
+    return _missed(
+        miss, model_name,
+        on_the_line="Kiln keeps your own fonts in your Kiln account and carves with them on its servers, with Kiln Pro",
+        cannot=f"carve the words into {model_name} in your font",
+        code=NO_OWN_FONT_CODE,
+        plan="pro",
     )
 
 

@@ -224,3 +224,37 @@ class TestALentFont:
             worker.start()
             worker.join()
         assert seen == ["unknown"]
+
+
+class TestALentFontsFolder:
+    def test_reaches_the_launches_inside_the_loan_and_no_others(self, tmp_path):
+        import os
+        import threading
+
+        from kiln import text_fonts
+        from kiln.openscad_runner import openscad_env
+
+        own = "own:" + "cd" * 32
+        folder = str(tmp_path)
+        seen_elsewhere: list[str] = []
+        with text_fonts.lent_font(own, "Kiln Own Font", label="Shop", folder=folder):
+            assert folder in openscad_env()["OPENSCAD_FONT_PATH"].split(os.pathsep)
+            assert text_fonts.is_lent(own) and text_fonts.resolve_text_font(own).label == "Shop"
+            # Another thread is another caller on a shared server: it starts
+            # with nothing lent.
+            other = threading.Thread(
+                target=lambda: seen_elsewhere.append(openscad_env().get("OPENSCAD_FONT_PATH", "")),
+            )
+            other.start()
+            other.join()
+        assert folder not in seen_elsewhere[0].split(os.pathsep)
+        assert folder not in openscad_env().get("OPENSCAD_FONT_PATH", "").split(os.pathsep)
+        assert not text_fonts.is_lent(own)
+
+    def test_knows_a_persons_own_font_by_its_id_alone(self):
+        from kiln.text_fonts import is_own_font_id
+
+        assert is_own_font_id("own:" + "0f" * 32)
+        assert not is_own_font_id("own:abc")
+        assert not is_own_font_id("sans")
+        assert not is_own_font_id(None)

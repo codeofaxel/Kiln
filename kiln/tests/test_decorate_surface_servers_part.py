@@ -436,3 +436,67 @@ class TestACadFileComesInThroughTheSharedDoor:
         assert carved["success"] is True, carved
         assert any("STEP" in line for line in carved["changed_for_you"]), carved
         assert trimesh.load(carved["output_stl"]).is_volume
+
+
+# ---------------------------------------------------------------------------
+# Words in the person's own font: kept in their account, carved on the servers
+# ---------------------------------------------------------------------------
+
+OWN = "own:" + "ab" * 32
+
+
+class TestWordsInTheirOwnFont:
+    def test_on_an_install_the_servers_carve_them_with_the_call_as_made(self, plain_install, plate, monkeypatch):
+        made = {"success": True, "output_stl": "/x/plate_decorated.stl", "font": OWN}
+        plain_install["reply"] = (made, None)
+        monkeypatch.setattr(bridge, "own_font_loan", lambda *_a: None)
+        got = _decorate(model_path=plate, content="text:ACME", face="top", font=OWN)
+        assert got == made
+        [asked] = plain_install["asked"]
+        assert asked["font"] == OWN and asked["content"] == "text:ACME"
+
+    @pytest.mark.parametrize(
+        ("cause", "code", "said"),
+        [
+            ("signed_out", "KILN_ACCOUNT_NOT_PAIRED", "sign"),
+            ("offline", "", "offline"),
+        ],
+    )
+    def test_a_miss_carves_nothing_in_any_font_and_says_which(
+        self, plain_install, plate, monkeypatch, tmp_path, cause, code, said,
+    ):
+        plain_install["reply"] = (None, Miss(cause, code))
+        monkeypatch.setattr(bridge, "own_font_loan", lambda *_a: None)
+        before = sorted(p.name for p in Path(plate).parent.iterdir())
+        got = _decorate(model_path=plate, content="text:ACME", face="top", font=OWN)
+        assert got["success"] is False
+        assert got["code"] in (code or bridge.NO_OWN_FONT_CODE, bridge.NO_OWN_FONT_CODE, code)
+        assert said in got["error"].lower()
+        assert "your font" in got["error"] and "nothing" in got["error"].lower()
+        assert sorted(p.name for p in Path(plate).parent.iterdir()) == before
+
+    def test_where_fonts_are_kept_a_refusal_is_said_as_it_is_and_nothing_is_carved(
+        self, plain_install, plate, monkeypatch,
+    ):
+        refused = {"success": False, "code": "FONT_NOT_FOUND", "error": "That font is not in your Kiln account."}
+        monkeypatch.setattr(bridge, "own_font_loan", lambda *_a: (refused, None))
+        assert _decorate(model_path=plate, content="text:ACME", face="top", font=OWN) == refused
+        assert plain_install["asked"] == []
+
+    def test_the_words_go_to_the_loan_without_their_text_mark(self, plain_install, plate, monkeypatch):
+        asked = []
+        refused = {"success": False, "code": "X", "error": "no"}
+        monkeypatch.setattr(bridge, "own_font_loan", lambda font, words: asked.append((font, words)) or (refused, None))
+        _decorate(model_path=plate, content="text:Batch 12", face="top", font=OWN)
+        assert asked == [(OWN, "Batch 12")]
+
+    def test_a_picture_with_a_font_named_never_asks_for_the_font(self, plain_install, plate, monkeypatch):
+        monkeypatch.setattr(bridge, "own_font_loan", lambda *_a: pytest.fail("a picture asked for a font"))
+        got = _decorate(model_path=plate, content="/nowhere/logo.png", face="top", font=OWN)
+        assert got["success"] is False and got["error"]["code"] == "INVALID_CONTENT"
+
+    def test_on_a_curved_wall_it_is_refused_in_plain_words(self, plain_install, plate, monkeypatch):
+        monkeypatch.setattr(bridge, "own_font_loan", lambda *_a: pytest.fail("a wall asked for a font"))
+        got = _decorate(model_path=plate, content="text:ACME", face="wall", font=OWN)
+        assert got["error"]["code"] == "OWN_FONT_FLAT_FACE"
+        assert "flat face" in got["error"]["message"]
