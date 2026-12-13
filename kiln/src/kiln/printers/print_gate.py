@@ -1834,9 +1834,9 @@ def _no_changer_verdict(
 
         if multi_material_status(adapter).detected:
             return None
-        from kiln.slicer_profiles import printer_nozzles
+        from kiln.slicer_profiles import prints_with_several_nozzles
 
-        if printer_nozzles(_resolve_printer_model(adapter)) is not None:
+        if prints_with_several_nozzles(_resolve_printer_model(adapter)):
             return None
         if _HAS_CHANGER.get():
             # One answer, one start: it is used up by the start it answered.

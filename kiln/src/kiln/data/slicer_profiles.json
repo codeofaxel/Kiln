@@ -320,16 +320,19 @@
     "display_name": "Vision Miner 22 IDEX v4"
   },
   "bambu_h2d": {
-    "display_name": "Bambu Lab H2D"
+    "display_name": "Bambu Lab H2D",
+    "nozzle_count": 2
   },
   "bambu_h2d_pro": {
-    "display_name": "Bambu Lab H2D Pro"
+    "display_name": "Bambu Lab H2D Pro",
+    "nozzle_count": 2
   },
   "bambu_h2c": {
     "display_name": "Bambu Lab H2C"
   },
   "bambu_x2d": {
-    "display_name": "Bambu Lab X2D"
+    "display_name": "Bambu Lab X2D",
+    "nozzle_count": 2
   },
   "snapmaker_u1": {
     "display_name": "Snapmaker U1"

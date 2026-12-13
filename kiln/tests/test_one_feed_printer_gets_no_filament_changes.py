@@ -89,6 +89,19 @@ def test_a_printer_with_two_nozzles_is_not_held_and_is_not_read_as_one_feed(tmp_
     assert _held(one, _file(tmp_path, TWO_FILAMENTS)) is not None
 
 
+def test_a_nozzle_record_in_hand_outranks_the_bundled_count(monkeypatch) -> None:
+    from kiln import slicer_profiles
+
+    monkeypatch.setattr(slicer_profiles, "printer_nozzles", lambda printer_id: None)
+    monkeypatch.setattr(slicer_profiles, "_nozzle_block", lambda profile_id: None)
+    # No record in hand: the bundled row's count answers.
+    assert slicer_profiles.prints_with_several_nozzles("bambu_x2d") is True
+    assert slicer_profiles.prints_with_several_nozzles("bambu_p1s") is False
+    # A record in hand that slices one nozzle answers instead.
+    monkeypatch.setattr(slicer_profiles, "_nozzle_block", lambda profile_id: {"kind": "fixed_pair", "sliced_as": 1})
+    assert slicer_profiles.prints_with_several_nozzles("bambu_x2d") is False
+
+
 def test_a_file_that_prints_with_one_filament_is_not_held(tmp_path: Path) -> None:
     # A tool named and never printed with is not a filament the file uses.
     assert _held(_Printer(none_status("test printer:reported")), _file(tmp_path, ONE_FILAMENT)) is None

@@ -33,7 +33,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from kiln.data_manifest import PUBLIC_OPTIONAL_PROFILE_FIELDS, PUBLIC_PROFILE_FIELDS
+from kiln.data_manifest import (
+    PUBLIC_OPTIONAL_PROFILE_FIELDS,
+    PUBLIC_PROFILE_FIELDS,
+    SLICER_OPTIONAL_ROSTER_FIELDS,
+)
 
 _DATA = Path(__file__).resolve().parent.parent / "src" / "kiln" / "data"
 _SAFETY = _DATA / "safety_profiles.json"
@@ -174,8 +178,9 @@ def test_no_roster_row_carries_a_limit_field() -> None:
         if set(row) != _DESIGN_ROSTER_FIELDS or set(row) & _LIMIT_FIELDS:
             offenders.append(f"printer_profiles.json:{key} carries {sorted(set(row) - _DESIGN_ROSTER_FIELDS)}")
     for key, row in _roster(_load(_ROSTER_FILES["slicer_profiles"])).items():
-        if set(row) != _SLICER_ROSTER_FIELDS or set(row) & _LIMIT_FIELDS:
-            offenders.append(f"slicer_profiles.json:{key} carries {sorted(set(row) - _SLICER_ROSTER_FIELDS)}")
+        if set(row) - SLICER_OPTIONAL_ROSTER_FIELDS != _SLICER_ROSTER_FIELDS or set(row) & _LIMIT_FIELDS:
+            offenders.append(f"slicer_profiles.json:{key} carries "
+                             f"{sorted(set(row) - _SLICER_ROSTER_FIELDS - SLICER_OPTIONAL_ROSTER_FIELDS)}")
     assert not offenders, (
         "a roster row carries a field a served record owns; the limits, "
         "variants, spec sheet and recipes are kiln-pro's catalog and a "
