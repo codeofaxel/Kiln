@@ -78,17 +78,21 @@ def block_from_note(raw: bytes, sha256_hex: str) -> dict[str, Any] | None:
         return None
 
 
-def record(file_path: str, block: dict[str, Any]) -> str | None:
+def record(file_path: str, block: dict[str, Any], *, stated: str | None = None) -> str | None:
     """Write the mechanism note beside *file_path*.  Returns its path, or
-    ``None`` when it could not be written.  Never raises: a composed file
-    is never lost for the sake of its note."""
+    ``None`` when it could not be written.  *stated* marks a note written
+    from an assembly record's own statement (:func:`stated_by`).  Never
+    raises: a composed file is never lost for the sake of its note."""
     try:
         identity = _identity(file_path)
         if identity is None or not isinstance(block, dict) or block.get("kind") != KIND:
             return None
         note = note_path_for(file_path)
         with open(note, "w", encoding="utf-8") as fh:
-            json.dump({"schema": SCHEMA_VERSION, "file": identity, "mechanism": block}, fh)
+            body = {"schema": SCHEMA_VERSION, "file": identity, "mechanism": block}
+            if stated:
+                body["stated"] = stated
+            json.dump(body, fh)
         return note
     except Exception:  # noqa: BLE001
         logger.debug("mechanism note not written for %s", file_path, exc_info=True)
@@ -112,6 +116,28 @@ def block_for(file_path: str) -> dict[str, Any] | None:
         return _as_kept(block) if isinstance(block, dict) and block.get("kind") == KIND else None
     except Exception:  # noqa: BLE001 -- no note reads as no mechanism
         return None
+
+
+def stated_by(file_path: str) -> tuple[bool, str | None, set[str]]:
+    """``(there, stated, moving)`` for the note bound to *file_path*'s present
+    bytes: whether there is one, the mark of the record statement it was
+    written from (``None`` for a note written any other way), and the names
+    of the parts it moves.  Never raises."""
+    try:
+        path = note_path_for(file_path)
+        if os.path.getsize(path) > _MAX_NOTE_BYTES:
+            return False, None, set()
+        with open(path, encoding="utf-8") as fh:
+            body = json.load(fh)
+        if not isinstance(body, dict) or body.get("file") != _identity(file_path):
+            return False, None, set()
+        block = body.get("mechanism")
+        parts = block.get("parts") if isinstance(block, dict) and isinstance(block.get("parts"), dict) else {}
+        moving = {str(name) for name, part in parts.items() if isinstance(part, dict) and part.get("moves")}
+        mark = body.get("stated")
+        return True, (mark if isinstance(mark, str) else None), moving
+    except Exception:  # noqa: BLE001 -- no note reads as none
+        return False, None, set()
 
 
 def forget(file_path: str) -> None:
