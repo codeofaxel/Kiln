@@ -8995,14 +8995,7 @@ def monitor_print(
                 _local = local_sliced_path(file_name)
                 if _local:
                     _file_filaments = _get_cost_estimator().filament_pricing(_local)
-                    from kiln.gcode import FIRST_PSEUDO_TOOL
-
-                    with open(_local, errors="replace", encoding="utf-8") as _f:
-                        _seen = {
-                            int(w[1:]) for w in (ln.split(";", 1)[0].strip() for ln in _f)
-                            if len(w) > 1 and w[0] == "T" and w[1:].isdigit() and int(w[1:]) < FIRST_PSEUDO_TOOL
-                        }
-                    _tool_changes = max(0, len(_seen) - 1)
+                    _tool_changes = _filament_changes_in(_local)
             except Exception:
                 pass  # Fallback to time-based
 
@@ -10099,6 +10092,20 @@ def _door_spools(
     if decision.get("options") and _safety_refusal_first(named, printer_id):
         return {}, None
     return decision, _spool_refusal(decision, print_from=print_from, reslice=reslice)
+
+
+def _filament_changes_in(gcode_path: str) -> int:
+    """How many filaments beyond the first the G-code file at *gcode_path*
+    lays plastic with: a tool it selects and never prints with is not
+    counted.  ``0`` for a file that cannot be read."""
+    from kiln.gcode import extruded_mm_per_tool
+
+    try:
+        with open(gcode_path, errors="replace", encoding="utf-8") as body:
+            laid = extruded_mm_per_tool(body)
+    except OSError:
+        return 0
+    return max(0, sum(1 for mm in laid if mm > 0) - 1)
 
 
 def _resolve_use_ams(
