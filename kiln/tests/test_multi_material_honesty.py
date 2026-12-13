@@ -1046,7 +1046,28 @@ class TestCli:
         with p1, p2, p3:
             result = runner.invoke(cli, ["print", str(gcode), "--use-ams", "--json"])
         assert result.exit_code == 1
-        assert "no multi-material unit" in result.output
+        assert "does not read a filament changer on this kind of printer connection" in result.output
+        assert "single feed" not in result.output
+
+    def test_use_ams_at_a_printer_that_prints_several_filaments_by_itself_says_so(self, runner, tmp_path):
+        """A four-head printer with no changer is not told it has one feed."""
+        from kiln.cli.main import cli
+        from kiln.multi_material import none_status
+
+        class _FourHeads(_PlainPrinter):
+            model = "snapmaker_u1"
+
+            def get_multi_material_status(self):
+                return none_status("moonraker:no_mmu_object")
+
+        gcode = tmp_path / "part.gcode"
+        gcode.write_text("G28\n")
+        p1, p2, p3 = self._patches(_FourHeads())
+        with p1, p2, p3:
+            result = runner.invoke(cli, ["print", str(gcode), "--use-ams", "--json"])
+        assert result.exit_code == 1
+        assert "It prints up to 4 filaments by itself, so drop the flags" in result.output
+        assert "single feed" not in result.output
 
     def test_print_without_the_flags_is_untouched(self, runner, tmp_path):
         from kiln.cli.main import cli

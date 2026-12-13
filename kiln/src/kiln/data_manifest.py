@@ -151,11 +151,13 @@ PUBLIC_PROFILE_FIELDS: frozenset[str] = frozenset(
 #: a signed-out bed check knows not to assume one (kiln.printers.bed_fit.kit_beds).
 PUBLIC_OPTIONAL_PROFILE_FIELDS: frozenset[str] = frozenset({"kit_beds_mm"})
 
-#: Fields a slicer roster row carries only when they apply: how many nozzles a
-#: print uses, for a model that prints with more than one, so the print-start
-#: and slice checks know it with no record in hand
-#: (kiln.slicer_profiles.prints_with_several_nozzles).
-SLICER_OPTIONAL_ROSTER_FIELDS: frozenset[str] = frozenset({"nozzle_count"})
+#: Fields a slicer roster row carries only when they apply, read with no
+#: record in hand: ``feeds``, how many filaments a model prints in one job
+#: without a spool swap when that is two or more (the print-start check,
+#: kiln.printer_feeds), and ``nozzle_count``, how many nozzles a print uses
+#: for a model Kiln slices with more than one (the slice check,
+#: kiln.slicer_profiles.prints_with_several_nozzles).
+SLICER_OPTIONAL_ROSTER_FIELDS: frozenset[str] = frozenset({"feeds", "nozzle_count"})
 
 #: Field names reserved out of the bundled catalogs.  The printer
 #: catalog's schema is fixed, and these markers must not appear anywhere

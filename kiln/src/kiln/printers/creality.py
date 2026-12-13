@@ -1014,11 +1014,13 @@ class CrealityAdapter(PrinterAdapter):
             warnings.append(f"G-code help query failed: {exc}")
 
         slots = _extract_cfs_slots(status)
-        detected = bool(cfs_objects or slots or candidate_commands)
+        # Only slots the printer reports show a CFS: the objects and commands
+        # that match these words are on printers with no CFS as well.
+        detected = bool(slots)
         if not detected:
             warnings.append(
-                "No CFS-specific Moonraker objects or macros were discovered. "
-                "If CFS/CFS-C is installed, verify the printer firmware exposes it locally."
+                "Kiln found no CFS slots in what this printer reports. If a CFS is fitted, tell Kiln how "
+                "many filaments this printer prints in one job (set_nozzle_state with feeds)."
             )
 
         return {

@@ -478,6 +478,10 @@ _roster: dict[str, str] = {}
 #: ``{id: nozzles}`` for each bundled row that states more than one nozzle,
 #: read when no nozzle record is in hand (:func:`prints_with_several_nozzles`).
 _nozzle_counts: dict[str, int] = {}
+#: ``{id: filaments}`` for each bundled row that states how many filaments the
+#: model prints in one job by itself, read when the printer's record states
+#: none (:func:`stated_feeds`).
+_feeds: dict[str, int] = {}
 _loaded: bool = False
 
 
@@ -514,6 +518,9 @@ def _load() -> None:
         count = data.get("nozzle_count")
         if isinstance(count, int) and not isinstance(count, bool) and count >= 2:
             _nozzle_counts[key] = count
+        feeds = data.get("feeds")
+        if isinstance(feeds, int) and not isinstance(feeds, bool) and feeds >= 2:
+            _feeds[key] = feeds
         if "settings" not in data:
             # A roster row: the printer exists and has a name; its profile
             # is fetched per printer.  Never a profile.
@@ -538,6 +545,7 @@ def _reset() -> None:
     _raw_rows.clear()
     _roster.clear()
     _nozzle_counts.clear()
+    _feeds.clear()
     _temp_cache.clear()
     _loaded = False
 
@@ -1543,6 +1551,33 @@ def prints_with_several_nozzles(printer_id: str | None) -> bool:
     except Exception:  # noqa: BLE001 -- no answer reads as one nozzle
         logger.debug("nozzle count of %s unavailable", printer_id, exc_info=True)
         return False
+
+
+def _whole(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def stated_feeds(printer_id: str | None) -> tuple[int | None, int | None]:
+    """``(feeds, most)`` for *printer_id*'s model: how many filaments it
+    prints in one job by itself as sold, and the most its owner can fit when
+    that varies by machine (else ``None``).  The printer's record answers
+    when Kiln holds one that states it, else the bundled row;
+    ``(None, None)`` when neither does.  A filament changer is never counted
+    here.  Never raises."""
+    if not printer_id:
+        return None, None
+    try:
+        _load()
+        held = _raw_rows.get(get_slicer_profile(str(printer_id)).id) or {}
+        feeds = held.get("feeds")
+        if _whole(feeds) and feeds >= 1:
+            most = held.get("feeds_max")
+            return feeds, (most if _whole(most) and most > feeds else None)
+        bundled = max((_feeds.get(c, 0) for c in _spellings(str(printer_id))), default=0)
+        return (bundled or None), None
+    except Exception:  # noqa: BLE001 -- no answer reads as nothing stated
+        logger.debug("filament count of %s unavailable", printer_id, exc_info=True)
+        return None, None
 
 
 def nozzle_heights(printer_id: str | None) -> dict[int, float] | None:

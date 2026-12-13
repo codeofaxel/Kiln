@@ -53,17 +53,28 @@ def _held(printer: _Printer, path: str) -> dict | None:
     return contextvars.copy_context().run(print_gate._no_changer_verdict, printer, path, Path(path).name)
 
 
-@pytest.mark.parametrize("status", [
-    none_status("test printer:reported"),
-    none_status("test printer:no_multi_material_path"),
-    unknown_status("test printer:probe_failed", "not read"),
+@pytest.mark.parametrize("status, changer", [
+    (none_status("test printer:reported"), "Kiln sees no filament changer on it"),
+    (
+        none_status("test printer:no_multi_material_path"),
+        "Kiln does not read a filament changer on this kind of printer connection",
+    ),
+    (
+        unknown_status("test printer:probe_failed", "not read"),
+        "Kiln could not read whether it has a filament changer",
+    ),
 ])
-def test_a_file_that_changes_filament_is_held_where_no_changer_is_seen(tmp_path: Path, status) -> None:
+def test_a_file_that_changes_filament_is_held_where_no_changer_is_seen(tmp_path: Path, status, changer) -> None:
     held = _held(_Printer(status), _file(tmp_path, TWO_FILAMENTS))
     assert held is not None and held["blocked"] is True
     assert held["code"] == print_gate.FILAMENT_CHANGER_CODE
     assert held["filaments"] == 2
-    assert "one spool" in held["reason"] and "`use_ams`" in held["reason"]
+    # What was and was not read is said as such: a connection Kiln never
+    # asks about a changer is not reported as having none.
+    assert held["reason"].startswith("part.gcode uses 2 filaments, ")
+    assert changer in held["reason"]
+    assert "`set_nozzle_state`" in held["reason"] and "`feeds`" in held["reason"]
+    assert "`use_ams`" in held["reason"]
 
 
 def test_a_printer_with_a_changer_is_not_held(tmp_path: Path) -> None:

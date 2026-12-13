@@ -649,6 +649,19 @@ class PrusaLinkAdapter(PrinterAdapter):
             return None
         return NozzleSetting(material=None, diameter_mm=diameter, source="prusalink_info")
 
+    def get_multi_material_status(self) -> Any:
+        """The Prusa MMU, as this printer's own info answer states it: its
+        "MMU enabled" setting.  A read, never a route."""
+        from kiln.multi_material import from_prusa_info
+
+        try:
+            info = self._get_json("/api/v1/info")
+        except PrinterError:
+            raise
+        except Exception as exc:  # pragma: no cover - defensive
+            raise PrinterError(f"Kiln couldn't read the printer's info: {_plain_words.said(exc)}.") from exc
+        return from_prusa_info(info)
+
     def get_state(self) -> PrinterState:
         """Retrieve the current printer state and temperatures."""
         try:

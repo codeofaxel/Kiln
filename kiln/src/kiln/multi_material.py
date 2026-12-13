@@ -18,11 +18,13 @@ KIND_AMS_LITE = "ams_lite"
 KIND_HAPPY_HARE = "happy_hare"
 KIND_AFC = "afc"
 KIND_CFS = "cfs"
+KIND_PRUSA_MMU = "prusa_mmu"
+KIND_QIDI_BOX = "qidi_box"
 KIND_NONE = "none"
 KIND_UNKNOWN = "unknown"
 KINDS: frozenset[str] = frozenset({
     KIND_AMS, KIND_AMS_LITE, KIND_HAPPY_HARE, KIND_AFC, KIND_CFS,
-    KIND_NONE, KIND_UNKNOWN,
+    KIND_PRUSA_MMU, KIND_QIDI_BOX, KIND_NONE, KIND_UNKNOWN,
 })
 
 KILN_DRIVEN_CHANGERS: frozenset[str] = frozenset({"ams", "ams_lite"})
@@ -45,6 +47,8 @@ CHANGER_LABELS: dict[str, str] = {
     KIND_HAPPY_HARE: "Happy Hare MMU",
     KIND_AFC: "AFC MMU",
     KIND_CFS: "Creality CFS",
+    KIND_PRUSA_MMU: "Prusa MMU",
+    KIND_QIDI_BOX: "QIDI Box",
 }
 
 
@@ -399,6 +403,41 @@ def from_afc(afc: dict[str, Any]) -> MultiMaterialStatus:
             "AFC lane reading is parsed from the add-on's source and has not "
             "been verified against a live AFC unit."
         ],
+    )
+
+
+def from_prusa_info(info: Any) -> MultiMaterialStatus:
+    """A :class:`MultiMaterialStatus` from a Prusa printer's ``/api/v1/info``
+    answer: its own "MMU enabled" setting.  Which slots hold filament is not
+    reported there; an answer without the setting says nothing either way."""
+    if not isinstance(info, dict):
+        return unknown_status("prusalink:info_unreadable", "the printer's info was not read")
+    enabled = info.get("mmu")
+    if enabled is True:
+        return MultiMaterialStatus(
+            kind=KIND_PRUSA_MMU,
+            driven_by_kiln=False,
+            source="prusalink:info.mmu",
+            warnings=["The printer reports its MMU switched on; which slots hold filament is not reported."],
+        )
+    if enabled is False:
+        return none_status("prusalink:info.mmu")
+    return none_status("prusalink:no_multi_material_path")
+
+
+def from_qidi_box(object_names: list[str]) -> MultiMaterialStatus | None:
+    """A :class:`MultiMaterialStatus` for a QIDI Box, from the Klipper objects
+    its printer configures (one ``box_stepper`` per slot), or ``None`` when
+    the printer configures none."""
+    slots = [name for name in object_names if isinstance(name, str) and name.startswith("box_stepper ")]
+    if not slots:
+        return None
+    return MultiMaterialStatus(
+        kind=KIND_QIDI_BOX,
+        driven_by_kiln=False,
+        source="moonraker:box_stepper",
+        num_slots=len(slots),
+        warnings=["The printer is set up for a QIDI Box; which slots hold filament is not reported."],
     )
 
 

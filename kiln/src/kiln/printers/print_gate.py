@@ -1780,82 +1780,105 @@ _HAS_CHANGER: ContextVar[bool] = ContextVar("kiln_print_gate_has_changer", defau
 #: not seen a filament changer on.
 FILAMENT_CHANGER_CODE = "FILAMENT_CHANGER_NOT_SEEN"
 
-_TOOL_LINE = re.compile(r"^T(\d+)\b")
-_PRINTING_MOVE = re.compile(r"^G0?[123]\b(?=[^;]*[XY])[^;]*\bE(\d*\.?\d+)")
-
-
 def _filaments_printed_with(job_path: str, plate_number: int | None) -> set[int]:
     """The filaments *job_path* lays plastic with: a tool the file selects
-    and never prints with is not counted.  Empty when it cannot be read."""
-    from kiln.gcode import FIRST_PSEUDO_TOOL
+    and never prints with is not counted.  A binary G-code file is read
+    unpacked.  Empty when it cannot be read."""
+    from kiln.gcode import extruded_mm_per_tool
 
-    used: set[int] = set()
-    tool = 0
-
-    def read(lines: Any) -> None:
-        nonlocal tool
-        for raw in lines:
-            line = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
-            picked = _TOOL_LINE.match(line)
-            if picked:
-                if int(picked.group(1)) < FIRST_PSEUDO_TOOL:
-                    tool = int(picked.group(1))
-                continue
-            laid = _PRINTING_MOVE.match(line)
-            if laid and float(laid.group(1)) > 0:
-                used.add(tool)
+    def lines(body: Any) -> Any:
+        for raw in body:
+            yield raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
 
     try:
         if str(job_path).lower().endswith(".3mf"):
             with UntrustedZipFile(job_path) as zf, zf.open(f"Metadata/plate_{plate_number or 1}.gcode") as body:
-                read(body)
+                laid = extruded_mm_per_tool(lines(body))
         else:
-            with open(job_path, encoding="utf-8", errors="replace") as body:
-                read(body)
+            from kiln.binary_gcode import text_file
+
+            with text_file(job_path) as text:
+                if text is None:
+                    return set()
+                with open(text, encoding="utf-8", errors="replace") as body:
+                    laid = extruded_mm_per_tool(body)
     except Exception:  # noqa: BLE001 -- a file that cannot be read holds nothing
         _logger.debug("filaments a file prints with not read", exc_info=True)
         return set()
-    return used
+    return {tool for tool, mm in enumerate(laid) if mm > 0}
+
+
+def _filaments_said(count: int) -> str:
+    return "one filament" if count == 1 else f"up to {count} filaments"
+
+
+def _more_filaments_than_it_feeds(name: str, needed: int, feeds: Any, status: Any) -> str:
+    """Why a start was held, in plain words: what the file uses, what this
+    printer prints by itself and who said so, and what Kiln could and could
+    not see of a filament changer."""
+    from kiln.printer_feeds import OWNER
+
+    if feeds.count is None:
+        printer = "Kiln cannot tell how many filaments this printer prints in one job by itself"
+    elif feeds.said_by == OWNER:
+        printer = f"you told Kiln this printer prints {_filaments_said(feeds.count)} in one job"
+    else:
+        printer = f"this printer prints {_filaments_said(feeds.count)} in one job by itself"
+    if feeds.most is not None and (feeds.count is None or feeds.most > feeds.count) and feeds.said_by != OWNER:
+        printer += f" as it ships, and it can be fitted with up to {feeds.most} heads"
+    source = str(getattr(status, "source", "") or "")
+    if source.endswith("no_multi_material_path"):
+        changer = "Kiln does not read a filament changer on this kind of printer connection"
+    elif getattr(status, "kind", None) == "unknown":
+        changer = "Kiln could not read whether it has a filament changer"
+    else:
+        changer = "Kiln sees no filament changer on it"
+    return f"{name} uses {needed} filaments, {printer}, and {changer}. Kiln did not start it."
 
 
 def _no_changer_verdict(
     adapter: Any, job_path: str, file_name: str, plate_number: int | None = None,
 ) -> dict[str, Any] | None:
-    """Hold a file that prints with several filaments on a printer Kiln has
-    not seen a filament changer on, unless the person said it has one;
-    ``None`` otherwise.  Never raises."""
+    """Hold a file that prints with more filaments than this printer prints
+    in one job by itself (:func:`kiln.printer_feeds.printer_feeds`), on a
+    printer Kiln has not seen a filament changer on, unless the person said
+    it has one; ``None`` otherwise.  Never raises."""
     try:
         needed = len(_filaments_printed_with(job_path, plate_number))
         if needed < 2:
             return None
         from kiln.multi_material import multi_material_status
 
-        if multi_material_status(adapter).detected:
+        status = multi_material_status(adapter)
+        if status.detected:
             return None
-        from kiln.slicer_profiles import prints_with_several_nozzles
+        from kiln.printer_feeds import printer_feeds
 
-        if prints_with_several_nozzles(_resolve_printer_model(adapter)):
+        feeds = printer_feeds(_resolve_printer_model(adapter), getattr(adapter, "_kiln_registered_name", None))
+        if feeds.count is not None and needed <= feeds.count:
             return None
         if _HAS_CHANGER.get():
             # One answer, one start: it is used up by the start it answered.
             _HAS_CHANGER.set(False)
             return None
         name = os.path.basename(str(file_name)) or os.path.basename(str(job_path))
+        fewer = (
+            "Slice it again for this printer, and Kiln slices it in one color."
+            if (feeds.count or 1) == 1
+            else f"Slice it again with no more than {feeds.count} filaments."
+        )
+        tell = (
+            "If this printer prints more filaments than that (more heads, or a filament changer Kiln cannot see), "
+            "tell Kiln once with `set_nozzle_state` and `feeds`; every start on it, the queue's too, then goes by it."
+        )
+        once = "To start it this once anyway, start it again with `use_ams` set to true."
         return {
             "ok": False,
             "blocked": True,
             "code": FILAMENT_CHANGER_CODE,
-            "reason": (
-                f"{name} changes between {needed} filaments as it prints, and Kiln sees one spool on this "
-                "printer and nothing that changes filament. Kiln did not start it. Slice it again for this "
-                "printer and Kiln slices it in one color; or, if this printer does have a filament changer, "
-                "start it again with `use_ams` set to true."
-            ),
+            "reason": f"{_more_filaments_than_it_feeds(name, needed, feeds, status)} {fewer} {tell} {once}",
             "filaments": needed,
-            "suggestions": [
-                "Slice it again for this printer: Kiln slices it in one color and says so.",
-                "If this printer has a filament changer Kiln cannot see, start it again with `use_ams` set to true.",
-            ],
+            "suggestions": [fewer, tell, once],
         }
     except Exception:  # noqa: BLE001 -- a check that cannot be made holds nothing
         _logger.debug("filament-changer check not made", exc_info=True)

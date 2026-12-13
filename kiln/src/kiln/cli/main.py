@@ -787,9 +787,23 @@ def _ams_flags_unsupported_message(adapter: Any) -> str:
         )
     if mm.kind == "unknown":
         return f"{base}. {mm.describe()} Drop the flags, or check the printer connection."
+    from kiln.printer_feeds import printer_feeds
+    from kiln.printers.print_gate import _resolve_printer_model
+
+    name = getattr(adapter, "name", type(adapter).__name__)
+    if mm.source.endswith("no_multi_material_path"):
+        seen = f"Kiln does not read a filament changer on this kind of printer connection ({name})"
+    else:
+        seen = f"Kiln sees no filament changer on this printer ({name})"
+    feeds = printer_feeds(_resolve_printer_model(adapter), getattr(adapter, "_kiln_registered_name", None))
+    if feeds.count is not None and feeds.count >= 2:
+        return (
+            f"{base}, and {seen}. It prints up to {feeds.count} filaments by itself, so drop the flags: "
+            "a file that needs no more than that starts without them."
+        )
     return (
-        f"{base}, and this printer ({getattr(adapter, 'name', type(adapter).__name__)}) "
-        "reports no multi-material unit. Drop the flags to print from its single feed."
+        f"{base}, and {seen}. Drop the flags. If it prints more than one filament by itself, tell Kiln "
+        "once how many with `set_nozzle_state` and `feeds`."
     )
 
 

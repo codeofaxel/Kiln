@@ -90,20 +90,22 @@ files:
 
   slicer_profiles.json:
     classification: roster
-    fields: [display_name, nozzle_count]
+    fields: [display_name, feeds, nozzle_count]
     full_rows: [default]
     why: >-
-      The slicer-profile roster: each printer's display name, and for a
-      model a print uses more than one nozzle on, how many, which stays
-      public because the print-start and slice checks must tell a two-nozzle
+      The slicer-profile roster: each printer's display name; for a model
+      that prints two or more filaments in one job by itself, how many; and
+      for a model a print uses more than one nozzle on, how many.  Both stay
+      public because the print-start and slice checks must tell such a
       printer from one that holds one spool on an install that cannot get
-      the printer's record (offline, signed out); without it they hold its
-      two-color prints.  The count is on the box.  A printer's tuned slicer
+      the printer's record (offline, signed out); without them they hold its
+      multi-color prints.  Each count is on the box.  A printer's tuned slicer
       settings and nozzle record are its catalog record, served one printer
       at a time from kiln-pro; a roster printer with no record slices with
       the generic default profile, which stays whole, and the multi-material
       add-on table under _multi_material_addons is not keyed by printer.
     offline_doors:
+      feeds: kiln.slicer_profiles:_load
       nozzle_count: kiln.slicer_profiles:_load
 
   # ---- Tables of verified records (the second shape, judged from 2026-10-16):
