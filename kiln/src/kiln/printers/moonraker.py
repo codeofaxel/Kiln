@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any, ClassVar
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import requests
 from requests.exceptions import ConnectionError as ReqConnectionError
@@ -347,6 +347,7 @@ class MoonrakerWebSocketMonitor:
         "print_stats": None,
         "heater_bed": None,
         "extruder": None,
+        "toolhead": ["extruder"],
         "display_status": None,
     }
 
@@ -936,6 +937,7 @@ class MoonrakerAdapter(PrinterAdapter):
                 params={
                     "heater_bed": "",
                     "extruder": "",
+                    "toolhead": "extruder",
                     "print_stats": "",
                     "temperature_sensor chamber": "",
                 },
@@ -950,6 +952,18 @@ class MoonrakerAdapter(PrinterAdapter):
 
         # Extruder
         extruder = _safe_get(status, "extruder", default={})
+        # Multi-tool printers report the active tool in toolhead.extruder.
+        active_tool = _safe_get(status, "toolhead", "extruder", default=None)
+        if isinstance(active_tool, str) and active_tool and active_tool != "extruder":
+            try:
+                tool_payload = self._get_json(
+                    "/printer/objects/query", params={active_tool: ""}
+                )
+                active = _safe_get(tool_payload, "result", "status", active_tool, default=None)
+                if isinstance(active, dict) and "temperature" in active:
+                    extruder = active
+            except PrinterError:
+                pass  # fall back to the default extruder
         tool_actual = extruder.get("temperature") if isinstance(extruder, dict) else None
         tool_target = extruder.get("target") if isinstance(extruder, dict) else None
 
@@ -988,6 +1002,14 @@ class MoonrakerAdapter(PrinterAdapter):
 
         # Extruder
         extruder = cached.get("extruder", {})
+        toolhead = cached.get("toolhead", {})
+        active_tool = toolhead.get("extruder") if isinstance(toolhead, dict) else None
+        if isinstance(active_tool, str) and active_tool and active_tool != "extruder":
+            active = cached.get(active_tool)
+            if not isinstance(active, dict) or "temperature" not in active:
+                # Active tool not in the push cache: let the caller poll.
+                return None
+            extruder = active
         tool_actual = extruder.get("temperature") if isinstance(extruder, dict) else None
         tool_target = extruder.get("target") if isinstance(extruder, dict) else None
 
@@ -1677,6 +1699,14 @@ class MoonrakerAdapter(PrinterAdapter):
     # PrinterAdapter -- webcam snapshot
     # ------------------------------------------------------------------
 
+    def _frontend_origin(self) -> str:
+        """Scheme and hostname of the host without the Moonraker API port."""
+        parts = urlsplit(self._host)
+        hostname = parts.hostname or ""
+        if ":" in hostname:
+            hostname = f"[{hostname}]"
+        return f"{parts.scheme}://{hostname}"
+
     def get_snapshot(self) -> bytes | None:
         """Capture a webcam snapshot from Moonraker."""
         try:
@@ -1699,10 +1729,21 @@ class MoonrakerAdapter(PrinterAdapter):
                         "Webcam found in Moonraker but no snapshot URL configured. Check your webcam configuration."
                     )
 
+            response = None
             if snapshot_url.startswith("/"):
-                snapshot_url = f"{self._host}{snapshot_url}"
-
-            response = self._session.get(snapshot_url, timeout=10)
+                # Webcams are served by the web frontend (default port), not
+                # the Moonraker API port.  Try that first, then fall back to
+                # the API host for setups that proxy webcams via Moonraker.
+                try:
+                    response = self._session.get(
+                        f"{self._frontend_origin()}{snapshot_url}", timeout=10
+                    )
+                except RequestException:
+                    response = None
+                if response is None or not response.ok:
+                    response = self._session.get(f"{self._host}{snapshot_url}", timeout=10)
+            else:
+                response = self._session.get(snapshot_url, timeout=10)
             if response.ok and response.content:
                 return response.content
             if not response.ok:
@@ -1749,7 +1790,7 @@ class MoonrakerAdapter(PrinterAdapter):
                 return None
 
             if stream_url.startswith("/"):
-                stream_url = f"{self._host}{stream_url}"
+                stream_url = f"{self._frontend_origin()}{stream_url}"
 
             return stream_url
         except Exception:

@@ -2196,6 +2196,30 @@ class TestMonitor:
         # Exit cleanly when the session ends in COMPLETED status.
         assert result.exit_code == 0, result.output
 
+    def test_monitor_command_registers_adapter_in_registry(
+        self, runner, mock_adapter, config_file
+    ):
+        """The monitor looks the printer up by name, so it must be registered."""
+        from kiln.registry import get_printer_registry
+
+        mock_instance, _captured = self._stub_monitor_class(mock_adapter)
+        registry = get_printer_registry()
+        name = "monitor-registry-test"
+        if name in registry._printers:
+            registry.unregister(name)
+        p1, p2, p3 = _patch_adapter(mock_adapter, config_file)
+        try:
+            with p1, p2, p3, patch(
+                "kiln.print_health_monitor.PrintHealthMonitor", return_value=mock_instance,
+            ):
+                runner.invoke(
+                    cli, ["--printer", name, "monitor", "--json", "--timeout", "1"],
+                )
+            assert registry.get(name) is mock_adapter
+        finally:
+            if name in registry._printers:
+                registry.unregister(name)
+
     def test_monitor_command_says_what_is_watching_before_it_starts(
         self, runner, mock_adapter, config_file
     ):
