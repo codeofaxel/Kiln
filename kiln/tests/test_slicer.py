@@ -358,6 +358,12 @@ class TestOnePrintFromStartToEnd:
         one_color = "\n".join(line for line in ONE_PRINT.splitlines() if line not in ("T0", "T1"))
         assert _one_print_faults(one_color, tools=2) == ["prints every copy in one filament"]
 
+    def test_a_pseudo_tool_is_not_a_second_filament(self):
+        """Bambu's start routine selects ``T1000``, which is not a tray: a
+        file that prints every copy in its one filament is still told so."""
+        one_color = "\n".join(line for line in ONE_PRINT.splitlines() if line != "T1")
+        assert _one_print_faults("T1000\n" + one_color, tools=2) == ["prints every copy in one filament"]
+
     def test_a_file_with_no_layers_is_caught(self):
         assert _one_print_faults("G28\nM104 S200\n", tools=2) == ["holds no layers Kiln can read"]
 

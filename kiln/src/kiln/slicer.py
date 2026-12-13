@@ -46,7 +46,7 @@ from typing import Any
 
 from kiln import plain_words as _plain_words
 from kiln import run_program
-from kiln.gcode import LAYER_CHANGE_LINE, LAYER_Z_LINE, state_first_filament
+from kiln.gcode import FIRST_PSEUDO_TOOL, LAYER_CHANGE_LINE, LAYER_Z_LINE, state_first_filament
 from kiln.multicolor_3mf import plate_parts_readable
 from kiln.openscad_runner import present_signals
 from kiln.output_paths import kiln_output_dir
@@ -4901,7 +4901,10 @@ def _one_print_faults(gcode: str, *, tools: int = 0) -> list[str]:
             )
             break
     if tools:
-        called = {int(m.group(1)) for line in lines if (m := _TOOL_WORD.match(line))}
+        called = {
+            int(m.group(1)) for line in lines
+            if (m := _TOOL_WORD.match(line)) and int(m.group(1)) < FIRST_PSEUDO_TOOL
+        }
         missing = sum(1 for tool in range(tools) if tool not in called)
         if missing:
             faults.append(
