@@ -16,8 +16,10 @@ from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
-#: Who said the number: the printer's owner, or Kiln's record of the model.
+#: Who said the number: the printer's owner (as a number, or as the heads
+#: they said are fitted), or Kiln's record of the model.
 OWNER = "owner"
+FITTED = "fitted"
 RECORD = "record"
 #: Nothing Kiln holds says how many filaments this printer prints.
 UNKNOWN = "unknown"
@@ -29,8 +31,8 @@ class Feeds:
 
     ``count`` is ``None`` when nothing Kiln holds says.  ``most`` is the most
     the model takes when its owners fit different numbers of heads, else
-    ``None``.  ``said_by`` is :data:`OWNER`, :data:`RECORD` or
-    :data:`UNKNOWN`.
+    ``None``.  ``said_by`` is :data:`OWNER`, :data:`FITTED`, :data:`RECORD`
+    or :data:`UNKNOWN`.
     """
 
     count: int | None
@@ -50,7 +52,7 @@ def printer_feeds(printer_model: str | None, machine: str | None = None) -> Feed
         stated, most = stated_feeds(printer_model)
         fitted = _fitted_positions(printer_model)
         if fitted is not None and (stated is None or fitted > stated):
-            return Feeds(fitted, most, OWNER if stated is not None else RECORD)
+            return Feeds(fitted, most, FITTED if stated is not None else RECORD)
         if stated is not None:
             return Feeds(stated, most, RECORD)
         return Feeds(None, most, UNKNOWN)
@@ -79,4 +81,4 @@ def _fitted_positions(printer_model: str | None) -> int | None:
     return nozzle_positions(record) if record is not None else None
 
 
-__all__ = ["OWNER", "RECORD", "UNKNOWN", "Feeds", "printer_feeds"]
+__all__ = ["FITTED", "OWNER", "RECORD", "UNKNOWN", "Feeds", "printer_feeds"]

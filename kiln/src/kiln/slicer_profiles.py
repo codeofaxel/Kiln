@@ -1553,10 +1553,6 @@ def prints_with_several_nozzles(printer_id: str | None) -> bool:
         return False
 
 
-def _whole(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 def stated_feeds(printer_id: str | None) -> tuple[int | None, int | None]:
     """``(feeds, most)`` for *printer_id*'s model: how many filaments it
     prints in one job by itself as sold, and the most its owner can fit when
@@ -1569,10 +1565,10 @@ def stated_feeds(printer_id: str | None) -> tuple[int | None, int | None]:
     try:
         _load()
         held = _raw_rows.get(get_slicer_profile(str(printer_id)).id) or {}
-        feeds = held.get("feeds")
-        if _whole(feeds) and feeds >= 1:
-            most = held.get("feeds_max")
-            return feeds, (most if _whole(most) and most > feeds else None)
+        feeds = _whole(held.get("feeds"))
+        if feeds is not None and feeds >= 1:
+            most = _whole(held.get("feeds_max"))
+            return feeds, (most if most is not None and most > feeds else None)
         bundled = max((_feeds.get(c, 0) for c in _spellings(str(printer_id))), default=0)
         return (bundled or None), None
     except Exception:  # noqa: BLE001 -- no answer reads as nothing stated

@@ -1812,20 +1812,23 @@ def _filaments_said(count: int) -> str:
     return "one filament" if count == 1 else f"up to {count} filaments"
 
 
-def _more_filaments_than_it_feeds(name: str, needed: int, feeds: Any, status: Any) -> str:
-    """Why a start was held, in plain words: what the file uses, what this
-    printer prints by itself and who said so, and what Kiln could and could
-    not see of a filament changer."""
-    from kiln.printer_feeds import OWNER
+def _held_for_filaments(name: str, needed: int, feeds: Any, status: Any) -> tuple[str, list[str]]:
+    """Why a start was held, in plain words, and what the person can do:
+    what the file uses, what this printer prints by itself and who said so,
+    and what Kiln could and could not see of a filament changer."""
+    from kiln.printer_feeds import FITTED, OWNER
 
-    if feeds.count is None:
+    count = feeds.count
+    if count is None:
         printer = "Kiln cannot tell how many filaments this printer prints in one job by itself"
     elif feeds.said_by == OWNER:
-        printer = f"you told Kiln this printer prints {_filaments_said(feeds.count)} in one job"
+        printer = f"you told Kiln this printer prints {_filaments_said(count)} in one job"
+    elif feeds.said_by == FITTED:
+        printer = f"you told Kiln {count} of its heads are fitted, so it prints up to {count} filaments in one job"
     else:
-        printer = f"this printer prints {_filaments_said(feeds.count)} in one job by itself"
-    if feeds.most is not None and (feeds.count is None or feeds.most > feeds.count) and feeds.said_by != OWNER:
-        printer += f" as it ships, and it can be fitted with up to {feeds.most} heads"
+        printer = f"this printer prints {_filaments_said(count)} in one job by itself"
+        if feeds.most is not None and feeds.most > count:
+            printer += f" as it ships, and it can be fitted with up to {feeds.most} heads"
     source = str(getattr(status, "source", "") or "")
     if source.endswith("no_multi_material_path"):
         changer = "Kiln does not read a filament changer on this kind of printer connection"
@@ -1833,7 +1836,24 @@ def _more_filaments_than_it_feeds(name: str, needed: int, feeds: Any, status: An
         changer = "Kiln could not read whether it has a filament changer"
     else:
         changer = "Kiln sees no filament changer on it"
-    return f"{name} uses {needed} filaments, {printer}, and {changer}. Kiln did not start it."
+    fewer = (
+        "Slice it again for this printer, and Kiln slices it in one color."
+        if (count or 1) == 1
+        else f"Slice it again with no more than {count} filaments."
+    )
+    if feeds.said_by == OWNER:
+        more = "If that has changed, tell Kiln the new number"
+    elif count is None:
+        more = (
+            "If it prints more than one filament by itself (more heads, or a filament changer Kiln cannot "
+            "see), tell Kiln how many"
+        )
+    else:
+        more = "If it prints more than that (more heads, or a filament changer Kiln cannot see), tell Kiln how many"
+    tell = f"{more} once with `set_nozzle_state` and `feeds`; every start on it, the queue's too, then goes by it."
+    once = "To start it this once anyway, start it again with `use_ams` set to true."
+    said = f"{name} uses {needed} filaments, {printer}, and {changer}. Kiln did not start it."
+    return f"{said} {fewer} {tell} {once}", [fewer, tell, once]
 
 
 def _no_changer_verdict(
@@ -1862,23 +1882,14 @@ def _no_changer_verdict(
             _HAS_CHANGER.set(False)
             return None
         name = os.path.basename(str(file_name)) or os.path.basename(str(job_path))
-        fewer = (
-            "Slice it again for this printer, and Kiln slices it in one color."
-            if (feeds.count or 1) == 1
-            else f"Slice it again with no more than {feeds.count} filaments."
-        )
-        tell = (
-            "If this printer prints more filaments than that (more heads, or a filament changer Kiln cannot see), "
-            "tell Kiln once with `set_nozzle_state` and `feeds`; every start on it, the queue's too, then goes by it."
-        )
-        once = "To start it this once anyway, start it again with `use_ams` set to true."
+        reason, suggestions = _held_for_filaments(name, needed, feeds, status)
         return {
             "ok": False,
             "blocked": True,
             "code": FILAMENT_CHANGER_CODE,
-            "reason": f"{_more_filaments_than_it_feeds(name, needed, feeds, status)} {fewer} {tell} {once}",
+            "reason": reason,
             "filaments": needed,
-            "suggestions": [fewer, tell, once],
+            "suggestions": suggestions,
         }
     except Exception:  # noqa: BLE001 -- a check that cannot be made holds nothing
         _logger.debug("filament-changer check not made", exc_info=True)

@@ -1255,6 +1255,7 @@ class TestTheRecordSaysWhatIsFitted:
             "material": None,
             "answered": True,
             "positions": [{"id": 1, "fitted": True, "diameter_mm": 0.4, "material": "hardened_steel"}],
+            "feeds": None,
         }
 
     def test_an_entry_that_does_not_read_is_left_out(self):

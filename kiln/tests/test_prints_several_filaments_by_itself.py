@@ -404,3 +404,32 @@ class TestACrealityWithNoCfs:
     def test_a_multi_filament_file_is_held(self, tmp_path, records, creality) -> None:
         held = _start_on(tmp_path, creality, [0, 1])
         assert held is not None and held["code"] == print_gate.FILAMENT_CHANGER_CODE
+
+
+def test_heads_the_owner_said_are_fitted_count_and_are_said_as_theirs(tmp_path, records, monkeypatch) -> None:
+    """An owner who said two of an XL's heads are fitted is not quoted as
+    having given a number of filaments."""
+    records["prusa_xl"] = _block(1, most=5)
+    fitted = {"kind": "toolchanger", "stock": 1, "max": 5, "sliced_as": 1}
+    monkeypatch.setattr(slicer_profiles, "printer_nozzles", lambda model: fitted if model == "prusa_xl" else None)
+    monkeypatch.setattr(slicer_profiles, "nozzle_positions", lambda record: 2 if record is fitted else 1)
+    printer = _Printer("prusa_xl")
+    assert _start(tmp_path, printer, [0, 1]) is None
+    held = _start(tmp_path, printer, [0, 1, 2])
+    assert held is not None
+    assert "you told Kiln 2 of its heads are fitted, so it prints up to 2 filaments in one job" in held["reason"]
+    assert "If it prints more than that" in held["reason"]
+
+
+def test_with_no_count_the_way_on_names_more_than_one(tmp_path, records) -> None:
+    held = _start(tmp_path, _Printer("bambu_p1s"), [0, 1])
+    assert held is not None
+    assert "If it prints more than one filament by itself" in held["reason"]
+    assert "more than that" not in held["reason"]
+
+
+def test_an_owner_is_asked_whether_their_number_has_changed(tmp_path, records, owner_says) -> None:
+    owner_says["shop-u1"] = 2
+    held = _start(tmp_path, _Printer("snapmaker_u1", name="shop-u1"), [0, 1, 2])
+    assert held is not None
+    assert "If that has changed, tell Kiln the new number once with `set_nozzle_state` and `feeds`" in held["reason"]
