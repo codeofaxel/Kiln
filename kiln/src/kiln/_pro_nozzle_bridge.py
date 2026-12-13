@@ -524,6 +524,25 @@ def forget_recorded_nozzle() -> None:
     _state_memo.clear()
 
 
+#: A remembered record lookup younger than this is the answer just asked for.
+_JUST_ASKED_S: float = 2.0
+
+
+def ask_again_if_remembered(printer_id: str) -> bool:
+    """Drop what is remembered of *printer_id*'s record when it was asked
+    for longer ago than a moment, so the next lookup asks afresh; ``True``
+    when something was dropped.  For a check about to hold a start on a
+    remembered answer: the owner may have told Kiln since, through another
+    door.  Never raises."""
+    pid = (printer_id or "").strip() if isinstance(printer_id, str) else ""
+    held = _record_memo.get(pid)
+    if not pid or held is None or time.monotonic() - held[0] < _JUST_ASKED_S:
+        return False
+    _record_memo.pop(pid, None)
+    _state_memo.pop(pid, None)
+    return True
+
+
 def consult_sliced_file(printer_id: str, file_nozzle_mm: float) -> dict[str, Any] | None:
     """How the nozzle a file was sliced for sits against the nozzle Kiln has
     on record for *printer_id*.
@@ -1040,6 +1059,7 @@ def _served_odometer_report(
 
 
 __all__ = [
+    "ask_again_if_remembered",
     "ABRASIVE_TOOL",
     "CLUMPING_TOOL",
     "FLOW_REPORT_WINDOW_S",

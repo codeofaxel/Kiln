@@ -243,6 +243,23 @@ class TestTheOwnersNumberHoldsOffline:
         assert _pro_nozzle_bridge.consult_recorded_nozzle("workshop-xl")["feeds"] is None
         assert _pro_nozzle_bridge.kept_feeds("workshop-xl") is None
 
+    def test_a_start_is_never_held_on_a_remembered_answer(self, served, records, tmp_path) -> None:
+        """An owner who told Kiln the number through another door since this
+        Kiln last asked is not held: the check asks afresh before it holds."""
+        printer = _Printer("home_built_idex", name="workshop-idex")
+        served.append({"success": True, "found": True})
+        assert _start(tmp_path, printer, [0, 1]) is not None
+
+        asked, answer = _pro_nozzle_bridge._record_memo["workshop-idex"]
+        _pro_nozzle_bridge._record_memo["workshop-idex"] = (asked - 30.0, answer)
+        served.append({"success": True, "found": True, "feeds": {"count": 2}})
+        assert _start(tmp_path, printer, [0, 1]) is None
+
+    def test_an_answer_just_asked_for_is_not_asked_for_twice(self, served, records, tmp_path) -> None:
+        served.append({"success": True, "found": True})
+        assert _start(tmp_path, _Printer("home_built_idex", name="workshop-idex"), [0, 1]) is not None
+        assert served == []
+
     def test_nothing_is_kept_on_kilns_shared_servers(self, served, monkeypatch) -> None:
         import kiln.runtime_env as runtime_env
 

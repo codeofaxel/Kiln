@@ -1898,13 +1898,21 @@ def _no_changer_verdict(
             return None
         from kiln.printer_feeds import printer_feeds
 
-        feeds = printer_feeds(_resolve_printer_model(adapter), getattr(adapter, "_kiln_registered_name", None))
+        model, machine = _resolve_printer_model(adapter), getattr(adapter, "_kiln_registered_name", None)
+        feeds = printer_feeds(model, machine)
         if feeds.count is not None and needed <= feeds.count:
             return None
         if _HAS_CHANGER.get():
             # One answer, one start: it is used up by the start it answered.
             _HAS_CHANGER.set(False)
             return None
+        from kiln._pro_nozzle_bridge import ask_again_if_remembered
+
+        if ask_again_if_remembered(machine or ""):
+            # Never hold on a remembered answer: the owner's number is asked for afresh.
+            feeds = printer_feeds(model, machine)
+            if feeds.count is not None and needed <= feeds.count:
+                return None
         name = os.path.basename(str(file_name)) or os.path.basename(str(job_path))
         reason, suggestions = _held_for_filaments(name, needed, feeds, status, _takes_feed_flags(adapter))
         return {
