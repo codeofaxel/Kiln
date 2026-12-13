@@ -27049,6 +27049,46 @@ def _unknown_font_error(exc: Exception) -> dict[str, Any]:
     return refusal
 
 
+def _words_of(content: str, content_type: str) -> str | None:
+    """The words a carve's *content* is, or ``None`` when it is a picture,
+    a drawing or a code."""
+    kind = (content_type or "").strip().lower()
+    if kind == "text":
+        return content.split(":", 1)[1] if content.lower().startswith("text:") else content
+    if kind in ("", "auto") and content.lower().startswith("text:"):
+        return content.split(":", 1)[1]
+    return None
+
+
+def _carve_in_own_font(call: dict[str, Any], wire: dict[str, Any]) -> dict:
+    """Carve the words of *call* in the person's own font.
+
+    Where Kiln keeps fonts (its servers), the call is carved again with the
+    font lent to it; a refusal (the plan, a font the account does not keep,
+    a letter the font lacks) is said as it is.  Anywhere else the servers
+    run the call whole and the files come back; a miss carves nothing, in
+    any font.
+    """
+    from kiln import _pro_decorate_bridge as servers
+
+    if (str(call.get("face") or "").strip().lower()) == "wall":
+        return _error_dict(
+            "A word in your own font goes on a flat face of the part. On a curved "
+            "wall, carve it in one of Kiln's fonts.",
+            code="OWN_FONT_FLAT_FACE",
+        )
+    loan = servers.own_font_loan(call["font"], _words_of(call["content"], call["content_type"]) or "")
+    if loan is None:
+        served, miss = servers.on_servers(wire)
+        if served is not None:
+            return served
+        return servers.own_font_missed(miss, os.path.basename(str(call["model_path"])))
+    refusal, carve = loan
+    if refusal is not None:
+        return refusal
+    return carve(call)
+
+
 @mcp.tool(annotations=destructive("Decorate a surface"))
 def decorate_surface(
     model_path: str,
@@ -27226,9 +27266,13 @@ def decorate_surface(
         and narrow) or ``"saira-stencil"`` (stencil, for a cut-through word).
         Every font is free on every plan.  When the person names none,
         carve with the default and tell them which font was used and that
-        they can pick another.  An unknown font is refused naming the
-        accepted list.  Ignored for images.
+        they can pick another.  A font the person's own Kiln account keeps
+        is named by its ``own:...`` id, which ``list_decoration_presets``
+        shows on each word saved in it; it goes on a flat face.  An unknown
+        font is refused naming the accepted list.  Ignored for images.
     """
+    # This call as it was made, for carving it again inside a font's loan.
+    this_call = dict(locals())
     if err := _check_auth("design:decorate"):
         return err
     if two_colour:  # spelling-ok: old parameter name
@@ -27334,25 +27378,6 @@ def decorate_surface(
             code="VALIDATION_ERROR",
         )
 
-    from kiln.text_fonts import (
-        DEFAULT_TEXT_FONT,
-        UnknownTextFontError,
-        resolve_text_font,
-    )
-
-    try:
-        text_font = resolve_text_font(font)
-    except UnknownTextFontError as exc:
-        _refund_decoration_quota(quota_consumed)
-        return _unknown_font_error(exc)
-
-    from kiln.output_paths import kiln_output_dir
-
-    # A folder of this call's own inside the results folder: every file the
-    # carve writes is named after the model, so two carves of same-named
-    # models must never share a folder.
-    work_dir = tempfile.mkdtemp(prefix="carve_", dir=kiln_output_dir("kiln_decorate_surface"))
-    warnings: list[str] = []
     # What Kiln's servers add to this tool (kiln._pro_decorate_bridge), and
     # this call as it was made, for the times the servers run it whole.
     from kiln import _pro_decorate_bridge as _servers_add
@@ -27367,6 +27392,37 @@ def decorate_surface(
         "two_colour": two_color, "mark_color": mark_color,  # spelling-ok: wire key
         "part_color": part_color, "printed_by": printed_by,
     }
+
+    from kiln.text_fonts import (
+        DEFAULT_TEXT_FONT,
+        UnknownTextFontError,
+        is_lent,
+        is_own_font_id,
+        resolve_text_font,
+    )
+
+    if is_own_font_id(font) and not is_lent(font):
+        if _words_of(content, content_type) is not None:
+            # Words in the person's own font: their Kiln account keeps it,
+            # so the font is lent to this carve where it is kept (Kiln's
+            # servers), and anywhere else the servers carve the words.
+            _refund_decoration_quota(quota_consumed)
+            return _carve_in_own_font(this_call, asked)
+        font = ""  # a font is ignored for a picture
+
+    try:
+        text_font = resolve_text_font(font)
+    except UnknownTextFontError as exc:
+        _refund_decoration_quota(quota_consumed)
+        return _unknown_font_error(exc)
+
+    from kiln.output_paths import kiln_output_dir
+
+    # A folder of this call's own inside the results folder: every file the
+    # carve writes is named after the model, so two carves of same-named
+    # models must never share a folder.
+    work_dir = tempfile.mkdtemp(prefix="carve_", dir=kiln_output_dir("kiln_decorate_surface"))
+    warnings: list[str] = []
     done: list[str] = []
     style_said: list[str] = []
     # Which colors the mark and the part print in, and how (Kiln's servers).

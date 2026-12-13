@@ -385,7 +385,7 @@ def openscad_env() -> dict[str, str]:
     ships even where another one is installed.  Folders already on the path
     stay, after it.  Kiln's bundled fonts are added on ``OPENSCAD_FONT_PATH``
     the same way, so ``text()`` draws them on a machine that has none of
-    them installed.  On macOS, ``LC_ALL`` is :data:`_MACOS_LOCALE`.
+    them installed, and so is the folder of a font lent for this call alone.  On macOS, ``LC_ALL`` is :data:`_MACOS_LOCALE`.
     """
     env = {name: value for name, value in os.environ.items() if not _SECRET_NAME.search(name)}
     if sys.platform == "darwin":
@@ -398,6 +398,14 @@ def openscad_env() -> dict[str, str]:
     if os.path.isdir(fonts):
         rest = [p for p in env.get("OPENSCAD_FONT_PATH", "").split(os.pathsep) if p and p != fonts]
         env["OPENSCAD_FONT_PATH"] = os.pathsep.join([fonts, *rest])
+    # A font lent for this call only (kiln.text_fonts.lent_font): its folder
+    # reaches the launches made inside the loan and no others.
+    from kiln.text_fonts import lent_font_folders
+
+    lent = [p for p in lent_font_folders() if os.path.isdir(p)]
+    if lent:
+        rest = [p for p in env.get("OPENSCAD_FONT_PATH", "").split(os.pathsep) if p and p not in lent]
+        env["OPENSCAD_FONT_PATH"] = os.pathsep.join([*rest, *lent])
     return env
 
 

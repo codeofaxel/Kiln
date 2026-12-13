@@ -12,20 +12,33 @@ The engine draws its default face in place of a font it cannot find, and
 says nothing, so a font that is not really there would carve the wrong
 letters and report success.  Each font therefore records how much it draws,
 and :func:`fonts_not_drawn` measures every one against that record.
+
+A host may lend one more font to the calls made inside a block
+(:func:`lent_font`): a font of a person's own, whose file the host has put
+on the engine's font path for that block.
 """
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 __all__ = [
     "DEFAULT_TEXT_FONT",
     "NARROW_TEXT_FONT",
+    "OWN_FONT_PREFIX",
     "TEXT_FONTS",
     "TextFont",
     "UnknownTextFontError",
     "drawn_ink",
     "fonts_not_drawn",
+    "is_lent",
+    "is_own_font_id",
+    "lent_font",
+    "lent_font_folders",
     "list_text_fonts",
     "resolve_text_font",
 ]
@@ -121,6 +134,21 @@ TEXT_FONTS: tuple[TextFont, ...] = (
 
 _BY_ID = {font.id: font for font in TEXT_FONTS}
 
+#: The fonts lent to the calls in the current block, by id (:func:`lent_font`).
+#: What a font of a person's own is named by: this, then the SHA-256 of the
+#: file their Kiln account keeps.
+OWN_FONT_PREFIX = "own:"
+_OWN_FONT_ID = re.compile(r"own:[0-9a-f]{64}")
+
+#: The folders holding the files of the fonts lent for this block.
+_lent_folders: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+    "kiln_lent_font_folders", default=()
+)
+
+_lent: contextvars.ContextVar[dict[str, TextFont] | None] = contextvars.ContextVar(
+    "kiln_lent_text_fonts", default=None
+)
+
 
 class UnknownTextFontError(ValueError):
     """A caller named a font that is not on the list."""
@@ -141,10 +169,57 @@ def resolve_text_font(font: str | None = None) -> TextFont:
     wanted = (font or "").strip().lower()
     if not wanted:
         return _BY_ID[DEFAULT_TEXT_FONT]
-    found = _BY_ID.get(wanted)
+    found = _BY_ID.get(wanted) or (_lent.get() or {}).get(wanted)
     if found is None:
         raise UnknownTextFontError(font or "")
     return found
+
+
+def is_own_font_id(font: str | None) -> bool:
+    """Whether *font* names a font of the person's own (``own:`` and the
+    SHA-256 of the file their account keeps)."""
+    return bool(_OWN_FONT_ID.fullmatch((font or "").strip().lower()))
+
+
+def is_lent(font: str | None) -> bool:
+    """Whether *font* is a font lent for this block."""
+    return (font or "").strip().lower() in (_lent.get() or {})
+
+
+def lent_font_folders() -> tuple[str, ...]:
+    """The folders holding the files of the fonts lent for this block, which
+    every text-engine launch in the block is told to look in."""
+    return _lent_folders.get()
+
+
+@contextlib.contextmanager
+def lent_font(
+    font_id: str, spec: str, label: str = "Your font", folder: str | None = None,
+) -> Iterator[TextFont]:
+    """For the block, :func:`resolve_text_font` also answers *font_id* with a
+    font the engine draws as *spec*; yields that font.
+
+    *folder*, when given, holds the font's file: every text-engine launch in
+    the block looks there (:func:`lent_font_folders`), and no launch outside
+    it does.  Without one, the caller has put the file where the engine
+    finds it.  A lent font is never on :data:`TEXT_FONTS`,
+    :func:`list_text_fonts` never names it, and it has no recorded ink, so
+    :func:`fonts_not_drawn` does not measure it.  The loan ends with the
+    block, in this thread or task only.
+
+    :raises ValueError: *font_id* is empty or names a font on the list.
+    """
+    key = (font_id or "").strip().lower()
+    if not key or key in _BY_ID:
+        raise ValueError(f"a lent font needs an id of its own, not {font_id!r}")
+    font = TextFont(id=key, label=label, note="", spec=spec, ink_mm2=0.0, ink_width_mm=0.0)
+    token = _lent.set({**(_lent.get() or {}), key: font})
+    folders = _lent_folders.set(_lent_folders.get() + ((folder,) if folder else ()))
+    try:
+        yield font
+    finally:
+        _lent_folders.reset(folders)
+        _lent.reset(token)
 
 
 def list_text_fonts() -> list[dict[str, str]]:
