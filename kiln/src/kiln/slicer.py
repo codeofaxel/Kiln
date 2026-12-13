@@ -1463,6 +1463,19 @@ def _whole_file_machine_facts(slicer: SlicerInfo, profile: str | None) -> dict[s
     return whole_file_machine_facts(nozzle_record_of(profile), slicer, profile=profile)
 
 
+def _plate_the_profile_names(profile: str | None) -> str | None:
+    """The plate the settings file *profile* names for itself
+    (``curr_bed_type``), as Kiln names it, or ``None``.  Never raises."""
+    if not profile:
+        return None
+    from kiln.maker_slicer import plate_named
+
+    try:
+        return plate_named(ini_to_settings(profile).get("curr_bed_type"))
+    except Exception:  # noqa: BLE001 -- an unreadable file names no plate
+        return None
+
+
 def _plate_for_slice(
     slicer: SlicerInfo,
     profile: str | None,
@@ -1487,6 +1500,9 @@ def _plate_for_slice(
 
     own = filament.filament_type or "PLA"
     kinds = [slicer_type_name(word) or own if word else own for word in _file_slot_types(input_abs, slots)]
+    if not (bed_type and str(bed_type).strip()):
+        # A plate the person's own settings name is theirs, as if named here.
+        bed_type = _plate_the_profile_names(profile)
     # The printer the slice is for, also when the generic profile stands in for it.
     origin = profile_origin(profile)
     printer_id = origin.standing_in_for or origin.printer_id
