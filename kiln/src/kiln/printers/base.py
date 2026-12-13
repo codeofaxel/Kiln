@@ -2630,9 +2630,10 @@ class PrinterAdapter(ABC):
                 )
             return PrintResult(success=False, message=unsigned["reason"], refused_before_send=True)
         # What the person said about this printer holds for a print nobody
-        # asked for in this call: repair, plastic, nozzle, leveling.
+        # asked for in this call: repair, plastic, nozzle, leveling; and a
+        # file that stops for spool swaps waits for a person.
         try:
-            from kiln import bed_leveling, loaded_plastic, nozzle_size_check
+            from kiln import bed_leveling, filament_change, loaded_plastic, nozzle_size_check
             from kiln.machine_repairs import unattended_refusal
             from kiln.print_signoff import signoff_required, verified_resume
             from kiln.printers.print_gate import _resolve_local_job
@@ -2644,6 +2645,9 @@ class PrinterAdapter(ABC):
                     unattended_refusal(self, file_name, person_asked)
                     or loaded_plastic.unattended_refusal(self, file_name, local_copy, person_asked)
                     or nozzle_size_check.recorded_size_refusal(self, file_name, local_copy, person_asked)
+                    or filament_change.unattended_refusal(
+                        self, file_name, local_copy, person_asked, plate_number=plate_number,
+                    )
                     or bed_leveling.unattended_refusal(
                         self, person_asked or _continues_held_print(self, file_name)
                         or verified_resume(file_name, kwargs, adapter=self),

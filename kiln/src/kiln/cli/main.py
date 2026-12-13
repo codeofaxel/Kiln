@@ -5451,6 +5451,14 @@ def rename_printer_cmd(name: str, new_name: str, account_only: bool, json_mode: 
         "prints from, comma-separated in filament order (e.g. '2,1')."
     ),
 )
+@click.option(
+    "--swap-spools", "swap_spools", is_flag=True,
+    help=(
+        "For a file of several filaments on a printer that holds one spool: slice it in one filament "
+        "with stops to change the spool at the heights Kiln's servers plan. Someone has to be at the "
+        "printer for each stop."
+    ),
+)
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 @click.pass_context
 def slice(
@@ -5477,6 +5485,7 @@ def slice(
     speed_by_height: str | None,
     mixed_nozzle_experiment: bool,
     filament_map: str | None,
+    swap_spools: bool,
     json_mode: bool,
 ) -> None:
     """Slice a 3D model (STL/3MF/STEP) to G-code.
@@ -5505,6 +5514,8 @@ def slice(
         raise click.UsageError("--fill needs --copies N")
     if fill and ams_mapping is not None:
         raise click.UsageError("--fill does not combine with --ams-mapping")
+    if swap_spools and (ams_mapping is not None or copies > 1):
+        raise click.UsageError("--swap-spools does not combine with --copies or --ams-mapping")
     if copies > 20 and not fill:
         raise click.UsageError("--copies above 20 needs --fill")
     if plate_number is not None and print_after:
@@ -5646,6 +5657,7 @@ def slice(
                 **fill_kwargs,
                 **owner_asks(
                     soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
+                    swap_spools=swap_spools,
                 ),
                 output_dir=output_dir,
                 output_name=output_name,

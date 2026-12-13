@@ -441,19 +441,24 @@ def _loaded_material(adapter: Any, material: str | None) -> str | None:
 
 def _owner_asks(
     soft_nozzle_confirmed: Any, filament_map: Any, mixed_nozzle_experiment: Any = False, speed_by_height: Any = None,
+    swap_spools: Any = False,
 ) -> dict[str, Any]:
     """:func:`kiln.slicer.owner_asks`, imported when a pipeline slices."""
     from kiln.slicer import owner_asks
 
-    return owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height)
+    return owner_asks(
+        soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
+        swap_spools=swap_spools,
+    )
 
 
 def _slice_step_data(result: Any) -> dict[str, Any]:
     """What a slice step records: the file, the slicer, the filament it was
     weighed with, the nozzle it was sliced for, whether it carries supports,
     the colors a multicolor file asked for that the slice prints in fewer
-    filaments (its sentence is in the step's message too), and where each
-    filament's color came from."""
+    filaments (its sentence is in the step's message too), the spool swaps
+    the print stops for or the plan offered, and where each filament's
+    color came from."""
     data: dict[str, Any] = {"output_path": result.output_path, "slicer": result.slicer}
     staged = getattr(result, "stage_mesh_path", None)
     if staged:
@@ -476,6 +481,9 @@ def _slice_step_data(result: Any) -> dict[str, Any]:
     flattened = getattr(result, "multicolor_flattened", None)
     if isinstance(flattened, dict):
         data["multicolor_flattened"] = flattened
+    swaps = getattr(result, "color_swaps", None)
+    if isinstance(swaps, dict):
+        data["color_swaps"] = swaps
     sources = getattr(result, "slot_colors", None)
     if isinstance(sources, list):
         data["slot_colors"] = sources
@@ -766,6 +774,7 @@ def quick_print(
     filament_map: list[int] | None = None,
     keep_record: bool | None = None,
     speed_by_height: Any = None,
+    swap_spools: bool = False,
 ) -> PipelineResult:
     """Validate → slice → preflight → upload → start print in one call.
 
@@ -778,7 +787,9 @@ def quick_print(
 
     ``speed_by_height`` is the person's own speeds for height ranges of the
     part, or ``"kiln"`` for Kiln to choose them for this printer
-    (:func:`kiln.slicer.slice_file`).  The slice step's data carries what
+    (:func:`kiln.slicer.slice_file`).  ``swap_spools`` is the person's word
+    to print a file of several filaments with spool swaps on a printer that
+    holds one spool (:func:`kiln.slicer.slice_file`).  The slice step's data carries what
     each range commands under ``speed_by_height``; a wish that cannot be
     planned or applied fails the slice step with its ``code``, and nothing
     is sliced or printed without it.
@@ -913,6 +924,7 @@ def quick_print(
                 loaded_material=_loaded_material(ctx.get("adapter"), material),
                 **_owner_asks(
                     soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
+                    swap_spools=swap_spools,
                 ),
             )
             ctx["quiet_start"] = (step.data or {}).get("quiet_start")
@@ -1170,6 +1182,7 @@ def reslice_and_print(
     filament_map: list[int] | None = None,
     keep_record: bool | None = None,
     speed_by_height: Any = None,
+    swap_spools: bool = False,
     identity: dict[str, str] | None = None,
     in_place_of: str | None = None,
 ) -> PipelineResult:
@@ -1190,7 +1203,8 @@ def reslice_and_print(
 
     ``speed_by_height`` is read as in :func:`quick_print`: the person's own
     ranges, or ``"kiln"``; a refused wish fails the slice step with its
-    ``code`` and prints nothing.
+    ``code`` and prints nothing.  ``swap_spools`` is read as in
+    :func:`quick_print`.
 
     ``still_wanted``, when given, is asked right before the upload and again
     right before the start; a sentence back means the print is no longer
@@ -1355,6 +1369,7 @@ def reslice_and_print(
                 loaded_material=_loaded_material(adapter, material),
                 **_owner_asks(
                     soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
+                    swap_spools=swap_spools,
                 ),
             )
             ctx["quiet_start"] = (step.data or {}).get("quiet_start")

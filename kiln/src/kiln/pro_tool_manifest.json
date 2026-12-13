@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generated": "2026-12-13T05:49:08.660040+00:00",
-  "tool_count": 417,
+  "generated": "2026-12-12T23:51:50.030391+00:00",
+  "tool_count": 418,
   "categories": {
     "product_generators": {
       "label": "Product Generators",
@@ -5719,20 +5719,7 @@
             "default": "",
             "title": "Font",
             "type": "string",
-            "description": "Font for a text decoration: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"`` (rounded), ``\"zilla-slab\"`` (slab), ``\"oswald\"`` (tall and narrow) or ``\"saira-stencil\"`` (stencil).  The preset records it, so the word is carved in the same font every time it is applied.  A font not on the list is refused naming the list.  Refused for a family that is not text.  A font your account added (Kiln Pro) is named by the ``own:...`` id the reply gave when it was added; one your account does not hold is refused."
-          },
-          "font_path": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Font Path",
-            "description": "Your own font file for a text decoration (Kiln Pro): a TrueType (``.ttf``) or OpenType (``.otf``) file of at most 4 MB.  Kiln checks it, keeps it in your Kiln account and the word records it, so the word carves in that font every time.  The reply's ``own_font`` names it (``font``, an ``own:...`` id to pass as ``font`` next time, and ``name``).  A font collection, a web font, a variable font, a font with no letter for one of the words, or a file Kiln cannot read is refused, saying which, and nothing is kept.  Leave ``font`` out when you pass it."
+            "description": "Font for a text decoration: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"`` (rounded), ``\"zilla-slab\"`` (slab), ``\"oswald\"`` (tall and narrow) or ``\"saira-stencil\"`` (stencil).  The preset records it, so the word is carved in the same font every time it is applied.  A font not on the list is refused naming the list.  Refused for a family that is not text."
           }
         },
         "required": [
@@ -5770,8 +5757,7 @@
       },
       "inputs": {
         "files": {
-          "image_asset_path": "one",
-          "font_path": "one"
+          "image_asset_path": "one"
         }
       }
     },
@@ -20445,6 +20431,12 @@
             "title": "Print Model Path",
             "type": "string",
             "description": "Path to the model this print was sliced from.  Given, the rest of the print is kept and ``feature`` is read in this model's coordinates."
+          },
+          "on_the_bed": {
+            "default": false,
+            "title": "On The Bed",
+            "type": "boolean",
+            "description": "Print ``feature`` as a new part on the bed beside the paused print, then carry the print on."
           }
         },
         "required": [
@@ -23031,6 +23023,37 @@
       }
     },
     {
+      "name": "plan_color_swaps",
+      "description": "Ask what to do with a multicolor print file on a printer that holds one spool. Free at every plan.",
+      "tier": "free",
+      "access": "free",
+      "category": "print_intelligence",
+      "parameters": {
+        "properties": {
+          "request": {
+            "additionalProperties": true,
+            "title": "Request",
+            "type": "object"
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "title": "plan_color_swapsArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Plan spool swaps for a multicolor file on a one-spool printer",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "verdict"
+      }
+    },
+    {
       "name": "plan_hardware_insertion",
       "description": "Plan nuts, magnets, bearings and inserts into a printed part: where, when, how.\n\nFree door, tiered answer \u2014 Free: Safety checks \u2014 always free \u00b7 Pro: The layer, the pause written for your printer model, and a phone alert when it\u2019s time \u00b7 Business: + A board of every printer waiting for hands, and a record of who put what into which part \u00b7 Enterprise: + Each insertion cited in the part\u2019s First Article Inspection draft.",
       "tier": "free",
@@ -24863,6 +24886,19 @@
             "default": null,
             "title": "Fitted Positions",
             "description": "The positions that hold a nozzle, e.g. ``[1, 2]``; every other position is recorded as empty.  It must include 1.  Omitted, which positions are fitted stays as recorded."
+          },
+          "enclosure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Enclosure",
+            "description": "``fitted``, ``none`` or ``unknown`` (case-insensitive): whether this printer has an enclosure, as the owner says.  ``unknown`` forgets the statement.  Omitted, what is on record stays as it was.  Any other word is refused with ``VALIDATION_ERROR``."
           }
         },
         "required": [

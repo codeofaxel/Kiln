@@ -344,6 +344,19 @@ class SlicerRefusal(SlicerError):
         self.objects = objects
 
 
+class ColorSwapRefusal(SlicerError):
+    """A slice asked for with spool swaps that Kiln did not make: the plan
+    could not be had, it says one spool cannot print this file, or the
+    stops could not be written.  No file is kept.  ``code`` is the door's
+    error code and ``why`` the miss's cause, when the plan did not come."""
+
+    def __init__(self, message: str, *, code: str, why: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        if why:
+            self.why = why
+
+
 # ---------------------------------------------------------------------------
 # Dataclasses
 # ---------------------------------------------------------------------------
@@ -463,6 +476,12 @@ class SliceResult:
     #: ``not_stated``, :func:`kiln.multicolor_3mf.slot_colors`).  ``None``
     #: for a slice of one filament.
     slot_colors: list[dict[str, Any]] | None = None
+    #: For a file of several filaments sliced into one for a printer that
+    #: holds one spool: the spool swap plan Kiln's servers gave (its
+    #: sentence and choices), or why none came (``offered`` false); for a
+    #: slice asked with ``swap_spools``: the stops written into the file.
+    #: ``None`` for every other slice (:func:`slice_file`).
+    color_swaps: dict[str, Any] | None = None
 
     def to_dict(self) -> dict:
         d = {
@@ -507,6 +526,8 @@ class SliceResult:
             d["multicolor_flattened"] = self.multicolor_flattened
         if self.slot_colors is not None:
             d["slot_colors"] = self.slot_colors
+        if self.color_swaps is not None:
+            d["color_swaps"] = self.color_swaps
         if self.stderr:
             d["stderr"] = self.stderr[:500]
         return d
@@ -1134,15 +1155,18 @@ MAP_ADVICE = "give a filament-to-nozzle map with "
 
 def owner_asks(
     soft_nozzle_confirmed: Any = False, filament_map: Any = None, mixed_nozzle_experiment: Any = False,
-    *, speed_by_height: Any = None,
+    *, speed_by_height: Any = None, swap_spools: Any = False,
 ) -> dict[str, Any]:
     """The slice keywords a door hands on for the owner's word to print
     anyway (``soft_nozzle_confirmed``), the filament-to-nozzle map
     (``filament_map``), the person's yes to nozzles of different sizes
-    for this print (``mixed_nozzle_experiment``) and their own speeds for
-    height ranges (``speed_by_height``): only what was given, so a door
-    passes all of them the same way (:func:`slice_file`)."""
+    for this print (``mixed_nozzle_experiment``), their own speeds for
+    height ranges (``speed_by_height``) and their word to print a file of
+    several filaments with spool swaps (``swap_spools``): only what was
+    given, so a door passes all of them the same way (:func:`slice_file`)."""
     out: dict[str, Any] = {}
+    if swap_spools is True:
+        out["swap_spools"] = True
     if speed_by_height:
         out["speed_by_height"] = speed_by_height
     if soft_nozzle_confirmed is True:
@@ -2633,10 +2657,26 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
     on a part smaller than anything a printer makes is said as a likely
     unit mistake (a model exported in meters); any other failure keeps the
     slicer's words.
+
+    A 3MF of several filaments sliced into one for a printer read as
+    holding one spool gets Kiln's spool swap plan on ``color_swaps``, said
+    in its message too, or why none came.  ``swap_spools=True`` is the
+    person's word to print such a file with spool swaps: the plan is asked
+    for first, the file is sliced in one filament, and every stop the plan
+    names is written in at its height; a plan that cannot be had, says one
+    spool cannot print it, or names a stop Kiln does not write is refused
+    (:class:`ColorSwapRefusal`) and no file is kept.
     """
     from kiln.speed_by_height import SpeedByHeightError
 
+    swap_spools = kwargs.pop("swap_spools", False) is True
+    if callable(kwargs.get("one_feed")):
+        # One reading of the printer per slice, whichever step asks first.
+        kwargs["one_feed"] = _read_once(kwargs["one_feed"])
     try:
+        swaps = _planned_swaps(input_path, kwargs) if swap_spools else None
+        if swaps is not None:
+            kwargs["one_feed"] = True
         result = _slice_file(input_path, **kwargs)
         if result.success and result.output_path:
             # A look made only of color says so in the G-code too, so the
@@ -2645,16 +2685,31 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
             from kiln.color_only import carry_into_gcode
             from kiln.filament_change import apply_to_gcode, not_written
 
+            if swaps is not None:
+                _carry_swaps(result, swaps)
+            else:
+                _offer_swaps(result, input_path, kwargs)
             carry_into_gcode(input_path, result.output_path)
             carry_color_notes(result)
+            _keep_swaps_on_record(result)
             written = apply_to_gcode(input_path, result.output_path)
-            if written:
+            if written and written.get("stops"):
+                layers = ", ".join(f"{stop['layer']} (Z {stop['z_mm']:g} mm)" for stop in written["stops"])
+                result.message = (
+                    f"{result.message.rstrip('.')}. The print stops {len(written['stops'])} times, before "
+                    f"layers {layers}, for the filament changes."
+                ).lstrip(". ")
+            elif written:
                 result.message = (
                     f"{result.message.rstrip('.')}. The print stops once, before layer {written['layer']} "
                     f"(Z {written['z_mm']:g} mm), for the filament change."
                 ).lstrip(". ")
             elif not_written(input_path, result.output_path):
                 result.message = (
+                    f"{result.message.rstrip('.')}. This file asks for filament changes that are not in the "
+                    "sliced file, so the print runs in one filament from start to end: add the changes in "
+                    "your slicer, or make the part again."
+                    if len(_changes_in(input_path)) > 1 else
                     f"{result.message.rstrip('.')}. This file asks for one filament change, and it is not "
                     "in the sliced file, so the print runs in one filament from start to end: add the "
                     "change in your slicer, or make the part again."
@@ -2664,7 +2719,7 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
         raise
     except (
         SlicerNotFoundError, MaterialNotPrintableError, SlicerRefusal, ProjectPlateError, NozzleMapError,
-        SliceTimeLimitError,
+        SliceTimeLimitError, ColorSwapRefusal,
     ):
         # A refusal is about where the print lands, never its unit, and a
         # door answers it by its kind: rewrapped, it would lose both.
@@ -2676,6 +2731,219 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
         if _NO_LAYERS.search(str(exc)):
             raise SlicerError(f"{question}  At that size the slicer found no layer to print.") from exc
         raise SlicerError(f"{question}  The slicer said: {_plain_words.said(exc)}") from exc
+
+
+def _changes_in(input_path: str) -> list[dict[str, Any]]:
+    """The filament changes the 3MF at *input_path* carries."""
+    from kiln.filament_change import changes_of, read_note
+
+    return changes_of(read_note(input_path))
+
+
+#: A slice asked with spool swaps that Kiln did not make.
+COLOR_SWAPS_REFUSED = "COLOR_SWAPS_REFUSED"
+
+
+def _read_once(reading: Callable[[], Any]) -> Callable[[], Any]:
+    """*reading*, made at most once however often it is asked."""
+    made: list[Any] = []
+
+    def once() -> Any:
+        if not made:
+            made.append(reading())
+        return made[0]
+
+    return once
+
+
+def _read_now(value: Any) -> Any:
+    """*value*, or what it reads when it is a reading made on call; ``None``
+    when the reading fails."""
+    try:
+        return value() if callable(value) else value
+    except Exception:  # noqa: BLE001 -- a slice never fails on a status query
+        logger.debug("printer reading not made", exc_info=True)
+        return None
+
+
+def _swap_request(input_path: str, kwargs: dict[str, Any], *, one_feed: bool | None, layer: Any = None) -> Any:
+    """The spool swap request for *input_path* as the slice's keywords
+    describe the printer (:func:`kiln._pro_color_swap_bridge.request_for`)."""
+    from kiln._pro_color_swap_bridge import request_for
+
+    loaded = _read_now(kwargs.get("loaded_colors"))
+    first = loaded[0] if isinstance(loaded, (list, tuple)) and loaded else None
+    return request_for(
+        input_path,
+        printer_model=_printer_id_of(kwargs.get("profile")),
+        one_feed=one_feed,
+        loaded_color=first if isinstance(first, str) else None,
+        layer_height_mm=getattr(layer, "height_mm", None),
+    )
+
+
+def _planned_swaps(input_path: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """The plan for a slice asked with spool swaps, with its stops as a
+    filament-change note (:func:`kiln.filament_change.make_notes`).
+
+    :raises ColorSwapRefusal: the file's parts cannot be read, the plan
+        could not be had, it says one spool cannot print this file, or it
+        names a stop Kiln does not write.  Nothing is sliced."""
+    from kiln._pro_color_swap_bridge import plan_for
+    from kiln.filament_change import make_notes
+
+    request = _swap_request(input_path, kwargs, one_feed=_read_now(kwargs.get("one_feed")))
+    if request is None:
+        raise ColorSwapRefusal(
+            "Kiln could not read which parts of this file are which filament, so it made no file. It still "
+            "prints in one color: slice it again without `swap_spools`.",
+            code=COLOR_SWAPS_REFUSED,
+        )
+    plan = plan_for(request, asked_by_person=True)
+    if plan.get("success") is not True:
+        raise ColorSwapRefusal(
+            f"{plan.get('error')} Kiln made no file.", code=str(plan.get("code") or COLOR_SWAPS_REFUSED),
+            why=plan.get("why"),
+        )
+    swap = plan["swap"]
+    if not swap["ok"]:
+        why_not = swap.get("why_not") or plan.get("say") or "One spool cannot print this file with stops."
+        raise ColorSwapRefusal(
+            f"{why_not.rstrip('.')}. Kiln made no file.", code=COLOR_SWAPS_REFUSED,
+        )
+    changes = swap["changes"]
+    note = make_notes([
+        {key: change.get(key) for key in ("after_mm", "lines", "color", "color_words")} for change in changes
+    ])
+    if note is None or (swap["count"] and swap["count"] != len(changes)):
+        raise ColorSwapRefusal(
+            "The spool swap plan names a stop Kiln does not write into a print, so Kiln made no file. It "
+            "still prints in one color: slice it again without `swap_spools`.",
+            code=COLOR_SWAPS_REFUSED,
+        )
+    return {"plan": plan, "note": note}
+
+
+def _carry_swaps(result: SliceResult, swaps: dict[str, Any]) -> None:
+    """Write the planned stops into *result*'s G-code and lead its message
+    with them.  The slice keeps no file color notes of its own: its colors
+    are swapped in, not lost.
+
+    :raises ColorSwapRefusal: the slice still changes filament, or the stops
+        could not all be written; the file is taken away."""
+    from kiln.filament_change import apply_note, changes_of
+
+    path = str(result.output_path)
+    counted = _counted_tools(path)
+    refusal = None
+    if counted is not None and counted[1] > 1:
+        refusal = (
+            "This slicer kept the file's filaments apart, so the file would change filament on its own. Kiln "
+            "kept no file. Slice it again with PrusaSlicer to print it with spool swaps."
+        )
+    written = None if refusal else apply_note(swaps["note"], path)
+    if refusal is None and written is None:
+        from kiln.binary_gcode import holds_binary_gcode, is_binary_gcode
+
+        refusal = (
+            "The sliced file is binary G-code, which Kiln does not write stops into, so Kiln kept no file. "
+            "Slice it again with a profile that writes plain G-code."
+            if is_binary_gcode(path) or holds_binary_gcode(path)
+            else "Not every spool swap has a layer above it in the sliced file, so Kiln kept no file."
+        )
+    if refusal is not None:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        raise ColorSwapRefusal(refusal, code=COLOR_SWAPS_REFUSED)
+    changes = changes_of(swaps["note"])
+    stops = written.get("stops") or [{
+        "layer": written["layer"], "z_mm": written["z_mm"],
+        "color": changes[0].get("color") or "", "color_words": changes[0].get("color_words") or "",
+    }]
+    first = swaps["plan"]["swap"].get("first") or {}
+    first_words = str(first.get("color_words") or first.get("color") or "the first color")
+    flat = result.multicolor_flattened
+    if flat:
+        result.message = result.message.replace(str(flat.get("said") or ""), "").strip()
+        result.multicolor_flattened = None
+    times = "once" if len(stops) == 1 else f"{len(stops)} times"
+    each = "; ".join(
+        f"before layer {stop['layer']} (Z {stop['z_mm']:g} mm), put in {stop['color_words'] or stop['color'] or 'the next color'}"
+        for stop in stops
+    )
+    lead = (
+        f"Load {first_words} to start. The print stops {times} for spool swaps: {each}. Someone has to be at "
+        "the printer for each stop."
+    )
+    result.message = f"{lead} {result.message}".strip()
+    result.color_swaps = {
+        "asked": True,
+        "kind": swaps["plan"]["kind"],
+        "first": {"color": str(first.get("color") or ""), "color_words": first_words},
+        "stops": stops,
+        "stay_with_printer": True,
+    }
+
+
+def _offer_swaps(result: SliceResult, input_path: str, kwargs: dict[str, Any]) -> None:
+    """For a file of several filaments sliced into one for a printer read as
+    holding one spool, put Kiln's spool swap plan (its sentence and
+    choices) on *result*, or say why none came.  Asked once per slice, and
+    for no other slice.  Never raises."""
+    try:
+        flat = result.multicolor_flattened
+        if not flat or int(flat.get("distinct_tools") or 1) > 1:
+            return
+        if _read_now(kwargs.get("one_feed")) is not True:
+            return
+        from kiln._pro_color_swap_bridge import plan_for
+
+        request = _swap_request(input_path, kwargs, one_feed=True, layer=result.layer)
+        if request is None:
+            return
+        plan = plan_for(request)
+        if plan.get("success") is True:
+            result.color_swaps = {
+                "offered": True,
+                "kind": plan["kind"],
+                "say": plan["say"],
+                "choices": plan["choices"],
+                "swap": {"ok": plan["swap"]["ok"], "count": plan["swap"]["count"]},
+                "stay_with_printer": plan["stay_with_printer"],
+                **({"hides": plan["hides"]} if plan.get("hides") else {}),
+                **({"how_to_swap": "Slice it again with `swap_spools` set to true."} if plan["swap"]["ok"] else {}),
+            }
+            said = plan["say"]
+        else:
+            result.color_swaps = {
+                "offered": False,
+                "said": plan["error"],
+                **{key: plan[key] for key in ("why", "why_code") if key in plan},
+            }
+            said = plan["error"]
+        result.message = f"{result.message} {said}".strip()
+    except Exception:  # noqa: BLE001 -- the slice stands without the plan
+        logger.debug("spool swap plan not asked for %s", input_path, exc_info=True)
+
+
+def _keep_swaps_on_record(result: SliceResult) -> None:
+    """Keep on the slice's record the swaps a slice was made with, or that
+    a plan was offered for it.  Never raises."""
+    swaps = result.color_swaps
+    if not swaps or not result.output_path:
+        return
+    try:
+        from kiln.print_lineage import _note_on_record
+
+        if swaps.get("asked"):
+            kept = {"asked": True, "stops": [
+                {key: stop.get(key) for key in ("layer", "z_mm", "color", "color_words")} for stop in swaps["stops"]
+            ], "first": swaps.get("first")}
+        else:
+            kept = {"offered": bool(swaps.get("offered")), "swappable": bool((swaps.get("swap") or {}).get("ok"))}
+        _note_on_record(result.output_path, "color_swaps", kept)
+    except Exception:  # noqa: BLE001 -- a record never costs a slice
+        logger.debug("spool swaps not kept on the record", exc_info=True)
 
 
 def take_project_plate(input_path: str, plate_number: int | None, profile: str | None) -> Any | None:
@@ -2919,6 +3187,7 @@ def _slice_file(
     speed_by_height: Any = None,
     bed_type: str | None = None,
     loaded_colors: Sequence[str | None] | Callable[[], Sequence[str | None] | None] | None = None,
+    one_feed: bool | Callable[[], bool | None] | None = None,
 ) -> SliceResult:
     """Slice a 3D model file to G-code.
 
@@ -2982,6 +3251,12 @@ def _slice_file(
             (:func:`kiln.slicer_filament.loaded_slot_colors`), or a reading
             of them made only when a slot needs one.  A slot the file states
             no color for takes its loaded color.
+        one_feed: True when the door read the target printer as feeding
+            one filament with nothing that changes it, false when it saw a
+            filament changer, ``None`` when no printer was read; or a reading
+            made only for a file of several filaments.  A slice for a
+            one-feed printer is never switched to a slicer that would write
+            filament changes into it.
         loaded_determined_by: Who decided *loaded_material* -- ``observed``
             when the door read the machine's own unit (the default),
             ``user_reported`` when it read Kiln's record of what a person
@@ -3147,9 +3422,19 @@ def _slice_file(
             profile = _several_nozzle_ini(profile, nozzles, several, slots=slots_needed, asked_map=asked_map)
             if printed_only is None:
                 printed_only = _printed_parts_for_prusa(input_abs)
+    feeds_one: bool | None = None
+    if slots_needed >= 2:
+        try:
+            feeds_one = one_feed() if callable(one_feed) else one_feed
+        except Exception:  # noqa: BLE001 -- a slice never fails on a status query
+            logger.debug("printer feed not read", exc_info=True)
+        if nozzles_of(profile) is not None:
+            # A printer sliced with more than one nozzle feeds more than one.
+            feeds_one = False
     if (
         slicer_path is None
         and slots_needed >= 2
+        and feeds_one is not True
         and slicer_cli_family(slicer) == _CLI_PRUSA
         and profile_filament_slots(profile) < slots_needed
     ):
@@ -3402,6 +3687,7 @@ def _slice_file(
             slicer, input_abs, sliced_input, out_path, ext=ext, input_path=input_path,
             profile=profile, slicer_profile=with_profile, extra_args=extra_args, timeout=timeout,
             multicolor=multicolor, multicolor_switched=multicolor_switched, drawn=drawn,
+            changer_needed=slots_needed if slots_needed >= 2 and feeds_one is not False else 0,
             project_switched=project_switched,
             filament=filament, nozzle=nozzle, supports=supports, layer=layer,
             nozzles=nozzles, filament_map=asked_map, several=several, maker=maker, prepare=prepare,
@@ -3908,6 +4194,7 @@ def _slice_decided(
     timeout: int,
     multicolor: dict[str, Any] | None,
     multicolor_switched: bool,
+    changer_needed: int = 0,
     drawn: str | None,
     filament: Any,
     nozzle: dict[str, Any] | None,
@@ -3975,6 +4262,11 @@ def _slice_decided(
             result.message += (
                 f" (multicolor 3MF: auto-selected "
                 f"{os.path.basename(slicer.path)} to keep the colors)"
+            )
+        if changer_needed and result.multicolor_flattened is None:
+            result.message += (
+                f" This file prints in {changer_needed} filaments: it needs a printer that changes filament "
+                "itself. A printer that holds one spool cannot print it as sliced."
             )
         if project_switched:
             result.message += (
