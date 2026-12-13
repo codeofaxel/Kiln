@@ -27266,11 +27266,10 @@ def decorate_surface(
         and narrow) or ``"saira-stencil"`` (stencil, for a cut-through word).
         Every font is free on every plan.  When the person names none,
         carve with the default and tell them which font was used and that
-        they can pick another.  A font the person's Kiln account keeps
-        (Kiln Pro) is named by its ``own:...`` id, which
-        ``list_decoration_presets`` shows on each word saved in it; it goes
-        on a flat face.  An unknown font is refused naming the accepted
-        list.  Ignored for images.
+        they can pick another.  A font the person's own Kiln account keeps
+        is named by its ``own:...`` id, which ``list_decoration_presets``
+        shows on each word saved in it; it goes on a flat face.  An unknown
+        font is refused naming the accepted list.  Ignored for images.
     """
     # This call as it was made, for carving it again inside a font's loan.
     this_call = dict(locals())
