@@ -405,8 +405,12 @@ def _ironing_in_prusaslicer_spelling(settings: dict[str, str]) -> dict[str, str]
     kind = settings.get(_IRONING_TYPE)
     if kind is None:
         return settings
+    if not str(kind).strip():
+        # A blank type names no surfaces and says nothing about ironing.
+        return {key: value for key, value in settings.items() if key != _IRONING_TYPE}
     if kind.strip().lower() != IRONING_OFF:
-        return settings if _IRONING_SWITCH in settings else {**settings, _IRONING_SWITCH: "1"}
+        said = {**settings, _IRONING_TYPE: kind.strip().lower()}
+        return said if _IRONING_SWITCH in said else {**said, _IRONING_SWITCH: "1"}
     if _switched_on(settings.get(_IRONING_SWITCH)):
         raise SpellingConflict(
             f"The slicer settings say {_IRONING_SWITCH} = {settings[_IRONING_SWITCH]} and "
@@ -424,7 +428,7 @@ def _ironing_type(settings: Mapping[str, str]) -> str | None:
     """Orca's ``ironing_type`` for what *settings* say about ironing, or
     ``None`` when they say nothing: the switch decides when it is stated,
     else the surfaces named stand as written."""
-    kind = str(settings.get(_IRONING_TYPE, "")).strip()
+    kind = str(settings.get(_IRONING_TYPE, "")).strip().lower()
     switch = _switched_on(settings.get(_IRONING_SWITCH, ""))
     if switch is False:
         return IRONING_OFF

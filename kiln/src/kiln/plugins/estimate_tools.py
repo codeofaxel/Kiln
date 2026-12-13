@@ -682,6 +682,8 @@ class _EstimateToolsPlugin:
                 if slice_err is not None:
                     return slice_err
                 response = {"success": True, **estimates_for_result(result, material or None)}
+                if getattr(result, "ironing", None) is not None:
+                    response["ironing"] = result.ironing
                 _attach_placement(response, sinfo["placement"])
                 if sinfo.get("plate_note"):
                     response["plate_note"] = sinfo["plate_note"]

@@ -94,26 +94,61 @@ def _missed(miss: Any) -> dict[str, Any]:
     )}
 
 
+#: Said when a file irons more layers than one ask carries.
+TOO_MANY_LAYERS = "Kiln's notes on ironing this part were left out: it irons more layers than Kiln reads in one go."
+
+#: How much of each end of a sliced file is read for its settings: the
+#: slicers write their settings block at the start or the end.
+_SETTINGS_WINDOW = 1024 * 1024
+
+
+def _head_and_tail(path: str) -> str:
+    """The start and end of the file at *path*, where its settings are, as
+    text: the whole file when it is small."""
+    with open(path, "rb") as fh:
+        fh.seek(0, 2)
+        size = fh.tell()
+        fh.seek(0)
+        if size <= 2 * _SETTINGS_WINDOW:
+            return fh.read().decode("utf-8", errors="replace")
+        head = fh.read(_SETTINGS_WINDOW)
+        fh.seek(size - _SETTINGS_WINDOW)
+        return (head + b"\n" + fh.read(_SETTINGS_WINDOW)).decode("utf-8", errors="replace")
+
+
 def note_ironing(result: Any) -> None:
     """Put Kiln's notes on *result* (a slice that succeeded) when its file
     irons: ``result.ironing`` gets the surfaces ironed and the notes.  A file
     that does not iron, or cannot be read, is left alone.  Never raises."""
     try:
         path = getattr(result, "output_path", None)
-        if not path or not str(path).lower().endswith((".gcode", ".gco", ".g")):
+        if not path or not str(path).lower().endswith((".gcode", ".gco", ".g", ".bgcode")):
             return
         from pathlib import Path
 
+        from kiln import binary_gcode
         from kiln.ironing_passes import ironing_passes, ironing_type_of
         from kiln.slicer_receipt import _settings_in
 
-        text = Path(path).read_text(encoding="utf-8", errors="replace")
-        kind = ironing_type_of(_settings_in(text))
-        passes = ironing_passes(text) if kind else []
-        if not (kind and 0 < len(passes) <= MAX_PASSES):
+        with binary_gcode.text_file(path) as text_path:
+            if not text_path:
+                return
+            kind = ironing_type_of(_settings_in(_head_and_tail(text_path)))
+            if not kind:
+                return
+            passes = ironing_passes(Path(text_path).read_text(encoding="utf-8", errors="replace"))
+        if not passes:
+            return
+        if len(passes) > MAX_PASSES:
+            result.ironing = {"surfaces": kind, "says": [], "not_read": TOO_MANY_LAYERS}
             return
         filament = getattr(result, "filament", None)
-        material = str(getattr(filament, "material", "") or "")
+        # The filament as the person or the printer named it ("Wood PLA"),
+        # never only the density table's row it was weighed by ("PLA").
+        material = str(
+            getattr(filament, "as_named", "") or getattr(filament, "filament_type", "")
+            or getattr(filament, "material", "") or ""
+        )
         result.ironing = {"surfaces": kind, **notes_for(material, kind, passes)}
     except Exception:  # noqa: BLE001 -- a note never fails a slice
         logger.debug("ironing notes not added", exc_info=True)

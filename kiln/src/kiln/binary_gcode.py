@@ -152,12 +152,13 @@ def _write_plate_gcode(path: str, out: BinaryIO) -> None:
         info = zf.getinfo(member)
         if not unpacks_in_chunks(info):
             raise UnreadBinaryGcode("the plate's G-code is packed in a way Kiln does not unpack")
+        ceiling = min(MAX_TEXT_BYTES, info.compress_size * _MAX_GROWTH + _GROWTH_ALLOWANCE)
         total = 0
         with zf.open(info) as fh:
             while chunk := fh.read(_MEMBER_CHUNK_BYTES):
                 total += len(chunk)
-                if total > MAX_TEXT_BYTES:
-                    raise UnreadBinaryGcode("the plate's G-code is larger than Kiln reads")
+                if total > ceiling:
+                    raise UnreadBinaryGcode("the plate's G-code unpacks past what Kiln reads")
                 out.write(chunk)
 
 

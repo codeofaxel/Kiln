@@ -9,14 +9,14 @@ from __future__ import annotations
 import math
 import re
 
-from kiln.gcode import LAYER_Z_LINE, feature_label
+from kiln.gcode import LAYER_Z_LINE, axis_word_pattern, feature_label
 
 IRONING_FEATURE = "ironing"
 #: What OrcaSlicer and Bambu Studio write for a file that does not iron.
 NOT_IRONED = "no ironing"
 
 _MOVE = re.compile(r"^G[01]\b", re.IGNORECASE)
-_WORD = re.compile(r"(?<![A-Za-z])([XYEF])\s*(-?\d*\.?\d+)", re.IGNORECASE)
+_WORD = axis_word_pattern("XYEF")
 
 __all__ = ["IRONING_FEATURE", "NOT_IRONED", "ironing_passes", "ironing_type_of"]
 

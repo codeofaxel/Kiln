@@ -68,6 +68,34 @@ def _wire(monkeypatch, resp=None, record=None, token="bearer-abc"):
     return calls
 
 
+class TestAPrintArchiveWithNoModelOfItsOwn:
+    """A print archive whose only model is Kiln's placeholder is handed to
+    the browser page as the G-code of its plate, so the page opens on the
+    printed lines and never on the 1 mm cube."""
+
+    def test_the_page_is_handed_the_plates_lines_not_the_archive(self, tmp_path, monkeypatch):
+        from tests.test_an_existing_file_on_the_stage import _LAYERS, _placeholder_archive
+
+        archive = _placeholder_archive(tmp_path)
+        _wire(monkeypatch)
+        sent: dict = {}
+
+        def _post(url, **kw):
+            name, fh, _kind = kw["files"]["file"]
+            sent["name"], sent["text"] = name, fh.read().decode("utf-8", errors="replace")
+            return _Resp()
+
+        import httpx
+
+        monkeypatch.setattr(httpx, "post", _post)
+        got = stage_link.stage_link_for(archive)
+        assert got and got["viewer_url"]
+        assert sent["name"] == "block.gcode"
+        printed = [line for line in _LAYERS.splitlines() if line.startswith("G1 ") and " E" in line]
+        assert printed and all(line in sent["text"].splitlines() for line in printed)
+        assert not sent["text"].startswith("PK"), "the archive itself, with its placeholder, was uploaded"
+
+
 class TestStageLinkForOneMesh:
     def test_returns_the_url_and_authenticates(self, tmp_path, monkeypatch):
         calls = _wire(monkeypatch)

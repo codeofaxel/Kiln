@@ -5343,6 +5343,17 @@ def rename_printer_cmd(name: str, new_name: str, account_only: bool, json_mode: 
 # ---------------------------------------------------------------------------
 
 
+def _echo_ironing_notes(result: Any) -> None:
+    """Kiln's notes on a slice that irons, one line each, as every command
+    that slices prints them."""
+    ironing = getattr(result, "ironing", None)
+    if not isinstance(ironing, dict):
+        return
+    for line in [*(ironing.get("says") or []), ironing.get("upgrade_hint"), ironing.get("not_read")]:
+        if isinstance(line, str) and line.strip():
+            click.echo(f"Ironing: {line.strip()}")
+
+
 @cli.command()
 @click.argument("input_file", type=click.Path(exists=True))
 @click.option("--output-dir", "-o", default=None, help="Output directory (default: system temp dir).")
@@ -5706,6 +5717,7 @@ def slice(
                     click.echo(f"Weighed as: {result.filament.note}")
                 if getattr(result, "nozzle", None):
                     click.echo(f"Nozzle: {result.nozzle['note']}")
+                _echo_ironing_notes(result)
                 filled = placement_info.get("fill") if isinstance(placement_info, dict) else None
                 if isinstance(filled, dict):
                     click.echo(f"Placed {filled.get('placed')} of {filled.get('wanted')} copies")
@@ -11655,6 +11667,7 @@ def generate_and_print_cmd(
                 click.echo(f"Weighed as: {slice_result.filament.note}")
             if getattr(slice_result, "nozzle", None):
                 click.echo(f"Nozzle: {slice_result.nozzle['note']}")
+            _echo_ironing_notes(slice_result)
             _echo_supports(plan, slice_result)
         support_style, support_reason = _supports_said(plan, slice_result)
 

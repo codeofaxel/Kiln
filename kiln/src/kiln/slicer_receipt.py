@@ -194,9 +194,35 @@ def _handed_to_orca(key: str, stated: str) -> str | None:
     return None
 
 
+#: One pattern the Orca dialect writes under either name: OrcaSlicer reads
+#: ``zig-zag`` back as ``rectilinear`` and Bambu Studio the other way round.
+_SAME_WORD = {"zig-zag": "rectilinear"}
+
+
+@functools.cache
+def _handed_under_its_own_name(key: str, stated: str) -> str | None:
+    """The value the translator writes under *key* itself for *stated*,
+    when it hands the setting over through its own rules rather than as
+    given (a brim type with no width is handed as ``no_brim``), else
+    ``None``."""
+    try:
+        from kiln.slicer_orca import settings_to_orca_presets
+
+        presets = settings_to_orca_presets({key: stated})
+    except Exception:  # noqa: BLE001 -- a translator that cannot be asked hands over nothing
+        return None
+    for body in (presets.machine, presets.process, *presets.filaments):
+        if key in body:
+            value = body[key]
+            return ";".join(str(v) for v in value) if isinstance(value, list) else str(value)
+    return None
+
+
 def _words(text: str) -> list[str]:
-    """A word-valued statement as its slots, compared without case."""
-    return [part.strip().strip('"').casefold() for part in re.split(r"[;,]", text)]
+    """A word-valued statement as its slots, compared without case, each
+    pattern under the one name it goes by (:data:`_SAME_WORD`)."""
+    slots = [part.strip().strip('"').casefold() for part in re.split(r"[;,]", text)]
+    return [_SAME_WORD.get(slot, slot) for slot in slots]
 
 
 def _same_words(handed: str, found: str) -> bool:
@@ -214,14 +240,31 @@ def _word_verdict(key: str, stated: str, found: str, running: str) -> str | None
     judged here; a value the translator cannot be asked about passes."""
     if _file_numbers(stated) or "\n" in stated or "\\n" in stated:
         return None
+    if key == "curr_bed_type":
+        return _plate_verdict(stated, found)
     if _orca_key_for(key) is None:
+        handed = _handed_under_its_own_name(key, stated)
+        if handed is not None:
+            return None if _same_words(handed, found) else f"The produced file carries {found} for {key}, not {stated}."
         if _same_words(stated, found):
-            return None
+            return f"{running} was not handed your {key}; its own {found} happens to match."
         return f"{running} was not handed your {key}, so the produced file carries its own {found}."
     handed = _handed_to_orca(key, stated)
     if handed is None or _same_words(handed, found):
         return None
     return f"The produced file carries {found} for {key}, not {stated}."
+
+
+def _plate_verdict(stated: str, found: str) -> str | None:
+    """A plate is the same plate under any name it goes by (Kiln's own,
+    as people call it, or as the slicer writes it)."""
+    from kiln.maker_slicer import PLATE_SAID, plate_named
+
+    asked, carried = plate_named(stated), plate_named(found)
+    if asked is not None and asked == carried:
+        return None
+    said = PLATE_SAID.get(asked, stated) if asked else stated
+    return f"The produced file is for the {PLATE_SAID.get(carried, found) if carried else found}, not the {said}."
 
 
 def _ironing_switch_verdict(stated: str, block: dict[str, str], running: str) -> tuple[bool, str | None]:

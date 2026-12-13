@@ -595,15 +595,34 @@ def test_a_word_setting_the_file_carries_differently_from_what_the_slicer_was_ha
     reached, missed = overrides_in_file(stated, produced, "orcaslicer")
     assert reached == {"fill_pattern": "rectilinear"}
     assert missed["ironing_type"] == "The produced file carries no ironing for ironing_type, not top."
-    assert missed["curr_bed_type"] == (
-        "OrcaSlicer was not handed your curr_bed_type, so the produced file carries its own Cool Plate."
-    )
+    assert missed["curr_bed_type"] == "The produced file is for the Cool Plate, not the Textured PEI Plate."
     # Ironing switched on in PrusaSlicer's spelling is read off Orca's one type.
     assert overrides_in_file({"ironing": "1"}, produced, "orcaslicer")[0] == {}
     ironed = _gcode_file(tmp_path, {"ironing_type": "top"})
     assert overrides_in_file({"ironing": "1", "ironing_type": "top"}, ironed, "bambustudio") == (
         {"ironing": "1", "ironing_type": "top"}, {},
     )
+
+
+def test_a_setting_is_judged_by_what_it_names_never_by_its_spelling(tmp_path) -> None:
+    """One pattern or plate under another of its names is the same setting:
+    OrcaSlicer writes ``zig-zag`` back as ``rectilinear``, Bambu Studio the
+    other way round, and a plate goes by Kiln's name, its name and the
+    slicer's.  A setting the translator hands over by its own rules is
+    judged against what it handed.  A setting it never hands is never
+    called applied, even when the slicer's own value matches."""
+    from kiln.slicer_receipt import overrides_in_file
+
+    orca = _gcode_file(tmp_path, {
+        "sparse_infill_pattern": "rectilinear", "curr_bed_type": "Textured PEI Plate", "brim_type": "no_brim",
+        "seam_position": "aligned",
+    })
+    stated = {"fill_pattern": "rectilinear", "curr_bed_type": "textured_plate", "brim_type": "outer_only"}
+    assert overrides_in_file(stated, orca, "orcaslicer") == (stated, {})
+    bambu = _gcode_file(tmp_path, {"sparse_infill_pattern": "zig-zag"})
+    assert overrides_in_file({"sparse_infill_pattern": "rectilinear"}, bambu, "bambustudio")[1] == {}
+    reached, missed = overrides_in_file({"seam_position": "aligned"}, orca, "orcaslicer")
+    assert reached == {} and "was not handed your seam_position" in missed["seam_position"]
 
 
 _IRONING_MOVES = re.compile(r"^;\s*(?:TYPE|FEATURE):\s*Ironing\s*$", re.M | re.I)

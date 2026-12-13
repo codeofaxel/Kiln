@@ -1476,6 +1476,38 @@ def _plate_the_profile_names(profile: str | None) -> str | None:
         return None
 
 
+def _plate_swap_said(profile: str | None, plate: Any, slicer: SlicerInfo) -> str:
+    """A sentence when the plate the person's own settings name is not the
+    plate this slice was told: one Kiln does not know, or one this slicer
+    has no setting for.  Empty otherwise, and when the call named the plate.
+    Never raises."""
+    try:
+        from kiln.maker_slicer import PLATE_SAID, is_slicer, plate_named
+
+        named = str(ini_to_settings(profile).get("curr_bed_type") or "").strip() if profile else ""
+        if not named:
+            return ""
+        slicer_id = "bambu_studio" if is_slicer("bambu_studio", slicer) else "orcaslicer"
+        if not (is_slicer("bambu_studio", slicer) or is_slicer("orcaslicer", slicer)):
+            return ""
+        own = plate_named(named)
+        if own is None:
+            if plate is not None and plate.stated:
+                return ""  # the call named the plate
+            return f"Your settings name a plate Kiln doesn't know ({named}), so the slicer chose the plate."
+        if plate is None or plate.plate != own:
+            return ""  # the call named another plate
+        told = plate.setting_name(slicer_id)
+        if told and plate_named(told) != own:
+            return (
+                f"Your settings name the {PLATE_SAID[own]}, which this slicer has no setting for, "
+                f"so this slice is for the {told}."
+            )
+    except Exception:  # noqa: BLE001 -- a sentence never fails a slice
+        return ""
+    return ""
+
+
 def _plate_for_slice(
     slicer: SlicerInfo,
     profile: str | None,
@@ -4293,6 +4325,9 @@ def _slice_decided(
                 f" This file prints in {changer_needed} filaments: it needs a printer that changes filament "
                 "itself. A printer that holds one spool cannot print it as sliced."
             )
+        plate_said = _plate_swap_said(slicer_profile, plate, slicer)
+        if plate_said:
+            result.message += f" {plate_said}"
         if project_switched:
             result.message += (
                 f" (a project file: sliced with {os.path.basename(slicer.path)}, because "
@@ -4862,6 +4897,11 @@ def slice_multicolor_copies(
     from kiln.print_lineage import note_soft_nozzle
 
     _record_slice(profile, os.path.abspath(input_path), merged_path)
+    if result.ironing is not None:
+        # Read again off the merged file: its ironing is every copy's.
+        from kiln._pro_ironing_bridge import note_ironing
+
+        note_ironing(merged_result)
     if result.soft_nozzle:
         merged_result.soft_nozzle = result.soft_nozzle
         merged_result.message = f"{merged_result.message} {result.soft_nozzle.get('said') or ''}".strip()

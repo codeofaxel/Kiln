@@ -235,6 +235,22 @@ class TestAPrintArchiveWithNoModelOfItsOwn:
         refusal, _ = preview_evidence.judge(archive, "stage", host_renders=True, panel_proven=True)
         assert refusal is None, refusal
 
+    def test_an_archive_whose_plate_cannot_be_told_is_never_said_to_print_nothing(self, tmp_path, monkeypatch):
+        """Two plates and no model: which one prints is not known, so the
+        archive is refused as carrying no model of its own, never told it
+        lays down no plastic."""
+        import zipfile
+
+        two = tmp_path / "two.gcode.3mf"
+        with zipfile.ZipFile(two, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+            zf.writestr("Metadata/plate_1.gcode", _LAYERS)
+            zf.writestr("Metadata/plate_2.gcode", _LAYERS)
+        monkeypatch.setattr(preview_evidence, "stage_draws_sliced_files", lambda: True)
+        staged, why = preview_evidence.stage_file_for(str(two))
+        assert staged is None
+        assert "no model of its own" in why and "lays down no plastic" not in why
+
     def test_a_stage_that_cannot_draw_lines_still_refuses_it_in_words(self, tmp_path):
         archive = _placeholder_archive(tmp_path)
         staged, why = preview_evidence.stage_file_for(archive)

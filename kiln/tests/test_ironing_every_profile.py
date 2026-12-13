@@ -47,7 +47,10 @@ def _cube(path: Path) -> str:
 
 @pytest.fixture(autouse=True)
 def _no_servers(monkeypatch):
+    """No servers, and the courier's pause after an unanswered ask put back
+    when each test ends, so no later test in the run inherits it."""
     monkeypatch.setattr("kiln.server._pro_api_call", lambda tool, **kwargs: None)
+    monkeypatch.setattr("kiln._pro_ironing_bridge._service_down_until", 0.0)
 
 
 def test_the_roster_is_every_bundled_profile():

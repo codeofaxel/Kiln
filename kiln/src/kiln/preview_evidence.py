@@ -328,6 +328,19 @@ def sliced_file_prints_something(file_path: str | os.PathLike[str]) -> bool:
         return False
 
 
+def _lines_readable(path: str | os.PathLike[str], suffix: str) -> bool:
+    """Whether the printed lines of the file at *path* can be read in full:
+    always tried for G-code; an archive with several plates, a plate packed
+    in a way Kiln does not unpack, or one past the size Kiln reads, cannot
+    be, and is refused as carrying no model of its own."""
+    if suffix != ".3mf":
+        return True
+    from kiln import binary_gcode
+
+    with binary_gcode.text_file(path) as text_path:
+        return bool(text_path)
+
+
 def _drawn_from_lines(path: str | os.PathLike[str]) -> bool:
     from kiln.stage_link import drawn_from_lines
 
@@ -394,7 +407,7 @@ def _resolve_stage_file(file_path: str | os.PathLike[str]) -> tuple[str | None, 
             else f"{os.path.basename(mesh)}, the mesh this machine sliced {name} from"
         )
         return mesh, f"{drawn} ({name} carries {carried})" + _extras_clause(mesh), False
-    if _drawn_from_lines(path) and stage_draws_sliced_files():
+    if _drawn_from_lines(path) and stage_draws_sliced_files() and _lines_readable(path, suffix):
         if not sliced_file_prints_something(path):
             return None, f"{name} lays down no plastic, so there is no print to show", False
         drawn_from = "the G-code inside it" if suffix == ".3mf" else "the sliced file itself"

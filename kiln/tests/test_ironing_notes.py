@@ -134,3 +134,82 @@ def test_the_block_rides_every_slice_reply(tmp_path):
     block = {"surfaces": "top", "says": ["A caution."]}
     assert SliceResult(success=True, ironing=block).to_dict()["ironing"] == block
     assert "ironing" not in SliceResult(success=True).to_dict()
+
+
+def _asking(monkeypatch) -> dict:
+    asked: dict = {}
+
+    def served(tool, **kwargs):
+        asked.update(tool=tool, **kwargs)
+        return {"success": True, "cautions": [], "advice": []}
+
+    monkeypatch.setattr("kiln.server._pro_api_call", served)
+    return asked
+
+
+def test_the_filament_goes_by_the_persons_word_not_its_density_row(tmp_path, monkeypatch):
+    """A wood-filled PLA is weighed as PLA, and asked about as Wood PLA, so
+    a caution about wood-filled filament can reach it."""
+    from kiln.slicer_filament import resolve_slice_filament
+
+    asked = _asking(monkeypatch)
+    result = _sliced(tmp_path)
+    result.filament = resolve_slice_filament("Wood PLA")
+    assert result.filament.material == "PLA"
+    bridge.note_ironing(result)
+    assert asked["material"].lower() == "wood pla"
+
+
+def test_a_file_that_does_not_iron_is_not_read_whole(tmp_path, monkeypatch):
+    """Every slice is checked for ironing; one that does not iron is judged
+    by its settings alone, never read into memory whole."""
+    from pathlib import Path
+
+    plain = tmp_path / "plain.gcode"
+    plain.write_text(_PRUSA.replace("; ironing = 1", "; ironing = 0"))
+    reads: list[str] = []
+    real = Path.read_text
+
+    def counted(self, *args, **kwargs):
+        reads.append(str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted)
+    result = SimpleNamespace(output_path=str(plain), filament=None, ironing=None)
+    bridge.note_ironing(result)
+    assert result.ironing is None and str(plain) not in reads
+
+
+def test_binary_gcode_is_read_through_its_text_copy(tmp_path, monkeypatch):
+    import contextlib
+
+    from kiln import binary_gcode
+
+    text = tmp_path / "copy.gcode"
+    text.write_text(_PRUSA)
+    packed = tmp_path / "part.bgcode"
+    packed.write_bytes(b"GCDE")
+
+    @contextlib.contextmanager
+    def as_text(path):
+        yield str(text) if str(path) == str(packed) else str(path)
+
+    monkeypatch.setattr(binary_gcode, "text_file", as_text)
+    _asking(monkeypatch)
+    result = SimpleNamespace(output_path=str(packed), filament=None, ironing=None)
+    bridge.note_ironing(result)
+    assert result.ironing and result.ironing["surfaces"] == "top"
+
+
+def test_a_file_that_irons_more_layers_than_one_ask_carries_says_so(tmp_path, monkeypatch):
+    asked = _asking(monkeypatch)
+    layers = "".join(
+        f";LAYER_CHANGE\n;Z:{0.2 * (i + 1):.1f}\n;TYPE:Ironing\nG1 F900\nG1 X{10 * (i % 2 + 1)} Y0 E.01\n"
+        for i in range(bridge.MAX_PASSES + 1)
+    )
+    path = tmp_path / "tall.gcode"
+    path.write_text(layers + "; ironing = 1\n; ironing_type = solid\n")
+    result = SimpleNamespace(output_path=str(path), filament=None, ironing=None)
+    bridge.note_ironing(result)
+    assert result.ironing == {"surfaces": "solid", "says": [], "not_read": bridge.TOO_MANY_LAYERS}
+    assert not asked

@@ -352,6 +352,29 @@ class TestThePlateAPersonsOwnSettingsName:
     def test_a_plate_kiln_does_not_know_is_left_to_the_slicer_unrefused(self, tmp_path):
         assert self._plate_seen(tmp_path, _own_settings(tmp_path, curr_bed_type="Glass Plate")) is None
 
+    @pytest.mark.skipif(
+        not os.path.isfile("/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer"),
+        reason="OrcaSlicer is not installed",
+    )
+    @pytest.mark.parametrize("named, said", [
+        ("Supertack Plate", "Your settings name the Supertack Plate, which this slicer has no setting for, "
+                            "so this slice is for the Textured PEI Plate."),
+        ("Glass Plate", "Your settings name a plate Kiln doesn't know (Glass Plate), so the slicer chose the plate."),
+    ])
+    def test_a_plate_the_slicer_cannot_be_told_is_said_never_swapped_silently(self, tmp_path, named, said):
+        result = slice_file(
+            _cube(tmp_path / "cube.stl"), material="PLA", output_dir=str(tmp_path / "out"),
+            slicer_path="/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer",
+            profile=_own_settings(tmp_path, curr_bed_type=named),
+        )
+        assert said in result.message, result.message
+        plain = slice_file(
+            _cube(tmp_path / "cube2.stl"), material="PLA", output_dir=str(tmp_path / "out2"),
+            slicer_path="/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer",
+            profile=_own_settings(tmp_path, curr_bed_type="Textured PEI Plate"),
+        )
+        assert "Your settings name" not in plain.message
+
     @pytest.mark.parametrize("said, plate", [
         ("Textured PEI Plate", "textured_plate"), ("textured pei plate", "textured_plate"),
         ("High Temp Plate", "hot_plate"), ("textured_cool_plate", "textured_cool_plate"),

@@ -855,6 +855,14 @@ class TestIroning:
     surfaces with ``ironing_type``; OrcaSlicer and Bambu Studio say both in
     one ``ironing_type``, where ``no ironing`` is off."""
 
+    def test_a_type_said_in_any_case_is_the_slicers_word_and_a_blank_one_says_nothing(self):
+        from kiln.slicer_orca import _ironing_in_prusaslicer_spelling
+
+        assert settings_to_orca_presets({"ironing_type": "Top"}).process["ironing_type"] == "top"
+        assert _ironing_in_prusaslicer_spelling({"ironing_type": "TOP"}) == {"ironing_type": "top", "ironing": "1"}
+        assert _ironing_in_prusaslicer_spelling({"ironing_type": "  ", "layer_height": "0.2"}) == {"layer_height": "0.2"}
+        assert "ironing_type" not in settings_to_orca_presets({"ironing_type": ""}).process
+
     def test_prusaslicers_switch_and_surfaces_are_orcas_one_ironing_type(self):
         def kind(settings):
             return settings_to_orca_presets(settings).process.get("ironing_type")
