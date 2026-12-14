@@ -1802,13 +1802,63 @@ def compose_assembly(
     with asking():  # the pieces and every joint's sweep travel in one request
         pieces = _record_parts(assembly, result, output_path)
         joints = _record_joints(assembly, result, output_path)
+    from kiln import assembly_stage
+
+    assembly_stage.mark_motion(output_path, _motion_mark(assembly))
     if pieces:
         out["assembly"] = pieces
     if joints:
         out["joints"] = joints
     if assembly.mechanism is not None:
         out["mechanism"] = _record_mechanism(assembly, result, output_path)
+    else:
+        _withdraw_mechanism(assembly, output_path)
     return out
+
+
+def _motion_mark(assembly: Assembly) -> str:
+    """The mark of what the record states about motion: its moving joints
+    and its mechanism.  Two records that state the same motion share it."""
+    import hashlib
+
+    said = {
+        "joints": [[i.part_a_id, i.part_b_id, i.motion.to_dict()] for i in assembly.interfaces
+                   if getattr(i, "motion", None) is not None],
+        "mechanism": assembly.mechanism.to_dict() if assembly.mechanism is not None else None,
+    }
+    return hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:32]
+
+
+def _held_still(assembly: Assembly) -> set[frozenset[str]]:
+    """The pairs of parts the record joins and states no motion for."""
+    return {frozenset((i.part_a_id, i.part_b_id)) for i in assembly.interfaces
+            if getattr(i, "motion", None) is None}
+
+
+def _withdraw_joints(assembly: Assembly, output_path: str) -> None:
+    """A record with no moving joint takes back a joints note beside the
+    file that an earlier record's statement wrote, and one of any other
+    origin that moves a pair this record joins without motion.  Every other
+    note stays."""
+    from kiln import joint_stage
+
+    there, stated, pairs = joint_stage.stated_by(output_path)
+    if there and (stated is not None or pairs & _held_still(assembly)):
+        joint_stage.forget(output_path)
+
+
+def _withdraw_mechanism(assembly: Assembly, output_path: str, *, unless: str | None = None) -> None:
+    """The same for the mechanism note: one an earlier record's statement
+    wrote goes (unless that statement is *unless*, this record's own), and
+    one of any other origin goes when it moves a part of a pair this record
+    joins without motion."""
+    from kiln import mechanism_stage
+
+    there, stated, moving = mechanism_stage.stated_by(output_path)
+    if not there or (stated is not None and stated == unless):
+        return
+    if stated is not None or any(pair & moving for pair in _held_still(assembly)):
+        mechanism_stage.forget(output_path)
 
 
 def _record_mechanism(assembly: Assembly, merged: dict[str, Any], output_path: str) -> dict[str, Any]:
@@ -1831,12 +1881,17 @@ def _record_mechanism(assembly: Assembly, merged: dict[str, Any], output_path: s
     block, why = play(assembly, spans, check="frames")
     if block is None:
         block, why = play(assembly, spans)
+    mark = _motion_mark(assembly)
     if block is None:
+        # No answer: a note this same statement wrote stands; any other
+        # record's does not play in its place.
+        _withdraw_mechanism(assembly, output_path, unless=mark)
         return {"playable": False, "says": why or "The mechanism was not played.", "note": None}
     playable = bool(block.get("playable"))
     # The note beside the file is this compose's answer or nothing: a note
     # an earlier compose kept never plays in place of one that does not.
-    note = mechanism_stage.record(output_path, block) if playable else mechanism_stage.forget(output_path)
+    note = (mechanism_stage.record(output_path, block, stated=mark) if playable
+            else mechanism_stage.forget(output_path))
     out = {
         "playable": playable,
         "says": (block.get("summary") if playable else block.get("why_not")) or "",
@@ -1876,13 +1931,22 @@ def _keep_whole_answer(assembly: Assembly, spans: dict[str, tuple[int, int]], ou
     asked_for = mechanism_stage._identity(output_path)
     if asked_for is None:
         return False
+    mark = _motion_mark(assembly)
+
+    def still_this_make() -> bool:
+        """The file holds the same bytes and no later record has been
+        composed into it stating other motion."""
+        from kiln import assembly_stage
+
+        return (mechanism_stage._identity(output_path) == asked_for
+                and assembly_stage.motion_marked(output_path) in (None, mark))
 
     def finish() -> None:
         try:
             block, _why = play(assembly, spans, check="cycle")
             if (isinstance(block, dict) and block.get("playable") and block.get("check") != "frames"
-                    and mechanism_stage._identity(output_path) == asked_for):
-                mechanism_stage.record(output_path, block)
+                    and still_this_make()):
+                mechanism_stage.record(output_path, block, stated=mark)
         except Exception:  # noqa: BLE001 -- the note already there stands
             import logging
 
@@ -1928,6 +1992,7 @@ def _record_joints(
 
     moving = [i for i in assembly.interfaces if getattr(i, "motion", None) is not None]
     if not moving:
+        _withdraw_joints(assembly, output_path)
         return []
     spans: dict[str, tuple[int, int]] = {}
     first = 0
@@ -1962,7 +2027,9 @@ def _record_joints(
             "binds": sweep.get("binds"),
             "says": sweep.get("summary") or f"Not swept: {entry.get('sweep_why_not')}.",
         })
-    joint_stage.record(output_path, entries, total_triangles=first, upgrade=upgrade)
+    if not entries:
+        _withdraw_joints(assembly, output_path)
+    joint_stage.record(output_path, entries, total_triangles=first, upgrade=upgrade, stated=_motion_mark(assembly))
     return said
 
 

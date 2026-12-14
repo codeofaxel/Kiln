@@ -15,6 +15,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 - **Bambu Studio and OrcaSlicer files print the way you set them: one color stays one color, your build plate stays yours, and a print file with no 3D model inside can now be shown and approved.**
 - **Kiln finds your slicer however you installed it.**
+- **Bambu access codes made only of digits now work.**
+- **A printer scan that comes up empty now tells you what it tried and why, and can still spot a Bambu printer when Bambu Studio has the network port to itself.**
 
 ## [1.6.1] - 2026-12-10
 

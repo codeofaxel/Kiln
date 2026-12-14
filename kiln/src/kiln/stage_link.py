@@ -279,6 +279,19 @@ def _mechanism_tag(path: Path) -> str:
         return ""
 
 
+def _joints_tag(path: Path) -> str:
+    """Which joints note sits beside *path*, as a cache tag (a digest of the
+    note, so the same note written again is the same tag), or ``""`` for
+    none."""
+    try:
+        from kiln.joint_stage import note_path_for
+
+        with open(note_path_for(str(path)), "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()[:16]
+    except Exception:  # noqa: BLE001 — no note, no tag
+        return ""
+
+
 def _assembly_sidecar(path: Path) -> bytes | None:
     """The ``kiln.assembly.v1`` block for *path* (which triangles are each
     part, which parts print as one piece), in the file's own frame, or
@@ -542,6 +555,15 @@ def stage_link_for(
     played = _mechanism_tag(path)
     if played:
         cache_key += ":mechanism:" + played
+    # The same for its joints: a link made while a joint played is not the
+    # link for the same file once that joint's note is gone or has changed.
+    jointed = _joints_tag(path)
+    if jointed:
+        cache_key += ":joints:" + jointed
+    # And for the pieces it comes apart into, as the link would carry them.
+    apart = _assembly_sidecar(path)
+    if apart:
+        cache_key += ":assembly:" + hashlib.sha256(apart).hexdigest()[:16]
     if bearer is not None:
         # Filed under who minted it as well, so a link made for another
         # credential is never handed back to a caller that named its own.

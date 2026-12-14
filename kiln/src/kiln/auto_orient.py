@@ -82,11 +82,17 @@ class OrientationResult:
     #: (a :class:`kiln.served_answer.Miss`), or ``None``.  Not part of the
     #: result's dict: the door that shows the result says it, once.
     ranking_miss: Any = field(default=None, repr=False, compare=False)
+    #: For a file whose own note says it shows a kit put together
+    #: (:func:`kiln.assembly_stage.put_together_said`): the sentence saying
+    #: so.  Its pieces are turned one by one; the whole file never is.
+    put_together: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         out = asdict(self)
         out.pop("ranking_miss", None)
         out.pop("improvement_percentage", None)
+        if not self.put_together:
+            out.pop("put_together", None)
         return out
 
 
@@ -467,7 +473,14 @@ def find_optimal_orientation(
         improvement_percentage=round(improvement, 1),
         original=_candidate((0.0, 0.0, 0.0), orig),
         ranking_miss=ranking_miss,
+        put_together=_put_together_of(file_path),
     )
+
+
+def _put_together_of(file_path: str) -> str:
+    from kiln.printability import _put_together_of as said
+
+    return said(file_path)
 
 
 def _candidate(
@@ -569,8 +582,9 @@ def _listed(items: list[str]) -> str:
 
 def worth_turning(result: OrientationResult) -> bool:
     """Whether the best turn gains the person something they can measure:
-    less support, fewer overhangs, more bed contact or a lower part."""
-    if not _the_turn(result.best):
+    less support, fewer overhangs, more bed contact or a lower part.  Never
+    for a kit shown put together: its pieces are turned one by one."""
+    if result.put_together or not _the_turn(result.best):
         return False
     if result.original is None:
         return True
@@ -582,6 +596,8 @@ def describe_orientation_change(result: OrientationResult) -> str:
     measured in, or that it already sits best.  One wording for every door
     that finds an orientation (``auto_orient_model``, the design audit); the
     bed-contact scores stay in *result* for comparing versions."""
+    if result.put_together:
+        return f"{result.put_together} Turn each piece when you print it, not this whole file."
     turn = _the_turn(result.best)
     if not turn:
         return "It already sits in its best orientation: print it as it is."

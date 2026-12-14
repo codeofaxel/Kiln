@@ -258,6 +258,16 @@ def backend_for(slug: str) -> PrinterBackend | None:
     return _BY_SLUG.get(slug)
 
 
+def as_typed(value: object) -> str | None:
+    """A code, key or serial as the person typed it, without the spaces or
+    line breaks around it; ``None`` for one not given.  Every door that
+    takes one reads it through here, so a pasted code with a trailing space
+    is the same code."""
+    if value is None:
+        return None
+    return str(value).strip()
+
+
 def _supplied(value: object) -> bool:
     return bool(str(value or "").strip())
 

@@ -741,3 +741,53 @@ class TestTheWaitBelongsToTheDoor:
         assert stage_link.last_refusal(p) == "pending"
         server.answer()
         assert stage_link.last_refusal(p) == "http_503"
+
+
+class TestALinkFollowsTheJointsBesideTheFile:
+    def _note(self, stl, text: str | None) -> None:
+        import os
+
+        from kiln.joint_stage import note_path_for
+
+        note = note_path_for(str(stl))
+        if text is None:
+            os.remove(note)
+        else:
+            with open(note, "w", encoding="utf-8") as fh:
+                fh.write(text)
+
+    def test_a_link_made_while_a_joint_played_is_not_reused_once_its_note_is_gone(self, tmp_path, monkeypatch):
+        calls = _wire(monkeypatch)
+        stl = _stl(tmp_path / "part.stl")
+        self._note(tmp_path / "part.stl", '{"joints": ["a hinge"]}')
+        assert stage_link.stage_link_for(stl) is not None
+
+        self._note(tmp_path / "part.stl", None)
+        assert stage_link.stage_link_for(stl) is not None
+
+        assert len(calls) == 2, "the link made with the joint was handed out for the file without it"
+
+    def test_the_same_note_written_again_reuses_the_link(self, tmp_path, monkeypatch):
+        calls = _wire(monkeypatch)
+        stl = _stl(tmp_path / "part.stl")
+        self._note(tmp_path / "part.stl", '{"joints": ["a hinge"]}')
+        assert stage_link.stage_link_for(stl) is not None
+
+        self._note(tmp_path / "part.stl", '{"joints": ["a hinge"]}')
+        assert stage_link.stage_link_for(stl) is not None
+
+        assert len(calls) == 1
+
+    def test_a_link_is_not_reused_once_the_pieces_it_carries_have_changed(self, tmp_path, monkeypatch):
+        calls = _wire(monkeypatch)
+        stl = _stl(tmp_path / "part.stl")
+        carried = {"block": b'{"pieces": 2}'}
+        monkeypatch.setattr(stage_link, "_assembly_sidecar", lambda _path: carried["block"])
+        assert stage_link.stage_link_for(stl) is not None
+        assert stage_link.stage_link_for(stl) is not None
+        assert len(calls) == 1
+
+        carried["block"] = b'{"pieces": 1}'
+        assert stage_link.stage_link_for(stl) is not None
+
+        assert len(calls) == 2
