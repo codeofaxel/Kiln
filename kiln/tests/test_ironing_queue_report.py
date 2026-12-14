@@ -240,3 +240,36 @@ def test_more_ironing_than_one_ask_carries_leaves_the_later_jobs_named(tmp_path,
         "job_id": "j1", "file": "lid1.gcode",
         "why": "This report had already read as much ironing as it sends in one go, so this job was left out.",
     }]
+
+
+def test_a_job_left_out_for_its_size_is_never_said_not_to_iron(tmp_path, monkeypatch):
+    """A job that irons more layers than one ask carries is named as left
+    out, is not counted as read, and the report does not say no job irons."""
+    monkeypatch.setattr("kiln.server._pro_api_call", lambda tool, **kw: pytest.fail("nothing to ask about"))
+    monkeypatch.setattr(bridge, "MAX_PASSES", 0)
+    ironed = tmp_path / "lid.gcode"
+    ironed.write_text(_PRUSA)
+    plain = tmp_path / "base.gcode"
+    plain.write_text(_PLAIN)
+    block = bridge.queue_ironing([_job("j1", ironed), _job("j2", plain)])
+    assert block["not_read"] == [{"job_id": "j1", "file": "lid.gcode", "why": bridge.TOO_MANY_LAYERS_IN_JOB}]
+    assert block["jobs_read"] == 1
+    assert block["says"] == ["The one queued job Kiln read does not iron."]
+
+
+def test_a_job_left_out_of_a_full_ask_is_not_counted_as_read(tmp_path, monkeypatch):
+    asked = {}
+    monkeypatch.setattr("kiln.server._pro_api_call", _served(asked))
+    monkeypatch.setattr(bridge, "MAX_QUEUE_PASSES", 1)
+    ironed = tmp_path / "lid.gcode"
+    ironed.write_text(_PRUSA)
+    block = bridge.queue_ironing([_job("j1", ironed), _job("j2", ironed)])
+    assert len(asked["queue"]) == 1 and block["jobs_read"] == 1
+    assert block["not_read"] == [{"job_id": "j2", "file": "lid.gcode", "why": bridge.QUEUE_ASK_FULL}]
+
+
+def test_an_answer_with_no_report_in_it_is_said_as_not_answered(queue, monkeypatch):
+    monkeypatch.setattr("kiln.server._pro_api_call", lambda tool, **kw: {"success": True})
+    block = bridge.queue_ironing(queue)
+    assert block["says"] == [] and "jobs" not in block
+    assert block["not_answered"].startswith("Kiln's ironing report for the queue was left out. ")

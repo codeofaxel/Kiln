@@ -4,10 +4,11 @@ about ironing this sliced file?
 Kiln's notes on ironing come from Kiln's servers (https://kiln3d.com) for a
 signed-in Kiln account; some of them are part of Kiln Pro, and the reply
 names it once.  The fleet report asks the same of a whole print queue
-(:func:`queue_ironing`), which is part of Kiln Business.  For a slice that irons, this sends the filament's
-material, the surfaces ironed and the file's own ironing passes
-(:mod:`kiln.ironing_passes`), and puts the sentences it gets back on the
-slice's reply.  The slicer's ironing settings are never changed.
+(:func:`queue_ironing`), which is part of Kiln Business.  For a slice that
+irons, this sends the filament's material, the surfaces ironed and the
+file's own ironing passes (:mod:`kiln.ironing_passes`), and puts the
+sentences it gets back on the slice's reply.  The slicer's ironing settings
+are never changed.
 
 A call with no notes -- offline, signed out, the servers silent or saying
 no -- leaves the slice as it is and says why in one line.  Nothing is
@@ -229,13 +230,13 @@ def queue_ironing(jobs: list[Any]) -> dict[str, Any] | None:
 
     Each job's file is read on this computer for its own ironing passes, and
     Kiln's servers are asked once for the jobs that iron; file names stay
-    here.  The block: ``jobs_queued``, ``jobs_read``, ``says`` (sentences for
-    the whole queue), ``jobs`` (each ironing job's own notes, with the
-    printer it is queued for), ``not_read``
-    (jobs whose ironing was not read, and why), ``left_unread`` when the
-    queue is longer than one report reads or takes too long to read, and ``not_answered`` (one line)
-    when no answer came back.
-    The queue is never changed.
+    here.  The block: ``jobs_queued``, ``jobs_read`` (jobs whose ironing was
+    read, ironing or not), ``says`` (sentences for the whole queue), ``jobs``
+    (each ironing job's own notes, with the printer it is queued for),
+    ``not_read`` (jobs whose ironing was not read or was left out, and why),
+    ``left_unread`` when the queue is longer than one report reads or takes
+    too long to read, and ``not_answered`` (one line) when no answer came
+    back.  The queue is never changed.
     """
     import os
 
@@ -273,8 +274,8 @@ def queue_ironing(jobs: list[Any]) -> dict[str, Any] | None:
             logger.debug("queued file not read for ironing", exc_info=True)
             not_read.append({**who, "why": LINES_UNREAD})
             continue
-        block["jobs_read"] += 1
         if found is None:
+            block["jobs_read"] += 1
             continue
         kind, passes = found
         if len(passes) > MAX_PASSES:
@@ -284,6 +285,7 @@ def queue_ironing(jobs: list[Any]) -> dict[str, Any] | None:
             not_read.append({**who, "why": QUEUE_ASK_FULL})
             continue
         passes_sent += len(passes)
+        block["jobs_read"] += 1
         try:
             material = plastic_of_job(file_name, getattr(job, "metadata", None)) or ""
         except Exception:  # noqa: BLE001 -- a filament not on record is sent as unknown
@@ -305,14 +307,18 @@ def queue_ironing(jobs: list[Any]) -> dict[str, Any] | None:
         block["not_answered"] = _queue_missed(answer)
         return block
     told = answer.get("queue")
-    if isinstance(told, dict):
-        block["says"] = _sentences(told.get("says"))
-        notes = {
-            row["job"]: _sentences(row.get("says"))
-            for row in told.get("jobs") or []
-            if isinstance(row, dict) and isinstance(row.get("job"), int) and not isinstance(row.get("job"), bool)
-        }
-        block["jobs"] = [{**who, "says": notes.get(number, [])} for number, who in enumerate(named)]
+    if not isinstance(told, dict):
+        from kiln import served_answer
+
+        block["not_answered"] = _queue_missed(served_answer.Miss("unanswered", detail="no report in the answer"))
+        return block
+    block["says"] = _sentences(told.get("says"))
+    notes = {
+        row["job"]: _sentences(row.get("says"))
+        for row in told.get("jobs") or []
+        if isinstance(row, dict) and isinstance(row.get("job"), int) and not isinstance(row.get("job"), bool)
+    }
+    block["jobs"] = [{**who, "says": notes.get(number, [])} for number, who in enumerate(named)]
     return block
 
 
