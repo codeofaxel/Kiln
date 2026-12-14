@@ -15464,6 +15464,10 @@ def register_printer(
         # docs say "serial".  Normalize before anything branches on it, so
         # the tool honors the same aliases config.yaml and the env var do.
         printer_type = _normalize_printer_type(printer_type)
+        # A pasted code or serial often carries a space or a line break.
+        from kiln.printer_backends import as_typed
+
+        api_key, serial = as_typed(api_key) or None, as_typed(serial) or None
 
         # Validate and clean the printer URL.  Asked over the network once,
         # here: the save below reuses the answer, and so does the bench

@@ -29,6 +29,7 @@ import yaml
 from kiln.printer_backends import (
     DEFAULT_SERIAL_BAUDRATE,
     PRINTER_TYPES,
+    as_typed,
     format_printer_types,
     missing_needs,
     needs_sentence,
@@ -804,6 +805,7 @@ def _printer_entry(
     camera_stream_url: str | None = None,
 ) -> dict[str, Any]:
     """The config entry these arguments describe -- only the fields given."""
+    api_key, access_code, serial = as_typed(api_key), as_typed(access_code), as_typed(serial)
     entry: dict[str, Any] = {
         "type": printer_type,
         "host": host,

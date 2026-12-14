@@ -2452,25 +2452,30 @@ def sharing_status() -> None:
     "-m",
     "methods",
     multiple=True,
-    type=click.Choice(["mdns", "http_probe"]),
-    help="Discovery method(s) to use (repeatable). Default: mdns + http_probe.",
+    type=click.Choice(["mdns", "ssdp", "http_probe", "lan_port"]),
+    help="Search(es) to run (repeatable). Default: all of them.",
 )
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def discover(timeout: float, subnet: str | None, methods: tuple, json_mode: bool) -> None:
     """Scan the local network for 3D printers.
 
-    Uses mDNS and HTTP probing by default. Results are deduplicated
-    by host+port.  Use --method to restrict to a single strategy.
+    Every search runs by default and results are deduplicated by
+    host+port.  Use --method to run only some.  A scan that finds
+    nothing says what each search did.
     """
     from kiln.cli.discovery import discover_printers
+    from kiln.cli_command import kiln_command
+    from kiln.discovery import nothing_found
 
     method_list = list(methods) if methods else None  # None = use defaults
+    searches: list[dict[str, Any]] = []
 
     try:
         found = discover_printers(
             timeout=timeout,
             subnet=subnet,
             methods=method_list,
+            report=searches,
         )
     except OSError as exc:
         click.echo(
@@ -2494,9 +2499,13 @@ def discover(timeout: float, subnet: str | None, methods: tuple, json_mode: bool
     click.echo(format_discovered([p.to_dict() for p in found], json_mode=json_mode))
 
     if not json_mode and not found:
+        told = nothing_found(searches)
+        click.echo("")
+        for line in told["searched"]:
+            click.echo(f"  {line}")
         click.echo(
-            "\nTip: Discovery may miss printers on some networks. "
-            "Use 'kiln auth' with the printer IP (works for Ethernet and Wi-Fi)."
+            "\nA printer can still be added by its address: read it off the printer's own screen, "
+            f"then run '{kiln_command('auth')}' with it."
         )
 
 
