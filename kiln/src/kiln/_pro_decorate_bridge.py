@@ -183,8 +183,9 @@ def finish_inlay(**asked: Any) -> dict[str, Any] | None:
 def finish_in_colors(**asked: Any) -> dict[str, Any] | None:
     """What a mark raised or cut in adds to its reply when it has colors of
     its own: each key of the answer goes on the reply as it is (a print
-    file with a piece per color, and how to print it).  ``None`` when there
-    is nothing to add, and on an install where that part is not here."""
+    file with a piece per color, and how to print it), and a key answered
+    with nothing comes off the reply.  ``None`` when there is nothing to
+    add, and on an install where that part is not here."""
     try:
         from kiln_pro.decoration.one_door import finish_in_colors as finish
     except ImportError:

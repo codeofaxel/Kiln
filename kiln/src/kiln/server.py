@@ -28817,8 +28817,12 @@ def decorate_surface(
                 face_name=str(face_info.get("face_name") or ""), touches_bed=on_the_bed,
                 material=material, **_inlay_colors(color_plan),
             )
-            if in_colors:
-                result_dict.update(in_colors)
+            for key, value in (in_colors or {}).items():
+                # A key answered with nothing comes off the reply.
+                if value is None:
+                    result_dict.pop(key, None)
+                else:
+                    result_dict[key] = value
         if is_inlay:
             inlaid = _servers_add.finish_inlay(
                 original_path=os.path.abspath(model_path), carved_path=output_stl,

@@ -620,16 +620,20 @@ class TestAMarkRaisedOrCutInAsksForItsColors:
 
         def finish(**asked):
             seen.update(asked)
-            return {"output_3mf": "/x/colors.3mf", "message": "Raised, in its own colors.", "mark_name": "KILN"}
+            return {"output_3mf": "/x/colors.3mf", "message": "Raised, in its own colors.", "mark_name": "KILN",
+                    "carved_stl": asked["carved_path"], "output_stl": None, "decoration_faces": None}
 
         monkeypatch.setattr(bridge, "finish_in_colors", finish)
         carved = _decorate(model_path=plate, content="text:KILN 3D", face="top", mode="emboss", depth_mm=0.6)
         assert carved["success"] is True and plain_install["asked"] == []
         assert carved["output_3mf"] == "/x/colors.3mf" and carved["mark_name"] == "KILN"
         assert carved["message"] == "Raised, in its own colors."
+        # A key answered with nothing comes off the reply.
+        assert "output_stl" not in carved and "decoration_faces" not in carved
+        assert Path(carved["carved_stl"]).is_file()
         assert seen["style"] == "emboss" and seen["face_name"] == "top" and seen["touches_bed"] is False
         assert seen["content"] == "text:KILN 3D" and seen["content_type"] == "text" and seen["depth_mm"] == 0.6
-        assert Path(seen["original_path"]) == Path(plate) and seen["carved_path"] == carved["output_stl"]
+        assert Path(seen["original_path"]) == Path(plate) and seen["carved_path"] == carved["carved_stl"]
 
 
 @needs_openscad
