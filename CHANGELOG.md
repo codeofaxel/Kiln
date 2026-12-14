@@ -5,6 +5,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+- **Meshy makes your models with its newest model.** Text-to-3D and image-to-3D ask Meshy for `latest` instead of the older `meshy-6`.
+
 ## [1.6.4] - 2026-12-29
 
 ### Added
