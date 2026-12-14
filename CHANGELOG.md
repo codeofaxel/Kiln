@@ -6,12 +6,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- **Ironing now works with OrcaSlicer and Bambu Studio, and each slice says how much time it adds; Kiln Pro also says when it won't help (Pro).**
 - **Your agent can send a font file and carve words in a font your Kiln account keeps.**
 
 ### Changed
 - **Kiln now asks your AI to pass along your request when it makes a part.**
 
 ### Fixed
+- **Bambu Studio and OrcaSlicer files print the way you set them: one color stays one color, your build plate stays yours, and a print file with no 3D model inside can now be shown and approved.**
 - **Kiln finds your slicer however you installed it.**
 
 ## [1.6.1] - 2026-12-10

@@ -457,9 +457,12 @@ def _slice_step_data(result: Any) -> dict[str, Any]:
     weighed with, the nozzle it was sliced for, whether it carries supports,
     the colors a multicolor file asked for that the slice prints in fewer
     filaments (its sentence is in the step's message too), the spool swaps
-    the print stops for or the plan offered, and where each filament's
-    color came from."""
+    the print stops for or the plan offered, where each filament's color
+    came from, and Kiln's notes on a slice that irons."""
     data: dict[str, Any] = {"output_path": result.output_path, "slicer": result.slicer}
+    ironing = getattr(result, "ironing", None)
+    if ironing is not None:
+        data["ironing"] = ironing
     staged = getattr(result, "stage_mesh_path", None)
     if staged:
         data["stage_mesh_path"] = staged

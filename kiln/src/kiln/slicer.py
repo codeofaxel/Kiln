@@ -46,7 +46,7 @@ from typing import Any
 
 from kiln import plain_words as _plain_words
 from kiln import run_program
-from kiln.gcode import LAYER_CHANGE_LINE, LAYER_Z_LINE, state_first_filament
+from kiln.gcode import FIRST_PSEUDO_TOOL, LAYER_CHANGE_LINE, LAYER_Z_LINE, state_first_filament
 from kiln.multicolor_3mf import plate_parts_readable
 from kiln.openscad_runner import present_signals
 from kiln.output_paths import kiln_output_dir
@@ -471,6 +471,10 @@ class SliceResult:
     #: says so, also in :attr:`message` (:func:`multicolor_flatten_note`).
     #: ``None`` for every other slice.
     multicolor_flattened: dict[str, Any] | None = None
+    #: For a slice whose file irons: the surfaces ironed and Kiln's notes on
+    #: it (:func:`kiln._pro_ironing_bridge.note_ironing`).  ``None`` for a
+    #: slice that does not iron.
+    ironing: dict[str, Any] | None = None
     #: For a slice of several filaments: per slot, the color the slicer was
     #: handed and where it came from (``file``, ``loaded`` or
     #: ``not_stated``, :func:`kiln.multicolor_3mf.slot_colors`).  ``None``
@@ -524,6 +528,8 @@ class SliceResult:
             d["plate_placed"] = self.plate_placed
         if self.multicolor_flattened is not None:
             d["multicolor_flattened"] = self.multicolor_flattened
+        if self.ironing is not None:
+            d["ironing"] = self.ironing
         if self.slot_colors is not None:
             d["slot_colors"] = self.slot_colors
         if self.color_swaps is not None:
@@ -1457,6 +1463,51 @@ def _whole_file_machine_facts(slicer: SlicerInfo, profile: str | None) -> dict[s
     return whole_file_machine_facts(nozzle_record_of(profile), slicer, profile=profile)
 
 
+def _plate_the_profile_names(profile: str | None) -> str | None:
+    """The plate the settings file *profile* names for itself
+    (``curr_bed_type``), as Kiln names it, or ``None``.  Never raises."""
+    if not profile:
+        return None
+    from kiln.maker_slicer import plate_named
+
+    try:
+        return plate_named(ini_to_settings(profile).get("curr_bed_type"))
+    except Exception:  # noqa: BLE001 -- an unreadable file names no plate
+        return None
+
+
+def _plate_swap_said(profile: str | None, plate: Any, slicer: SlicerInfo) -> str:
+    """A sentence when the plate the person's own settings name is not the
+    plate this slice was told: one Kiln does not know, or one this slicer
+    has no setting for.  Empty otherwise, and when the call named the plate.
+    Never raises."""
+    try:
+        from kiln.maker_slicer import PLATE_SAID, is_slicer, plate_named
+
+        named = str(ini_to_settings(profile).get("curr_bed_type") or "").strip() if profile else ""
+        if not named:
+            return ""
+        slicer_id = "bambu_studio" if is_slicer("bambu_studio", slicer) else "orcaslicer"
+        if not (is_slicer("bambu_studio", slicer) or is_slicer("orcaslicer", slicer)):
+            return ""
+        own = plate_named(named)
+        if own is None:
+            if plate is not None and plate.stated:
+                return ""  # the call named the plate
+            return f"Your settings name a plate Kiln doesn't know ({named}), so the slicer chose the plate."
+        if plate is None or plate.plate != own:
+            return ""  # the call named another plate
+        told = plate.setting_name(slicer_id)
+        if told and plate_named(told) != own:
+            return (
+                f"Your settings name the {PLATE_SAID[own]}, which this slicer has no setting for, "
+                f"so this slice is for the {told}."
+            )
+    except Exception:  # noqa: BLE001 -- a sentence never fails a slice
+        return ""
+    return ""
+
+
 def _plate_for_slice(
     slicer: SlicerInfo,
     profile: str | None,
@@ -1481,6 +1532,9 @@ def _plate_for_slice(
 
     own = filament.filament_type or "PLA"
     kinds = [slicer_type_name(word) or own if word else own for word in _file_slot_types(input_abs, slots)]
+    if not (bed_type and str(bed_type).strip()):
+        # A plate the person's own settings name is theirs, as if named here.
+        bed_type = _plate_the_profile_names(profile)
     # The printer the slice is for, also when the generic profile stands in for it.
     origin = profile_origin(profile)
     printer_id = origin.standing_in_for or origin.printer_id
@@ -2692,6 +2746,9 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
             carry_into_gcode(input_path, result.output_path)
             carry_color_notes(result)
             _keep_swaps_on_record(result)
+            from kiln._pro_ironing_bridge import note_ironing
+
+            note_ironing(result)
             written = apply_to_gcode(input_path, result.output_path)
             if written and written.get("stops"):
                 layers = ", ".join(f"{stop['layer']} (Z {stop['z_mm']:g} mm)" for stop in written["stops"])
@@ -4268,6 +4325,9 @@ def _slice_decided(
                 f" This file prints in {changer_needed} filaments: it needs a printer that changes filament "
                 "itself. A printer that holds one spool cannot print it as sliced."
             )
+        plate_said = _plate_swap_said(slicer_profile, plate, slicer)
+        if plate_said:
+            result.message += f" {plate_said}"
         if project_switched:
             result.message += (
                 f" (a project file: sliced with {os.path.basename(slicer.path)}, because "
@@ -4837,6 +4897,11 @@ def slice_multicolor_copies(
     from kiln.print_lineage import note_soft_nozzle
 
     _record_slice(profile, os.path.abspath(input_path), merged_path)
+    if result.ironing is not None:
+        # Read again off the merged file: its ironing is every copy's.
+        from kiln._pro_ironing_bridge import note_ironing
+
+        note_ironing(merged_result)
     if result.soft_nozzle:
         merged_result.soft_nozzle = result.soft_nozzle
         merged_result.message = f"{merged_result.message} {result.soft_nozzle.get('said') or ''}".strip()
@@ -4892,7 +4957,10 @@ def _one_print_faults(gcode: str, *, tools: int = 0) -> list[str]:
             )
             break
     if tools:
-        called = {int(m.group(1)) for line in lines if (m := _TOOL_WORD.match(line))}
+        called = {
+            int(m.group(1)) for line in lines
+            if (m := _TOOL_WORD.match(line)) and int(m.group(1)) < FIRST_PSEUDO_TOOL
+        }
         missing = sum(1 for tool in range(tools) if tool not in called)
         if missing:
             faults.append(
