@@ -27241,7 +27241,10 @@ def decorate_surface(
     :param two_colour: The earlier name of ``two_color``, still accepted.
     :param mark_color: The color the person asked for the mark in
         ("orange", "#FF8000"), when they named one.  Kiln keeps it, or says
-        once why it cannot and the nearest way to get it.
+        once why it cannot and the nearest way to get it.  For a photo the
+        person asked for in color, ``"in color"`` or a count like
+        ``"3 colors"``: on a top face it is cut in or raised in plain colors
+        (made on Kiln's servers), with ``output_3mf`` the print file.
     :param word_colors: For text, a color for each word, when the person
         named them: each word with its color, like ``"KILN orange, 3D
         white"``.  ``mark_color`` beside it is the color of the other words.
@@ -27254,6 +27257,10 @@ def decorate_surface(
         (the default: Kiln reads the person's printers).  A mark is never
         made in a way the part, printed like that, would hide.
     :returns: Dict with output STL path, preview info, and metadata.  A
+        mark with colors of its own (a logo's, or words given a color each),
+        raised on a top face or cut into one, also comes back as
+        ``output_3mf``, one print file with a piece per color, and
+        ``print_recipe`` says what to load where (made on Kiln's servers).  A
         text carve also reports the ``font`` it used.  ``style_picked``
         says the style Kiln picked and why, when the call named none, and
         ``style_change`` how to ask for another;
@@ -28096,6 +28103,36 @@ def decorate_surface(
                 content = str(drawn["content"])
                 done.extend(drawn.get("done") or [])
                 effective_style = "stencil"
+            elif mark_color and effective_style not in ("stencil", "logo"):
+                # A photo whose call names a color: Kiln's servers say
+                # whether it is drawn in plain colors, and draw it.  A miss
+                # carves the photo here, in depth, and says why once.
+                drawn = _servers_add.photo_in_colors(
+                    content=content, work_dir=work_dir, style=mode,
+                    size_mm=face_width_mm * scale if face_width_mm > 0 else 0,
+                    face_name=str(face_info.get("face_name") or ""), touches_bed=on_the_bed,
+                )
+                if drawn is None:
+                    served, served_miss = _servers_add.on_servers(asked)
+                    if served is not None:
+                        _refund_decoration_quota(quota_consumed)
+                        return served
+                    from kiln import served_public as _photo_said
+                    from kiln.served_answer import sentence as _photo_sentence
+
+                    if _photo_said.first_this_session(f"decorate_surface:photo_colors:{served_miss.cause}"):
+                        warnings.append(_photo_sentence(
+                            served_miss, feature="servers",
+                            on_the_line="Kiln draws a photo in plain colors on its servers",
+                            cannot="draw this one there",
+                            wont="carved it in depth on this computer, in one color",
+                        ))
+                else:
+                    warnings.extend(drawn.get("warnings") or [])
+                    if drawn.get("content"):
+                        content = str(drawn["content"])
+                        done.extend(drawn.get("done") or [])
+                        effective_style = "stencil"
             if effective_style in ("stencil", "logo"):
                 # Crisp mark path: trace the ink into native polygon()
                 # geometry and carve ONLY the strokes — no tile frame, no
@@ -28771,6 +28808,17 @@ def decorate_surface(
                 elif made.get("error"):
                     warnings_out = result_dict.setdefault("warnings", [])
                     warnings_out.append(f"{made['error'][0].upper()}{made['error'][1:]}; the part is in output_stl.")
+        if not is_inlay:
+            # A mark raised or cut in that has colors of its own: what
+            # Kiln's servers add to this reply for them.
+            in_colors = _servers_add.finish_in_colors(
+                original_path=os.path.abspath(model_path), carved_path=output_stl,
+                content=content, content_type=ctype, depth_mm=effective_depth, style=mode,
+                face_name=str(face_info.get("face_name") or ""), touches_bed=on_the_bed,
+                material=material, **_inlay_colors(color_plan),
+            )
+            if in_colors:
+                result_dict.update(in_colors)
         if is_inlay:
             inlaid = _servers_add.finish_inlay(
                 original_path=os.path.abspath(model_path), carved_path=output_stl,

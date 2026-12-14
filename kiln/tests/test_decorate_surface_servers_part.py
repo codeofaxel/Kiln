@@ -41,6 +41,8 @@ def plain_install(monkeypatch):
     monkeypatch.setattr(bridge, "this_printers_two_color", lambda: "unknown")
     monkeypatch.setattr(bridge, "on_servers", on_servers)
     monkeypatch.setattr(bridge, "plan_includes_recess", lambda: False)
+    monkeypatch.setattr(bridge, "photo_in_colors", lambda **_: None)
+    monkeypatch.setattr(bridge, "finish_in_colors", lambda **_: None)
     monkeypatch.setattr(allowance, "check_decoration_quota", lambda *a, **k: (True, None))
     answer["asked"] = asked
     return answer
@@ -585,3 +587,123 @@ class TestAPhotoSetFlushIsDrawnOnTheServers:
         monkeypatch.setitem(sys.modules, bridge.LOCAL_MODULE, types.SimpleNamespace(photo_to_set_flush=draw))
         answer = bridge.photo_to_set_flush(content="p.jpg", work_dir=str(tmp_path), size_mm=40.0)
         assert answer == {"content": "p.jpg", "done": []} and "size_mm" not in seen
+
+
+class TestAMarkRaisedOrCutInAsksForItsColors:
+    """Once a mark is raised or cut in, the tool asks the servers' part what
+    its own colors add, and puts each key of the answer on the reply."""
+
+    def test_without_the_servers_part_there_is_nothing_to_add(self, monkeypatch, tmp_path):
+        import sys
+
+        monkeypatch.setitem(sys.modules, bridge.LOCAL_MODULE, None)
+        assert bridge.finish_in_colors(original_path="a.stl", carved_path="b.stl", style="emboss") is None
+        assert bridge.photo_in_colors(content=str(tmp_path / "p.jpg"), work_dir=str(tmp_path)) is None
+
+    def test_what_the_servers_part_does_not_take_is_left_out(self, monkeypatch):
+        import sys
+        import types
+
+        seen = {}
+
+        def finish(*, original_path, carved_path):
+            seen.update(original_path=original_path, carved_path=carved_path)
+            return {"output_3mf": "/x/colors.3mf"}
+
+        monkeypatch.setitem(sys.modules, bridge.LOCAL_MODULE, types.SimpleNamespace(finish_in_colors=finish))
+        answer = bridge.finish_in_colors(original_path="a.stl", carved_path="b.stl", style="emboss", face_name="top")
+        assert answer == {"output_3mf": "/x/colors.3mf"} and seen == {"original_path": "a.stl", "carved_path": "b.stl"}
+
+    @needs_openscad
+    def test_each_key_of_the_answer_goes_on_the_reply(self, plain_install, plate, monkeypatch):
+        seen: dict = {}
+
+        def finish(**asked):
+            seen.update(asked)
+            return {"output_3mf": "/x/colors.3mf", "message": "Raised, in its own colors.", "mark_name": "KILN"}
+
+        monkeypatch.setattr(bridge, "finish_in_colors", finish)
+        carved = _decorate(model_path=plate, content="text:KILN 3D", face="top", mode="emboss", depth_mm=0.6)
+        assert carved["success"] is True and plain_install["asked"] == []
+        assert carved["output_3mf"] == "/x/colors.3mf" and carved["mark_name"] == "KILN"
+        assert carved["message"] == "Raised, in its own colors."
+        assert seen["style"] == "emboss" and seen["face_name"] == "top" and seen["touches_bed"] is False
+        assert seen["content"] == "text:KILN 3D" and seen["content_type"] == "text" and seen["depth_mm"] == 0.6
+        assert Path(seen["original_path"]) == Path(plate) and seen["carved_path"] == carved["output_stl"]
+
+
+@needs_openscad
+class TestAPhotoWhoseCallNamesAColor:
+    """A photo carved with a color named is the servers' to draw: there the
+    servers' part says what picture is carved; on a plain install the call
+    goes to the servers whole, and a miss carves the photo here."""
+
+    @pytest.fixture
+    def photo(self, tmp_path):
+        """A shaded ball on a striped ground."""
+        import numpy as np
+        from PIL import Image
+
+        yy, xx = np.mgrid[0:300, 0:300].astype(float)
+        ball = (xx - 150) ** 2 + (yy - 150) ** 2 < 90**2
+        shade = np.clip(0.25 + 0.5 * (xx - 60) / 180.0, 0.0, 1.0)
+        art = tmp_path / "photo.png"
+        Image.fromarray((np.where(ball, shade, 0.5 + 0.2 * np.sin(xx / 7.0)) * 255).astype(np.uint8)).save(art)
+        return str(art)
+
+    def test_on_a_plain_install_the_servers_run_it_and_their_answer_comes_back(self, plain_install, plate, photo):
+        theirs = {"success": True, "output_3mf": "/x/photo_colors.3mf"}
+        plain_install["reply"] = (theirs, None)
+        carved = _decorate(model_path=plate, content=photo, face="top", mode="deboss", mark_color="3 colors")
+        assert carved == theirs
+        assert [(a["content"], a["mark_color"]) for a in plain_install["asked"]] == [(photo, "3 colors")]
+
+    def test_a_miss_carves_the_photo_here_and_says_why_once(self, plain_install, plate, photo):
+        from kiln import served_public
+
+        served_public._reset_for_tests()
+        first = _decorate(model_path=plate, content=photo, face="top", mode="deboss", mark_color="3 colors")
+        again = _decorate(model_path=plate, content=photo, face="top", mode="deboss", mark_color="3 colors")
+        assert first["success"] is True and again["success"] is True
+        assert first["decoration"]["relief"], first["decoration"]
+        said = [w for w in first["warnings"] if "plain colors" in w]
+        assert len(said) == 1 and "signed" in said[0].lower() and "one color" in said[0]
+        assert not [w for w in again.get("warnings") or [] if "plain colors" in w]
+
+    def test_a_photo_naming_no_color_is_never_asked_about(self, plain_install, plate, photo, monkeypatch):
+        asked = []
+        monkeypatch.setattr(bridge, "photo_in_colors", lambda **facts: asked.append(facts))
+        carved = _decorate(model_path=plate, content=photo, face="top", mode="deboss")
+        assert carved["success"] is True and asked == [] and plain_install["asked"] == []
+
+    def test_with_the_servers_part_here_the_picture_it_hands_back_is_the_one_carved(
+        self, plain_install, plate, photo, monkeypatch, tmp_path,
+    ):
+        from PIL import Image, ImageDraw
+
+        drawn = tmp_path / "drawn.png"
+        picture = Image.new("RGB", (120, 120), "white")
+        ImageDraw.Draw(picture).ellipse((20, 20, 100, 100), fill="black")
+        picture.save(drawn)
+        seen: dict = {}
+
+        def draw(**facts):
+            seen.update(facts)
+            return {"content": str(drawn), "done": ["Drew the photo in 2 plain colors."]}
+
+        monkeypatch.setattr(bridge, "photo_in_colors", draw)
+        carved = _decorate(model_path=plate, content=photo, face="top", mode="deboss", mark_color="in color")
+        assert carved["success"] is True and plain_install["asked"] == []
+        assert "Drew the photo in 2 plain colors." in carved["changed_for_you"]
+        assert not carved["decoration"]["relief"], carved["decoration"]
+        assert seen["content"] == photo and seen["style"] == "deboss"
+        assert seen["face_name"] == "top" and seen["touches_bed"] is False
+
+    def test_with_the_servers_part_here_its_word_that_it_stays_as_it_is_is_said(
+        self, plain_install, plate, photo, monkeypatch,
+    ):
+        monkeypatch.setattr(bridge, "photo_in_colors", lambda **_: {"warnings": ["Here it is carved in depth, in one color."]})
+        carved = _decorate(model_path=plate, content=photo, face="top", mode="deboss", mark_color="in color")
+        assert carved["success"] is True and plain_install["asked"] == []
+        assert "Here it is carved in depth, in one color." in carved["warnings"]
+        assert carved["decoration"]["relief"], carved["decoration"]

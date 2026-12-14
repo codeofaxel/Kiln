@@ -9,7 +9,10 @@ Kiln Pro); a mark is set flush into the face that sits on the bed, in
 its own color (``mode="inlay"``, on every plan, counted as a decoration);
 and words are carved in a font of the person's own, which their Kiln account
 keeps (Kiln Pro).
-A photo set flush is drawn there in plain colors (:func:`photo_to_set_flush`).
+A photo set flush is drawn there in plain colors (:func:`photo_to_set_flush`),
+and so is a photo asked for in colors cut in or raised (:func:`photo_in_colors`).
+A mark raised or cut in that has colors of its own gets its print file there
+(:func:`finish_in_colors`).
 A drawing (an SVG file) is read there too, on every plan: the call is
 sent whole (:func:`drawing_on_servers`), and a miss carves the drawing as
 this computer reads it.
@@ -60,11 +63,13 @@ __all__ = [
     "drawing_at_size",
     "drawing_on_servers",
     "finish_carve",
+    "finish_in_colors",
     "finish_inlay",
     "inlay_missed",
     "on_servers",
     "own_font_loan",
     "own_font_missed",
+    "photo_in_colors",
     "photo_to_set_flush",
     "plan_includes_recess",
     "printers_colors",
@@ -102,6 +107,19 @@ def photo_to_set_flush(**facts: Any) -> dict[str, Any] | None:
     ``None`` on an install where that part is not here."""
     try:
         from kiln_pro.decoration.one_door import photo_to_set_flush as draw
+    except ImportError:
+        return None
+    return draw(**_taken_by(draw, facts))
+
+
+def photo_in_colors(**facts: Any) -> dict[str, Any] | None:
+    """What a photo whose call names a color is cut in or raised as:
+    ``content`` (a picture file in plain colors) and ``done`` when the
+    words ask for colors, ``warnings`` when they do and it stays as it is,
+    and nothing when they do not; ``None`` on an install where that part is
+    not here (the caller then asks the servers, :func:`on_servers`)."""
+    try:
+        from kiln_pro.decoration.one_door import photo_in_colors as draw
     except ImportError:
         return None
     return draw(**_taken_by(draw, facts))
@@ -157,6 +175,18 @@ def finish_inlay(**asked: Any) -> dict[str, Any] | None:
     (the caller asked the servers before carving, :func:`on_servers`)."""
     try:
         from kiln_pro.decoration.one_door import finish_inlay as finish
+    except ImportError:
+        return None
+    return finish(**_taken_by(finish, asked))
+
+
+def finish_in_colors(**asked: Any) -> dict[str, Any] | None:
+    """What a mark raised or cut in adds to its reply when it has colors of
+    its own: each key of the answer goes on the reply as it is (a print
+    file with a piece per color, and how to print it).  ``None`` when there
+    is nothing to add, and on an install where that part is not here."""
+    try:
+        from kiln_pro.decoration.one_door import finish_in_colors as finish
     except ImportError:
         return None
     return finish(**_taken_by(finish, asked))
