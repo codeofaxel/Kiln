@@ -91,7 +91,7 @@ PRINTER_FILE_FIELDS = ("**.file_name", "**.filename")
 _PRINTER_FILE_TOOLS = (
     "analyze_print_failure", "annotate_print", "await_print_completion", "cancel_print",
     "cancel_queued_job", "cancel_queued_jobs", "check_print_health", "estimate_print_progress",
-    "fleet_status", "fleet_utilization", "job_status", "monitor_print", "monitor_print_vision",
+    "fleet_analytics", "fleet_status", "fleet_utilization", "job_status", "monitor_print", "monitor_print_vision",
     "plan_multi_copy_split", "preflight_check", "print_history", "print_plate_object",
     "printer_status", "queue_summary", "record_print_outcome", "route_print_job", "smart_reprint",
     "start_print", "validate_print_quality", "watch_print",

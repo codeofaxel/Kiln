@@ -258,7 +258,7 @@ def queue_ironing(jobs: list[Any]) -> dict[str, Any] | None:
             break
         looked_at += 1
         file_name = str(getattr(job, "file_name", "") or "")
-        who = {"job_id": str(getattr(job, "id", "") or ""), "file": os.path.basename(file_name)}
+        who = {"job_id": str(getattr(job, "id", "") or ""), "file_name": os.path.basename(file_name)}
         printer = getattr(job, "printer_name", None)
         if isinstance(printer, str) and printer.strip():
             who["printer"] = printer.strip()

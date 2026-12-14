@@ -55,8 +55,8 @@ def test_the_queue_is_asked_about_once_and_each_job_gets_its_notes(queue, monkey
     block = bridge.queue_ironing(queue)
     assert block["says"] == ["Ironing adds about 2 min across the 2 queued jobs that iron."]
     assert block["jobs"] == [
-        {"job_id": "j1", "file": "lid.gcode", "says": ["Note for job 0."]},
-        {"job_id": "j4", "file": "tray.gcode", "says": ["Note for job 1."]},
+        {"job_id": "j1", "file_name": "lid.gcode", "says": ["Note for job 0."]},
+        {"job_id": "j4", "file_name": "tray.gcode", "says": ["Note for job 1."]},
     ]
     assert asked["tool"] == "ironing_queue_report" and asked["_asked_by_user"] is False
 
@@ -77,7 +77,7 @@ def test_a_job_whose_file_is_not_on_this_computer_is_named_never_guessed(queue, 
     monkeypatch.setattr("kiln.server._pro_api_call", _served({}))
     block = bridge.queue_ironing(queue)
     assert block["not_read"] == [{
-        "job_id": "j3", "file": "only-on-the-printer.gcode",
+        "job_id": "j3", "file_name": "only-on-the-printer.gcode",
         "why": "Kiln has no copy of this file on this computer, so its ironing was not read.",
     }]
     assert block["jobs_read"] == 3 and block["jobs_queued"] == 4
@@ -167,7 +167,7 @@ def test_the_fleet_report_carries_the_block_for_the_jobs_still_queued(queue, mon
     answer = mcp.tools["fleet_analytics"]()
     assert answer["success"] is True
     assert answer["queue_ironing"]["jobs_queued"] == 4
-    assert [j["file"] for j in answer["queue_ironing"]["jobs"]] == ["lid.gcode", "tray.gcode"]
+    assert [j["file_name"] for j in answer["queue_ironing"]["jobs"]] == ["lid.gcode", "tray.gcode"]
 
 
 def test_a_block_that_cannot_be_built_never_fails_the_fleet_report(monkeypatch):
@@ -237,7 +237,7 @@ def test_more_ironing_than_one_ask_carries_leaves_the_later_jobs_named(tmp_path,
     block = bridge.queue_ironing(jobs)
     assert len(asked["queue"]) == 1
     assert block["not_read"] == [{
-        "job_id": "j1", "file": "lid1.gcode",
+        "job_id": "j1", "file_name": "lid1.gcode",
         "why": "This report had already read as much ironing as it sends in one go, so this job was left out.",
     }]
 
@@ -252,7 +252,7 @@ def test_a_job_left_out_for_its_size_is_never_said_not_to_iron(tmp_path, monkeyp
     plain = tmp_path / "base.gcode"
     plain.write_text(_PLAIN)
     block = bridge.queue_ironing([_job("j1", ironed), _job("j2", plain)])
-    assert block["not_read"] == [{"job_id": "j1", "file": "lid.gcode", "why": bridge.TOO_MANY_LAYERS_IN_JOB}]
+    assert block["not_read"] == [{"job_id": "j1", "file_name": "lid.gcode", "why": bridge.TOO_MANY_LAYERS_IN_JOB}]
     assert block["jobs_read"] == 1
     assert block["says"] == ["The one queued job Kiln read does not iron."]
 
@@ -265,7 +265,7 @@ def test_a_job_left_out_of_a_full_ask_is_not_counted_as_read(tmp_path, monkeypat
     ironed.write_text(_PRUSA)
     block = bridge.queue_ironing([_job("j1", ironed), _job("j2", ironed)])
     assert len(asked["queue"]) == 1 and block["jobs_read"] == 1
-    assert block["not_read"] == [{"job_id": "j2", "file": "lid.gcode", "why": bridge.QUEUE_ASK_FULL}]
+    assert block["not_read"] == [{"job_id": "j2", "file_name": "lid.gcode", "why": bridge.QUEUE_ASK_FULL}]
 
 
 def test_an_answer_with_no_report_in_it_is_said_as_not_answered(queue, monkeypatch):
@@ -273,3 +273,16 @@ def test_an_answer_with_no_report_in_it_is_said_as_not_answered(queue, monkeypat
     block = bridge.queue_ironing(queue)
     assert block["says"] == [] and "jobs" not in block
     assert block["not_answered"].startswith("Kiln's ironing report for the queue was left out. ")
+
+
+def test_a_queued_file_name_reaches_an_agent_marked_as_someone_elses_words(queue, monkeypatch):
+    """A queued file keeps the name its author gave it, so the fleet report
+    hands it to an agent as quoted data, in the notes and in the jobs not
+    read."""
+    from kiln import quoted_text
+
+    monkeypatch.setattr("kiln.server._pro_api_call", _served({}))
+    report = {"success": True, "queue_ironing": bridge.queue_ironing(queue)}
+    shown = quoted_text.for_agent("fleet_analytics", report)["queue_ironing"]
+    names = [row["file_name"] for row in (*shown["jobs"], *shown["not_read"])]
+    assert len(names) == 3 and all(name.startswith(quoted_text.OPEN) for name in names)
