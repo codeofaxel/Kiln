@@ -28403,6 +28403,7 @@ def decorate_surface(
         spot = _servers_add.placed(
             model_path=os.path.abspath(model_path), face_info=face_info,
             content_info=content_info, made=scad_result, scale=scale,
+            planned_size_mm=absolute_size_mm,
             caller_placed=bool(offset_x_mm or offset_y_mm or placement != "center" or size_named),
         )
         placed_for_them = False
@@ -28435,6 +28436,10 @@ def decorate_surface(
                 **({"min_edge_margin_mm": 0.0} if placed_for_them else {}),
             )
             done.extend(spot.get("done") or [])
+            if spot.get("checked"):
+                # The servers checked this place on the part themselves, so
+                # the carve's own notes about its fit are not repeated.
+                scad_result.pop("warnings", None)
         if not_where_planned is not None and not scad_result:
             raise not_where_planned
         if ctype == "text":
