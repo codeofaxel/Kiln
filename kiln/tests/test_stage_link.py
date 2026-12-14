@@ -68,6 +68,34 @@ def _wire(monkeypatch, resp=None, record=None, token="bearer-abc"):
     return calls
 
 
+class TestAPrintArchiveWithNoModelOfItsOwn:
+    """A print archive whose only model is Kiln's placeholder is handed to
+    the browser page as the G-code of its plate, so the page opens on the
+    printed lines and never on the 1 mm cube."""
+
+    def test_the_page_is_handed_the_plates_lines_not_the_archive(self, tmp_path, monkeypatch):
+        from tests.test_an_existing_file_on_the_stage import _LAYERS, _placeholder_archive
+
+        archive = _placeholder_archive(tmp_path)
+        _wire(monkeypatch)
+        sent: dict = {}
+
+        def _post(url, **kw):
+            name, fh, _kind = kw["files"]["file"]
+            sent["name"], sent["text"] = name, fh.read().decode("utf-8", errors="replace")
+            return _Resp()
+
+        import httpx
+
+        monkeypatch.setattr(httpx, "post", _post)
+        got = stage_link.stage_link_for(archive)
+        assert got and got["viewer_url"]
+        assert sent["name"] == "block.gcode"
+        printed = [line for line in _LAYERS.splitlines() if line.startswith("G1 ") and " E" in line]
+        assert printed and all(line in sent["text"].splitlines() for line in printed)
+        assert not sent["text"].startswith("PK"), "the archive itself, with its placeholder, was uploaded"
+
+
 class TestStageLinkForOneMesh:
     def test_returns_the_url_and_authenticates(self, tmp_path, monkeypatch):
         calls = _wire(monkeypatch)
@@ -713,3 +741,53 @@ class TestTheWaitBelongsToTheDoor:
         assert stage_link.last_refusal(p) == "pending"
         server.answer()
         assert stage_link.last_refusal(p) == "http_503"
+
+
+class TestALinkFollowsTheJointsBesideTheFile:
+    def _note(self, stl, text: str | None) -> None:
+        import os
+
+        from kiln.joint_stage import note_path_for
+
+        note = note_path_for(str(stl))
+        if text is None:
+            os.remove(note)
+        else:
+            with open(note, "w", encoding="utf-8") as fh:
+                fh.write(text)
+
+    def test_a_link_made_while_a_joint_played_is_not_reused_once_its_note_is_gone(self, tmp_path, monkeypatch):
+        calls = _wire(monkeypatch)
+        stl = _stl(tmp_path / "part.stl")
+        self._note(tmp_path / "part.stl", '{"joints": ["a hinge"]}')
+        assert stage_link.stage_link_for(stl) is not None
+
+        self._note(tmp_path / "part.stl", None)
+        assert stage_link.stage_link_for(stl) is not None
+
+        assert len(calls) == 2, "the link made with the joint was handed out for the file without it"
+
+    def test_the_same_note_written_again_reuses_the_link(self, tmp_path, monkeypatch):
+        calls = _wire(monkeypatch)
+        stl = _stl(tmp_path / "part.stl")
+        self._note(tmp_path / "part.stl", '{"joints": ["a hinge"]}')
+        assert stage_link.stage_link_for(stl) is not None
+
+        self._note(tmp_path / "part.stl", '{"joints": ["a hinge"]}')
+        assert stage_link.stage_link_for(stl) is not None
+
+        assert len(calls) == 1
+
+    def test_a_link_is_not_reused_once_the_pieces_it_carries_have_changed(self, tmp_path, monkeypatch):
+        calls = _wire(monkeypatch)
+        stl = _stl(tmp_path / "part.stl")
+        carried = {"block": b'{"pieces": 2}'}
+        monkeypatch.setattr(stage_link, "_assembly_sidecar", lambda _path: carried["block"])
+        assert stage_link.stage_link_for(stl) is not None
+        assert stage_link.stage_link_for(stl) is not None
+        assert len(calls) == 1
+
+        carried["block"] = b'{"pieces": 1}'
+        assert stage_link.stage_link_for(stl) is not None
+
+        assert len(calls) == 2

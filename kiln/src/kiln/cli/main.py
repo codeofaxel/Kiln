@@ -2467,25 +2467,30 @@ def sharing_status() -> None:
     "-m",
     "methods",
     multiple=True,
-    type=click.Choice(["mdns", "http_probe"]),
-    help="Discovery method(s) to use (repeatable). Default: mdns + http_probe.",
+    type=click.Choice(["mdns", "ssdp", "http_probe", "lan_port"]),
+    help="Search(es) to run (repeatable). Default: all of them.",
 )
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def discover(timeout: float, subnet: str | None, methods: tuple, json_mode: bool) -> None:
     """Scan the local network for 3D printers.
 
-    Uses mDNS and HTTP probing by default. Results are deduplicated
-    by host+port.  Use --method to restrict to a single strategy.
+    Every search runs by default and results are deduplicated by
+    host+port.  Use --method to run only some.  A scan that finds
+    nothing says what each search did.
     """
     from kiln.cli.discovery import discover_printers
+    from kiln.cli_command import kiln_command
+    from kiln.discovery import nothing_found
 
     method_list = list(methods) if methods else None  # None = use defaults
+    searches: list[dict[str, Any]] = []
 
     try:
         found = discover_printers(
             timeout=timeout,
             subnet=subnet,
             methods=method_list,
+            report=searches,
         )
     except OSError as exc:
         click.echo(
@@ -2509,9 +2514,13 @@ def discover(timeout: float, subnet: str | None, methods: tuple, json_mode: bool
     click.echo(format_discovered([p.to_dict() for p in found], json_mode=json_mode))
 
     if not json_mode and not found:
+        told = nothing_found(searches)
+        click.echo("")
+        for line in told["searched"]:
+            click.echo(f"  {line}")
         click.echo(
-            "\nTip: Discovery may miss printers on some networks. "
-            "Use 'kiln auth' with the printer IP (works for Ethernet and Wi-Fi)."
+            "\nA printer can still be added by its address: read it off the printer's own screen, "
+            f"then run '{kiln_command('auth')}' with it."
         )
 
 
@@ -5358,6 +5367,17 @@ def rename_printer_cmd(name: str, new_name: str, account_only: bool, json_mode: 
 # ---------------------------------------------------------------------------
 
 
+def _echo_ironing_notes(result: Any) -> None:
+    """Kiln's notes on a slice that irons, one line each, as every command
+    that slices prints them."""
+    ironing = getattr(result, "ironing", None)
+    if not isinstance(ironing, dict):
+        return
+    for line in [*(ironing.get("says") or []), ironing.get("upgrade_hint"), ironing.get("not_read")]:
+        if isinstance(line, str) and line.strip():
+            click.echo(f"Ironing: {line.strip()}")
+
+
 @cli.command()
 @click.argument("input_file", type=click.Path(exists=True))
 @click.option("--output-dir", "-o", default=None, help="Output directory (default: system temp dir).")
@@ -5721,6 +5741,7 @@ def slice(
                     click.echo(f"Weighed as: {result.filament.note}")
                 if getattr(result, "nozzle", None):
                     click.echo(f"Nozzle: {result.nozzle['note']}")
+                _echo_ironing_notes(result)
                 filled = placement_info.get("fill") if isinstance(placement_info, dict) else None
                 if isinstance(filled, dict):
                     click.echo(f"Placed {filled.get('placed')} of {filled.get('wanted')} copies")
@@ -11670,6 +11691,7 @@ def generate_and_print_cmd(
                 click.echo(f"Weighed as: {slice_result.filament.note}")
             if getattr(slice_result, "nozzle", None):
                 click.echo(f"Nozzle: {slice_result.nozzle['note']}")
+            _echo_ironing_notes(slice_result)
             _echo_supports(plan, slice_result)
         support_style, support_reason = _supports_said(plan, slice_result)
 

@@ -2012,12 +2012,12 @@ class _MeshToolsPlugin:
             # door writes no geometry, so a part that lies wrong is shown as
             # it is and the result says what turn stands it (kiln.arrival_pose).
             from kiln.arrival import announce
-            from kiln.stage_link import _SLICED_SUFFIXES
+            from kiln.stage_link import drawn_from_lines
 
             # A file that arrived from a generator or a marketplace says
             # where it came from (kiln.arrival).
             announce(result, file_path)
-            if os.path.splitext(staged)[1].lower() in _SLICED_SUFFIXES:
+            if drawn_from_lines(staged):
                 # A sliced file drawn from its own lines stands the way its
                 # slicer placed it: there is no pose to judge.
                 return result

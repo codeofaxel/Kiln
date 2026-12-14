@@ -167,6 +167,18 @@ class TestSingleFilamentUnchanged:
         seq = zf.read("Metadata/filament_sequence.json").decode()
         assert '"filament_sequence": [0]' in seq
 
+    def test_bambu_pseudo_tools_are_not_filaments(self, tmp_path):
+        """Bambu's own start routine selects pseudo-tools (``T1000``,
+        ``T255``, ``T65535``) that are not trays: a one-color file carrying
+        them still declares one filament, and a two-color one two."""
+        start = "G28\nT1000\nT255\nT65535\n"
+        one = _layers(3, tools=[0]).replace("G28\n", start, 1)
+        assert _declared_filaments_in_gcode(one) is None
+        info = _wrap(tmp_path, one).read("Metadata/slice_info.config").decode()
+        assert len(re.findall(r"<filament id=", info)) == 1
+        two = _layers(3, tools=[0, 1]).replace("G28\n", start, 1)
+        assert _declared_filaments_in_gcode(two)[0] == 2
+
     def test_toolless_gcode_declares_one(self, tmp_path):
         zf = _wrap(tmp_path, _layers(3))
         info = zf.read("Metadata/slice_info.config").decode()

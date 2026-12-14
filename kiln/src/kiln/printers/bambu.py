@@ -37,7 +37,7 @@ from kiln.bambu_trays import tray_name as _bambu_tray_name
 from kiln.bambu_trays import unit_name as _bambu_unit_name
 from kiln.cli_command import kiln_command
 from kiln.plain_words import listed as _listed
-from kiln.printer_backends import need_where
+from kiln.printer_backends import as_typed, need_where
 from kiln.printer_intelligence import chamber_sensor_for_model
 from kiln.printers.bambu_hms_text import (
     device_type_from_serial,
@@ -1459,6 +1459,7 @@ class BambuAdapter(PrinterAdapter):
         tls_fingerprint: str | None = None,
         printer_model: str | None = None,
     ) -> None:
+        access_code, serial = as_typed(access_code) or "", as_typed(serial) or ""
         if not host:
             raise ValueError("host must not be empty")
         if not access_code:

@@ -15471,6 +15471,10 @@ def register_printer(
         # docs say "serial".  Normalize before anything branches on it, so
         # the tool honors the same aliases config.yaml and the env var do.
         printer_type = _normalize_printer_type(printer_type)
+        # A pasted code or serial often carries a space or a line break.
+        from kiln.printer_backends import as_typed
+
+        api_key, serial = as_typed(api_key) or None, as_typed(serial) or None
 
         # Validate and clean the printer URL.  Asked over the network once,
         # here: the save below reuses the answer, and so does the bench
@@ -26959,6 +26963,11 @@ def check_ambient_conditions(
         return _error_dict(f"Kiln couldn't check the ambient conditions: {_plain_words.said(exc)}.", code="AMBIENT_CHECK_ERROR")
 
 
+def _turned(degrees: float) -> str:
+    """The statement that turns a mark *degrees* in its own plane, or ``""``."""
+    return f"rotate([0, 0, {degrees:g}])" if degrees else ""
+
+
 def _refund_decoration_quota(consumed: bool) -> None:
     """Give back the decoration a failed decorate_surface exit consumed.
 
@@ -27120,6 +27129,7 @@ def decorate_surface(
     part_color: str = "",
     printed_by: str = "auto",
     two_colour: str = "",  # spelling-ok: old parameter name
+    word_colors: str = "",
 ) -> dict:
     """Put any image, text, or pattern onto a 3D model surface.
 
@@ -27247,7 +27257,13 @@ def decorate_surface(
     :param two_colour: The earlier name of ``two_color``, still accepted.
     :param mark_color: The color the person asked for the mark in
         ("orange", "#FF8000"), when they named one.  Kiln keeps it, or says
-        once why it cannot and the nearest way to get it.
+        once why it cannot and the nearest way to get it.  For a photo the
+        person asked for in color, ``"in color"`` or a count like
+        ``"3 colors"``: on a top face it is cut in or raised in plain colors
+        (made on Kiln's servers), with ``output_3mf`` the print file.
+    :param word_colors: For text, a color for each word, when the person
+        named them: each word with its color, like ``"KILN orange, 3D
+        white"``.  ``mark_color`` beside it is the color of the other words.
     :param part_color: The color the person asked for the part in, when
         they named one; else the color the part was made in, if any.
     :param printed_by: How the part will be printed, when the person said:
@@ -27257,6 +27273,10 @@ def decorate_surface(
         (the default: Kiln reads the person's printers).  A mark is never
         made in a way the part, printed like that, would hide.
     :returns: Dict with output STL path, preview info, and metadata.  A
+        mark with colors of its own (a logo's, or words given a color each),
+        raised on a top face or cut into one, also comes back as
+        ``output_3mf``, one print file with a piece per color, and
+        ``print_recipe`` says what to load where (made on Kiln's servers).  A
         text carve also reports the ``font`` it used.  ``style_picked``
         says the style Kiln picked and why, when the call named none, and
         ``style_change`` how to ask for another;
@@ -27473,7 +27493,10 @@ def decorate_surface(
             )
         mark_color = " ".join(str(mark_color or "").split())[:_color_route.COLOR_WORDS_LIMIT]
         part_color = " ".join(str(part_color or "").split())[:_color_route.COLOR_WORDS_LIMIT]
+        word_colors = " ".join(str(word_colors or "").split())[:_color_route.WORD_COLORS_LIMIT]
         asked.update({"printed_by": printed_by, "mark_color": mark_color, "part_color": part_color})
+        if word_colors:
+            asked["word_colors"] = word_colors
         if not style_named:
             mode = "deboss"
         is_inlay = (mode or "").strip().lower() == "inlay"
@@ -27540,6 +27563,26 @@ def decorate_surface(
                     f"Kiln can't find {content!r}. Give a file path, or 'text:...' for text.",
                     code="INVALID_CONTENT",
                 )
+
+        if ctype == "svg" and not is_inlay:
+            # A drawing is read on Kiln's servers.  With kiln-pro in the
+            # process that is this call; anywhere else the servers run it
+            # whole, and a miss carves it here and says why once.
+            served, served_miss = _servers_add.drawing_on_servers(asked)
+            if served is not None:
+                _refund_decoration_quota(quota_consumed)
+                return served
+            if served_miss is not None:
+                from kiln import served_public as _drawing_said
+                from kiln.served_answer import sentence as _drawing_sentence
+
+                if _drawing_said.first_this_session(f"decorate_surface:drawing:{served_miss.cause}"):
+                    warnings.append(_drawing_sentence(
+                        served_miss, feature="servers",
+                        on_the_line="Kiln reads a drawing's thin lines and white parts more closely on its servers",
+                        cannot="read this one there",
+                        wont="carved it as this computer reads it",
+                    ))
 
         # --- Curved-wall path: face="wall" wraps content around the
         # upright round wall of a cup, jar, vase or bowl.  Text wraps letter
@@ -27706,10 +27749,7 @@ def decorate_surface(
                 # the placement (plain band, radius, size), then prepare the
                 # artwork at its final width so SVG stroke floors scale to
                 # printable widths, and wrap.
-                from kiln.image_to_surface import (
-                    prepare_logo_image_for_emboss,
-                    prepare_svg_for_emboss,
-                )
+                from kiln.image_to_surface import prepare_logo_image_for_emboss
 
                 mark_kwargs: dict[str, Any] = {}
                 if absolute_size_mm > 0:
@@ -27718,7 +27758,7 @@ def decorate_surface(
                     mark_kwargs["width_fraction"] = min(0.95, scale)
                 try:
                     if ctype == "svg":
-                        probe = prepare_svg_for_emboss(
+                        probe = _servers_add.drawing(
                             content, work_dir, min_physical_width_mm=1.5, target_size_mm=0,
                         )
                         _pw = float(probe.get("content_width") or probe.get("width") or 0)
@@ -27735,7 +27775,7 @@ def decorate_surface(
                             None,
                             depth_mm=wall_depth,
                             plan=mark_plan,
-                            prepare=lambda w, _c=content, _d=work_dir: prepare_svg_for_emboss(
+                            prepare=lambda w, _c=content, _d=work_dir: _servers_add.drawing(
                                 _c, _d, min_physical_width_mm=1.5, target_size_mm=w,
                             ),
                             output_dir=work_dir,
@@ -27839,6 +27879,8 @@ def decorate_surface(
 
         face_lower = face.lower().strip()
         sketch_wall: str | None = None
+        served_face: dict[str, Any] | None = None
+        mark_turn_deg = 0.0
         if ":" in face_lower:
             # A sketch-built part's own wall name, read on Kiln's servers.
             try:
@@ -27849,6 +27891,11 @@ def decorate_surface(
             if named:
                 face_lower = str(named["face"]).lower()
                 sketch_wall = named.get("sketch_face")
+                # A surface named by a point on the part: the servers hand
+                # back the face to carve on and which way up a mark goes.
+                if isinstance(named.get("face_info"), dict):
+                    served_face = named["face_info"]
+                mark_turn_deg = float(named.get("turn_deg") or 0.0)
         # This tool names faces by the direction they point.  The product
         # face registry and the template decoration profiles name them by
         # what they are FOR (interior_bed, exterior_bottom, exterior, a flat
@@ -27875,7 +27922,7 @@ def decorate_surface(
         # no top-facing geometry.
         if is_inlay and face_lower == "auto":
             face_lower = "bottom"
-        face_info = resolve_decoratable_face(model_path, face_lower)
+        face_info = served_face or resolve_decoratable_face(model_path, face_lower)
         on_the_bed = (
             face_info.get("face_name") == "bottom"
             and face_info.get("center", (0, 0, 0))[2] < 0.5
@@ -27893,7 +27940,7 @@ def decorate_surface(
                 )
             except Exception:  # noqa: BLE001 -- unread: carved as a photo is
                 flat_mark = image_style in ("stencil", "logo")
-        colors_named = bool(mark_color.strip() or part_color.strip())
+        colors_named = bool(mark_color.strip() or part_color.strip() or word_colors.strip())
         if flat_mark and (not style_named or colors_named or printed_by != "auto"):
             # Kiln's servers pick the style for what the part is for and the
             # colors for how it will really be printed.  Here, with kiln-pro
@@ -28020,12 +28067,10 @@ def decorate_surface(
         if ctype == "svg":
             # An SVG mark is a decoration like a photo or text: it spends the
             # same monthly allowance, at every plan.
-            from kiln.image_to_surface import prepare_svg_for_emboss
-
             # Pass face size so SVG strokes scale to printable widths, never
             # below a minimum physical stroke width.
             target_mm = face_width_mm * scale if face_width_mm > 0 else 0
-            content_info = prepare_svg_for_emboss(
+            content_info = _servers_add.drawing(
                 content,
                 work_dir,
                 min_physical_width_mm=1.5,
@@ -28066,8 +28111,51 @@ def decorate_surface(
                     effective_style = "auto"
 
             if is_inlay and effective_style not in ("stencil", "logo"):
-                _refund_decoration_quota(quota_consumed)
-                return _error_dict(_color_route.INLAY_CONTENT_SENTENCE, code="INVALID_CONTENT")
+                # A photo set flush is drawn in plain colors on Kiln's
+                # servers, and that picture is the one set.
+                drawn = _servers_add.photo_to_set_flush(
+                    content=content, work_dir=work_dir,
+                    size_mm=face_width_mm * scale if face_width_mm > 0 else 0,
+                )
+                if not drawn or not drawn.get("content"):
+                    _refund_decoration_quota(quota_consumed)
+                    return _error_dict(
+                        (drawn or {}).get("error") or _color_route.INLAY_CONTENT_SENTENCE,
+                        code="INVALID_CONTENT",
+                    )
+                content = str(drawn["content"])
+                done.extend(drawn.get("done") or [])
+                effective_style = "stencil"
+            elif mark_color and effective_style not in ("stencil", "logo"):
+                # A photo whose call names a color: Kiln's servers say
+                # whether it is drawn in plain colors, and draw it.  A miss
+                # carves the photo here, in depth, and says why once.
+                drawn = _servers_add.photo_in_colors(
+                    content=content, work_dir=work_dir, style=mode,
+                    size_mm=face_width_mm * scale if face_width_mm > 0 else 0,
+                    face_name=str(face_info.get("face_name") or ""), touches_bed=on_the_bed,
+                )
+                if drawn is None:
+                    served, served_miss = _servers_add.on_servers(asked)
+                    if served is not None:
+                        _refund_decoration_quota(quota_consumed)
+                        return served
+                    from kiln import served_public as _photo_said
+                    from kiln.served_answer import sentence as _photo_sentence
+
+                    if _photo_said.first_this_session(f"decorate_surface:photo_colors:{served_miss.cause}"):
+                        warnings.append(_photo_sentence(
+                            served_miss, feature="servers",
+                            on_the_line="Kiln draws a photo in plain colors on its servers",
+                            cannot="draw this one there",
+                            wont="carved it in depth on this computer, in one color",
+                        ))
+                else:
+                    warnings.extend(drawn.get("warnings") or [])
+                    if drawn.get("content"):
+                        content = str(drawn["content"])
+                        done.extend(drawn.get("done") or [])
+                        effective_style = "stencil"
             if effective_style in ("stencil", "logo"):
                 # Crisp mark path: trace the ink into native polygon()
                 # geometry and carve ONLY the strokes — no tile frame, no
@@ -28298,22 +28386,73 @@ def decorate_surface(
         from kiln.emboss_generator import generate_emboss_scad
 
         carve_depth = effective_depth + (float(recess["depth_mm"]) if recess else 0.0)
-        scad_result = generate_emboss_scad(
-            model_path=os.path.abspath(model_path),
-            content_info=content_info,
-            face=face_info,
-            output_dir=work_dir,
-            depth_mm=carve_depth,
-            mode=mode,
-            scale=scale,
-            absolute_size_mm=absolute_size_mm,
-            offset_x_mm=offset_x_mm,
-            offset_y_mm=offset_y_mm,
-            placement=placement,
-            svg_id=svg_id,
-            svg_layer=svg_layer,
-            nozzle_diameter_mm=nozzle_mm,
+        not_where_planned: ValueError | None = None
+        try:
+            scad_result = generate_emboss_scad(
+                model_path=os.path.abspath(model_path),
+                content_info=content_info,
+                face=face_info,
+                output_dir=work_dir,
+                depth_mm=carve_depth,
+                mode=mode,
+                scale=scale,
+                absolute_size_mm=absolute_size_mm,
+                offset_x_mm=offset_x_mm,
+                offset_y_mm=offset_y_mm,
+                placement=placement,
+                svg_id=svg_id,
+                svg_layer=svg_layer,
+                nozzle_diameter_mm=nozzle_mm,
+                additional_pre_text_transform=_turned(mark_turn_deg) if ctype == "text" else "",
+            )
+        except ValueError as refused:
+            # The mark does not go where it was planned: the servers may
+            # still know a place for it, asked next.
+            not_where_planned, scad_result = refused, {}
+        # Where a mark nobody placed goes, and which way up, is answered on
+        # Kiln's servers; the carve is made again exactly there.
+        spot = _servers_add.placed(
+            model_path=os.path.abspath(model_path), face_info=face_info,
+            content_info=content_info, made=scad_result, scale=scale,
+            planned_size_mm=absolute_size_mm,
+            caller_placed=bool(offset_x_mm or offset_y_mm or placement != "center" or size_named),
         )
+        placed_for_them = False
+        if spot:
+            if spot.get("error"):
+                _refund_decoration_quota(quota_consumed)
+                return _error_dict(str(spot["error"]), code="DOES_NOT_FIT")
+            placed_for_them = "offset_x_mm" in spot
+            if isinstance(spot.get("content"), dict):
+                content_info = spot["content"]
+            mark_turn_deg = float(spot.get("turn_deg") or mark_turn_deg)
+            offset_x_mm = float(spot.get("offset_x_mm", offset_x_mm))
+            offset_y_mm = float(spot.get("offset_y_mm", offset_y_mm))
+            scad_result = generate_emboss_scad(
+                model_path=os.path.abspath(model_path),
+                content_info=content_info,
+                face=face_info,
+                output_dir=work_dir,
+                depth_mm=carve_depth,
+                mode=mode,
+                scale=scale,
+                absolute_size_mm=float(spot.get("size_mm") or absolute_size_mm),
+                offset_x_mm=offset_x_mm,
+                offset_y_mm=offset_y_mm,
+                placement=placement,
+                svg_id=svg_id,
+                svg_layer=svg_layer,
+                nozzle_diameter_mm=nozzle_mm,
+                additional_pre_text_transform=_turned(mark_turn_deg) if ctype == "text" else "",
+                **({"min_edge_margin_mm": 0.0} if placed_for_them else {}),
+            )
+            done.extend(spot.get("done") or [])
+            if spot.get("checked"):
+                # The servers checked this place on the part themselves, so
+                # the carve's own notes about its fit are not repeated.
+                scad_result.pop("warnings", None)
+        if not_where_planned is not None and not scad_result:
+            raise not_where_planned
         if ctype == "text":
             # Words nobody sized or chose a font for: where they are there
             # to be read, or would come out under the size that prints
@@ -28328,7 +28467,7 @@ def decorate_surface(
             first_tall = _tall(scad_result)
             plain_font = text_font
             if (
-                not font_named and not size_named and first_tall > 0
+                not font_named and not size_named and not placed_for_them and first_tall > 0
                 and text_font.id != NARROW_TEXT_FONT
                 and (read_at_a_glance or first_tall < _floor)
             ):
@@ -28743,6 +28882,21 @@ def decorate_surface(
                 elif made.get("error"):
                     warnings_out = result_dict.setdefault("warnings", [])
                     warnings_out.append(f"{made['error'][0].upper()}{made['error'][1:]}; the part is in output_stl.")
+        if not is_inlay:
+            # A mark raised or cut in that has colors of its own: what
+            # Kiln's servers add to this reply for them.
+            in_colors = _servers_add.finish_in_colors(
+                original_path=os.path.abspath(model_path), carved_path=output_stl,
+                content=content, content_type=ctype, depth_mm=effective_depth, style=mode,
+                face_name=str(face_info.get("face_name") or ""), touches_bed=on_the_bed,
+                material=material, **_inlay_colors(color_plan),
+            )
+            for key, value in (in_colors or {}).items():
+                # A key answered with nothing comes off the reply.
+                if value is None:
+                    result_dict.pop(key, None)
+                else:
+                    result_dict[key] = value
         if is_inlay:
             inlaid = _servers_add.finish_inlay(
                 original_path=os.path.abspath(model_path), carved_path=output_stl,

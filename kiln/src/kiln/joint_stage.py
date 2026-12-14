@@ -226,12 +226,14 @@ def _rotation_axis(rotation: Any) -> list[float]:
 
 def record(
     file_path: str, joints: list[dict[str, Any]], *, total_triangles: int, upgrade: Any = None,
+    stated: str | None = None,
 ) -> str | None:
     """Write the joints note beside *file_path*.  Returns its path, or
     ``None`` when there is nothing to write or it could not be written.
     *upgrade* is the servers' upgrade block for these joints, kept when it
-    passes :func:`checked_upgrade`.  Never raises: a composed file is never
-    lost for the sake of its note."""
+    passes :func:`checked_upgrade`.  *stated* marks a note written from an
+    assembly record's own statement (:func:`stated_by`).  Never raises: a
+    composed file is never lost for the sake of its note."""
     try:
         if not joints:
             return None
@@ -248,6 +250,8 @@ def record(
         kept = checked_upgrade(upgrade)
         if kept is not None:
             body["upgrade"] = kept
+        if stated:
+            body["stated"] = stated
         with open(note, "w", encoding="utf-8") as fh:
             json.dump(body, fh, indent=2)
         return note
@@ -276,6 +280,32 @@ def _body(file_path: str) -> dict[str, Any] | None:
         return body
     except Exception:  # noqa: BLE001 -- no note reads as no joints
         return None
+
+
+def stated_by(file_path: str) -> tuple[bool, str | None, set[frozenset[str]]]:
+    """``(there, stated, pairs)`` for the note bound to *file_path*'s present
+    bytes: whether there is one, the mark of the record statement it was
+    written from (``None`` for a note written any other way), and the pairs
+    of parts its joints join.  Never raises."""
+    body = _body(file_path)
+    if body is None:
+        return False, None, set()
+    mark = body.get("stated")
+    pairs = {frozenset((str(j.get("part_a")), str(j.get("part_b")))) for j in body["joints"] if isinstance(j, dict)}
+    return True, (mark if isinstance(mark, str) else None), pairs
+
+
+def forget(file_path: str) -> None:
+    """Take the joints note away from beside *file_path*, when there is
+    one.  Never raises."""
+    import os
+
+    try:
+        os.remove(note_path_for(file_path))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logger.debug("joints note not removed for %s", file_path, exc_info=True)
 
 
 # ---------------------------------------------------------------------------

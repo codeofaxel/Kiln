@@ -848,3 +848,44 @@ class TestSupportPlanKeysCross:
         assert settings_to_orca_presets({**painted, "support_material_style": "organic"}).process["support_type"] == "tree(manual)"
         assert settings_to_orca_presets({"support_material_auto": "1", "support_material_style": "grid"}).process["support_type"] == "normal(auto)"
         assert "support_type" not in settings_to_orca_presets({"support_material_auto": "1"}).process
+
+
+class TestIroning:
+    """PrusaSlicer switches ironing on with ``ironing`` and names the
+    surfaces with ``ironing_type``; OrcaSlicer and Bambu Studio say both in
+    one ``ironing_type``, where ``no ironing`` is off."""
+
+    def test_a_type_said_in_any_case_is_the_slicers_word_and_a_blank_one_says_nothing(self):
+        from kiln.slicer_orca import _ironing_in_prusaslicer_spelling
+
+        assert settings_to_orca_presets({"ironing_type": "Top"}).process["ironing_type"] == "top"
+        assert _ironing_in_prusaslicer_spelling({"ironing_type": "TOP"}) == {"ironing_type": "top", "ironing": "1"}
+        assert _ironing_in_prusaslicer_spelling({"ironing_type": "  ", "layer_height": "0.2"}) == {"layer_height": "0.2"}
+        assert "ironing_type" not in settings_to_orca_presets({"ironing_type": ""}).process
+
+    def test_prusaslicers_switch_and_surfaces_are_orcas_one_ironing_type(self):
+        def kind(settings):
+            return settings_to_orca_presets(settings).process.get("ironing_type")
+
+        assert kind({"ironing": "1", "ironing_type": "topmost"}) == "topmost"
+        assert kind({"ironing": "1"}) == "top"
+        assert kind({"ironing": "0", "ironing_type": "top"}) == "no ironing"
+        assert kind({"ironing_type": "solid"}) == "solid"
+        assert kind({"layer_height": "0.2"}) is None
+
+    def test_ironing_flow_spacing_and_speed_reach_the_process_preset(self):
+        p = settings_to_orca_presets({
+            "ironing": "1", "ironing_flowrate": "12%", "ironing_spacing": "0.12", "ironing_speed": "25",
+        }).process
+        assert (p["ironing_flow"], p["ironing_spacing"], p["ironing_speed"]) == ("12%", "0.12", "25")
+
+    def test_orcas_ironing_type_is_prusaslicers_switch_and_surfaces(self):
+        from kiln.slicer_orca import SpellingConflict, in_prusaslicer_spelling
+
+        assert in_prusaslicer_spelling({"ironing_type": "top", "ironing_flow": "10%"}) == {
+            "ironing_type": "top", "ironing": "1", "ironing_flowrate": "10%",
+        }
+        assert in_prusaslicer_spelling({"ironing_type": "no ironing"}) == {"ironing": "0"}
+        assert in_prusaslicer_spelling({"ironing": "0", "ironing_type": "top"}) == {"ironing": "0", "ironing_type": "top"}
+        with pytest.raises(SpellingConflict):
+            in_prusaslicer_spelling({"ironing": "1", "ironing_type": "no ironing"})

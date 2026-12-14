@@ -63,6 +63,17 @@ record declares a fit between them that is made after printing,
 ``{"parts": [a, b], "fit": "snap_fit"}``; with ``"gap_all_round_mm"`` when a
 declared press or interference fit was found with a gap all round.
 
+``printing`` (optional, in the note and never in the block): how each piece
+prints on its own, laid on the plate, as Kiln's servers read it when the
+pieces were asked for, one entry per piece in the order of ``pieces``:
+``{"needs_supports": false}``, ``{"needs_supports": true, "why": ...}`` (the
+support check's words), or ``{"needs_supports": null, "why_not": ...}``.
+:func:`put_together_said` says it wherever the file is checked.
+
+``laid_out`` (optional, in the note and never in the block): ``true`` when
+the servers read every piece lying on the bed as the file draws it.  Such a
+file is a plate as it prints, and is checked as every other file is.
+
 ``take_apart`` (optional): the pieces in an order they come apart, the first
 one off first, each as ``{"piece": <its place in pieces>, "way_out": [x, y,
 z]}``: the direction it leaves in, a unit vector in the block's frame.  An
@@ -87,6 +98,7 @@ import json
 import logging
 import math
 import os
+import re
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -162,7 +174,49 @@ def accepted(answer: Any, part_ids: list[str]) -> dict[str, Any] | None:
         if not _take_apart_ok(answer["take_apart"], len(pieces)):
             return None
         out["take_apart"] = answer["take_apart"]
+    if _printing_ok(answer.get("printing"), len(pieces)):
+        out["printing"] = answer["printing"]
+    if answer.get("laid_out") is True:
+        out["laid_out"] = True
     return out
+
+
+#: What the support check says when a piece needs supports
+#: (:func:`kiln.printability.support_verdict`), clause by clause.  A reason
+#: in any other words is not the check's and is not said: the note is a file
+#: beside the mesh, and its text reaches whoever reads a check of it.
+_WHY_CLAUSE = (
+    r"overhangs=\d+(?:\.\d+)?%|overhangs=\d+ face\(s\)|bridges=\d+(?:\.\d+)?mm|sticks out \d+(?:\.\d+)?mm"
+    r"|starts in mid-air at \d+(?:\.\d+)?mm|\d+ pieces start in mid-air, lowest at \d+(?:\.\d+)?mm"
+)
+_WHY = re.compile(rf"(?:{_WHY_CLAUSE})(?:, (?:{_WHY_CLAUSE}))*")
+#: The longest reason said, and the longest part name a sentence names.
+MAX_WHY = 200
+MAX_NAME_SAID = 60
+#: A part name a sentence may say as it is: words, spaces, dots and dashes.
+_SAYABLE = re.compile(r"[\w .-]+")
+
+
+def _printing_ok(printing: Any, pieces: int) -> bool:
+    """One entry per piece, each saying whether it needs supports and why,
+    in the support check's own words, or why it was not read; anything else
+    is no answer, never a wrong one."""
+    if not (isinstance(printing, list) and len(printing) == pieces):
+        return False
+    for entry in printing:
+        if not isinstance(entry, dict):
+            return False
+        needs = entry.get("needs_supports")
+        if needs is True:
+            why = entry.get("why")
+            if not (isinstance(why, str) and len(why) <= MAX_WHY and _WHY.fullmatch(why)):
+                return False
+        elif needs is None:
+            if not (isinstance(entry.get("why_not"), str) and 0 < len(entry["why_not"]) <= MAX_TEXT):
+                return False
+        elif needs is not False:
+            return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -216,6 +270,10 @@ def record(
         }
         if read and read.get("take_apart"):
             body["take_apart"] = read["take_apart"]
+        if read and read.get("printing"):
+            body["printing"] = read["printing"]
+        if read and read.get("laid_out") is True:
+            body["laid_out"] = True
         if why_not:
             body["pieces_why_not"] = why_not
         _write(file_path, body)
@@ -242,6 +300,11 @@ def record(
                 "stays_put": stays,
                 "no_way_on_record": len(read["pieces"]) - listed - stays,
             }
+            # How each piece prints on its own, in words: the file shows them
+            # put together, where a check of its shape reads one resting on
+            # another as one in mid-air.
+            if read.get("laid_out") is not True:
+                said["printing"] = pieces_printing_said(read["pieces"], read.get("printing"))
             # The record itself, so whoever composed the kit can hand it on
             # (a guide's pictures then come apart as the stage's do).
             block = stage_block(file_path)
@@ -296,6 +359,26 @@ def keep_block(file_path: str, block: Any) -> bool:
 def _write(file_path: str, body: dict[str, Any]) -> None:
     with open(note_path_for(file_path), "w", encoding="utf-8") as fh:
         json.dump(body, fh, indent=2)
+
+
+def mark_motion(file_path: str, mark: str) -> None:
+    """Keep in the note beside *file_path* the mark of what the record that
+    composed it states about motion.  Never raises."""
+    try:
+        body = _body(file_path)
+        if body is not None:
+            body["stated"] = mark
+            _write(file_path, body)
+    except Exception:  # noqa: BLE001 -- the composed file stands without it
+        logger.debug("motion mark not kept for %s", file_path, exc_info=True)
+
+
+def motion_marked(file_path: str) -> str | None:
+    """The mark :func:`mark_motion` kept for *file_path*'s present bytes, or
+    ``None``."""
+    body = _body(file_path)
+    mark = body.get("stated") if body else None
+    return mark if isinstance(mark, str) else None
 
 
 def _body(file_path: str) -> dict[str, Any] | None:
@@ -372,6 +455,81 @@ def stage_block(file_path: str) -> dict[str, Any] | None:
     not say which parts print as one piece."""
     body = _body(file_path)
     return None if body is None else _block_of(body)
+
+
+def put_together(file_path: str) -> tuple[list[list[str]], list[dict[str, Any]]] | None:
+    """The pieces *file_path* comes apart into, each its parts' names, and how
+    each prints on its own, for a file whose own note says it comes apart
+    into two or more pieces that the servers read; ``None`` for every other
+    file: one whose note holds no such reading, and one whose note says
+    every piece lies on the bed as drawn (a plate as it prints).  Never
+    raises."""
+    try:
+        body = _body(file_path)
+        block = _block_of(body) if body else None
+        if block is None or len(block["pieces"]) < 2 or body.get("laid_out") is True:
+            return None
+        pieces = [list(piece["parts"]) for piece in block["pieces"]]
+        printing = body.get("printing")
+        if not _printing_ok(printing, len(pieces)):
+            # Whether the pieces lie on the bed as drawn was not read with
+            # them: nothing is claimed, and the file is checked as it stands.
+            return None
+        return pieces, printing
+    except Exception:  # noqa: BLE001 -- no note reads as one piece
+        return None
+
+
+def _names(parts: list[str], index: int) -> str:
+    """The piece's parts by name, or ``piece <n>`` when a name is not one a
+    sentence can say as it is (too long, or not words)."""
+    if not all(len(p) <= MAX_NAME_SAID and _SAYABLE.fullmatch(p) for p in parts):
+        return f"piece {index + 1}"
+    named = [p.replace("_", " ") for p in parts]
+    return named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]
+
+
+def _listed(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def pieces_printing_said(pieces: list[Any], printing: list[dict[str, Any]] | None) -> str:
+    """The sentence for a kit of *pieces* (each a piece of the record, or its
+    parts' names) printed one piece at a time: whether each needs supports
+    laid on the plate, as *printing* says, or, without it, that how each lies
+    decides its supports."""
+    members = [list(p["parts"]) if isinstance(p, dict) else list(p) for p in pieces]
+    n = len(members)
+    opening = f"It comes apart into {n} pieces, printed one at a time"
+    if not printing or len(printing) != n:
+        return f"It comes apart into {n} pieces, and how each one lies on the plate decides its supports."
+    needing = [f"the {_names(m, k)} ({e['why']})" for k, (m, e) in enumerate(zip(members, printing))
+               if e.get("needs_supports") is True]
+    unread = [f"the {_names(m, k)}" for k, (m, e) in enumerate(zip(members, printing))
+              if e.get("needs_supports") is None]
+    fine = n - len(needing) - len(unread)
+    if not needing and not unread:
+        said = f"{opening}: laid on the plate, none of them needs supports."
+    elif not needing:
+        said = (f"{opening}: laid on the plate, {fine} of them need no supports."
+                if fine != 1 else f"{opening}: laid on the plate, 1 of them needs no supports.")
+    else:
+        verb = "needs" if len(needing) == 1 else "need"
+        said = f"{opening}: laid on the plate, {_listed(needing)} {verb} supports"
+        said += "." if not fine else (f"; the other {fine} need none." if fine != 1 else "; the other one needs none.")
+    if unread:
+        said += f" Kiln couldn't read {_listed(unread)} on {'its' if len(unread) == 1 else 'their'} own."
+    return said
+
+
+def put_together_said(file_path: str) -> str:
+    """The sentence a check of *file_path* leads with when its own note says
+    it shows a kit put together (:func:`put_together`), or ``""``."""
+    read = put_together(file_path)
+    if read is None:
+        return ""
+    pieces, printing = read
+    return "This file shows the kit put together. " + pieces_printing_said(pieces, printing)
 
 
 def block_from_note(raw: bytes, sha256_hex: str) -> dict[str, Any] | None:

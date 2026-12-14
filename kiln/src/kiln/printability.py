@@ -806,6 +806,11 @@ class PrintabilityReport:
     #: and, the first time this session, ``note``, the sentence the verdict
     #: carries (:mod:`kiln._pro_printability_bridge`).  ``None`` otherwise.
     plan_check: dict[str, Any] | None = None
+    #: For a file whose own note says it shows a kit put together
+    #: (:func:`kiln.assembly_stage.put_together_said`): the sentence saying
+    #: so and how each piece prints on its own.  The rest of the report reads
+    #: the file as it stands, as one print.  ``""`` for every other file.
+    put_together: str = ""
     #: Whether Kiln Pro tuned this report (:func:`_mark_tuned`).  A tuned
     #: report's reply keeps the verdict, every check's risk and reasons, and
     #: what to do; see :func:`_served`.
@@ -1090,9 +1095,24 @@ def judge_supports(
             clear_with_none_held=clear_with_none_held, plate_number=plate_number,
         )
         runner = _analysis_runner()
-        if runner is None:
-            return _judge_supports_here(file_path, **kwargs)
-        return runner(_judge_supports_here, file_path, **kwargs)
+        judged = _judge_supports_here(file_path, **kwargs) if runner is None else runner(
+            _judge_supports_here, file_path, **kwargs,
+        )
+    if plate_number is None:
+        judged.put_together = _put_together_of(file_path)
+    return judged
+
+
+def _put_together_of(file_path: str) -> str:
+    """:func:`kiln.assembly_stage.put_together_said` for *file_path*, or
+    ``""`` when its note cannot be read."""
+    try:
+        from kiln.assembly_stage import put_together_said
+
+        return put_together_said(file_path)
+    except Exception:  # noqa: BLE001 -- a file with no readable note is one print
+        logger.debug("kit note not read for %s", file_path, exc_info=True)
+        return ""
 
 
 def _judge_supports_here(
@@ -1164,6 +1184,10 @@ def support_verdict(report: PrintabilityReport | SupportJudgement) -> str | None
         reasons.append(f"bridges={bridge_mm:.1f}mm")
     if sticks_out_mm:
         reasons.append(f"sticks out {sticks_out_mm:.1f}mm")
+    if reasons and getattr(report, "put_together", ""):
+        # A kit shown put together: what the whole file needs as one print,
+        # said as that, never as what its pieces need.
+        return "as this file stands, put together, " + ", ".join(reasons)
     return ", ".join(reasons) if reasons else None
 
 
@@ -8471,10 +8495,35 @@ def analyze_printability(
         }
         runner = _analysis_runner()
         if runner is not None:
-            return runner(_analyze_printability_here, file_path, **kwargs)
+            return _said_as_a_kit(runner(_analyze_printability_here, file_path, **kwargs), file_path, plate_number)
         report = _analyze_printability_here(file_path, **kwargs)
         _with_servers_check(report, file_path, kwargs)
+        return _said_as_a_kit(report, file_path, plate_number)
+
+
+#: Said after the kit's sentence, before the advice that reads the whole file.
+AS_ONE_PRINT = "The advice below reads the file as it stands, as one print."
+
+
+def _said_as_a_kit(report: PrintabilityReport, file_path: str, plate_number: int | None) -> PrintabilityReport:
+    """*report*, leading with what its file's own note says when the file
+    shows a kit put together (:func:`kiln.assembly_stage.put_together_said`):
+    its pieces print one at a time, so the supports the whole file needs are
+    not theirs.  The verdict says it (:func:`verdict`); the advice that
+    follows still reads the file as one print.  Every other file, and a
+    plate of a project, is returned as it was."""
+    if plate_number is not None:
         return report
+    said = _put_together_of(file_path)
+    if said:
+        report.put_together = said
+        report.recommendations = [f"{said} {AS_ONE_PRINT}", *report.recommendations]
+        if report.pieces is not None and report.pieces.floating:
+            from kiln.fusion_check import kit_floating_said
+
+            was, report.pieces.floating = report.pieces.floating, kit_floating_said(report.pieces.floating_bodies or 1)
+            report.recommendations = [report.pieces.floating if r == was else r for r in report.recommendations]
+    return report
 
 
 def _with_servers_check(report: PrintabilityReport, file_path: str, kwargs: dict[str, Any]) -> None:
@@ -8659,9 +8708,12 @@ class SupportJudgement:
     #: (:func:`_plate_reaches_every_support`).  ``False`` for every other
     #: part.
     plate_reaches_supports: bool = False
+    #: For a file whose own note says it shows a kit put together, the
+    #: sentence saying so (:attr:`PrintabilityReport.put_together`).
+    put_together: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "overhangs": self.overhangs.to_dict(),
             "bridging": self.bridging.to_dict(),
             "supports": self.supports.to_dict(),
@@ -8670,6 +8722,9 @@ class SupportJudgement:
             "triangle_count": self.triangle_count,
             "regions": [region.to_dict() for region in self.regions],
         }
+        if self.put_together:
+            out["put_together"] = self.put_together
+        return out
 
 
 #: Samples per region for the stands-on question: enough to cover an arm
@@ -10992,9 +11047,21 @@ def verdict(report: PrintabilityReport) -> tuple[str, str]:
     answer that the part prints, or asks for a check, goes on to say how it
     must be held down when it stands on one small spot or could come off the
     bed (:func:`footing`), after its first sentence, and then that it prints
-    as separate parts when it does (:class:`PiecesAnalysis`).
+    as separate parts when it does (:class:`PiecesAnalysis`).  A file that
+    shows a kit put together (:attr:`PrintabilityReport.put_together`) is
+    ``check``, saying so and how each piece prints on its own: its pieces
+    print one at a time, so what the whole file would need is not the answer.
     """
     found = stops(report)
+    if report.put_together:
+        # A kit shown put together is printed piece by piece: what the whole
+        # file would need as one print is not the answer, and its pieces
+        # standing apart are the kit.  Every other stop is still said first.
+        kit_apart = report.pieces.floating if report.pieces is not None else ""
+        found = [stop for stop in found if stop != kit_apart]
+        if found:
+            return "wont_print", f"Won't print as it is: {found[0]} {report.put_together}"
+        return "check", f"Check before printing: {report.put_together[0].lower()}{report.put_together[1:]}"
     if found:
         return "wont_print", f"Won't print as it is: {found[0]}"
     held = footing(report)
