@@ -15,11 +15,7 @@ import struct
 import pytest
 
 from kiln.generation.base import GenerationError
-from kiln.stl_preview import (
-    _load_stl_as_colored_triangles,
-    render_isometric,
-    render_views,
-)
+from kiln.stl_preview import _load_stl_as_colored_triangles, render_views
 
 
 def _write_binary_stl(path: str, triangles: list) -> None:
@@ -79,26 +75,28 @@ def test_load_stl_as_colored_triangles_reads_real_geometry(pyramid_stl):
 
 
 def test_load_stl_rejects_missing_file():
-    # The reader opens the file; the public renderers check for it first (STL_NOT_FOUND).
+    # The reader opens the file; render_views checks for it first (STL_NOT_FOUND).
     with pytest.raises(OSError):
         _load_stl_as_colored_triangles("/no/such/file.stl")
 
 
-def test_the_renderers_take_only_the_file():
-    for render in (render_isometric, render_views):
-        assert list(inspect.signature(render).parameters) == ["stl_path"], render.__name__
+def test_the_renderer_takes_only_the_file_and_the_views():
+    assert list(inspect.signature(render_views).parameters) == ["stl_path", "angles"]
 
 
-def test_render_isometric_produces_real_png(pyramid_stl):
-    png_path = render_isometric(pyramid_stl)
+def test_one_named_view_draws_one_real_png(pyramid_stl):
+    paths = render_views(pyramid_stl, angles=("isometric",))
     try:
+        assert len(paths) == 1
+        png_path = paths[0]
         assert os.path.isfile(png_path)
         assert os.path.getsize(png_path) > 0
         with open(png_path, "rb") as fh:
             assert fh.read(8) == b"\x89PNG\r\n\x1a\n"  # real PNG magic bytes
         assert os.path.basename(png_path).endswith("isometric.png")
     finally:
-        os.unlink(png_path)
+        for p in paths:
+            os.unlink(p)
 
 
 def test_render_views_returns_five_paths_in_order(pyramid_stl):
@@ -121,16 +119,31 @@ def test_render_views_returns_five_paths_in_order(pyramid_stl):
                 os.unlink(p)
 
 
-def test_render_isometric_missing_file_raises_stl_not_found():
+def test_named_views_come_back_in_the_order_asked(pyramid_stl):
+    paths = render_views(pyramid_stl, angles=("top", "front"))
+    try:
+        assert len(paths) == 2
+        assert os.path.basename(paths[0]).endswith("top.png")
+        assert os.path.basename(paths[1]).endswith("front.png")
+    finally:
+        for p in paths:
+            if os.path.isfile(p):
+                os.unlink(p)
+
+
+@pytest.mark.parametrize("angles", [None, ("isometric",)])
+def test_a_missing_file_raises_stl_not_found(angles):
     with pytest.raises(GenerationError) as exc_info:
-        render_isometric("/no/such/file.stl")
+        render_views("/no/such/file.stl", angles=angles)
     assert exc_info.value.code == "STL_NOT_FOUND"
 
 
-def test_render_views_missing_file_raises_stl_not_found():
+def test_an_unknown_view_is_refused_with_the_views_that_exist(pyramid_stl):
     with pytest.raises(GenerationError) as exc_info:
-        render_views("/no/such/file.stl")
-    assert exc_info.value.code == "STL_NOT_FOUND"
+        render_views(pyramid_stl, angles=("sideways",))
+    assert exc_info.value.code == "RENDER_FAILED"
+    assert "`sideways`" in str(exc_info.value)
+    assert "`isometric`" in str(exc_info.value)
 
 
 def test_empty_stl_raises_stl_empty(tmp_path):
@@ -144,7 +157,15 @@ def test_empty_stl_raises_stl_empty(tmp_path):
     assert exc_info.value.code == "STL_EMPTY"
 
 
-def test_a_renderer_failure_is_said_in_plain_words(pyramid_stl, monkeypatch):
+@pytest.mark.parametrize(
+    ("angles", "opening"),
+    [
+        (None, "Kiln couldn't draw the previews: "),
+        (("front", "top"), "Kiln couldn't draw the previews: "),
+        (("isometric",), "Kiln couldn't draw the preview: "),
+    ],
+)
+def test_a_renderer_failure_is_said_in_plain_words(pyramid_stl, monkeypatch, angles, opening):
     from kiln import colored_renderer
 
     def _broken(*_args, **_kwargs):
@@ -152,9 +173,9 @@ def test_a_renderer_failure_is_said_in_plain_words(pyramid_stl, monkeypatch):
 
     monkeypatch.setattr(colored_renderer, "render_colored_mesh_multi_angle", _broken)
     with pytest.raises(GenerationError) as exc_info:
-        render_views(pyramid_stl)
+        render_views(pyramid_stl, angles=angles)
     assert exc_info.value.code == "RENDER_FAILED"
-    assert str(exc_info.value).startswith("Kiln couldn't draw the previews from each side: ")
+    assert str(exc_info.value).startswith(opening)
 
 
 def test_smooth_shading_differs_from_flat_per_facet_on_a_curved_mesh(sphere_stl):
@@ -162,7 +183,7 @@ def test_smooth_shading_differs_from_flat_per_facet_on_a_curved_mesh(sphere_stl)
     luminance varies little across adjacent triangle bands."""
     from PIL import Image
 
-    png_path = render_isometric(sphere_stl)
+    png_path = render_views(sphere_stl, angles=("isometric",))[0]
     try:
         img = Image.open(png_path).convert("L")
         w, h = img.size

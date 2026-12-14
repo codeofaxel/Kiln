@@ -1,14 +1,15 @@
 """Preview pictures of an STL file, drawn on this computer.
 
 Smooth-shaded by :mod:`kiln.colored_renderer`, the renderer ``visualize_model``
-uses, from a dependency-free STL read: no OpenSCAD, no network, no key.  Each
-function returns PNG paths the caller owns and deletes.
+uses, from a dependency-free STL read: no OpenSCAD, no network, no key.
+:func:`render_views` returns PNG paths the caller owns and deletes.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 from kiln import plain_words as _plain_words
@@ -19,8 +20,9 @@ logger = logging.getLogger(__name__)
 #: A neutral gray (#AAAAAA) for every triangle.
 _DEFAULT_COLOR = (170, 170, 170)
 
-#: The views :func:`render_views` draws, in the order it returns them; callers
-#: read the list by position (isometric, front, right side, top, bottom).
+#: The views :func:`render_views` draws when none are named, in the order it
+#: returns them; callers read the list by position (isometric, front, right
+#: side, top, bottom).
 _VIEW_ANGLES: tuple[str, ...] = ("isometric", "front", "right", "top", "bottom")
 
 
@@ -50,14 +52,20 @@ def _load_stl_as_colored_triangles(stl_path: str, color: tuple[int, int, int] = 
     return [ColoredTriangle(v0=tri[0], v1=tri[1], v2=tri[2], color=color) for tri in raw_triangles]
 
 
-def _render(stl_path: str, angles: tuple[str, ...], failed: str) -> list[str]:
-    """One PNG path per angle in *angles*, in that order.
+def render_views(stl_path: str, angles: Sequence[str] | None = None) -> list[str]:
+    """PNG previews of the STL at *stl_path*, one per view, in the order asked.
 
-    *failed* opens the sentence said when the renderer fails.
+    With no *angles*: five views, isometric, front, right side, top and
+    bottom, in that order; the bottom view shows the face that meets the bed.
+    With *angles*: exactly the views named, by the names
+    :mod:`kiln.colored_renderer` knows (``("isometric",)`` for one
+    three-quarter picture).
 
     :raises GenerationError: ``STL_NOT_FOUND``, ``STL_PARSE_ERROR``,
-        ``STL_EMPTY``, ``RENDER_FAILED`` or ``RENDER_EMPTY``.
+        ``STL_EMPTY``, ``RENDER_FAILED`` (an unknown view name among them) or
+        ``RENDER_EMPTY``.
     """
+    views = _VIEW_ANGLES if angles is None else tuple(angles)
     if not os.path.isfile(stl_path):
         raise GenerationError(
             f"STL file not found: {stl_path}",
@@ -68,10 +76,11 @@ def _render(stl_path: str, angles: tuple[str, ...], failed: str) -> list[str]:
 
     triangles = _load_stl_as_colored_triangles(stl_path)
     try:
-        results = render_colored_mesh_multi_angle(triangles, angles=list(angles))
+        results = render_colored_mesh_multi_angle(triangles, angles=list(views))
     except Exception as exc:  # noqa: BLE001 — surface as GenerationError
+        drawing = "the preview" if len(views) == 1 else "the previews"
         raise GenerationError(
-            f"{failed}: {_plain_words.said(exc)}.",
+            f"Kiln couldn't draw {drawing}: {_plain_words.said(exc)}.",
             code="RENDER_FAILED",
         ) from exc
 
@@ -88,24 +97,4 @@ def _render(stl_path: str, angles: tuple[str, ...], failed: str) -> list[str]:
     return png_paths
 
 
-def render_isometric(stl_path: str) -> str:
-    """One isometric (three-quarter) PNG preview of the STL at *stl_path*.
-
-    :raises GenerationError: when the STL is missing, unreadable or empty, or
-        the renderer fails.
-    """
-    return _render(stl_path, ("isometric",), "Kiln couldn't draw the preview")[0]
-
-
-def render_views(stl_path: str) -> list[str]:
-    """Five PNG previews of the STL at *stl_path*: isometric, front, right
-    side, top and bottom, in that order.  The bottom view shows the face that
-    meets the bed.
-
-    :raises GenerationError: when the STL is missing, unreadable or empty, or
-        the renderer fails.
-    """
-    return _render(stl_path, _VIEW_ANGLES, "Kiln couldn't draw the previews from each side")
-
-
-__all__ = ["render_isometric", "render_views"]
+__all__ = ["render_views"]
