@@ -17,6 +17,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **Kiln finds your slicer however you installed it.**
 - **Bambu access codes made only of digits now work.**
 - **A printer scan that comes up empty now tells you what it tried and why, and can still spot a Bambu printer when Bambu Studio has the network port to itself.**
+- **Printers that print several filaments by themselves start multicolor files without being held.**
+- **A Prusa with its MMU switched on, and a QIDI with a Box, start multicolor files.**
+- **A Creality with no CFS no longer starts a multicolor file as if it had one.**
+- **A two-nozzle printer's two-color print is not held when Kiln can't reach its servers.**
+- **When Kiln holds a multicolor file, it says what it read and how to go on from where you are.**
 
 ## [1.6.1] - 2026-12-10
 
