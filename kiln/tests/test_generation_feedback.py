@@ -1025,7 +1025,7 @@ class TestNegativeConstraintInjection:
         result = enhance_prompt_with_design_intelligence(
             "a phone stand",
             printer_context=ctx,
-            provider="gemini",  # large budget
+            provider="tripo3d",  # large budget
         )
         assert "Avoid:" in result.improved_prompt
         # Both anti-patterns should appear in the avoid clause text.
@@ -1044,7 +1044,7 @@ class TestNegativeConstraintInjection:
         result = enhance_prompt_with_design_intelligence(
             "a bracket",
             printer_context=ctx,
-            provider="gemini",
+            provider="tripo3d",
         )
         # Requirements clause must precede Avoid clause.
         req_idx = result.improved_prompt.find("Requirements:")
@@ -1074,7 +1074,7 @@ class TestNegativeConstraintInjection:
         result = enhance_prompt_with_design_intelligence(
             "a custom design",
             printer_context=ctx,
-            provider="gemini",
+            provider="tripo3d",
             anti_patterns=["sharp internal corners", "isolated thin pins"],
         )
         # Caller-supplied anti-patterns win.
@@ -1094,7 +1094,7 @@ class TestNegativeConstraintInjection:
         result = enhance_prompt_with_design_intelligence(
             "a vase",
             printer_context=ctx,
-            provider="gemini",
+            provider="tripo3d",
         )
         # Anti-patterns appear in constraints_added with the "avoid:" prefix
         # so callers can introspect what was excluded.
@@ -1113,7 +1113,7 @@ class TestNegativeConstraintInjection:
         result = enhance_prompt_with_design_intelligence(
             "a cube",
             printer_context=ctx,
-            provider="gemini",
+            provider="tripo3d",
         )
         # Hardware failures contribute no anti-patterns.
         assert "Avoid:" not in result.improved_prompt
@@ -1130,7 +1130,7 @@ class TestNegativeConstraintInjection:
         result = enhance_prompt_with_design_intelligence(
             "a part",
             printer_context=ctx,
-            provider="gemini",
+            provider="tripo3d",
             anti_patterns=["thin overhangs"],
         )
         # Avoid clause should still be emitted alongside the always-included
@@ -1172,7 +1172,7 @@ class TestNegativeConstraintInjection:
         result = enhance_prompt_with_design_intelligence(
             "a cube",
             printer_context=ctx,
-            provider="gemini",
+            provider="tripo3d",
         )
         # Only top-3 history entries become anti-patterns.
         avoid_entries = [c for c in result.constraints_added if c.startswith("avoid: ")]

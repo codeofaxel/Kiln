@@ -329,27 +329,35 @@ KEYLESS_MAKE_LINE = (
 AGENT_AUTHORS_KEY = "needs_agent_authoring"
 
 
-def no_key_handoff(provider: str, prompt: str, *, printed: bool = False) -> dict[str, Any]:
-    """The answer of a make door asked for a cloud service that has no key here.
+def no_key_handoff(
+    provider: str, prompt: str, *, printed: bool = False, retired: str = "",
+) -> dict[str, Any]:
+    """The answer of a make door asked for a cloud service it cannot use here.
 
     A cloud text-to-3D service is an opt-in for a person who brings their own
     API key; the make itself never needs one.  A door asked for a service with
-    no key set on this computer hands the make back to the agent with the
-    keyless path; it never refuses.  *printed* is for a door that also prints:
-    its answer says nothing was printed either.
+    no key set on this computer, or for a retired one, hands the make back to
+    the agent with the keyless path; it never refuses.  *retired* is a retired
+    service's sentence (:mod:`kiln.generation.retired`): it opens the message,
+    and the message never offers that service.  *printed* is for a door that
+    also prints: its answer says nothing was printed either.
     """
     nothing = "Nothing was made or printed yet" if printed else "Nothing was made yet"
+    if retired:
+        message = f"{retired} {nothing}. {KEYLESS_MAKE_LINE} Then show the person the preview and iterate."
+    else:
+        message = (
+            f"{nothing}: the `{provider}` service needs the person's own API key, "
+            f"none is set on this computer, and this make doesn't need one. {KEYLESS_MAKE_LINE} "
+            f"Then show the person the preview and iterate. Use `{provider}` only when the "
+            "person asks for it and has their own key."
+        )
     return {
         "success": True,
         AGENT_AUTHORS_KEY: True,
         "provider": provider,
         "prompt": prompt,
-        "message": (
-            f"{nothing}: the `{provider}` service needs the person's own API key, "
-            f"none is set on this computer, and this make doesn't need one. {KEYLESS_MAKE_LINE} "
-            f"Then show the person the preview and iterate. Use `{provider}` only when the "
-            "person asks for it and has their own key."
-        ),
+        "message": message,
     }
 
 
@@ -359,19 +367,25 @@ def provider_or_handoff(
     """The generation provider a make door was asked for, or the keyless handoff.
 
     ``(provider, None)`` when it can run here; ``(None, handoff)`` when it is
-    a cloud service with no API key set on this computer
-    (:func:`no_key_handoff`).  Any other trouble (an unknown provider name)
-    raises, for the door's own wording.  Every door that makes a model from
-    words with a provider the caller names goes through here, so none of
-    them answers a missing key with a dead end.
+    a cloud service with no API key set on this computer, or a retired one
+    (:func:`no_key_handoff`, the retired service's sentence first).  Any other
+    trouble (an unknown provider name) raises, for the door's own wording.
+    Every door that makes a model from words with a provider the caller names
+    goes through here, so none of them answers a missing key or a retired
+    name with a dead end.
     """
     from kiln import server as _srv
-    from kiln.generation import GenerationAuthError
+    from kiln.generation import GenerationAuthError, GenerationError
+    from kiln.generation.retired import RETIRED_CODE
 
     try:
         return _srv._get_generation_provider(provider), None
     except GenerationAuthError:
         return None, no_key_handoff(provider, prompt, printed=printed)
+    except GenerationError as refused:
+        if refused.code != RETIRED_CODE:
+            raise
+        return None, no_key_handoff(provider, prompt, printed=printed, retired=str(refused))
 
 
 #: The instructions' extra sentence on an install without the front door.

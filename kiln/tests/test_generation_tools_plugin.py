@@ -80,9 +80,9 @@ class TestGenerationToolsPlugin:
         captured_kwargs = {}
 
         session = SimpleNamespace(
-            summary="Best of 1 attempt(s), via gemini. The design is ready for print.",
+            summary="Best of 1 attempt(s), via meshy. The design is ready for print.",
             to_dict=lambda: {
-                "provider_used": "gemini",
+                "provider_used": "meshy",
                 "ready_for_print": True,
                 "attempts_made": 1,
             },
@@ -105,7 +105,7 @@ class TestGenerationToolsPlugin:
 
         assert result["status"] == "success"
         assert result["message"] == session.summary
-        assert result["provider_used"] == "gemini"
+        assert result["provider_used"] == "meshy"
         assert result["ready_for_print"] is True
         assert result["bed_size_model_id"] == "kilntest_enclosed"
         assert result["bed_dims_mm"] == [256.0, 256.0, 256.0]

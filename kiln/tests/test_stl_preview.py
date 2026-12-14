@@ -1,4 +1,4 @@
-"""Tests for kiln.generation.visual_verify — the smooth-shaded render path.
+"""Tests for kiln.stl_preview — the smooth-shaded render path.
 
 Rendering goes through ``kiln.colored_renderer`` (the same smooth-shaded
 renderer ``visualize_model`` uses) via a dependency-free STL parse, with no
@@ -7,6 +7,7 @@ OpenSCAD subprocess involved.
 
 from __future__ import annotations
 
+import inspect
 import math
 import os
 import struct
@@ -14,9 +15,10 @@ import struct
 import pytest
 
 from kiln.generation.base import GenerationError
-from kiln.generation.visual_verify import (
-    VisualVerifier,
+from kiln.stl_preview import (
     _load_stl_as_colored_triangles,
+    render_isometric,
+    render_views,
 )
 
 
@@ -73,37 +75,34 @@ def sphere_stl(tmp_path) -> str:
 def test_load_stl_as_colored_triangles_reads_real_geometry(pyramid_stl):
     triangles = _load_stl_as_colored_triangles(pyramid_stl)
     assert len(triangles) == 6
-    assert triangles[0].color == (170, 170, 170)  # matches the old #AAAAAA
+    assert triangles[0].color == (170, 170, 170)  # neutral gray #AAAAAA
 
 
 def test_load_stl_rejects_missing_file():
-    with pytest.raises(Exception):  # noqa: PT011 — _parse_stl raises via errors list -> GenerationError
+    # The reader opens the file; the public renderers check for it first (STL_NOT_FOUND).
+    with pytest.raises(OSError):
         _load_stl_as_colored_triangles("/no/such/file.stl")
 
 
-def test_verifier_no_longer_takes_openscad_path():
-    """The verifier's signature takes no openscad_path."""
-    import inspect
-
-    params = inspect.signature(VisualVerifier.__init__).parameters
-    assert "openscad_path" not in params
+def test_the_renderers_take_only_the_file():
+    for render in (render_isometric, render_views):
+        assert list(inspect.signature(render).parameters) == ["stl_path"], render.__name__
 
 
-def test_render_stl_to_png_produces_real_png(pyramid_stl):
-    v = VisualVerifier(api_key="unused", model="unused")
-    png_path = v.render_stl_to_png(pyramid_stl)
+def test_render_isometric_produces_real_png(pyramid_stl):
+    png_path = render_isometric(pyramid_stl)
     try:
         assert os.path.isfile(png_path)
         assert os.path.getsize(png_path) > 0
         with open(png_path, "rb") as fh:
             assert fh.read(8) == b"\x89PNG\r\n\x1a\n"  # real PNG magic bytes
+        assert os.path.basename(png_path).endswith("isometric.png")
     finally:
         os.unlink(png_path)
 
 
-def test_render_multi_angle_returns_five_paths_in_order(pyramid_stl):
-    v = VisualVerifier(api_key="unused", model="unused")
-    paths = v.render_multi_angle(pyramid_stl)
+def test_render_views_returns_five_paths_in_order(pyramid_stl):
+    paths = render_views(pyramid_stl)
     try:
         assert len(paths) == 5
         for p in paths:
@@ -113,6 +112,7 @@ def test_render_multi_angle_returns_five_paths_in_order(pyramid_stl):
         names = [os.path.basename(p) for p in paths]
         assert names[0].endswith("isometric.png")
         assert names[1].endswith("front.png")
+        assert names[2].endswith("right.png")
         assert names[3].endswith("top.png")
         assert names[4].endswith("bottom.png")
     finally:
@@ -121,17 +121,15 @@ def test_render_multi_angle_returns_five_paths_in_order(pyramid_stl):
                 os.unlink(p)
 
 
-def test_render_stl_to_png_missing_file_raises_stl_not_found():
-    v = VisualVerifier(api_key="unused", model="unused")
+def test_render_isometric_missing_file_raises_stl_not_found():
     with pytest.raises(GenerationError) as exc_info:
-        v.render_stl_to_png("/no/such/file.stl")
+        render_isometric("/no/such/file.stl")
     assert exc_info.value.code == "STL_NOT_FOUND"
 
 
-def test_render_multi_angle_missing_file_raises_stl_not_found():
-    v = VisualVerifier(api_key="unused", model="unused")
+def test_render_views_missing_file_raises_stl_not_found():
     with pytest.raises(GenerationError) as exc_info:
-        v.render_multi_angle("/no/such/file.stl")
+        render_views("/no/such/file.stl")
     assert exc_info.value.code == "STL_NOT_FOUND"
 
 
@@ -141,6 +139,22 @@ def test_empty_stl_raises_stl_empty(tmp_path):
     with pytest.raises(GenerationError) as exc_info:
         _load_stl_as_colored_triangles(path)
     assert exc_info.value.code == "STL_EMPTY"
+    with pytest.raises(GenerationError) as exc_info:
+        render_views(path)
+    assert exc_info.value.code == "STL_EMPTY"
+
+
+def test_a_renderer_failure_is_said_in_plain_words(pyramid_stl, monkeypatch):
+    from kiln import colored_renderer
+
+    def _broken(*_args, **_kwargs):
+        raise RuntimeError("out of memory")
+
+    monkeypatch.setattr(colored_renderer, "render_colored_mesh_multi_angle", _broken)
+    with pytest.raises(GenerationError) as exc_info:
+        render_views(pyramid_stl)
+    assert exc_info.value.code == "RENDER_FAILED"
+    assert str(exc_info.value).startswith("Kiln couldn't draw the previews from each side: ")
 
 
 def test_smooth_shading_differs_from_flat_per_facet_on_a_curved_mesh(sphere_stl):
@@ -148,8 +162,7 @@ def test_smooth_shading_differs_from_flat_per_facet_on_a_curved_mesh(sphere_stl)
     luminance varies little across adjacent triangle bands."""
     from PIL import Image
 
-    v = VisualVerifier(api_key="unused", model="unused")
-    png_path = v.render_stl_to_png(sphere_stl)
+    png_path = render_isometric(sphere_stl)
     try:
         img = Image.open(png_path).convert("L")
         w, h = img.size

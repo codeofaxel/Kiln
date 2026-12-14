@@ -282,19 +282,19 @@ def _resolve_generation_provider(provider: str) -> GenerationProvider:  # noqa: 
 
     Handles openscad and meshy as direct imports, and routes all other
     providers through the registry (auto-discovers from env vars).
-    Gives an actionable error when the API key is missing.
+    Gives an actionable error when the API key is missing.  A retired
+    service is refused by name first
+    (:func:`kiln.generation.retired.refuse_retired`).
     """
     from kiln.generation import MeshyProvider, OpenSCADProvider
     from kiln.generation.registry import GenerationRegistry
+    from kiln.generation.retired import refuse_retired
 
+    refuse_retired(provider)
     if provider == "openscad":
         return OpenSCADProvider()
     if provider == "meshy":
         return MeshyProvider()
-    if provider == "gemini":
-        from kiln.generation.gemini import GeminiDeepThinkProvider
-
-        return GeminiDeepThinkProvider()
 
     registry = GenerationRegistry()
     registry.auto_discover()
@@ -1855,7 +1855,7 @@ def cli(ctx: click.Context, printer: str | None) -> None:
        structured JSON responses, and tool chaining.
        See: https://kiln3d.com/docs
     """
-    # Load environment variables so API keys (KILN_GEMINI_API_KEY, etc.) are
+    # Load environment variables so API keys (KILN_MESHY_API_KEY, etc.) are
     # available to all subcommands, not just the server.
     with contextlib.suppress(ImportError):
         from dotenv import load_dotenv
@@ -11088,30 +11088,84 @@ def agent(model: str, tier: str | None, base_url: str) -> None:
 # Model Generation
 # ---------------------------------------------------------------------------
 
+#: The makers ``--provider`` takes: ``openscad`` builds OpenSCAD code it is
+#: given; the cloud ones make a shape from words with the person's own key.
+_CLOUD_MAKERS: tuple[str, ...] = ("meshy", "tripo3d", "stability")
+_MAKERS: tuple[str, ...] = ("openscad", *_CLOUD_MAKERS)
+
+#: Said when ``kiln generate`` or ``kiln generate-and-print`` names no maker.
+_SAY_WHICH_MAKER = (
+    "Say which maker to use with `--provider`: `openscad` builds OpenSCAD code you give it; "
+    f"{_plain_words.listed(_CLOUD_MAKERS, last='and')} make a shape from words with your own key."
+)
+_MAKER_HELP = (
+    "Maker: openscad builds OpenSCAD code you give it; "
+    f"{_plain_words.listed(_CLOUD_MAKERS, last='and', quoted=False)} make a shape from words with your own key."
+)
+
+#: Said when ``--image`` is passed: no maker these commands run takes a picture.
+_NO_PICTURE_MAKER = (
+    "Kiln does not make a shape from a picture here; your own AI app can look at the "
+    "picture and make the shape through Kiln."
+)
+
+
+class _MakerChoice(click.Choice):
+    """A ``--provider`` that also takes a retired service's name.
+
+    ``click.Choice`` refuses a value before any of our code sees it, so a
+    retired name would meet click's "invalid choice" instead of Kiln's
+    sentence (:mod:`kiln.generation.retired`).  ``--help`` and click's own
+    refusals list only the current makers.
+    """
+
+    def convert(self, value, param, ctx):  # noqa: ANN001, ANN201
+        from kiln.generation.retired import retired_sentence
+
+        if isinstance(value, str) and retired_sentence(value) is not None:
+            return value.strip().lower()
+        return super().convert(value, param, ctx)
+
+
+def _refuse_unsupported_generation(provider: str | None, image: str | None, *, json_mode: bool) -> None:
+    """Exit with a plain sentence when a ``kiln generate`` command was handed
+    a picture or named no maker; return when it can go on.
+
+    No maker is picked for the person: a paid service is never started unasked.
+    """
+    if image:
+        click.echo(format_error(_NO_PICTURE_MAKER, code="IMAGE_NOT_SUPPORTED", json_mode=json_mode))
+        sys.exit(1)
+    if not provider:
+        from kiln.generation.retired import retired_key_note
+
+        message = " ".join(part for part in (_SAY_WHICH_MAKER, retired_key_note()) if part)
+        click.echo(format_error(message, code="PROVIDER_REQUIRED", json_mode=json_mode))
+        sys.exit(1)
+
 
 @cli.command()
 @click.argument("prompt")
 @click.option(
     "--provider",
     "-p",
-    default="gemini",
-    type=click.Choice(["gemini", "openscad", "meshy", "tripo3d", "stability"]),
-    help="Generation provider (default: gemini). Gemini supports text and image input.",
+    default=None,
+    type=_MakerChoice(_MAKERS),
+    help=_MAKER_HELP,
 )
 @click.option("--style", "-s", default=None, help="Style hint (e.g. realistic, sculpture).")
-@click.option("--image", "-i", default=None, type=click.Path(exists=True),
-              help="Image file (photo/sketch/napkin drawing) for image-to-3D generation (Gemini only).")
+@click.option("--image", "-i", default=None, hidden=True)
 @click.option("--output-dir", "-o", default=None, help="Output directory for generated model.")
 @click.option(
     "--wait/--no-wait", "wait_for", default=False, help="Wait for generation to complete (default: return immediately)."
 )
 @click.option("--timeout", "-t", default=600, type=int, help="Max wait time in seconds (default 600).")
 @click.option("--preview/--no-preview", "preview_enabled", default=True, help="Render a 3-view preview after generation.")
-@click.option("--verify/--no-verify", "verify_enabled", default=True, help="Run visual verification after generation (Gemini only).")
+@click.option("--verify/--no-verify", "verify_enabled", default=True, hidden=True)
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def generate(
     prompt: str,
-    provider: str,
+    provider: str | None,
     style: str | None,
     image: str | None,
     output_dir: str | None,
@@ -11121,17 +11175,15 @@ def generate(
     verify_enabled: bool,
     json_mode: bool,
 ) -> None:
-    """Generate a 3D model from a text description or image.
+    """Generate a 3D model from OpenSCAD code or a text description.
 
-    PROMPT is the text description (for Meshy/Gemini) or OpenSCAD code (for openscad).
-    Use --image to provide a photo, sketch, or napkin drawing for image-to-3D (Gemini).
+    PROMPT is OpenSCAD code (for openscad) or a text description (for meshy,
+    tripo3d or stability, each with your own key).  --provider is required.
 
     \b
     Examples:
-        kiln generate "a phone stand with cable slot" --provider gemini
         kiln generate "cube([20,20,10]);" --provider openscad
-        kiln generate "a gear with 24 teeth" --provider gemini --wait --json
-        kiln generate "recreate this object" --provider gemini --image sketch.png
+        kiln generate "a phone stand with cable slot" --provider meshy --wait --json
     """
     import time as _time
 
@@ -11143,21 +11195,12 @@ def generate(
         validate_mesh,
     )
 
-    if image and provider != "gemini":
-        click.echo(
-            click.style(
-                f"Warning: --image is only supported by the gemini provider (got --provider {provider}). "
-                f"Image will be ignored.",
-                fg="yellow",
-            )
-        )
+    _refuse_unsupported_generation(provider, image, json_mode=json_mode)
 
     try:
         gen = _resolve_generation_provider(provider)
 
-        gen_kwargs: dict[str, Any] = {"format": "stl", "style": style, "verify": verify_enabled}
-        if image and provider == "gemini":
-            gen_kwargs["image_path"] = os.path.abspath(image)
+        gen_kwargs: dict[str, Any] = {"format": "stl", "style": style}
 
         job = gen.generate(prompt, **gen_kwargs)
 
@@ -11342,7 +11385,7 @@ def generate(
 @cli.command("generate-status")
 @click.argument("job_id")
 @click.option(
-    "--provider", "-p", default="gemini", type=click.Choice(["gemini", "openscad", "meshy", "tripo3d", "stability"]), help="Generation provider."
+    "--provider", "-p", default="meshy", type=_MakerChoice(_MAKERS), help="The maker that owns the job (default: meshy)."
 )
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def generate_status(job_id: str, provider: str, json_mode: bool) -> None:
@@ -11398,7 +11441,7 @@ def generate_status(job_id: str, provider: str, json_mode: bool) -> None:
 @cli.command("generate-download")
 @click.argument("job_id")
 @click.option(
-    "--provider", "-p", default="gemini", type=click.Choice(["gemini", "openscad", "meshy", "tripo3d", "stability"]), help="Generation provider."
+    "--provider", "-p", default="meshy", type=_MakerChoice(_MAKERS), help="The maker that owns the job (default: meshy)."
 )
 @click.option(
     "--output-dir", "-o", default=os.path.join(tempfile.gettempdir(), "kiln_generated"), help="Output directory."
@@ -11481,13 +11524,12 @@ def generate_download(
 @click.option(
     "--provider",
     "-p",
-    default="gemini",
-    type=click.Choice(["gemini", "openscad", "meshy", "tripo3d", "stability"]),
-    help="Generation provider (default: gemini).",
+    default=None,
+    type=_MakerChoice(_MAKERS),
+    help=_MAKER_HELP,
 )
 @click.option("--style", "-s", default=None, help="Style hint.")
-@click.option("--image", "-i", default=None, type=click.Path(exists=True),
-              help="Image file (photo/sketch/napkin drawing) for image-to-3D generation (Gemini only).")
+@click.option("--image", "-i", default=None, hidden=True)
 @click.option("--printer-id", default=None, help="Printer model ID for slicer profile.")
 @click.option(
     "--material",
@@ -11548,7 +11590,7 @@ def generate_download(
 def generate_and_print_cmd(
     ctx: click.Context,
     prompt: str,
-    provider: str,
+    provider: str | None,
     style: str | None,
     image: str | None,
     printer_id: str | None,
@@ -11563,15 +11605,15 @@ def generate_and_print_cmd(
     filament_map: str | None,
     json_mode: bool,
 ) -> None:
-    """Generate a 3D model from text or image, slice it, and upload to the printer.
+    """Generate a 3D model from OpenSCAD code or a text description, slice it, and upload to the printer.
 
-    One-command pipeline from description to print-ready.
+    One-command pipeline from description to print-ready.  --provider is
+    required.
 
     \b
     Examples:
-        kiln generate-and-print "a phone stand" --provider gemini --material PLA
-        kiln generate-and-print "a gear" --provider openscad --auto-print
-        kiln generate-and-print "recreate this" --image sketch.png --material PETG
+        kiln generate-and-print "cube([20,20,10]);" --provider openscad --auto-print
+        kiln generate-and-print "a phone stand" --provider meshy --material PLA
     """
     import time as _time
 
@@ -11584,14 +11626,7 @@ def generate_and_print_cmd(
     )
     from kiln.slicer import SlicerError, SlicerNotFoundError
 
-    if image and provider != "gemini":
-        click.echo(
-            click.style(
-                f"Warning: --image is only supported by the gemini provider (got --provider {provider}). "
-                f"Image will be ignored.",
-                fg="yellow",
-            )
-        )
+    _refuse_unsupported_generation(provider, image, json_mode=json_mode)
 
     try:
         # --- Step 1: Generate ---
@@ -11601,8 +11636,6 @@ def generate_and_print_cmd(
             click.echo(f"Generating model with {gen.display_name}...")
 
         gen_kwargs: dict[str, Any] = {"format": "stl", "style": style}
-        if image and provider == "gemini":
-            gen_kwargs["image_path"] = os.path.abspath(image)
 
         job = gen.generate(prompt, **gen_kwargs)
 

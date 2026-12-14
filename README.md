@@ -213,7 +213,7 @@ Tool tiers auto-match model capability: **essential** (15 tools) for smaller mod
 
 Kiln only needs IP reachability on your LAN. Ethernet-only printers are fully supported.
 
-**Optional tools:** [PrusaSlicer](https://www.prusa3d.com/prusaslicer/) OrcaSlicer, or BambuStudio for slicing STL → G-code (`brew install --cask prusaslicer`); [OpenSCAD](https://openscad.org/downloads#snapshots) for local text-to-3D generation — install the current build with `kiln install-openscad` (on a Mac, Kiln also sets it up by itself the first time it needs it); set `KILN_GEMINI_API_KEY` to enable Gemini-generated geometry.
+**Optional tools:** [PrusaSlicer](https://www.prusa3d.com/prusaslicer/) OrcaSlicer, or BambuStudio for slicing STL → G-code (`brew install --cask prusaslicer`); [OpenSCAD](https://openscad.org/downloads#snapshots) for local text-to-3D generation — install the current build with `kiln install-openscad` (on a Mac, Kiln also sets it up by itself the first time it needs it).
 
 ### Linux / WSL 2
 
@@ -385,7 +385,7 @@ The Kiln MCP server (`kiln serve`) exposes **<!-- KILN_MCP_TOOL_COUNT:OLD --> 89
   - No API key and no external service: the agent writes the geometry, Kiln compiles it locally
 - **generate_model**
   - Generate a 3D model from a text prompt through an external AI provider
-  - Optional, and off unless you bring your own key (Meshy, Tripo3D, Stability, Gemini)
+  - Optional, and off unless you bring your own key (Meshy, Tripo3D, Stability)
 - **search_all_models**
   - Search connected 3D model marketplaces in one call
   - Covers MyMiniFactory and Cults3D; downloads where the marketplace supports it
@@ -468,7 +468,7 @@ Beyond this slice, the catalog covers fleet orchestration, print-failure predict
 
 **Search → download → print.** Kiln searches MyMiniFactory and Cults3D (search only) in one call via `search_all_models`, downloads where supported, and uploads straight to a printer — a full design-to-print loop with no human in the middle. *(Thingiverse is supported but deprecated since its Feb 2026 acquisition by MyMiniFactory; prefer MMF.)* Marketplace access uses free API keys (`KILN_MMF_API_KEY`, `KILN_CULTS3D_USERNAME` + `KILN_CULTS3D_API_KEY`).
 
-**AI model generation.** Set any provider key and it's available instantly — `KILN_MESHY_API_KEY`, `KILN_TRIPO3D_API_KEY`, `KILN_STABILITY_API_KEY`, `KILN_GEMINI_API_KEY` — or use local OpenSCAD with no key. Generated meshes are auto-validated for printability (manifold, triangle count, bounding box) before printing. `kiln generate` renders a 3-view preview by default.
+**AI model generation.** Set any provider key and it's available instantly — `KILN_MESHY_API_KEY`, `KILN_TRIPO3D_API_KEY`, `KILN_STABILITY_API_KEY` — or use local OpenSCAD with no key. Generated meshes are auto-validated for printability (manifold, triangle count, bounding box) before printing. `kiln generate` renders a 3-view preview by default.
 
 **Slicing.** Wraps PrusaSlicer, OrcaSlicer, and BambuStudio for headless slicing; auto-detects installed slicers on PATH, macOS app bundles, or via `KILN_SLICER_PATH`. Supports STL, 3MF, STEP, OBJ, AMF with material-aware temps and smart supports.
 
@@ -582,7 +582,7 @@ Entry-point plugins are **default-deny** in production (`KILN_PLUGIN_POLICY=stri
 | `webhooks.py` | Event-driven webhook delivery with HMAC signing |
 | `auth.py` | Optional API key authentication with scope-based access |
 | `discovery.py` | Network printer discovery (mDNS + HTTP probe) |
-| `generation/` | Text-to-model generation providers (Meshy, Tripo3D, Stability AI, Gemini Deep Think, OpenSCAD) with auto-discovery, mesh validation, and printability analysis |
+| `generation/` | Text-to-model generation providers (Meshy, Tripo3D, Stability AI, OpenSCAD) with auto-discovery, mesh validation, and printability analysis |
 | `consumer.py` | Consumer workflow for non-printer users (address validation, material recommendations, timeline/price estimation, onboarding) |
 | `cost_estimator.py` | Print cost estimation from G-code analysis |
 | `materials.py` | Multi-material and spool tracking |

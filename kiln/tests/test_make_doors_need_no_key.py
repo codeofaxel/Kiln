@@ -42,7 +42,6 @@ def _no_cloud_keys(tmp_path, monkeypatch):
     for name in _CLOUD_KEYS:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(server, "_MESHY_API_KEY", "")
-    monkeypatch.setattr(server, "_GEMINI_API_KEY", "")
     monkeypatch.setattr(server, "_check_auth", lambda *_a, **_k: None)
     saved = dict(server._generation_providers)
     server._generation_providers.clear()
@@ -73,7 +72,7 @@ def _failures() -> dict:
     return daily_stats._read().get("tool_failures", {})
 
 
-@pytest.mark.parametrize("provider", ["meshy", "gemini", "tripo3d", "stability"])
+@pytest.mark.parametrize("provider", ["meshy", "tripo3d", "stability"])
 def test_generate_model_hands_the_make_back_for_every_cloud_provider(provider):
     out = _call("generate_model", {"prompt": "a phone stand with a flat base", "provider": provider})
     assert out["success"] is True, out

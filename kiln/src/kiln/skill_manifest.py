@@ -132,7 +132,6 @@ class SkillManifest:
             "KILN_PRINTER_SERIAL",
             "KILN_AUTONOMY_LEVEL",
             "KILN_HEATER_TIMEOUT",
-            "GEMINI_API_KEY",
             "KILN_MESHY_API_KEY",
             "KILN_TRIPO3D_API_KEY",
             "KILN_STABILITY_API_KEY",

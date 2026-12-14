@@ -51,8 +51,8 @@ class _GenerationToolsPlugin:
     def description(self) -> str:
         return (
             "Text-to-3D and image-to-3D model generation tools "
-            "(Meshy, Gemini, OpenSCAD, Tripo3D, Stability), including "
-            "image-to-3D via Gemini and closed-loop original design generation"
+            "(Meshy, OpenSCAD, Tripo3D, Stability), including "
+            "closed-loop original design generation"
         )
 
     def register(self, mcp: Any) -> None:  # noqa: PLR0915
@@ -99,7 +99,8 @@ class _GenerationToolsPlugin:
             calling ``generate_model_with_provider`` directly.
 
             Provider notes:
-            - ``auto`` prefers Gemini for idea-to-CAD when available.
+            - ``auto`` picks the first cloud provider with a key set on this
+              computer: Meshy, then Tripo3D, then Stability.
             - ``openscad`` is intentionally rejected here because it compiles
               code; it does not turn a natural-language idea into geometry.
 
@@ -117,7 +118,7 @@ class _GenerationToolsPlugin:
                     is recorded against the goal and checked against it. Empty when
                     there is no goal.
                 requirements: Natural-language description of the part to create.
-                provider: ``auto``, ``gemini``, ``meshy``, ``tripo3d``, or ``stability``.
+                provider: ``auto``, ``meshy``, ``tripo3d``, or ``stability``.
                 material: Optional material target (e.g. ``"petg"``).
                 printer_model: Optional printer model ID (e.g. ``"bambu_a1"``).
                 style: Optional style hint for providers that support it.
@@ -288,7 +289,7 @@ class _GenerationToolsPlugin:
                                 "`analyze_printability` for printability."
                             ),
                         }
-                    # No per-face colors — fall through to VisualVerifier's
+                    # No per-face colors — fall through to the
                     # uniform-color render path
                     _logger.debug("3MF has no per-face colors — using uniform-color render path")
                 except ImportError:
@@ -300,13 +301,9 @@ class _GenerationToolsPlugin:
                     )
 
             try:
-                from kiln.generation.visual_verify import VisualVerifier
+                from kiln.stl_preview import render_views
 
-                verifier = VisualVerifier(
-                    api_key="unused",  # Not needed for rendering
-                    model="unused",
-                )
-                paths = verifier.render_multi_angle(file_path)
+                paths = render_views(file_path)
 
                 return {
                     "success": True,

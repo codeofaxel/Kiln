@@ -412,9 +412,6 @@ class TestProviderPromptLimits:
     def test_meshy_limit(self):
         assert get_provider_prompt_limit("meshy") == 600
 
-    def test_gemini_limit(self):
-        assert get_provider_prompt_limit("gemini") == 10_000
-
     def test_tripo3d_limit(self):
         assert get_provider_prompt_limit("tripo3d") == 5_000
 
@@ -437,9 +434,9 @@ class TestProviderPromptLimits:
             constraints=["minimum wall thickness 2mm"],
             severity="moderate",
         )
-        result = generate_improved_prompt("a cube", [fb], provider="gemini")
-        # Gemini limit is 10K, so the prompt should NOT be truncated
-        assert len(result.improved_prompt) <= 10_000
+        result = generate_improved_prompt("a cube", [fb], provider="tripo3d")
+        # Tripo3D's limit is 5K, so the prompt should NOT be truncated
+        assert len(result.improved_prompt) <= 5_000
         assert "wall thickness" in result.improved_prompt
 
     def test_explicit_max_length_overrides_provider(self):
@@ -452,7 +449,7 @@ class TestProviderPromptLimits:
             constraints=["no overhangs > 45 degrees"],
             severity="moderate",
         )
-        result = generate_improved_prompt("a cube", [fb], provider="gemini", max_length=100)
+        result = generate_improved_prompt("a cube", [fb], provider="tripo3d", max_length=100)
         assert len(result.improved_prompt) <= 100
 
 

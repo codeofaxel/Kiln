@@ -355,7 +355,6 @@ _OPENSCAD_MODULES = (
     "decoration_helpers.py",
     "design_reasoning.py",
     "emboss_generator.py",
-    "generation/gemini.py",
     "generation/openscad.py",
     "model_visualizer.py",
     "multicolor_3mf.py",

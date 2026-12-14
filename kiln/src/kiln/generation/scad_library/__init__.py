@@ -1,9 +1,9 @@
 """OpenSCAD parametric library for Kiln.
 
 This module loads all .scad files in this directory and concatenates them into
-a single string. The resulting source is prepended to Gemini-generated OpenSCAD
-code before compilation, making every library module available in scope without
-`use` or `include` statements.
+a single string. Prepended to OpenSCAD code before compilation, the source
+makes every library module available in scope without `use` or `include`
+statements.
 """
 
 from __future__ import annotations

@@ -2170,7 +2170,7 @@ class _DesignToolsPlugin:
                 file_path: Path to the design file (STL, 3MF, etc.).
                 scad_source: OpenSCAD source code that produced this file.
                 generation_prompt: The prompt used to generate the design.
-                provider: Generation provider name (e.g. "openscad", "gemini").
+                provider: Generation provider name (e.g. "openscad", "meshy").
                 tags: Optional tags for search.
                 filament_type: Material type (e.g. "PLA", "PETG").
             """

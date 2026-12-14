@@ -232,14 +232,12 @@ def test_every_door_picks_the_same_copy(old_intel, current_universal):
     from kiln.decoration_helpers import _resolve_openscad_binary
     from kiln.emboss_generator import _find_openscad as emboss_find
     from kiln.emboss_generator import get_openscad_version
-    from kiln.generation.gemini import _find_openscad as gemini_find
     from kiln.generation.openscad import _find_openscad as make_find
     from kiln.model_visualizer import _find_openscad as preview_find
 
     with mock.patch.object(setup, "_candidates", return_value=[old_intel, current_universal]):
         picks = {
             "make": make_find(),
-            "gemini": gemini_find(),
             "emboss": emboss_find(),
             "preview": preview_find(),
             "decoration preview": _resolve_openscad_binary(),

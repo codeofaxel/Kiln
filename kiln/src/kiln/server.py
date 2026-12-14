@@ -178,7 +178,6 @@ except ImportError:
     get_fulfillment_provider = None
 from kiln.gcode import validate_commands
 from kiln.generation import (
-    GeminiDeepThinkProvider,
     GenerationError,
     GenerationProvider,
     MeshyProvider,
@@ -187,6 +186,7 @@ from kiln.generation import (
     Tripo3DProvider,
     validate_mesh,
 )
+from kiln.generation.retired import refuse_retired
 from kiln.heater_watchdog import HeaterWatchdog
 
 # The plan gates read.  ``kiln.licensing`` is kiln-pro's licensing module when
@@ -520,7 +520,6 @@ _MARKETPLACE_SETUP_GUIDE = (
 _CRAFTCLOUD_API_KEY: str = os.environ.get("KILN_CRAFTCLOUD_API_KEY", "")
 _FULFILLMENT_PROVIDER: str = os.environ.get("KILN_FULFILLMENT_PROVIDER", "")
 _MESHY_API_KEY: str = os.environ.get("KILN_MESHY_API_KEY", "")
-_GEMINI_API_KEY: str = os.environ.get("KILN_GEMINI_API_KEY", "")
 _ESTOP_INPUT_TOKEN: str = os.environ.get("KILN_ESTOP_INPUT_TOKEN", "")
 
 # Auto-print toggles: OFF by default for safety.  Generated models are
@@ -668,7 +667,6 @@ def _reload_env_config() -> None:
     _CRAFTCLOUD_API_KEY = os.environ.get("KILN_CRAFTCLOUD_API_KEY", "")
     _FULFILLMENT_PROVIDER = os.environ.get("KILN_FULFILLMENT_PROVIDER", "")
     _MESHY_API_KEY = os.environ.get("KILN_MESHY_API_KEY", "")
-    _GEMINI_API_KEY = os.environ.get("KILN_GEMINI_API_KEY", "")
     _ESTOP_INPUT_TOKEN = os.environ.get("KILN_ESTOP_INPUT_TOKEN", "")
     _AUTO_PRINT_MARKETPLACE = os.environ.get("KILN_AUTO_PRINT_MARKETPLACE", "").lower() in ("1", "true", "yes")
     _AUTO_PRINT_GENERATED = os.environ.get("KILN_AUTO_PRINT_GENERATED", "").lower() in ("1", "true", "yes")
@@ -865,8 +863,6 @@ def _build_instructions() -> str:
     gen_providers: list[str] = []
     if _MESHY_API_KEY:
         gen_providers.append("Meshy")
-    if _GEMINI_API_KEY:
-        gen_providers.append("Gemini")
     if gen_providers:
         parts.append(
             f"GENERATION: {', '.join(gen_providers)} available. "
@@ -19268,7 +19264,11 @@ def _get_generation_provider(provider: str = "meshy") -> GenerationProvider:
     by later calls (status, wait, download), so each provider here keeps its
     jobs where every later call can find them
     (:func:`kiln.generation.job_records.share_records`).
+
+    A retired service is refused by name before anything is built or cached
+    (:func:`kiln.generation.retired.refuse_retired`).
     """
+    refuse_retired(provider)
     if provider in _generation_providers:
         return _generation_providers[provider]
 
@@ -19276,15 +19276,13 @@ def _get_generation_provider(provider: str = "meshy") -> GenerationProvider:
         inst = MeshyProvider(api_key=_MESHY_API_KEY)
     elif provider == "openscad":
         inst = OpenSCADProvider()
-    elif provider == "gemini":
-        inst = GeminiDeepThinkProvider(api_key=_GEMINI_API_KEY)
     elif provider == "tripo3d":
         inst = Tripo3DProvider(api_key=os.environ.get("KILN_TRIPO3D_API_KEY", ""))
     elif provider == "stability":
         inst = StabilityProvider(api_key=os.environ.get("KILN_STABILITY_API_KEY", ""))
     else:
         raise GenerationError(
-            f"Unknown generation provider: {provider!r}.  Supported: meshy, openscad, gemini, tripo3d, stability.",
+            f"Unknown generation provider: {provider!r}.  Supported: meshy, openscad, tripo3d, stability.",
             code="UNKNOWN_PROVIDER",
         )
 

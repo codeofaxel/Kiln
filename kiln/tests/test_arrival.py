@@ -168,14 +168,12 @@ class TestTheEnginesLeaveTheNote:
         assert not Path(arrival.note_path_for(result.local_path)).exists()
 
     def test_the_shipped_providers_say_what_they_draw(self):
-        from kiln.generation.gemini import GeminiDeepThinkProvider
         from kiln.generation.meshy import MeshyProvider
         from kiln.generation.openscad import OpenSCADProvider
         from kiln.generation.stability import StabilityProvider
         from kiln.generation.tripo3d import Tripo3DProvider
 
         assert (OpenSCADProvider.sets_real_size, OpenSCADProvider.drawn_elsewhere) == (True, False)
-        assert (GeminiDeepThinkProvider.sets_real_size, GeminiDeepThinkProvider.drawn_elsewhere) == (True, True)
         for asked_for_a_shape in (Tripo3DProvider, MeshyProvider, StabilityProvider):
             assert asked_for_a_shape.sets_real_size is False, asked_for_a_shape
             assert asked_for_a_shape.drawn_elsewhere is True, asked_for_a_shape
@@ -283,7 +281,7 @@ class TestTheSizeCheck:
         assert "max_dimension_mm" not in check and "Ask the person how big it should be" in check
 
     def test_a_generator_told_to_draw_in_millimeters_still_gets_the_units_reading(self):
-        drawn_in_mm = Arrival(kind=GENERATED, by="Gemini Deep Think", real_size=True)
+        drawn_in_mm = Arrival(kind=GENERATED, by="CloudGen", real_size=True)
         assert arrival.size_check(drawn_in_mm, (40.0, 40.0, 40.0)) == ""
         assert "meters" in arrival.size_check(drawn_in_mm, (0.04, 0.04, 0.04))
         assert "shape, not a size" not in arrival.size_check(drawn_in_mm, (0.04, 0.04, 0.04))
