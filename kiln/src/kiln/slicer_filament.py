@@ -123,6 +123,11 @@ class SliceFilament:
     #: words: ``maker`` or ``general`` when Kiln hands it, ``""`` when Kiln
     #: hands none and the profile's own stands.
     figure: str = GENERAL
+    #: The filament as the caller or the printer named it (``"WOOD PLA"``),
+    #: where ``material`` is the row it was weighed by (``"PLA"``) and
+    #: ``filament_type`` the type the slicer is handed.  ``""`` where no word
+    #: was matched to the table.
+    as_named: str = ""
 
     def __post_init__(self) -> None:
         if not self.filament_type:
@@ -302,6 +307,7 @@ def resolve_slice_filament(
             filament_type=slicer_type_name(as_given) or as_given,
             determined_by=(determined_by or None) if source == SOURCE_LOADED else None,
             figure=MAKER if makers else GENERAL,
+            as_named=as_given,
         )
 
     # Rungs one and two: the caller, then the printer.

@@ -799,6 +799,22 @@ PLATE_SETTING_NAMES: dict[str, dict[str, str]] = {
     },
 }
 
+def plate_named(value: Any) -> str | None:
+    """Kiln's name for the plate *value* names: one of :data:`PLATES`, as
+    written, as people call it, or as a maker's slicer writes it in
+    ``curr_bed_type`` (``Textured PEI Plate``).  ``None`` for anything else."""
+    said = str(value or "").strip().lower()
+    if not said:
+        return None
+    if said in PLATES:
+        return said
+    for names in (PLATE_SAID, *PLATE_SETTING_NAMES.values()):
+        for plate, name in names.items():
+            if name.lower() == said:
+                return plate
+    return None
+
+
 #: A plate a print names for no plate of its own: the first of these every
 #: filament of the print may be printed on.  Each is a plate both slicers
 #: can be told.
