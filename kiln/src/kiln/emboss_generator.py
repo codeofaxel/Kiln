@@ -1697,10 +1697,13 @@ def generate_emboss_scad(
     room_x, room_y = _room_along_carve_axes(normal, face_w, face_h)
     lies_turned = _quarter_turned(additional_pre_text_transform)
 
+    def _as_it_lies(content_w: float, content_h: float) -> tuple[float, float]:
+        """The content's extent along the carve's first and second axes."""
+        return (content_h, content_w) if lies_turned else (content_w, content_h)
+
     def _clamp_offsets(content_w: float, content_h: float) -> None:
         nonlocal final_offset_x, final_offset_y
-        if lies_turned:
-            content_w, content_h = content_h, content_w
+        content_w, content_h = _as_it_lies(content_w, content_h)
         max_off_x = max((room_x - content_w) / 2.0, 0.0)
         max_off_y = max((room_y - content_h) / 2.0, 0.0)
         if abs(final_offset_x) > max_off_x or abs(final_offset_y) > max_off_y:
@@ -1725,7 +1728,7 @@ def generate_emboss_scad(
     def _material_coverage(content_w: float, content_h: float) -> dict[str, Any]:
         return footprint_material_coverage(
             model_path, face, (cx, cy, cz),
-            content_w, content_h, final_offset_x, final_offset_y,
+            *_as_it_lies(content_w, content_h), final_offset_x, final_offset_y,
             carves=carve_footprint,
         )
 
@@ -1772,7 +1775,7 @@ def generate_emboss_scad(
         cut = depth_mm + reach_extra
         under = material_under_footprint(
             model_path, face, (cx, cy, cz),
-            content_w, content_h, final_offset_x, final_offset_y,
+            *_as_it_lies(content_w, content_h), final_offset_x, final_offset_y,
             carves=carve_footprint,
         )
         columns = under["columns"]
@@ -1854,7 +1857,7 @@ def generate_emboss_scad(
         nonlocal tx, ty, tz, depth_mm, surface_lift_mm, surface_deepen_mm
         found = footprint_surface_rise(
             model_path, face, (cx, cy, cz),
-            content_w, content_h, final_offset_x, final_offset_y,
+            *_as_it_lies(content_w, content_h), final_offset_x, final_offset_y,
             carves=carve_footprint,
         )
         if not found["checked"] or found["rise"] <= _SURFACE_RISE_EPS_MM:
@@ -2039,6 +2042,7 @@ def generate_emboss_scad(
             and placement == "center"
             and not offset_x_mm
             and not offset_y_mm
+            and not lies_turned
             and text_w_mm > 0
             and text_h_mm > 0
         ):

@@ -690,6 +690,20 @@ class TestRoomOnATurnedFace:
         assert moved == pytest.approx(room, abs=0.06)
         assert any("would push the content off" in w for w in result.get("warnings", []))
 
+    def test_turned_words_on_a_solid_side_are_not_said_to_cross_an_opening(self, tray, tmp_path):
+        result, _width, _height = self._carve(tray, tmp_path, "solid")
+        assert not any("crosses an opening" in w for w in result.get("warnings", []))
+
+    def test_turned_words_run_off_the_end_of_the_side_are_said_to(self, tray, tmp_path):
+        # The word's box as it lies (9.6 along the short side, 30.7 along
+        # the long one), moved 30 mm along the long side: part of it is
+        # past the end, and the check still sees that.
+        face = resolve_decoratable_face(tray, "right")
+        covered = _eg.footprint_material_coverage(
+            tray, face, face["bbox_center"], 9.6, 30.7, 0.0, 30.0,
+        )
+        assert covered["checked"] and 0.0 < covered["coverage"] < 1.0
+
     def test_words_not_turned_on_the_top_keep_the_room_they_had(self, tray, tmp_path):
         face = resolve_decoratable_face(tray, "top")
         result = generate_emboss_scad(
