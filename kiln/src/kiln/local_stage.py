@@ -834,9 +834,9 @@ def _payload_for_mesh(
     downloaded or generated file came from (:func:`kiln.arrival.stage_block`),
     so every door's stage says it, not just the result that opened it.
     """
-    from kiln.stage_link import _SLICED_SUFFIXES
+    from kiln.stage_link import drawn_from_lines
 
-    if Path(mesh).suffix.lower() in _SLICED_SUFFIXES:
+    if drawn_from_lines(mesh):
         return _payload_for_sliced_file(mesh, plate_printer)
 
     from kiln import assembly_stage, joint_stage, mechanism_stage
@@ -940,7 +940,7 @@ def _sliced_file_drawn(token: str, path: str, layers: Any) -> dict:
     """The panel says it drew *layers* layers of the sliced file at *path*:
     the look the print gate reads for a sliced file.  Believed only for a
     token whose lines this process handed over."""
-    from kiln.stage_link import _SLICED_SUFFIXES
+    from kiln.stage_link import drawn_from_lines
 
     drew = isinstance(layers, int) and not isinstance(layers, bool) and layers > 0
     with _lock:
@@ -948,8 +948,8 @@ def _sliced_file_drawn(token: str, path: str, layers: Any) -> dict:
     if (
         not drew
         or not handed
-        or Path(path).suffix.lower() not in _SLICED_SUFFIXES
         or not os.path.isfile(path)
+        or not drawn_from_lines(path)
     ):
         return {"success": False, "error": "Nothing was drawn for that token."}
     from kiln.preview_evidence import record as _record_evidence

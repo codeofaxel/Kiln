@@ -1369,8 +1369,9 @@ def _fill_slice_info_usage(slice_info: str, usage: FilamentUsage) -> str:
 def _declared_filaments_in_gcode(
     gcode_body: str,
 ) -> tuple[int, list[str], list[str]] | None:
-    """What the gcode itself says about its filaments, or ``None``."""
-    tools = {int(t) for t in _GCODE_TOOL_SELECT_RE.findall(gcode_body)}
+    """What the gcode itself says about its filaments, or ``None``.  A
+    pseudo-tool (``T255``, ``T1000``) is not a tray and counts for nothing."""
+    tools = {int(t) for t in _GCODE_TOOL_SELECT_RE.findall(gcode_body) if int(t) < FIRST_PSEUDO_TOOL}
     if not tools:
         return None
     count = max(tools) + 1  # tools are 0-based

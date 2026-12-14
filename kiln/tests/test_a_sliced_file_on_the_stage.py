@@ -215,6 +215,48 @@ class TestABinarySlicedFile:
         assert refusal is None, refusal
 
 
+class TestAPrintArchiveWithNoModelOfItsOwn:
+    """A ``.gcode.3mf`` whose model is only a placeholder, with no mesh on
+    record here, is drawn from the G-code inside it, and approved the same
+    way a G-code file is."""
+
+    def test_its_plates_lines_are_drawn_and_signed_off(self, tmp_path):
+        archive = _placeholder_archive(tmp_path)
+        body, sc = _shown(archive)
+        assert body.get("success") is True, body
+        assert body["stage_mesh_path"] == archive
+        assert "drawn from the G-code inside it" in body["shows"]
+        payload = _panel_fetches(sc)
+        assert payload["kind"] == preview_evidence.TOOLPATH_PAYLOAD_KIND
+        text = gzip.decompress(base64.b64decode(payload["gcode_gz_base64"])).decode()
+        printed = [line for line in _LAYERS.splitlines() if line.startswith("G1 ") and " E" in line]
+        assert printed and all(line in text.splitlines() for line in printed)
+        assert _panel_says_drawn(sc, 2) == {"success": True}
+        refusal, _ = preview_evidence.judge(archive, "stage", host_renders=True, panel_proven=True)
+        assert refusal is None, refusal
+
+    def test_an_archive_whose_plate_cannot_be_told_is_never_said_to_print_nothing(self, tmp_path, monkeypatch):
+        """Two plates and no model: which one prints is not known, so the
+        archive is refused as carrying no model of its own, never told it
+        lays down no plastic."""
+        import zipfile
+
+        two = tmp_path / "two.gcode.3mf"
+        with zipfile.ZipFile(two, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+            zf.writestr("Metadata/plate_1.gcode", _LAYERS)
+            zf.writestr("Metadata/plate_2.gcode", _LAYERS)
+        monkeypatch.setattr(preview_evidence, "stage_draws_sliced_files", lambda: True)
+        staged, why = preview_evidence.stage_file_for(str(two))
+        assert staged is None
+        assert "no model of its own" in why and "lays down no plastic" not in why
+
+    def test_a_stage_that_cannot_draw_lines_still_refuses_it_in_words(self, tmp_path):
+        archive = _placeholder_archive(tmp_path)
+        staged, why = preview_evidence.stage_file_for(archive)
+        assert staged is None and "placeholder" in why
+
+
 class TestAnAppWithNoPanel:
     """Where no panel is drawn, a sliced file has the browser link and no
     still picture.  The result never points at a door that cannot open, and

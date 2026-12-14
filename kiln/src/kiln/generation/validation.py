@@ -1644,9 +1644,22 @@ def analyze_mesh(file_path: str) -> MeshAnalysis:
     analysis.connected_components = components
     analysis.solid_count = solids
     analysis.mesh_check_score = score
-    analysis.printability_issues = issues
+    analysis.printability_issues = _scoped_for_a_kit(file_path, issues)
     analysis.unprintable_geometry = unprintable_geometry_reason(triangles, vertices)
     return analysis
+
+
+def _scoped_for_a_kit(file_path: str, issues: list[str]) -> list[str]:
+    """*issues*, for a file whose own note says it shows a kit put together
+    (:func:`kiln.assembly_stage.put_together_said`): led by what its pieces
+    need, with each overhang said as the whole file's, as it stands."""
+    from kiln.printability import _put_together_of
+
+    kit = _put_together_of(file_path)
+    if not kit:
+        return issues
+    return [kit, *(f"{issue}, as this file stands, put together" if "overhang" in issue.lower() else issue
+                   for issue in issues)]
 
 
 def measure_mesh(
@@ -3555,7 +3568,7 @@ def predict_print_failures(
     else:
         verdict = "likely_success"
 
-    return {
+    out = {
         "verdict": verdict,
         "risk_score": risk_score,
         "failure_count": len(failures),
@@ -3565,6 +3578,17 @@ def predict_print_failures(
         "min_wall_mm": min_wall_mm,
         "min_wall_basis": min_wall_basis,
     }
+    from kiln.printability import _put_together_of
+
+    kit = _put_together_of(file_path)
+    if kit:
+        # A kit shown put together: its pieces print one at a time, so what
+        # hangs or spans in the whole file is said as the whole file's.
+        out["put_together"] = kit
+        for failure in failures:
+            if "overhang" in failure["type"] or "bridg" in failure["type"]:
+                failure["detail"] = f"{failure['detail']}, as this file stands, put together"
+    return out
 
 
 # ---------------------------------------------------------------------------
