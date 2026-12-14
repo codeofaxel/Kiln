@@ -275,12 +275,12 @@ def test_no_motion_leaves_the_gap_class_to_the_check(monkeypatch):
     assert seen == [None]
 
 
-@pytest.mark.parametrize("fixed", ["press_fit", "glued"])
+@pytest.mark.parametrize("fixed", ["press_fit", "interference_fit", "glued"])
 def test_a_motion_declared_on_a_fixed_joint_is_an_issue(fixed):
     asm = _two_part_assembly()
     iface = MatingInterface(
         part_a_id="box", part_b_id="lid", joint_type=fixed,
-        clearance_mm=-0.1 if fixed == "press_fit" else 0.1, motion=_hinge(),
+        clearance_mm=0.1 if fixed == "glued" else -0.1, motion=_hinge(),
     )
     result = validate_joint(iface, asm.parts)
     assert result.valid is False
