@@ -71,6 +71,7 @@ __all__ = [
     "own_font_missed",
     "photo_in_colors",
     "photo_to_set_flush",
+    "placed",
     "plan_includes_recess",
     "printers_colors",
     "qr_missed",
@@ -123,6 +124,18 @@ def photo_in_colors(**facts: Any) -> dict[str, Any] | None:
     except ImportError:
         return None
     return draw(**_taken_by(draw, facts))
+
+
+def placed(**facts: Any) -> dict[str, Any] | None:
+    """Where a mark nobody placed goes on its face and which way up, from
+    Kiln's servers: offsets and a size to carve at, a turn, what to say, or
+    ``error`` in words when it fits nowhere.  ``None`` when nothing changes,
+    and on an install where that part is not here."""
+    try:
+        from kiln_pro.decoration.one_door import placed as place
+    except ImportError:
+        return None
+    return place(**_taken_by(place, facts))
 
 
 def drawing(svg_path: str, work_dir: str, **sizes: Any) -> dict[str, Any]:

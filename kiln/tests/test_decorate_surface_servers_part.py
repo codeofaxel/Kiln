@@ -711,3 +711,28 @@ class TestAPhotoWhoseCallNamesAColor:
         assert carved["success"] is True and plain_install["asked"] == []
         assert "Here it is carved in depth, in one color." in carved["warnings"]
         assert carved["decoration"]["relief"], carved["decoration"]
+
+
+class TestWhereAMarkGoesIsTheServers:
+    def test_without_the_servers_part_the_carve_stands_as_planned(self, monkeypatch, plain_install, plate):
+        import sys
+
+        monkeypatch.setitem(sys.modules, bridge.LOCAL_MODULE, None)
+        assert bridge.placed(model_path=plate, face_info={}, content_info={}, made={}) is None
+        carved = _decorate(model_path=plate, content="text:KILN", face="top", depth_mm=0.6, mode="deboss")
+        assert carved["success"] is True and plain_install["asked"] == []
+
+    @needs_openscad
+    def test_a_place_the_servers_name_is_carved_there_and_said(self, monkeypatch, plain_install, plate):
+        monkeypatch.setattr(bridge, "placed", lambda **_: {
+            "offset_x_mm": 20.0, "offset_y_mm": 0.0, "done": ["Moved the words to the right."],
+        })
+        carved = _decorate(model_path=plate, content="text:KILN", face="top", depth_mm=0.6, mode="deboss")
+        assert carved["success"] is True
+        assert "Moved the words to the right." in (carved.get("changed_for_you") or [])
+
+    def test_nowhere_to_put_it_is_said_and_nothing_is_carved(self, monkeypatch, plain_install, plate):
+        monkeypatch.setattr(bridge, "placed", lambda **_: {"error": "Those words fit nowhere on that face."})
+        carved = _decorate(model_path=plate, content="text:KILN", face="top", depth_mm=0.6, mode="deboss")
+        assert carved["success"] is False and "fit nowhere" in str(carved["error"])
+        assert not carved.get("output_stl")

@@ -26952,6 +26952,11 @@ def check_ambient_conditions(
         return _error_dict(f"Kiln couldn't check the ambient conditions: {_plain_words.said(exc)}.", code="AMBIENT_CHECK_ERROR")
 
 
+def _turned(degrees: float) -> str:
+    """The statement that turns a mark *degrees* in its own plane, or ``""``."""
+    return f"rotate([0, 0, {degrees:g}])" if degrees else ""
+
+
 def _refund_decoration_quota(consumed: bool) -> None:
     """Give back the decoration a failed decorate_surface exit consumed.
 
@@ -27863,6 +27868,8 @@ def decorate_surface(
 
         face_lower = face.lower().strip()
         sketch_wall: str | None = None
+        served_face: dict[str, Any] | None = None
+        mark_turn_deg = 0.0
         if ":" in face_lower:
             # A sketch-built part's own wall name, read on Kiln's servers.
             try:
@@ -27873,6 +27880,11 @@ def decorate_surface(
             if named:
                 face_lower = str(named["face"]).lower()
                 sketch_wall = named.get("sketch_face")
+                # A surface named by a point on the part: the servers hand
+                # back the face to carve on and which way up a mark goes.
+                if isinstance(named.get("face_info"), dict):
+                    served_face = named["face_info"]
+                mark_turn_deg = float(named.get("turn_deg") or 0.0)
         # This tool names faces by the direction they point.  The product
         # face registry and the template decoration profiles name them by
         # what they are FOR (interior_bed, exterior_bottom, exterior, a flat
@@ -27899,7 +27911,7 @@ def decorate_surface(
         # no top-facing geometry.
         if is_inlay and face_lower == "auto":
             face_lower = "bottom"
-        face_info = resolve_decoratable_face(model_path, face_lower)
+        face_info = served_face or resolve_decoratable_face(model_path, face_lower)
         on_the_bed = (
             face_info.get("face_name") == "bottom"
             and face_info.get("center", (0, 0, 0))[2] < 0.5
@@ -28363,22 +28375,68 @@ def decorate_surface(
         from kiln.emboss_generator import generate_emboss_scad
 
         carve_depth = effective_depth + (float(recess["depth_mm"]) if recess else 0.0)
-        scad_result = generate_emboss_scad(
-            model_path=os.path.abspath(model_path),
-            content_info=content_info,
-            face=face_info,
-            output_dir=work_dir,
-            depth_mm=carve_depth,
-            mode=mode,
-            scale=scale,
-            absolute_size_mm=absolute_size_mm,
-            offset_x_mm=offset_x_mm,
-            offset_y_mm=offset_y_mm,
-            placement=placement,
-            svg_id=svg_id,
-            svg_layer=svg_layer,
-            nozzle_diameter_mm=nozzle_mm,
+        not_where_planned: ValueError | None = None
+        try:
+            scad_result = generate_emboss_scad(
+                model_path=os.path.abspath(model_path),
+                content_info=content_info,
+                face=face_info,
+                output_dir=work_dir,
+                depth_mm=carve_depth,
+                mode=mode,
+                scale=scale,
+                absolute_size_mm=absolute_size_mm,
+                offset_x_mm=offset_x_mm,
+                offset_y_mm=offset_y_mm,
+                placement=placement,
+                svg_id=svg_id,
+                svg_layer=svg_layer,
+                nozzle_diameter_mm=nozzle_mm,
+                additional_pre_text_transform=_turned(mark_turn_deg) if ctype == "text" else "",
+            )
+        except ValueError as refused:
+            # The mark does not go where it was planned: the servers may
+            # still know a place for it, asked next.
+            not_where_planned, scad_result = refused, {}
+        # Where a mark nobody placed goes, and which way up, is answered on
+        # Kiln's servers; the carve is made again exactly there.
+        spot = _servers_add.placed(
+            model_path=os.path.abspath(model_path), face_info=face_info,
+            content_info=content_info, made=scad_result, scale=scale,
+            caller_placed=bool(offset_x_mm or offset_y_mm or placement != "center" or size_named),
         )
+        placed_for_them = False
+        if spot:
+            if spot.get("error"):
+                _refund_decoration_quota(quota_consumed)
+                return _error_dict(str(spot["error"]), code="DOES_NOT_FIT")
+            placed_for_them = "offset_x_mm" in spot
+            if isinstance(spot.get("content"), dict):
+                content_info = spot["content"]
+            mark_turn_deg = float(spot.get("turn_deg") or mark_turn_deg)
+            offset_x_mm = float(spot.get("offset_x_mm", offset_x_mm))
+            offset_y_mm = float(spot.get("offset_y_mm", offset_y_mm))
+            scad_result = generate_emboss_scad(
+                model_path=os.path.abspath(model_path),
+                content_info=content_info,
+                face=face_info,
+                output_dir=work_dir,
+                depth_mm=carve_depth,
+                mode=mode,
+                scale=scale,
+                absolute_size_mm=float(spot.get("size_mm") or absolute_size_mm),
+                offset_x_mm=offset_x_mm,
+                offset_y_mm=offset_y_mm,
+                placement=placement,
+                svg_id=svg_id,
+                svg_layer=svg_layer,
+                nozzle_diameter_mm=nozzle_mm,
+                additional_pre_text_transform=_turned(mark_turn_deg) if ctype == "text" else "",
+                **({"min_edge_margin_mm": 0.0} if placed_for_them else {}),
+            )
+            done.extend(spot.get("done") or [])
+        if not_where_planned is not None and not scad_result:
+            raise not_where_planned
         if ctype == "text":
             # Words nobody sized or chose a font for: where they are there
             # to be read, or would come out under the size that prints
@@ -28393,7 +28451,7 @@ def decorate_surface(
             first_tall = _tall(scad_result)
             plain_font = text_font
             if (
-                not font_named and not size_named and first_tall > 0
+                not font_named and not size_named and not placed_for_them and first_tall > 0
                 and text_font.id != NARROW_TEXT_FONT
                 and (read_at_a_glance or first_tall < _floor)
             ):
