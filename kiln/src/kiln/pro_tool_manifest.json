@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-13T19:17:59.889615+00:00",
+  "generated": "2026-12-15T00:50:52.256503+00:00",
   "tool_count": 418,
   "categories": {
     "product_generators": {
@@ -24914,19 +24914,6 @@
             "default": null,
             "title": "Enclosure",
             "description": "``fitted``, ``none`` or ``unknown`` (case-insensitive): whether this printer has an enclosure, as the owner says.  ``unknown`` forgets the statement.  Omitted, what is on record stays as it was.  Any other word is refused with ``VALIDATION_ERROR``."
-          },
-          "feeds": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Feeds",
-            "description": "How many filaments this printer prints in one job without a spool swap, as the owner says; ``0`` forgets it. Omitted, what is on record stays as it was.  Anything but a whole number from 0 to 64 is refused with ``VALIDATION_ERROR``."
           }
         },
         "required": [
