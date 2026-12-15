@@ -51,7 +51,7 @@ class _GenerationToolsPlugin:
     def description(self) -> str:
         return (
             "Text-to-3D and image-to-3D model generation tools "
-            "(Meshy, OpenSCAD, Tripo3D, Stability), including "
+            "(Meshy, OpenSCAD, Tripo3D), including "
             "closed-loop original design generation"
         )
 
@@ -100,7 +100,7 @@ class _GenerationToolsPlugin:
 
             Provider notes:
             - ``auto`` picks the first cloud provider with a key set on this
-              computer: Meshy, then Tripo3D, then Stability.
+              computer: Meshy, then Tripo3D.
             - ``openscad`` is intentionally rejected here because it compiles
               code; it does not turn a natural-language idea into geometry.
 
@@ -118,7 +118,7 @@ class _GenerationToolsPlugin:
                     is recorded against the goal and checked against it. Empty when
                     there is no goal.
                 requirements: Natural-language description of the part to create.
-                provider: ``auto``, ``meshy``, ``tripo3d``, or ``stability``.
+                provider: ``auto``, ``meshy`` or ``tripo3d``.
                 material: Optional material target (e.g. ``"petg"``).
                 printer_model: Optional printer model ID (e.g. ``"bambu_a1"``).
                 style: Optional style hint for providers that support it.

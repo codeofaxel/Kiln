@@ -85,7 +85,6 @@ _MAX_PROMPT_LENGTH = 600
 _PROVIDER_PROMPT_LIMITS: dict[str, int] = {
     "meshy": 600,
     "tripo3d": 5_000,
-    "stability": 5_000,
     "openscad": 100_000,
 }
 

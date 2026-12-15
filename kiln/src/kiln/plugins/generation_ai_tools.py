@@ -164,20 +164,6 @@ class _GenerationAIToolsPlugin:
                     "async": True,
                     "typical_time_seconds": 90,
                 },
-                {
-                    "name": "stability",
-                    "display_name": "Stability AI",
-                    "description": (
-                        "Synchronous text-to-3D generation via Stability AI. Returns "
-                        "GLB output directly. Requires KILN_STABILITY_API_KEY."
-                    ),
-                    "requires_api_key": True,
-                    "api_key_env": "KILN_STABILITY_API_KEY",
-                    "api_key_set": bool(os.environ.get("KILN_STABILITY_API_KEY", "").strip()),
-                    "styles": [],
-                    "async": False,
-                    "typical_time_seconds": 60,
-                },
             ]
             listing: dict[str, Any] = {
                 "success": True,
@@ -246,10 +232,10 @@ class _GenerationAIToolsPlugin:
 
             Args:
                 prompt: Text description (or OpenSCAD code for ``openscad``).
-                provider: Generation provider: ``"meshy"``, ``"tripo3d"``,
-                    ``"stability"`` (cloud, each needs the person's own
-                    key) or ``"openscad"`` (local, keyless; the prompt must
-                    be OpenSCAD code).  Default ``"meshy"``.
+                provider: Generation provider: ``"meshy"``, ``"tripo3d"``
+                    (cloud, each needs the person's own key) or
+                    ``"openscad"`` (local, keyless; the prompt must be
+                    OpenSCAD code).  Default ``"meshy"``.
                 format: Desired output format (``"stl"``).  Default: ``"stl"``.
                 style: Optional style hint: ``"realistic"`` or ``"sculpture"``
                     for ``"meshy"``.  Ignored by other providers.
@@ -495,8 +481,7 @@ class _GenerationAIToolsPlugin:
             Args:
                 job_id: Job ID returned by ``generate_model``.
                 provider: Provider that owns the job: ``"meshy"``,
-                    ``"tripo3d"``, ``"stability"`` or ``"openscad"``.  Default
-                    ``"meshy"``.
+                    ``"tripo3d"`` or ``"openscad"``.  Default ``"meshy"``.
             """
             from kiln.generation import (
                 GenerationAuthError,
@@ -555,8 +540,7 @@ class _GenerationAIToolsPlugin:
                     there is no goal.
                 job_id: Job ID of a completed generation job.
                 provider: Provider that owns the job: ``"meshy"``,
-                    ``"tripo3d"``, ``"stability"`` or ``"openscad"``.  Default
-                    ``"meshy"``.
+                    ``"tripo3d"`` or ``"openscad"``.  Default ``"meshy"``.
                 output_path: Directory to save the file.  Defaults to Kiln's
                     own ``kiln_generated`` output folder.
             """
@@ -836,9 +820,9 @@ class _GenerationAIToolsPlugin:
                     is recorded against the goal and checked against it. Empty when
                     there is no goal.
                 prompt: Text description of the 3D model to generate.
-                provider: Generation provider: ``"meshy"``, ``"tripo3d"``,
-                    ``"stability"`` (cloud, each needs its own key) or
-                    ``"openscad"`` (local, keyless).  Default ``"meshy"``.
+                provider: Generation provider: ``"meshy"``, ``"tripo3d"``
+                    (cloud, each needs its own key) or ``"openscad"`` (local,
+                    keyless).  Default ``"meshy"``.
                 style: Optional style hint for cloud providers.
                 printer_name: Target printer.  Omit for the default printer.
                 profile: Slicer profile path.

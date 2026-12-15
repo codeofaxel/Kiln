@@ -136,7 +136,7 @@ The full searchable list of **78 tuned printer profiles across 17 brands** is at
 - **Multi-printer fleet** management with job queue and background scheduler
 - **Model marketplaces** — search/download from MyMiniFactory, Cults3D (Thingiverse deprecated — acquired by MMF, Feb 2026)
 - **Slicer integration** — PrusaSlicer, OrcaSlicer, and BambuStudio with auto-detection
-- **Text-to-model generation** — Meshy AI, Tripo3D, Stability AI, OpenSCAD with auto-discovery registry
+- **Text-to-model generation** — Meshy AI, Tripo3D, OpenSCAD with auto-discovery registry
 - **Printability analysis** — overhang detection, thin wall analysis, auto-orientation, support estimation, failure prediction, quality scorecard
 - **Mesh operations** — mirror, hollow, center, scale-to-fit, merge, split, simplify, repair, non-manifold analysis — all pure Python, no external mesh libraries
 - **Print DNA** — model fingerprinting, crowd-sourced print settings, intelligent settings prediction

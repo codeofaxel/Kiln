@@ -12,8 +12,6 @@ Providers
     Local parametric generation via OpenSCAD CLI.
 :class:`Tripo3DProvider`
     Cloud-based text-to-3D via the Tripo3D API.
-:class:`StabilityProvider`
-    Cloud-based text-to-3D via the Stability AI API.
 
 Registry
 --------
@@ -37,7 +35,6 @@ from kiln.generation.base import (
 from kiln.generation.meshy import MeshyProvider
 from kiln.generation.openscad import OpenSCADProvider
 from kiln.generation.registry import GenerationRegistry
-from kiln.generation.stability import StabilityProvider
 from kiln.generation.tripo3d import Tripo3DProvider
 from kiln.generation.validation import convert_to_stl, validate_mesh
 
@@ -54,7 +51,6 @@ __all__ = [
     "MeshValidationResult",
     "MeshyProvider",
     "OpenSCADProvider",
-    "StabilityProvider",
     "Tripo3DProvider",
     "convert_to_stl",
     "validate_mesh",

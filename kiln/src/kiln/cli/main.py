@@ -305,7 +305,6 @@ def _resolve_generation_provider(provider: str) -> GenerationProvider:  # noqa: 
         # Give a helpful hint about which env var is needed
         hint_map = {
             "tripo3d": "KILN_TRIPO3D_API_KEY",
-            "stability": "KILN_STABILITY_API_KEY",
         }
         env_var = hint_map.get(provider)
         if env_var:
@@ -11090,7 +11089,7 @@ def agent(model: str, tier: str | None, base_url: str) -> None:
 
 #: The makers ``--provider`` takes: ``openscad`` builds OpenSCAD code it is
 #: given; the cloud ones make a shape from words with the person's own key.
-_CLOUD_MAKERS: tuple[str, ...] = ("meshy", "tripo3d", "stability")
+_CLOUD_MAKERS: tuple[str, ...] = ("meshy", "tripo3d")
 _MAKERS: tuple[str, ...] = ("openscad", *_CLOUD_MAKERS)
 
 #: Said when ``kiln generate`` or ``kiln generate-and-print`` names no maker.
@@ -11177,8 +11176,8 @@ def generate(
 ) -> None:
     """Generate a 3D model from OpenSCAD code or a text description.
 
-    PROMPT is OpenSCAD code (for openscad) or a text description (for meshy,
-    tripo3d or stability, each with your own key).  --provider is required.
+    PROMPT is OpenSCAD code (for openscad) or a text description (for meshy
+    or tripo3d, each with your own key).  --provider is required.
 
     \b
     Examples:

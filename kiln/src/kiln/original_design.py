@@ -306,10 +306,6 @@ def _instantiate_generation_provider(provider_name: str) -> Any:
         from kiln.generation.tripo3d import Tripo3DProvider
 
         return Tripo3DProvider()
-    if normalized == "stability":
-        from kiln.generation.stability import StabilityProvider
-
-        return StabilityProvider()
 
     from kiln.generation.base import GenerationError
 
@@ -329,10 +325,6 @@ _CLOUD_CANDIDATES: tuple[tuple[str, str], ...] = (
     (
         "tripo3d",
         "Tripo3D selected as the next available text-to-3D backend.",
-    ),
-    (
-        "stability",
-        "Stability selected as the next available text-to-3D backend.",
     ),
 )
 
@@ -385,7 +377,7 @@ def _resolve_original_design_provider(
         "No cloud generation backend is configured — and you don't need one. "
         "Default path for a custom object: write the OpenSCAD yourself and "
         "compile it locally with `compile_scad` — free, no API key, no signup. "
-        "Only reach for cloud text-to-3D (Meshy/Tripo3D/Stability, each "
+        "Only reach for cloud text-to-3D (Meshy/Tripo3D, each "
         "needs the user's OWN API key) if the user explicitly asks, or wants an "
         "organic / photo-based shape OpenSCAD can't easily reach. Do NOT ask the "
         f"user to set an API key. (Provider details: {' | '.join(errors)}) {note}".strip(),

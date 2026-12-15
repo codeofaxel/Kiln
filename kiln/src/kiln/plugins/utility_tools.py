@@ -1279,7 +1279,7 @@ class _UtilityToolsPlugin:
                     ),
                     "providers_are_opt_in": (
                         "Cloud AI text-to-3D / image-to-3D backends (Meshy, "
-                        "Tripo3D, Stability) are OPTIONAL and need the "
+                        "Tripo3D) are OPTIONAL and need the "
                         "USER'S OWN API key. Do NOT suggest them, and do NOT ask "
                         "the user to set a key, unless the user explicitly asks "
                         "or wants an organic / photo-based shape OpenSCAD can't "

@@ -1,7 +1,7 @@
 """A model that arrives from outside Kiln: where it came from, kept beside it.
 
 Geometry nobody at Kiln drew comes in two ways: a cloud generator's
-download (Tripo, Meshy, Stability) and a marketplace download.
+download (Tripo, Meshy) and a marketplace download.
 A bare file path handed back from either is not enough: the stage never
 opens on it, and nothing remembers where it came from, which is the
 fact a person needs to credit a designer, keep to a license, or check

@@ -72,7 +72,7 @@ def _failures() -> dict:
     return daily_stats._read().get("tool_failures", {})
 
 
-@pytest.mark.parametrize("provider", ["meshy", "tripo3d", "stability"])
+@pytest.mark.parametrize("provider", ["meshy", "tripo3d"])
 def test_generate_model_hands_the_make_back_for_every_cloud_provider(provider):
     out = _call("generate_model", {"prompt": "a phone stand with a flat base", "provider": provider})
     assert out["success"] is True, out

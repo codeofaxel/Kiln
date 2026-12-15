@@ -134,7 +134,6 @@ class SkillManifest:
             "KILN_HEATER_TIMEOUT",
             "KILN_MESHY_API_KEY",
             "KILN_TRIPO3D_API_KEY",
-            "KILN_STABILITY_API_KEY",
             "KILN_THIRDOS_API_KEY",
         ]
     )

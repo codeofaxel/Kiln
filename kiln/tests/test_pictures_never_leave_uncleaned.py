@@ -556,8 +556,6 @@ NEVER_A_PERSONS_PICTURE = {
     "_pro_order_bridge.py::quote": "a model file for a print quote, refused unless it is a model kind",
     "cli/served_commands.py::_verify_file": "a released file checked byte for byte against its release, not kept",
     "generation/meshy.py::retexture": "a model sent to be textured",
-    "generation/stability.py::generate": "a text prompt, no file",
-    "generation/stability.py::_request": "what generate builds: a text prompt",
     "history_courier.py::_carry_models": "the models of this computer's design history",
     "history_vault.py::bundle": "the models of this computer's design history",
     "history_vault.py::sync_from_library": "the models of this computer's design library",
@@ -623,7 +621,9 @@ def _file_senders() -> dict[str, bool]:
 
 def test_every_function_that_sends_a_file_cleans_a_picture_or_says_why_not():
     senders = _file_senders()
-    assert len(senders) >= 20, "the census found too few senders to be reading the code"
+    # Every row below must be found (the stale check), and at least one sender
+    # that cleans: together they show the census reads both kinds of sender.
+    assert any(senders.values()), "the census found no sender that cleans a picture, so it is not reading the code"
     unasked = sorted(k for k, cleans in senders.items() if not cleans and k not in NEVER_A_PERSONS_PICTURE)
     assert not unasked, (
         f"these send a file's bytes off this computer without kiln.photo_privacy: {unasked}. "

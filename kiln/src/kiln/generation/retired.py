@@ -23,19 +23,30 @@ from kiln.generation.base import GenerationError
 #: The code a retired service's refusal carries.
 RETIRED_CODE = "PROVIDER_RETIRED"
 
-#: A retired service's name, as a caller types it, and the one sentence
-#: they are told.  It names the keyless doors by :mod:`kiln.front_door`'s
-#: own constants.
-RETIRED_PROVIDERS: dict[str, str] = {
-    "gemini": (
-        "Kiln no longer makes shapes with Gemini; your own AI app can make this shape "
+def _no_longer_made_with(service: str) -> str:
+    """The sentence a caller who names the retired *service* is told.
+
+    It names the keyless doors by :mod:`kiln.front_door`'s own constants.
+    """
+    return (
+        f"Kiln no longer makes shapes with {service}; your own AI app can make this shape "
         f"through Kiln with no key: it writes the OpenSCAD and `{FRONT_DOOR}` builds it "
         f"(`{FALLBACK_LOOP}` on an install without `{FRONT_DOOR}`)."
-    ),
+    )
+
+
+#: A retired service's name, as a caller types it, and the one sentence
+#: they are told.
+RETIRED_PROVIDERS: dict[str, str] = {
+    "gemini": _no_longer_made_with("Gemini"),
+    "stability": _no_longer_made_with("Stability AI"),
 }
 
 #: The setting each retired service's key was read from.
-RETIRED_KEY_ENV: dict[str, str] = {"gemini": "KILN_GEMINI_API_KEY"}
+RETIRED_KEY_ENV: dict[str, str] = {
+    "gemini": "KILN_GEMINI_API_KEY",
+    "stability": "KILN_STABILITY_API_KEY",
+}
 
 
 def retired_sentence(name: str | None) -> str | None:

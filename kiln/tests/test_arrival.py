@@ -170,11 +170,10 @@ class TestTheEnginesLeaveTheNote:
     def test_the_shipped_providers_say_what_they_draw(self):
         from kiln.generation.meshy import MeshyProvider
         from kiln.generation.openscad import OpenSCADProvider
-        from kiln.generation.stability import StabilityProvider
         from kiln.generation.tripo3d import Tripo3DProvider
 
         assert (OpenSCADProvider.sets_real_size, OpenSCADProvider.drawn_elsewhere) == (True, False)
-        for asked_for_a_shape in (Tripo3DProvider, MeshyProvider, StabilityProvider):
+        for asked_for_a_shape in (Tripo3DProvider, MeshyProvider):
             assert asked_for_a_shape.sets_real_size is False, asked_for_a_shape
             assert asked_for_a_shape.drawn_elsewhere is True, asked_for_a_shape
 

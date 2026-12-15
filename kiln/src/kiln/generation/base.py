@@ -267,9 +267,9 @@ class GenerationProvider(ABC):
     """
 
     #: The provider draws in millimeters, so the size a file arrives at is
-    #: the size it was designed at.  Kiln sends Tripo, Meshy and Stability a
-    #: prompt and never a size, so each picks its own scale and the file's
-    #: size is not taken as millimeters.
+    #: the size it was designed at.  Kiln sends Tripo and Meshy a prompt and
+    #: never a size, so each picks its own scale and the file's size is not
+    #: taken as millimeters.
     sets_real_size: ClassVar[bool] = False
 
     #: The model is drawn by a service outside this machine, so where it came

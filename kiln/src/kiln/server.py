@@ -182,7 +182,6 @@ from kiln.generation import (
     GenerationProvider,
     MeshyProvider,
     OpenSCADProvider,
-    StabilityProvider,
     Tripo3DProvider,
     validate_mesh,
 )
@@ -19278,11 +19277,9 @@ def _get_generation_provider(provider: str = "meshy") -> GenerationProvider:
         inst = OpenSCADProvider()
     elif provider == "tripo3d":
         inst = Tripo3DProvider(api_key=os.environ.get("KILN_TRIPO3D_API_KEY", ""))
-    elif provider == "stability":
-        inst = StabilityProvider(api_key=os.environ.get("KILN_STABILITY_API_KEY", ""))
     else:
         raise GenerationError(
-            f"Unknown generation provider: {provider!r}.  Supported: meshy, openscad, tripo3d, stability.",
+            f"Unknown generation provider: {provider!r}.  Supported: meshy, openscad, tripo3d.",
             code="UNKNOWN_PROVIDER",
         )
 
