@@ -264,11 +264,7 @@ class Tripo3DProvider(GenerationProvider):
         os.makedirs(output_dir, exist_ok=True)
         out_path = os.path.join(output_dir, f"{job_id}.{ext}")
 
-        resp = self._request("GET", url, timeout=120, stream=True)
-
-        with open(out_path, "wb") as fh:
-            for chunk in resp.iter_content(chunk_size=65536):
-                fh.write(chunk)
+        self._fetch_signed_file(url, out_path, timeout=120)
 
         file_size = os.path.getsize(out_path)
         prompt = record.prompt if record is not None else ""

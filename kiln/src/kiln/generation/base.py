@@ -399,3 +399,43 @@ class GenerationProvider(ABC):
         if record is None and store.strict:
             raise GenerationError(f"Job {job_id!r} not found.", code="JOB_NOT_FOUND")
         return record
+
+    # ------------------------------------------------------------------
+    # A finished file, fetched from the service's signed link
+    # ------------------------------------------------------------------
+
+    #: What a person is told when a signed link has run out; empty means the
+    #: general sentence naming the service.
+    expired_link_message: ClassVar[str] = ""
+
+    #: The answers a signed link gives once it has run out.
+    _EXPIRED_LINK_STATUSES: ClassVar[frozenset[int]] = frozenset({403, 404, 410})
+
+    def _fetch_signed_file(self, url: str, path: str, *, timeout: int) -> None:
+        """Write the file at the service's signed *url* to *path*.
+
+        The link carries its own permission, so the request carries none of
+        the person's: their key goes to the service's API only.  Every cloud
+        provider fetches its finished files here
+        (``kiln/tests/test_maker_downloads_carry_no_key.py``).
+        """
+        import requests
+
+        service = self.display_name
+        try:
+            resp = requests.get(url, timeout=timeout, stream=True)
+        except requests.ConnectionError:
+            raise GenerationError(f"Kiln couldn't reach {service}'s download server.", code="CONNECTION_ERROR") from None
+        except requests.Timeout:
+            raise GenerationError(f"{service}'s file host timed out.", code="TIMEOUT") from None
+        if resp.status_code in self._EXPIRED_LINK_STATUSES:
+            raise GenerationError(
+                self.expired_link_message
+                or f"{service}'s download link for this job has expired; make it again to get a new one.",
+                code="RESULT_EXPIRED",
+            )
+        if not resp.ok:
+            raise GenerationError(f"{service}'s file host answered HTTP {resp.status_code}.", code="DOWNLOAD_ERROR")
+        with open(path, "wb") as fh:
+            for chunk in resp.iter_content(chunk_size=65536):
+                fh.write(chunk)
