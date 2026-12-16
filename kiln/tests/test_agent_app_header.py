@@ -398,3 +398,41 @@ def test_the_file_watching_service_is_started_as_no_apps_work():
     handed = {"CLAUDECODE": "1", agent_host.APP_ENV: agent_host.NO_APP}
     assert agent_host.app_from_shell(handed) == ""
     assert agent_host.app_from_shell({"CLAUDECODE": "1"}) == "claude-code"
+
+
+# -- what agents are told ---------------------------------------------------------
+
+#: Apps that connect to Kiln and never run its commands in a terminal, so
+#: the guide's list does not need them.  A new word in ``APPS`` goes here
+#: or into the guide's list; the test below fails until it is in one.
+_NEVER_IN_A_TERMINAL = {"claude", "claude-desktop", "claude-cowork", "chatgpt", agent_host.APP_OTHER}
+
+
+def _guide_names(path) -> set[str]:
+    import re
+
+    text = " ".join(path.read_text(encoding="utf-8").split())
+    start = text.index("Use your app's name from this list:")
+    listed = text[start:text.index('Any other name is recorded as "other"', start)]
+    return set(re.findall(r"`([a-z0-9-]+)`", listed))
+
+
+def test_the_agent_guides_name_exactly_the_apps_kiln_knows():
+    """The guide tells an agent which names to use; a name Kiln does not
+    know is recorded as "other", and an app Kiln learns later must reach
+    the guide.  Both copies of the guide say the same."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    guides = [root / "SKILL.md", root / "plugins" / "hermes" / "skills" / "kiln" / "SKILL.md"]
+    if not all(guide.is_file() for guide in guides):
+        pytest.skip("the agent guides are not in this copy of Kiln (an installed package)")
+    wanted = set(agent_host.APPS) - _NEVER_IN_A_TERMINAL
+    for guide in guides:
+        assert _guide_names(guide) == wanted, guide
+        text = " ".join(guide.read_text(encoding="utf-8").split())
+        assert f"set `{agent_host.APP_ENV}` on each command" in text
+        assert "This is not optional." in text
+    assert _NEVER_IN_A_TERMINAL <= set(agent_host.APPS)
+    for name in wanted:
+        assert agent_host.app_from_shell({agent_host.APP_ENV: name}) == name
