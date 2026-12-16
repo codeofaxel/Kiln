@@ -79,10 +79,50 @@ def device_fingerprint_headers() -> dict[str, str]:
 CLIENT_VERSION_HEADER = "X-Kiln-Client-Version"
 
 
+#: The AI app driving this Kiln, as one word from ``kiln.agent_host.APPS``,
+#: on each request this computer makes to Kiln's servers with its own
+#: sign-in.  Left off when no app is driving (a person's own terminal
+#: command, a background service), when nobody is signed in here, on a
+#: request that carries no sign-in, and on a request that goes straight to
+#: the database with the shared key.  A label only,
+#: for the account's own history, so it does not follow the sharing switch
+#: the daily heartbeat follows.
+AGENT_APP_HEADER = "X-Kiln-Agent-App"
+
+#: The header a request straight to the database carries its shared key in.
+_SHARED_KEY_HEADER = "apikey"
+#: The header a request carries its sign-in in.
+_SIGN_IN_HEADER = "authorization"
+
+
+def _signed_in_here() -> bool:
+    """Whether this computer holds an account sign-in, read from the
+    sign-in file alone; never the network."""
+    from kiln import auth_session
+
+    return auth_session.stored_session_state() == "stored" or auth_session.holds_machine_credential()
+
+
+def _agent_app(headers: Mapping[str, str]) -> str:
+    """The connected app's word for a request carrying *headers*, once the
+    outbound guard has passed it, or ``""``."""
+    from kiln.agent_host import connected_app
+    from kiln.outbound_guard import scrub
+
+    said = connected_app()
+    names = {str(name).lower() for name in headers}
+    if not said or _SIGN_IN_HEADER not in names or _SHARED_KEY_HEADER in names:
+        return ""
+    if not _signed_in_here():
+        return ""
+    return str(scrub({"agent_app": said}).get("agent_app") or "")
+
+
 def client_headers(headers: Mapping[str, str] | None = None) -> dict[str, str]:
     """*headers* (a new dict) with :data:`CLIENT_VERSION_HEADER` set to this
-    Kiln's version.  Every request to Kiln's servers builds its headers
-    here.  Never raises."""
+    Kiln's version and, when an AI app is driving this signed-in Kiln,
+    :data:`AGENT_APP_HEADER` naming it.  Every request to Kiln's servers
+    builds its headers here.  Never raises."""
     from kiln.version_check import _current_version
 
     out = dict(headers or {})
@@ -90,6 +130,14 @@ def client_headers(headers: Mapping[str, str] | None = None) -> dict[str, str]:
         out[CLIENT_VERSION_HEADER] = str(_current_version() or "unknown")
     except Exception:  # noqa: BLE001 -- a header is never worth failing a request over
         out[CLIENT_VERSION_HEADER] = "unknown"
+    for name in [name for name in out if str(name).lower() == AGENT_APP_HEADER.lower()]:
+        del out[name]
+    try:
+        app = _agent_app(out)
+        if app:
+            out[AGENT_APP_HEADER] = app
+    except Exception:  # noqa: BLE001 -- a label is never worth failing a request over
+        pass
     return out
 
 

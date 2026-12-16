@@ -174,6 +174,73 @@ class DesignRecipe:
 # ---------------------------------------------------------------------------
 
 
+#: The provenance key a version keeps the AI app it was made with under, as
+#: that app's word in ``kiln.agent_host.APPS``.  One version's own: it is
+#: written when the version is first kept and never afterwards, so a later
+#: save, push or pull by another app leaves it as it was.
+MADE_WITH_KEY = "made_with_app"
+
+
+def _kept_before(directory: str, recipe: DesignRecipe) -> dict[str, Any] | None:
+    """The kept file that already holds this version, whatever it is filed
+    under (its number, its id, or the design's current recipe), or ``None``
+    when this is the first time the version is kept here.
+
+    A version is known by when it was made.  One that says no time is
+    known by its number: the file already kept under that number is it.
+    A version's own file is read before the design's current recipe, which
+    is a copy of whichever version is the head.
+    """
+    made = recipe.created or ""
+    if not made:
+        try:
+            with open(os.path.join(directory, f".kiln_recipe.v{int(recipe.version)}.json"), encoding="utf-8") as fh:
+                kept = json.load(fh)
+        except (OSError, ValueError, TypeError):
+            return None
+        return kept if isinstance(kept, dict) else None
+    try:
+        names = sorted(
+            (n for n in os.listdir(directory) if n.startswith(".kiln_recipe") and n.endswith(".json")),
+            key=lambda n: (n == _RECIPE_FILENAME, n),
+        )
+    except OSError:
+        return None
+    for name in names:
+        try:
+            with open(os.path.join(directory, name), encoding="utf-8") as fh:
+                kept = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(kept, dict) and (kept.get("created") or kept.get("created_at") or "") == made:
+            return kept
+    return None
+
+
+def _made_with(provenance: dict[str, Any] | None, kept_before: dict[str, Any] | None) -> dict[str, Any] | None:
+    """*provenance* with :data:`MADE_WITH_KEY` as this save may state it.
+
+    A version kept for the first time names the app it is being made with
+    now (``kiln.agent_host.making_app``), or no app.  A version written
+    again keeps what its kept file already says, whatever the recipe in
+    hand carries.  Only a listed word is ever written.
+    """
+    try:
+        from kiln.agent_host import APPS, making_app
+
+        if kept_before is None:
+            word = making_app()
+        else:
+            word = (kept_before.get("provenance") or {}).get(MADE_WITH_KEY)
+        word = word if isinstance(word, str) and word in APPS else ""
+    except Exception:  # noqa: BLE001 -- an app that cannot be named is unnamed
+        word = ""
+    out = {k: v for k, v in (provenance or {}).items() if k != MADE_WITH_KEY}
+    if word:
+        out[MADE_WITH_KEY] = word
+    return out if (out or provenance is not None) else None
+
+
 def save_recipe(recipe: DesignRecipe, directory: str) -> str:
     """Serialize *recipe* to ``<directory>/.kiln_recipe.json``.
 
@@ -211,14 +278,19 @@ def save_recipe(recipe: DesignRecipe, directory: str) -> str:
     # the next number instead.  A version written again keeps the id its
     # file names.
     with numbers_lock(directory):
+        # Read before a number is taken: which kept file, if any, already
+        # holds this version.
+        kept_before = _kept_before(directory, recipe)
+
         def recorded() -> set[int]:
             return numbers_in_store(recipe.design_id or library_design_id(directory))
 
         recipe.version, version_id = number_to_write(directory, recipe.version, recipe.created, recorded)
+        versioned = os.path.join(directory, f".kiln_recipe.v{recipe.version}.json")
+        recipe.provenance = _made_with(recipe.provenance, kept_before)
         body = recipe.to_dict()
         if version_id:
             body["version_id"] = version_id
-        versioned = os.path.join(directory, f".kiln_recipe.v{recipe.version}.json")
         # The versioned snapshot (v1, v2, ...) first, then the current
         # recipe, each written whole and moved into place: a reader never
         # meets half a file, and the current recipe never names a version

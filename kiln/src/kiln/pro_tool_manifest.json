@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generated": "2026-12-15T08:17:35.319974+00:00",
-  "tool_count": 418,
+  "generated": "2026-12-16T06:05:53.644936+00:00",
+  "tool_count": 421,
   "categories": {
     "product_generators": {
       "label": "Product Generators",
@@ -27887,6 +27887,142 @@
         "kinds": [
           "designs"
         ]
+      }
+    },
+    {
+      "name": "block_account",
+      "description": "Block another Kiln account, or unblock one.",
+      "tier": "free",
+      "access": "free",
+      "category": "support",
+      "parameters": {
+        "properties": {
+          "username": {
+            "default": "",
+            "title": "Username",
+            "type": "string",
+            "description": "The account's username, with or without ``@``."
+          },
+          "design_id": {
+            "default": "",
+            "title": "Design Id",
+            "type": "string",
+            "description": "Instead of a username: a design that account shared with the person."
+          },
+          "blocked": {
+            "default": true,
+            "title": "Blocked",
+            "type": "boolean",
+            "description": "``True`` (the default) blocks; ``False`` unblocks."
+          },
+          "id": {
+            "default": "",
+            "title": "Id",
+            "type": "string",
+            "description": "To unblock: a row's ``id`` from ``list_blocked_accounts``."
+          }
+        },
+        "title": "block_accountArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Block or unblock an account",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "action"
+      }
+    },
+    {
+      "name": "list_blocked_accounts",
+      "description": "List the Kiln accounts the person blocked, newest first.",
+      "tier": "free",
+      "access": "free",
+      "category": "support",
+      "parameters": {
+        "properties": {},
+        "title": "list_blocked_accountsArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "List the accounts you blocked",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "read"
+      }
+    },
+    {
+      "name": "report_content",
+      "description": "Report something another person wrote or published on Kiln.",
+      "tier": "free",
+      "access": "free",
+      "category": "support",
+      "parameters": {
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string",
+            "description": "What it is: \"design\" (a public design page), \"profile\" (a person's page), \"public_comment\" (a comment on a public page), \"pinned_comment\" (a comment pinned on a design's model), \"pull_request\" (a pull request, or a comment on one with ``comment_id``) or \"shared_design\" (a design someone shared with the user)."
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string",
+            "description": "\"harassment\", \"hate\", \"sexual\", \"spam\", \"dangerous\" or \"other\"."
+          },
+          "address": {
+            "default": "",
+            "title": "Address",
+            "type": "string",
+            "description": "The page address, for \"design\" (\"/@name/slug\") and \"profile\" (\"/@name\")."
+          },
+          "comment_id": {
+            "default": "",
+            "title": "Comment Id",
+            "type": "string",
+            "description": "The comment, for the comment kinds."
+          },
+          "design_id": {
+            "default": "",
+            "title": "Design Id",
+            "type": "string",
+            "description": "The design, for \"shared_design\"."
+          },
+          "pr_id": {
+            "default": "",
+            "title": "Pr Id",
+            "type": "string",
+            "description": "The pull request, for \"pull_request\"."
+          },
+          "note": {
+            "default": "",
+            "title": "Note",
+            "type": "string",
+            "description": "Optional. The user's own words about it."
+          }
+        },
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "title": "report_contentArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Report another person's content to Kiln",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "record"
       }
     },
     {

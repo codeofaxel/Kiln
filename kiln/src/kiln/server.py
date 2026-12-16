@@ -22668,8 +22668,7 @@ def _pro_api_call(
     try:
         # Name this Kiln's version, so the servers answer in the shape this
         # release reads and can hold a minimum-version floor.
-        headers = client_headers({"Content-Type": "application/json"})
-        headers["Authorization"] = f"Bearer {bearer}"
+        headers = client_headers({"Content-Type": "application/json", "Authorization": f"Bearer {bearer}"})
         # Name this device; the hosted activation cap needs it for
         # license-key callers.  Harmless on the paired-OAuth (JWT) path.
         headers.update(device_fingerprint_headers())
