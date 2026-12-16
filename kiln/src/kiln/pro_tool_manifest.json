@@ -10667,6 +10667,19 @@
             "title": "Versions",
             "type": "string",
             "description": "Which versions the public sees: ``\"this\"``, ``\"v3\"``, ``\"from v2\"``, ``\"all\"``, or ``\"add v4\"``.  Leave empty to keep the design's saved choice."
+          },
+          "adults_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adults Only",
+            "description": "``true`` marks the design adults only: it stays out of browse, search and other apps, and only signed-in people who turned on adults-only designs are shown it.  Happens at once. For an adult product, never for explicit images or text (those are not allowed at all).  Taking the label off is the person's own step on kiln3d.com (``ADULTS_ONLY_OFF_ON_THE_WEB``); a label Kiln set after a report stays on.  Leave it out to keep the label as it is."
           }
         },
         "required": [
