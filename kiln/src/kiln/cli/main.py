@@ -6407,6 +6407,7 @@ def monitor(ctx: click.Context, interval: float,
     import time as _time
 
     from kiln.print_health_monitor import (
+        OFF_HEATER_STATES,
         HealthSeverity,
         MonitorPolicy,
         PrintHealthMonitor,
@@ -6489,7 +6490,7 @@ def monitor(ctx: click.Context, interval: float,
                     for heater_label, metric_name in (("Hotend", "hotend_temperature"), ("Bed", "bed_temperature")):
                         heater = metrics.get(metric_name)
                         if heater is not None:
-                            setting = "(off)" if heater.heater_state == "off" else f"→ {heater.expected_value:.0f}°C"
+                            setting = "(off)" if heater.heater_state in OFF_HEATER_STATES else f"→ {heater.expected_value:.0f}°C"
                             parts.append(f"{heater_label}: {heater.current_value:.1f}°C {setting}")
 
                     progress = metrics.get("print_progress")

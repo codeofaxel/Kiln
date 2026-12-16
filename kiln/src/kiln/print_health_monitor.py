@@ -9,6 +9,7 @@ import os
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from queue import Empty, Queue
@@ -131,7 +132,7 @@ class HealthMetric:
     severity: HealthSeverity = HealthSeverity.OK
     unit: str = ""
     detail: str | None = None
-    # A heater's state: off, heating, cooling, at_target, drifted or not_heating.
+    # A heater's state: off, heating_while_off, heating, cooling, at_target, drifted or not_heating.
     heater_state: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -323,6 +324,9 @@ class _EmergencyTracker:
 # Heater memory between checks
 # ---------------------------------------------------------------------------
 
+#: The heater states whose setting is off.
+OFF_HEATER_STATES: frozenset[str] = frozenset({"off", "heating_while_off"})
+
 
 @dataclass
 class _HeaterMemory:
@@ -343,6 +347,28 @@ class _HeaterMemory:
     fall_ref: tuple[float, float] | None = None
     cool_ref: float | None = None
     heat_from: float | None = None
+    # Switched off: its recent readings, how long a cut warm-up may still coast, and the reading a rise began at.
+    off_seen: deque[tuple[float, float]] = field(default_factory=deque)
+    off_coast_until: float | None = None
+    off_rose_from: float | None = None
+
+    def warmed_while_off(self, actual: float, now: float, *, threshold: float) -> tuple[float, float]:
+        """Take in an off reading; how far the heater has risen while off, and the reading it rose from."""
+        if not self.off_seen and self.last_target is not None and not self.settled:
+            self.off_coast_until = now + DEFAULT_NO_RISE_TIMEOUT_S
+        self.off_seen.append((now, actual))
+        while self.off_seen[0][0] < now - DEFAULT_NO_RISE_TIMEOUT_S:
+            self.off_seen.popleft()
+        low = min(reading for _, reading in self.off_seen)
+        if self.off_rose_from is not None:
+            low = min(low, self.off_rose_from)
+        coasting = self.off_coast_until is not None and now < self.off_coast_until
+        return actual - low - (threshold * 2 if coasting else 0.0), low
+
+    def switched_on(self) -> None:
+        """Forget the off readings: the heater has a setting again."""
+        self.off_seen.clear()
+        self.off_coast_until = self.off_rose_from = None
 
     def switched_off(self, *, job_running: bool) -> float | None:
         """Take in an off reading; the setting a running job had asked for, if any."""
@@ -408,7 +434,14 @@ class _HeaterMemory:
 
 
 def _heater_metric(
-    key: str, actual: float, target: float, state: str, severity: HealthSeverity, detail: str | None
+    key: str,
+    actual: float,
+    target: float,
+    state: str,
+    severity: HealthSeverity,
+    detail: str | None,
+    *,
+    risen: float = 0.0,
 ) -> HealthMetric:
     """One heater's health metric: its reading, its state and what a person reads about it."""
     if severity is HealthSeverity.CRITICAL:
@@ -417,7 +450,7 @@ def _heater_metric(
         metric_name=f"{key}_temperature",
         current_value=actual,
         expected_value=target,
-        deviation=0.0 if state == "off" else round(abs(actual - target), 2),
+        deviation=round(risen, 2) if state in OFF_HEATER_STATES else round(abs(actual - target), 2),
         is_warning=severity is not HealthSeverity.OK,
         timestamp=time.time(),
         severity=severity,
@@ -580,15 +613,18 @@ class PrintHealthMonitor:
         job_running = getattr(state, "state", None) is PrinterStatus.PRINTING
         now = self._clock()
         metrics: list[HealthMetric] = []
-        for key, actual, target in (
-            ("hotend", state.tool_temp_actual, state.tool_temp_target),
-            ("bed", state.bed_temp_actual, state.bed_temp_target),
+        chamber = getattr(state, "chamber_temp_actual", None)
+        # What can warm a heater that is off: the bed and the chamber under a hotend, the chamber around a bed.
+        for key, actual, target, around in (
+            ("hotend", state.tool_temp_actual, state.tool_temp_target, (state.bed_temp_actual, chamber)),
+            ("bed", state.bed_temp_actual, state.bed_temp_target, (chamber,)),
         ):
             if actual is not None and target is not None:
                 metrics.append(
                     self._judge_heater(
                         printer_name, key, actual, target,
                         threshold=threshold, job_running=job_running, now=now,
+                        around=[reading for reading in around if reading is not None],
                     )
                 )
         return metrics
@@ -603,6 +639,7 @@ class PrintHealthMonitor:
         threshold: float,
         job_running: bool,
         now: float,
+        around: list[float] | None = None,
     ) -> HealthMetric:
         """One heater's metric: its reading against what this monitor remembers of it."""
         ok, warning, critical = HealthSeverity.OK, HealthSeverity.WARNING, HealthSeverity.CRITICAL
@@ -620,7 +657,25 @@ class PrintHealthMonitor:
             verdict = mem.watch.evaluate(actual, target, now)
 
             if verdict.phase == "off":
+                risen, low = mem.warmed_while_off(actual, now, threshold=threshold)
                 was = mem.switched_off(job_running=job_running)
+                # A heater no warmer than what is around it is being warmed by it.
+                if risen <= threshold or any(actual <= reading + threshold for reading in around or ()):
+                    mem.off_rose_from = None
+                else:
+                    mem.off_rose_from = low
+                    said = (
+                        f"The {key} heater is switched off but has heated up: "
+                        f"it was {low:.0f} °C, now {actual:.0f} °C."
+                    )
+                    if risen <= threshold * 2:
+                        return _heater_metric(key, actual, target, "off", warning, said, risen=risen)
+                    return _heater_metric(
+                        key, actual, target, "heating_while_off", critical,
+                        f"{said} Kiln cannot switch off a heater that heats while it is off, and neither "
+                        "can a pause. If you did not expect this, turn the printer off at its power switch.",
+                        risen=risen,
+                    )
                 if was is None:
                     return metric("off", ok, f"The {key} heater is off. It reads {actual:.0f} °C.")
                 return metric(
@@ -630,6 +685,7 @@ class PrintHealthMonitor:
                     "tool that is finished. If this print still needs it, check the printer.",
                 )
 
+            mem.switched_on()
             if job_running:
                 mem.on_target = target
             arrived = mem.has_arrived(actual, target, threshold=threshold)

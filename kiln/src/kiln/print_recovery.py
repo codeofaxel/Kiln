@@ -32,6 +32,11 @@ _MIN_MONITORING_CHECKS = 3
 _CRITICAL_MONITORING_CHECKS = 5
 
 
+def _heating_while_off(telemetry: dict[str, Any], heater: str) -> bool:
+    """Does the reading say this heater has heated up while switched off?"""
+    return telemetry.get(f"{heater}_state") == "heating_while_off"
+
+
 def _cooling_to_setting(telemetry: dict[str, Any], heater: str) -> bool:
     """Does the reading say this heater is falling to a lowered setting?"""
     return telemetry.get(f"{heater}_state") == "cooling"
@@ -728,6 +733,10 @@ class PrintRecovery:
             )
             is_runaway = True
 
+        if _heating_while_off(telemetry, "hotend"):
+            evidence.append(f"Hotend is switched off and has climbed to {hotend_actual}C")
+            is_runaway = True
+
         # Check for temperature significantly above target.
         if hotend_target is not None and hotend_target > 0 and not _cooling_to_setting(telemetry, "hotend"):
             delta = hotend_actual - hotend_target
@@ -740,6 +749,9 @@ class PrintRecovery:
 
         bed_actual = telemetry.get("bed_temp")
         bed_target = telemetry.get("bed_target")
+        if bed_actual is not None and _heating_while_off(telemetry, "bed"):
+            evidence.append(f"Bed is switched off and has climbed to {bed_actual}C")
+            is_runaway = True
         if (
             bed_actual is not None
             and bed_target is not None

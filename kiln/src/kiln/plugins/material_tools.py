@@ -424,7 +424,7 @@ class _MaterialToolsPlugin:
                     }
 
                 # Temperature check: the shared heater rule every health door reads
-                from kiln.print_health_monitor import HealthSeverity, get_print_health_monitor
+                from kiln.print_health_monitor import OFF_HEATER_STATES, HealthSeverity, get_print_health_monitor
 
                 heaters = {
                     m.metric_name: m
@@ -443,7 +443,7 @@ class _MaterialToolsPlugin:
                         if actual is not None:
                             temp_parts.append(f"{label}: {actual:.0f} °C (no target set)")
                         continue
-                    if heater.heater_state == "off":
+                    if heater.heater_state in OFF_HEATER_STATES:
                         temp_parts.append(f"{label}: {heater.current_value:.0f} °C (off)")
                     else:
                         temp_parts.append(f"{label}: {heater.current_value:.0f}/{heater.expected_value:.0f} °C")

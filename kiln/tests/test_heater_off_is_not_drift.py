@@ -801,6 +801,169 @@ class TestSwitchedOff:
 
 
 # ---------------------------------------------------------------------------
+# Switched off and getting hotter
+# ---------------------------------------------------------------------------
+
+NO_SWITCH = (
+    "Kiln cannot switch off a heater that heats while it is off, and neither can a pause. "
+    "If you did not expect this, turn the printer off at its power switch."
+)
+
+
+def _hotter(name: str, was: int, actual: int) -> str:
+    return f"The {name} heater is switched off but has heated up: it was {was} °C, now {actual} °C."
+
+
+def _beds(metrics_of: list[PrinterHealthReport]) -> list[HealthMetric]:
+    return [_metric(r, "bed_temperature") for r in metrics_of]
+
+
+class TestOffAndGettingHotter:
+    def test_a_hotend_that_climbs_after_it_is_switched_off_pauses_the_print(
+        self, bench: _Bench, pauses: list[str]
+    ) -> None:
+        readings = [(210.0, 210.0), (205.0, 0.0), (200.0, 0.0), (214.0, 0.0), (240.0, 0.0)]
+        session = bench.loop([_reading(a, t) for a, t in readings], policy=_loop_policy(len(readings)))
+        hotends = [_metric(r) for r in session.health_reports]
+
+        assert [m.severity for m in hotends] == [OK, WARNING, WARNING, CRITICAL, CRITICAL]
+        assert _states(hotends) == ["at_target", "off", "off", "heating_while_off", "heating_while_off"]
+        assert hotends[3].detail == f"{_hotter('hotend', 200, 214)} {NO_SWITCH} {PROBLEM}"
+        assert hotends[3].deviation == 14.0
+        assert len(_health_criticals(session)) == 2
+        assert len(_runaways(session)) == 2
+        assert PRINTER in pauses
+
+    def test_an_idle_printers_bed_that_heats_while_off_is_critical(self, bench: _Bench) -> None:
+        readings = [(24.0, 24.0), (24.0, 31.0), (24.0, 40.0), (25.0, 52.0)]
+        beds = bench.walk(
+            [_reading(tool, 0.0, bed, 0.0, state=PrinterStatus.IDLE) for tool, bed in readings],
+            name="bed_temperature",
+        )
+
+        assert [m.severity for m in beds] == [OK, WARNING, CRITICAL, CRITICAL]
+        assert beds[1].heater_state == "off"
+        assert beds[1].detail == _hotter("bed", 24, 31)
+        assert beds[3].detail == f"{_hotter('bed', 24, 52)} {NO_SWITCH} {PROBLEM}"
+
+    def test_a_small_rise_warns_and_pauses_nothing(self, bench: _Bench, pauses: list[str]) -> None:
+        readings = [(100.0, 0.0), (100.0, 0.0), (107.0, 0.0)]
+        session = bench.loop(
+            [_reading(a, t, state=PrinterStatus.IDLE) for a, t in readings], policy=_loop_policy(3)
+        )
+        hotends = [_metric(r) for r in session.health_reports]
+
+        assert [m.severity for m in hotends] == [OK, OK, WARNING]
+        assert _states(hotends) == ["off"] * 3
+        assert hotends[2].detail == _hotter("hotend", 100, 107)
+        assert _runaways(session) == []
+        assert pauses == []
+
+    def test_an_idle_tool_warmed_by_the_bed_under_it_is_plain_off(self, bench: _Bench) -> None:
+        readings = [(23.0, 30.0), (27.0, 55.0), (34.0, 80.0), (45.0, 100.0), (52.0, 100.0)]
+        reports = [bench.check(_reading(tool, 0.0, bed, 100.0), at=30.0 * i) for i, (tool, bed) in enumerate(readings)]
+        hotends = [_metric(r) for r in reports]
+
+        assert [m.severity for m in hotends] == [OK] * 5
+        assert _states(hotends) == ["off"] * 5
+
+    def test_an_off_bed_no_warmer_than_the_chamber_is_plain_off(self, bench: _Bench) -> None:
+        reports = []
+        for i, (bed, chamber) in enumerate([(25.0, 30.0), (33.0, 45.0), (42.0, 55.0), (50.0, 58.0)]):
+            reading = _reading(210.0, 210.0, bed, 0.0)
+            reading.chamber_temp_actual = chamber
+            reports.append(bench.check(reading, at=30.0 * i))
+
+        assert [m.severity for m in _beds(reports)] == [OK] * 4
+
+    def test_an_off_bed_hotter_than_the_chamber_is_not_explained_by_it(self, bench: _Bench) -> None:
+        reports = []
+        for i, bed in enumerate([25.0, 40.0, 60.0]):
+            reading = _reading(210.0, 210.0, bed, 0.0)
+            reading.chamber_temp_actual = 30.0
+            reports.append(bench.check(reading, at=30.0 * i))
+
+        assert [m.severity for m in _beds(reports)] == [OK, CRITICAL, CRITICAL]
+
+    def test_a_room_that_warms_through_the_day_is_plain_off(self, bench: _Bench) -> None:
+        hours = 4
+        checks = hours * 120
+        hotends = [
+            _metric(bench.check(_reading(18.0 + 14.0 * i / checks, 0.0, state=PrinterStatus.IDLE), at=30.0 * i))
+            for i in range(checks)
+        ]
+
+        assert {m.severity for m in hotends} == {OK}
+
+    def test_a_heater_that_coasts_after_it_is_cut_mid_warm_up_is_plain_off(self, bench: _Bench) -> None:
+        readings = [(23.0, 0.0), (60.0, 210.0), (110.0, 210.0), (150.0, 0.0), (158.0, 0.0), (156.0, 0.0), (149.0, 0.0)]
+        hotends = bench.walk([_reading(a, t, state=PrinterStatus.IDLE) for a, t in readings], step=5.0)
+
+        assert [m.severity for m in hotends] == [OK] * 7
+
+    def test_a_heater_cut_mid_warm_up_that_keeps_climbing_is_critical(self, bench: _Bench) -> None:
+        readings = [(23.0, 0.0), (60.0, 210.0), (110.0, 210.0), (150.0, 0.0), (163.0, 0.0), (176.0, 0.0)]
+        hotends = bench.walk([_reading(a, t, state=PrinterStatus.IDLE) for a, t in readings], step=5.0)
+
+        assert [m.severity for m in hotends[-3:]] == [OK, OK, CRITICAL]
+        assert hotends[-1].heater_state == "heating_while_off"
+
+    def test_a_heater_that_stays_hot_while_off_stays_critical_until_it_cools_back(self, bench: _Bench) -> None:
+        climb = [(25.0, 0.0), (45.0, 0.0), (90.0, 0.0), (140.0, 0.0)]
+        held = [(140.0, 0.0)] * 30
+        cooled = [(80.0, 0.0), (40.0, 0.0), (29.0, 0.0)]
+        beds = bench.walk(
+            [_reading(None, None, a, t, state=PrinterStatus.IDLE) for a, t in climb + held + cooled],
+            name="bed_temperature",
+        )
+
+        assert [m.severity for m in beds[1:-1]] == [CRITICAL] * (len(beds) - 2)
+        assert beds[-2].detail == f"{_hotter('bed', 25, 40)} {NO_SWITCH} {PROBLEM}"
+        assert (beds[-1].severity, beds[-1].heater_state) == (OK, "off")
+
+    def test_a_heater_cooling_after_a_print_is_plain_off(self, bench: _Bench) -> None:
+        temps = [210.0, 190.0, 160.0, 120.0, 90.0, 61.0, 60.5, 61.2, 45.0, 30.0]
+        hotends = bench.walk(
+            [_reading(210.0, 210.0)] + [_reading(a, 0.0, state=PrinterStatus.IDLE) for a in temps]
+        )
+
+        assert [m.severity for m in hotends] == [OK] * 11
+
+    def test_switching_the_heater_on_ends_the_off_reading(self, bench: _Bench) -> None:
+        hotends = bench.walk(
+            [_reading(a, t, state=PrinterStatus.IDLE) for a, t in [(25.0, 0.0), (60.0, 0.0), (90.0, 210.0), (150.0, 210.0)]]
+        )
+
+        assert [m.severity for m in hotends] == [OK, CRITICAL, OK, OK]
+        assert _states(hotends) == ["off", "heating_while_off", "heating", "heating"]
+
+    def test_the_failure_detector_reads_only_the_critical_state(self) -> None:
+        from kiln.print_recovery import PrintRecovery
+
+        engine = PrintRecovery()
+        off = {"hotend_temp": 180.0, "hotend_target": 0.0, "hotend_state": "off"}
+        bed = {"hotend_temp": 24.0, "hotend_target": 0.0, "bed_temp": 90.0, "bed_target": 0.0}
+
+        assert engine.detect_failure(printer_name=PRINTER, telemetry=off) is None
+        assert engine.detect_failure(printer_name=PRINTER, telemetry={**bed, "bed_state": "off"}) is None
+        for telemetry in ({**off, "hotend_state": "heating_while_off"}, {**bed, "bed_state": "heating_while_off"}):
+            report = engine.detect_failure(printer_name=PRINTER, telemetry=telemetry)
+            assert report is not None
+            assert report.failure_type.value == "thermal_runaway"
+
+    def test_the_one_shot_check_says_it(self, check_print_health: Any) -> None:
+        clock = _Clock()
+        phm.get_print_health_monitor()._clock = clock
+        _one_shot(check_print_health, _reading(24.0, 0.0, 25.0, 0.0, state=PrinterStatus.IDLE))
+        clock.now += 30.0
+        out = _one_shot(check_print_health, _reading(24.0, 0.0, 48.0, 0.0, state=PrinterStatus.IDLE))
+
+        assert out["checks"]["temperature"]["status"] == "critical"
+        assert "Bed: 48 °C (off)" in out["checks"]["temperature"]["detail"]
+        assert f"{_hotter('bed', 25, 48)} {NO_SWITCH} {PROBLEM}" in out["anomalies"]
+
+
+# ---------------------------------------------------------------------------
 # The bed
 # ---------------------------------------------------------------------------
 
@@ -984,11 +1147,24 @@ class TestEveryDoor:
         assert (hotend["severity"], hotend["heater_state"]) == ("ok", "off")
 
     def test_kiln_monitor_line_says_off(self, bench: _Bench) -> None:
+        output = self._monitor_output(bench.check(_reading(23.0, 0.0, 36.0, 35.0)))
+
+        assert "Hotend: 23.0°C (off)" in output, output
+        assert "[CRITICAL]" not in output, output
+
+    def test_kiln_monitor_line_says_off_for_a_heater_that_heats_while_off(self, bench: _Bench) -> None:
+        bench.check(_reading(None, None, 25.0, 0.0), at=0.0)
+        output = self._monitor_output(bench.check(_reading(None, None, 48.0, 0.0), at=30.0))
+
+        assert "Bed: 48.0°C (off)" in output, output
+        assert "status=critical" in output, output
+
+    @staticmethod
+    def _monitor_output(report: PrinterHealthReport) -> str:
         from click.testing import CliRunner
 
         from kiln.cli.main import cli
 
-        report = bench.check(_reading(23.0, 0.0, 36.0, 35.0))
         stub = MagicMock()
         stub.start_monitoring.return_value = "session-1"
         stub.iter_reports.side_effect = lambda _sid, **_kwargs: iter([report])
@@ -1009,9 +1185,8 @@ class TestEveryDoor:
         ):
             result = CliRunner().invoke(cli, ["--printer", PRINTER, "monitor", "--timeout", "1"])
 
-        assert "Hotend: 23.0°C (off)" in result.output, result.output
-        assert "[CRITICAL]" not in result.output, result.output
         assert result.exit_code == 0, result.output
+        return result.output
 
 
 # ---------------------------------------------------------------------------
